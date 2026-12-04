@@ -9,22 +9,146 @@
 //!    ↓
 //! Adapter   → 物理 GPU + 能力查询（limits / features / format）
 //!    ↓
-//! Device    → 逻辑设备：创建 buffer / texture / pipeline（异步，需 pollster 或 async）
+//! Device    → 逻辑设备：创建 buffer / texture / pipeline（异步构造）
 //! Queue     → 命令队列：提交 command buffer、写 buffer
 //! ```
 //!
 //! 与 OpenGL 的关键区别：**没有全局状态**。GL 里 `glBindTexture` 一调，后面的绘制就受影响；
-//! wgpu 里每个资源都必须显式出现在 render pass / bind group 里，编译器（校验层）会替你把关。
-//!
-//! TODO(第 2 步)：实现 `GpuContext::new(window)` 与 `resize()`、`surface_config`。
+//! wgpu 里每个资源都必须显式出现在 render pass / bind group 里，校验层会替你把关。
+
+use std::sync::Arc;
+
+use winit::window::Window;
 
 pub mod buffer;
 
 pub struct GpuContext {
-    // instance: wgpu::Instance,
-    // surface:  wgpu::Surface<'static>,
-    // adapter:  wgpu::Adapter,
-    // device:   wgpu::Device,
-    // queue:    wgpu::Queue,
-    // config:   wgpu::SurfaceConfiguration,
+    /// 适配器信息（GPU 名字、后端、驱动版本），只用来打日志。
+    pub adapter_info: wgpu::AdapterInfo,
+    /// 窗口画面。`'static` 是因为窗口被 `Arc` 持有，生命周期足够长。
+    pub surface: wgpu::Surface<'static>,
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+    /// 交换链配置：format / size / present_mode / alpha_mode …
+    pub config: wgpu::SurfaceConfiguration,
+    /// 每帧清屏颜色。
+    pub clear_color: wgpu::Color,
+}
+
+impl GpuContext {
+    pub fn new(window: Arc<Window>) -> Self {
+        // wgpu 的初始化接口全是 async；桌面端没有运行时，用 pollster 直接阻塞跑完。
+        pollster::block_on(Self::new_async(window))
+    }
+
+    async fn new_async(window: Arc<Window>) -> Self {
+        // ---- 1. Instance：进入后端 ----
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::all(),
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+
+        // ---- 2. Surface：把窗口变成可提交画面的目标 ----
+        // 传 Arc<Window> 而不是 &Window，因为 surface 活得比这次调用更久（'static）。
+        let surface = instance
+            .create_surface(window.clone())
+            .expect("创建 surface 失败（窗口句柄无效？）");
+
+        // ---- 3. Adapter：挑一块物理 GPU ----
+        // compatible_surface 告诉 wgpu「这块卡必须能直接往这个窗口上呈现」。
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                force_fallback_adapter: false,
+                compatible_surface: Some(&surface),
+                ..Default::default()
+            })
+            .await
+            .expect("没有找到可用的 GPU 适配器");
+
+        let adapter_info = adapter.get_info();
+        log::info!(
+            "GPU: {} ({:?})  backend={:?}  driver={} {}",
+            adapter_info.name,
+            adapter_info.device_type,
+            adapter_info.backend,
+            adapter_info.driver,
+            adapter_info.driver_info
+        );
+
+        // ---- 4. Device + Queue ----
+        // device 是「逻辑设备」，一切资源（buffer/texture/pipeline）都由它创建；
+        // queue 负责把录制好的命令提交给 GPU。
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                label: Some("main-device"),
+                ..Default::default()
+            })
+            .await
+            .expect("创建 wgpu::Device 失败");
+
+        // ---- 5. Surface 配置（交换链参数）----
+        // get_default_config 会选第一个受支持的 format / present_mode，省得手填。
+        let size = window.inner_size();
+        let mut config = surface
+            .get_default_config(&adapter, size.width.max(1), size.height.max(1))
+            .expect("surface 不支持任何 texture format");
+
+        // 垂直同步：把提交节奏锁到显示器刷新率（不撕裂，但会限帧）。
+        // 想测性能上限时换成 PresentMode::AutoNoVsync。
+        config.present_mode = wgpu::PresentMode::AutoVsync;
+
+        surface.configure(&device, &config);
+
+        log::info!(
+            "surface: {:?} {}x{}  present={:?}  alpha={:?}",
+            config.format,
+            config.width,
+            config.height,
+            config.present_mode,
+            config.alpha_mode
+        );
+
+        Self {
+            adapter_info,
+            surface,
+            device,
+            queue,
+            config,
+            // 注意：wgpu 的 clear_color 是**线性空间**的值。
+            // 若 format 是 sRGB（常见），GPU 写入时会自动做 linear → sRGB 编码，
+            // 所以想得到「看起来是天空蓝」的颜色，这里要填它对应的线性值。
+            clear_color: wgpu::Color {
+                r: 0.24,
+                g: 0.62,
+                b: 0.83,
+                a: 1.0,
+            },
+        }
+    }
+
+    /// 窗口尺寸变化时重建交换链。
+    pub fn resize(&mut self, width: u32, height: u32) {
+        // 最小化时 width/height 会是 0，wgpu 不允许 0 尺寸的 surface。
+        if width == 0 || height == 0 {
+            return;
+        }
+        self.config.width = width;
+        self.config.height = height;
+        self.surface.configure(&self.device, &self.config);
+        log::debug!("resize -> {width}x{height}");
+    }
+
+    /// 用当前 config 重新配置交换链（遇到 Outdated 时调用）。
+    pub fn reconfigure(&mut self) {
+        self.surface.configure(&self.device, &self.config);
+    }
+
+    pub fn size(&self) -> (u32, u32) {
+        (self.config.width, self.config.height)
+    }
+
+    pub fn aspect_ratio(&self) -> f32 {
+        self.config.width as f32 / self.config.height.max(1) as f32
+    }
 }
