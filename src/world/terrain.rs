@@ -15,15 +15,23 @@ use crate::world::chunk::Chunk;
 use crate::world::coords::{ChunkPos, CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z};
 
 /// 世界坐标处的地表高度（可放置方块的层数）。
+///
+/// 三层叠加（这就是 fBm 的最朴素形态）：
+/// - **低频**（0.012）：大陆，决定哪里是高山、哪里是盆地
+/// - **中频**（0.06）：丘陵，让地表有起伏
+/// - **高频**（0.15）：细节，打破大块平面的单调
+///
+/// 三个频率的振幅递减（28 / 12 / 1.5），这是自然界地形的普遍特征：
+/// 大尺度变化剧烈，小尺度变化微弱。
 pub fn height_at(wx: i32, wz: i32, seed: u32) -> usize {
     let phase = seed as f32 * 0.0007;
     let (fx, fz) = (wx as f32, wz as f32);
 
-    let h = (fx * 0.08 + phase).sin() * 3.0
-        + (fz * 0.07 - phase).cos() * 3.0
-        + ((fx + fz) * 0.05).sin() * 2.0;
+    let continent = (fx * 0.012 + phase).sin() * 14.0 + (fz * 0.011 - phase).cos() * 14.0;
+    let hills = (fx * 0.06 + phase * 3.0).sin() * 6.0 + (fz * 0.055).cos() * 6.0;
+    let detail = ((fx + fz) * 0.15).sin() * 1.5;
 
-    let height = (10.0 + h).round();
+    let height = (34.0 + continent + hills + detail).round();
     (height.max(1.0) as usize).min(CHUNK_SIZE_Y - 1)
 }
 

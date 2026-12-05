@@ -28,7 +28,7 @@
 use crate::gpu::buffer::Vertex;
 use crate::world::World;
 use crate::world::block;
-use crate::world::coords::{CHUNK_SIZE_X, CHUNK_SIZE_Z, ChunkPos};
+use crate::world::coords::{CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z, ChunkPos};
 
 pub struct MeshData {
     pub vertices: Vec<Vertex>,
@@ -123,7 +123,24 @@ pub fn build_mesh(world: &World, pos: ChunkPos) -> MeshData {
 
                 for face in FACES.iter() {
                     let (dx, dy, dz) = face.dir;
-                    let neighbor = world.block_at(wx + dx, wy + dy, wz + dz);
+
+                    // 邻居查询分两条路径：
+                    // - 仍在**本区块内**（约 98% 的情况）：直接数组索引，零哈希开销
+                    // - 跨出区块边界：才走 World（HashMap + 坐标换算）
+                    // 世界变大之后这个快路径能省掉绝大部分时间。
+                    let (nx, ny, nz) = (x as i32 + dx, y as i32 + dy, z as i32 + dz);
+                    let inside_chunk = nx >= 0
+                        && ny >= 0
+                        && nz >= 0
+                        && (nx as usize) < CHUNK_SIZE_X
+                        && (ny as usize) < CHUNK_SIZE_Y
+                        && (nz as usize) < CHUNK_SIZE_Z;
+
+                    let neighbor = if inside_chunk {
+                        chunk.get(nx as usize, ny as usize, nz as usize)
+                    } else {
+                        world.block_at(wx + dx, wy + dy, wz + dz)
+                    };
 
                     // ⭐ 这里就是遮挡面剔除：
                     // 邻居不透明 → 这个面永远看不到 → 一个顶点都不生成

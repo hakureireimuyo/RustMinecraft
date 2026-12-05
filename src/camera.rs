@@ -111,7 +111,7 @@ impl Camera {
 
 impl Default for Camera {
     fn default() -> Self {
-        // 站在地形上方、略微低头看向原点（地表高度约 10 层）
-        Self::new(Vec3::new(0.0, 20.0, 26.0), 0.0, -0.38)
+        // 高空俯瞰：世界是 112×112 方块，地形峰值约 75 层
+        Self::new(Vec3::new(0.0, 60.0, 100.0), 0.0, -0.48)
     }
 }

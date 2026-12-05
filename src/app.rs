@@ -36,11 +36,11 @@ use crate::world::World;
 /// 鼠标灵敏度：弧度 / 像素。0.0022 接近 MC 默认手感。
 const MOUSE_SENSITIVITY: f32 = 0.0022;
 /// 飞行速度：单位 / 秒
-const FLY_SPEED: f32 = 6.0;
+const FLY_SPEED: f32 = 8.0;
 /// 世界种子：决定地形形状（同种子 = 同地形）
 const WORLD_SEED: u32 = 20261205;
-/// 以原点为中心生成 (2r+1)² 个区块
-const WORLD_RADIUS: i32 = 2;
+/// 以原点为中心生成 (2r+1)² 个区块（3 → 7×7 = 49 个区块 = 112×112 方块）
+const WORLD_RADIUS: i32 = 3;
 
 pub struct App {
     window: Option<Arc<Window>>,
