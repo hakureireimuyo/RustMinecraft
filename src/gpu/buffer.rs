@@ -26,16 +26,18 @@ pub struct Vertex {
     pub normal: [f32; 3],
     /// 顶点颜色，线性空间
     pub color: [f32; 3],
+    /// 环境光遮蔽系数，0.0（最暗）~ 1.0（无遮挡）。mesher 逐角计算
+    pub ao: f32,
 }
 
 impl Vertex {
     /// `@location(n)` 编号必须和 WGSL 一一对应
-    const ATTRS: [wgpu::VertexAttribute; 3] =
-        wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3];
+    const ATTRS: [wgpu::VertexAttribute; 4] =
+        wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32];
 
     pub fn layout() -> wgpu::VertexBufferLayout<'static> {
         wgpu::VertexBufferLayout {
-            // 12 + 12 + 12 = 36 字节
+            // 12 + 12 + 12 + 4 = 40 字节
             array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &Self::ATTRS,

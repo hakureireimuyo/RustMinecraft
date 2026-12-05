@@ -1,6 +1,6 @@
-//! 区块网格生成器 —— **遮挡面剔除**（本项目最核心的 CPU 算法）。
+//! 区块网格生成器 —— **遮挡面剔除 + 环境光遮蔽（AO）**。
 //!
-//! # 为什么要在这里做
+//! # 为什么剔除要在 CPU 做
 //!
 //! GPU 不知道「方块」这个概念，它只看到三角形。深度测试能挡住被遮住的像素，
 //! 但那时顶点着色器早就跑完了、三角形也装配好了。地下的内部面如果也提交上去，
@@ -9,21 +9,40 @@
 //! 所以在 CPU 侧生成网格时就把它们消灭掉：遍历每个方块的 6 个方向，
 //! 查一次邻居，`is_opaque` 就直接跳过——那 4 个顶点根本不会被创建。
 //!
-//! # 数据规模对比（25 个区块）
+//! # 环境光遮蔽（Ambient Occlusion）
+//!
+//! 现实里「墙角比平地暗」，因为周围能反射光线的表面更少。方块世界里这个效果尤其明显：
+//! 一个凹进去的角落会明显变暗，正是 MC 画面体积感的主要来源。
+//!
+//! 做法（逐**顶点**，不是逐像素）：对面上每个角，看它周围 3 个方块是否实心
 //!
 //! ```text
-//! 不剔除：所有方块 × 6 面
-//! 剔除后：只有「暴露在空气中」的面
+//!        角周围的三块（都在面的外侧平面上）
+//!        ┌─────────┬─────────┐
+//!        │         │   s2    │
+//!        ├─────────┼─────────┤
+//!        │   s1    │  角(cr) │
+//!        └─────────┴─────────┘
 //! ```
+//!
+//! 遮挡数量 → 亮度：0 个 → 1.0，1 个 → 0.75，2 个 → 0.5，3 个 → 0.25；
+//! 若 s1 和 s2 **同时**被挡（内凹角），直接给 0。
+//!
+//! AO 是顶点属性，光栅化时线性插值 → 柔和过渡，不需要逐像素计算。
+//!
+//! # 一个必须处理的细节：四边形对角线
+//!
+//! 一个四边形拆成两个三角形，插值路径取决于对角线走向。
+//! 四个角的 AO 不对称时，选错对角线会出现「亮度被拉成 X 形」的伪影。
+//! 规则：若 `ao[0] + ao[2] > ao[1] + ao[3]`，就用 0-2 对角线，否则用 1-3。
 //!
 //! # 三个容易写错的地方
 //!
 //! 1. **绕序**：四个角必须从外面看是逆时针。每个方向都验证过
 //!    `(b-a) × (c-a) == 法线`，写错的方向会整片消失。
 //! 2. **跨区块边界**：区块边缘的方块，邻居在隔壁区块里。
-//!    必须通过 `World` 查询，而不是只看本区块（否则区块接缝处会多出一堵墙）。
+//!    必须通过 `World` 查询，而不是只看本区块（否则接缝处会多出一堵墙）。
 //! 3. **坐标**：顶点直接烘焙成**世界坐标**，所以渲染时模型矩阵是单位矩阵。
-//!    大世界要注意 f32 精度（后面会改成「相机相对坐标」）。
 
 use crate::gpu::buffer::Vertex;
 use crate::world::World;
@@ -49,52 +68,70 @@ struct Face {
     /// 邻居方向（单位向量，整数）
     dir: (i32, i32, i32),
     normal: [f32; 3],
-    /// 四个角相对「方块最小角」的偏移，顺时针/逆时针见下方验证
+    /// 四个角相对「方块最小角」的偏移
     corners: [[f32; 3]; 4],
+    /// 面所在的两个切向轴（0=x, 1=y, 2=z），AO 计算用
+    axes: (usize, usize),
 }
 
 /// 六个方向的绕序表。
 ///
-/// 验证方法：取前三步角 a、b、c，计算 `(b-a) × (c-a)`，结果必须等于 `normal`。
+/// 验证方法：取前三个角 a、b、c，计算 `(b-a) × (c-a)`，结果必须等于 `normal`。
 /// 例如 +X 面：a=(1,0,1), b=(1,0,0), c=(1,1,0) → cross=(1,0,0) ✓
 const FACES: [Face; 6] = [
-    // +X
+    // +X：法线沿 x，切向 (y, z)
     Face {
         dir: (1, 0, 0),
         normal: [1.0, 0.0, 0.0],
         corners: [[1.0, 0.0, 1.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [1.0, 1.0, 1.0]],
+        axes: (1, 2),
     },
     // -X
     Face {
         dir: (-1, 0, 0),
         normal: [-1.0, 0.0, 0.0],
         corners: [[0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 1.0], [0.0, 1.0, 0.0]],
+        axes: (1, 2),
     },
-    // +Y
+    // +Y：切向 (x, z)
     Face {
         dir: (0, 1, 0),
         normal: [0.0, 1.0, 0.0],
         corners: [[0.0, 1.0, 1.0], [1.0, 1.0, 1.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
+        axes: (0, 2),
     },
     // -Y
     Face {
         dir: (0, -1, 0),
         normal: [0.0, -1.0, 0.0],
         corners: [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 1.0], [0.0, 0.0, 1.0]],
+        axes: (0, 2),
     },
-    // +Z
+    // +Z：切向 (x, y)
     Face {
         dir: (0, 0, 1),
         normal: [0.0, 0.0, 1.0],
         corners: [[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 1.0], [0.0, 1.0, 1.0]],
+        axes: (0, 1),
     },
     // -Z
     Face {
         dir: (0, 0, -1),
         normal: [0.0, 0.0, -1.0],
         corners: [[1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0]],
+        axes: (0, 1),
     },
 ];
+
+/// 由三个遮挡信息算出这一角的亮度。
+fn vertex_ao(side1: bool, side2: bool, edge_corner: bool) -> f32 {
+    // 两侧都被挡 = 内凹角，几乎收不到环境光
+    if side1 && side2 {
+        return 0.0;
+    }
+    let count = side1 as u8 + side2 as u8 + edge_corner as u8;
+    1.0 - count as f32 * 0.25
+}
 
 /// 生成一个区块的网格。
 pub fn build_mesh(world: &World, pos: ChunkPos) -> MeshData {
@@ -106,6 +143,27 @@ pub fn build_mesh(world: &World, pos: ChunkPos) -> MeshData {
     };
 
     let (origin_x, origin_z) = pos.origin();
+
+    // 采样邻居方块：优先区块内直接索引，只有跨边界才进 World（HashMap + 坐标换算）
+    let sample = |wx: i32, wy: i32, wz: i32| -> block::BlockId {
+        let lx = wx - origin_x;
+        let lz = wz - origin_z;
+        if lx >= 0
+            && lz >= 0
+            && wy >= 0
+            && (lx as usize) < CHUNK_SIZE_X
+            && (lz as usize) < CHUNK_SIZE_Z
+            && (wy as usize) < CHUNK_SIZE_Y
+        {
+            chunk.get(lx as usize, wy as usize, lz as usize)
+        } else {
+            world.block_at(wx, wy, wz)
+        }
+    };
+
+    let is_opaque = |wx: i32, wy: i32, wz: i32| -> bool {
+        block::info(sample(wx, wy, wz)).is_opaque
+    };
 
     // 只遍历到最高非空气方块，上面的空气层完全跳过
     for y in 0..chunk.max_y() {
@@ -124,32 +182,39 @@ pub fn build_mesh(world: &World, pos: ChunkPos) -> MeshData {
                 for face in FACES.iter() {
                     let (dx, dy, dz) = face.dir;
 
-                    // 邻居查询分两条路径：
-                    // - 仍在**本区块内**（约 98% 的情况）：直接数组索引，零哈希开销
-                    // - 跨出区块边界：才走 World（HashMap + 坐标换算）
-                    // 世界变大之后这个快路径能省掉绝大部分时间。
-                    let (nx, ny, nz) = (x as i32 + dx, y as i32 + dy, z as i32 + dz);
-                    let inside_chunk = nx >= 0
-                        && ny >= 0
-                        && nz >= 0
-                        && (nx as usize) < CHUNK_SIZE_X
-                        && (ny as usize) < CHUNK_SIZE_Y
-                        && (nz as usize) < CHUNK_SIZE_Z;
-
-                    let neighbor = if inside_chunk {
-                        chunk.get(nx as usize, ny as usize, nz as usize)
-                    } else {
-                        world.block_at(wx + dx, wy + dy, wz + dz)
-                    };
-
-                    // ⭐ 这里就是遮挡面剔除：
-                    // 邻居不透明 → 这个面永远看不到 → 一个顶点都不生成
-                    if block::info(neighbor).is_opaque {
+                    // ⭐ 遮挡面剔除：邻居不透明 → 这个面永远看不到 → 不生成任何顶点
+                    if is_opaque(wx + dx, wy + dy, wz + dz) {
                         continue;
                     }
 
+                    let (au, av) = face.axes;
+                    let (bx, by, bz) = (wx + dx, wy + dy, wz + dz);
+
+                    // ---- 逐角计算 AO ----
+                    let mut ao = [1.0f32; 4];
+                    for (i, corner) in face.corners.iter().enumerate() {
+                        // 这个角在两条切向轴上分别偏向 +1 还是 -1
+                        let du = if corner[au] > 0.5 { 1 } else { -1 };
+                        let dv = if corner[av] > 0.5 { 1 } else { -1 };
+
+                        let mut s1 = [bx, by, bz];
+                        s1[au] += du;
+                        let mut s2 = [bx, by, bz];
+                        s2[av] += dv;
+                        let mut cr = [bx, by, bz];
+                        cr[au] += du;
+                        cr[av] += dv;
+
+                        ao[i] = vertex_ao(
+                            is_opaque(s1[0], s1[1], s1[2]),
+                            is_opaque(s2[0], s2[1], s2[2]),
+                            is_opaque(cr[0], cr[1], cr[2]),
+                        );
+                    }
+
+                    // ---- 顶点 ----
                     let base = vertices.len() as u32;
-                    for corner in face.corners {
+                    for (i, corner) in face.corners.iter().enumerate() {
                         vertices.push(Vertex {
                             position: [
                                 wx as f32 + corner[0],
@@ -158,10 +223,30 @@ pub fn build_mesh(world: &World, pos: ChunkPos) -> MeshData {
                             ],
                             normal: face.normal,
                             color: info.color,
+                            ao: ao[i],
                         });
                     }
-                    // 四边形拆成两个三角形，都是 CCW
-                    indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+
+                    // ---- 索引：按 AO 选对角线，避免亮度被拉成 X 形 ----
+                    if ao[0] + ao[2] > ao[1] + ao[3] {
+                        indices.extend_from_slice(&[
+                            base,
+                            base + 1,
+                            base + 2,
+                            base,
+                            base + 2,
+                            base + 3,
+                        ]);
+                    } else {
+                        indices.extend_from_slice(&[
+                            base + 1,
+                            base + 2,
+                            base + 3,
+                            base + 1,
+                            base + 3,
+                            base,
+                        ]);
+                    }
                 }
             }
         }

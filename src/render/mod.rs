@@ -38,11 +38,18 @@ impl Renderer {
         let mut chunk_meshes = Vec::new();
         let mut total_vertices = 0usize;
         let mut total_triangles = 0usize;
+        let mut ao_min = 1.0f32;
+        let mut ao_sum = 0.0f64;
 
         for (pos, _chunk) in world.chunks() {
             let data = mesher::build_mesh(world, *pos);
             if data.is_empty() {
                 continue;
+            }
+
+            for v in &data.vertices {
+                ao_min = ao_min.min(v.ao);
+                ao_sum += v.ao as f64;
             }
 
             total_vertices += data.vertices.len();
@@ -60,6 +67,12 @@ impl Renderer {
             total_vertices,
             total_triangles,
             started.elapsed()
+        );
+
+        log::info!(
+            "AO 统计：min={:.2} avg={:.3}",
+            ao_min,
+            ao_sum / total_vertices.max(1) as f64
         );
 
         // 对照组：如果不做面剔除，每个非空气方块都要出 6 个面 = 12 个三角形
