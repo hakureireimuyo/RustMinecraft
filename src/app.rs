@@ -11,6 +11,7 @@
 //! 配合 `PresentMode::AutoVsync`，present 会阻塞到显示器刷新 → 天然锁在刷新率上。
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -18,6 +19,7 @@ use winit::event::WindowEvent;
 use winit::event_loop::ActiveEventLoop;
 use winit::window::{Window, WindowId};
 
+use crate::camera::Camera;
 use crate::gpu::GpuContext;
 use crate::render::Renderer;
 
@@ -25,6 +27,9 @@ pub struct App {
     window: Option<Arc<Window>>,
     gpu: Option<GpuContext>,
     renderer: Option<Renderer>,
+    camera: Camera,
+    /// 启动时刻，用于算 `time`（第 4 步驱动立方体旋转）
+    start: Instant,
 }
 
 impl App {
@@ -33,6 +38,8 @@ impl App {
             window: None,
             gpu: None,
             renderer: None,
+            camera: Camera::default(),
+            start: Instant::now(),
         }
     }
 }
@@ -74,6 +81,10 @@ impl ApplicationHandler for App {
             WindowEvent::Resized(size) => {
                 if let Some(gpu) = &mut self.gpu {
                     gpu.resize(size.width, size.height);
+                    // 交换链重建后，深度纹理也必须是同样的像素尺寸
+                    if let Some(renderer) = &mut self.renderer {
+                        renderer.resize(gpu);
+                    }
                 }
                 // 有些平台在 resize 后不会自动补一次重绘，主动要一帧保证画面正确。
                 if let Some(window) = &self.window {
@@ -82,8 +93,10 @@ impl ApplicationHandler for App {
             }
 
             WindowEvent::RedrawRequested => {
+                let time = self.start.elapsed().as_secs_f32();
+                let camera = &self.camera;
                 if let (Some(gpu), Some(renderer)) = (&mut self.gpu, &mut self.renderer) {
-                    renderer.render(gpu);
+                    renderer.render(gpu, camera, time);
                 }
             }
 
