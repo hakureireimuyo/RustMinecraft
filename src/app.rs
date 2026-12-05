@@ -31,16 +31,23 @@ use crate::camera::Camera;
 use crate::gpu::GpuContext;
 use crate::input::InputState;
 use crate::render::Renderer;
+use crate::world::World;
 
 /// 鼠标灵敏度：弧度 / 像素。0.0022 接近 MC 默认手感。
 const MOUSE_SENSITIVITY: f32 = 0.0022;
 /// 飞行速度：单位 / 秒
 const FLY_SPEED: f32 = 6.0;
+/// 世界种子：决定地形形状（同种子 = 同地形）
+const WORLD_SEED: u32 = 20261205;
+/// 以原点为中心生成 (2r+1)² 个区块
+const WORLD_RADIUS: i32 = 2;
 
 pub struct App {
     window: Option<Arc<Window>>,
     gpu: Option<GpuContext>,
     renderer: Option<Renderer>,
+    /// 世界数据（目前只用于生成和 mesher；第 9 步做碰撞时会真正被使用）
+    world: World,
     camera: Camera,
     input: InputState,
     /// 光标是否被抓住（抓住时才处理鼠标位移）
@@ -55,6 +62,7 @@ impl App {
             window: None,
             gpu: None,
             renderer: None,
+            world: World::new(),
             camera: Camera::default(),
             input: InputState::default(),
             grabbed: false,
@@ -102,13 +110,21 @@ impl ApplicationHandler for App {
         );
 
         let gpu = GpuContext::new(window.clone());
-        let renderer = Renderer::new(&gpu);
+
+        // 先有世界，再让渲染器把它烘焙成网格
+        let mut world = World::new();
+        let t0 = Instant::now();
+        world.generate(WORLD_SEED, WORLD_RADIUS);
+        log::info!("地形生成耗时 {:?}", t0.elapsed());
+
+        let renderer = Renderer::new(&gpu, &world);
 
         log::info!("操作：左键点击窗口抓鼠标 | WASD 移动 | Space 上升 | Shift 下降 | Ctrl 加速 | Esc 释放鼠标");
 
         self.window = Some(window);
         self.gpu = Some(gpu);
         self.renderer = Some(renderer);
+        self.world = world;
         self.last_frame = Instant::now();
     }
 

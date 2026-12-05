@@ -111,7 +111,7 @@ impl Camera {
 
 impl Default for Camera {
     fn default() -> Self {
-        // 站在地面上方、略微低头看向原点，让地面格子和参照立方体都在视野里
-        Self::new(Vec3::new(0.0, 2.0, 8.0), 0.0, -0.2)
+        // 站在地形上方、略微低头看向原点（地表高度约 10 层）
+        Self::new(Vec3::new(0.0, 20.0, 26.0), 0.0, -0.38)
     }
 }

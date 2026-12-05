@@ -1,26 +1,27 @@
 //! 管线创建。
 //!
-//! 和上一步相比只多了一件事：**顶点布局里多了一个 `step_mode: Instance` 的 buffer**。
-//! 除此之外管线完全一样 —— 这正是实例化优雅的地方：它是「顶点输入」层面的特性，
-//! shader 和状态机都不用改。
+//! 现在只有一种管线：区块网格（顶点 / 索引，不含实例槽）。
+//!
+//! 和第 6 步的实例化管线相比只改了一处：`buffers` 里少了一个 `Instance::layout()`，
+//! 因为几何已经按区块烘焙好，每个区块只有一次 draw。
 
 use crate::gpu::GpuContext;
-use crate::gpu::buffer::{Instance, Vertex};
+use crate::gpu::buffer::Vertex;
 
-/// 深度缓冲格式。`Depth32Float` 精度高、带宽适中，是 3D 游戏的默认选择。
+/// 深度缓冲格式。`Depth32Float` 精度高、带宽适中。
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
-pub struct BasicPipeline {
+pub struct ChunkPipeline {
     pub pipeline: wgpu::RenderPipeline,
     pub bind_group_layout: wgpu::BindGroupLayout,
 }
 
-pub fn create_basic_pipeline(gpu: &GpuContext) -> BasicPipeline {
+pub fn create_chunk_pipeline(gpu: &GpuContext) -> ChunkPipeline {
     let shader = gpu
         .device
         .create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("block-shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../../shaders/block.wgsl").into()),
+            label: Some("chunk-shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("../../shaders/chunk.wgsl").into()),
         });
 
     let bind_group_layout =
@@ -42,7 +43,7 @@ pub fn create_basic_pipeline(gpu: &GpuContext) -> BasicPipeline {
     let layout = gpu
         .device
         .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("basic-pipeline-layout"),
+            label: Some("chunk-pipeline-layout"),
             bind_group_layouts: &[Some(&bind_group_layout)],
             immediate_size: 0,
         });
@@ -50,16 +51,14 @@ pub fn create_basic_pipeline(gpu: &GpuContext) -> BasicPipeline {
     let pipeline = gpu
         .device
         .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("basic-pipeline"),
+            label: Some("chunk-pipeline"),
             layout: Some(&layout),
 
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),
                 compilation_options: Default::default(),
-                // slot 0 = 顶点（每顶点前进一次）
-                // slot 1 = 实例（每实例前进一次）
-                buffers: &[Some(Vertex::layout()), Some(Instance::layout())],
+                buffers: &[Some(Vertex::layout())],
             },
 
             primitive: wgpu::PrimitiveState {
@@ -97,7 +96,7 @@ pub fn create_basic_pipeline(gpu: &GpuContext) -> BasicPipeline {
             cache: None,
         });
 
-    BasicPipeline {
+    ChunkPipeline {
         pipeline,
         bind_group_layout,
     }

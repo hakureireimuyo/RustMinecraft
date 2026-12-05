@@ -1,15 +1,15 @@
-//! GPU 侧网格与实例缓冲。
+//! GPU 侧网格：一对 vertex/index buffer + 绘制。
 //!
-//! 现在有两类 buffer：
-//! - **vertex / index buffer**：几何本身（一个立方体 = 24 顶点 + 36 索引）
-//! - **instance buffer**：每个实例的「位置 / 缩放 / 颜色」
+//! 现在是「一个区块 = 一个 GpuMesh = 一次 draw」。
+//! 25 个区块就是 25 次 draw call —— 完全可以接受，因为每次画的三角形很多，
+//! 瓶颈已经从「draw call 数量」转移到了「顶点/三角形数量」，这正是面剔除想要的结果。
 //!
-//! 这就是 MC 的渲染骨架：几何模板只有几百字节，实例数据才是随世界规模线性增长的部分。
-//! 一个 16³ 的区块如果有 2000 个可见方块，用实例化只需 24 个顶点 + 2000×32 字节实例数据。
+//! 进阶优化（暂时不做）：把所有区块的顶点合并进一个大 buffer，
+//! 用 `draw_indexed(index_range, base_vertex)` 只改便宜的状态，减少绑定次数。
 
 use wgpu::util::DeviceExt;
 
-use crate::gpu::buffer::{Instance, Vertex};
+use crate::gpu::buffer::Vertex;
 
 pub struct GpuMesh {
     pub vertex_buffer: wgpu::Buffer,
@@ -46,40 +46,9 @@ impl GpuMesh {
         }
     }
 
-    /// 实例化绘制：几何只绑定一次，实例范围决定画多少个。
-    pub fn draw_instanced(
-        &self,
-        pass: &mut wgpu::RenderPass<'_>,
-        instances: &wgpu::Buffer,
-        instance_count: u32,
-    ) {
-        // slot 编号必须和 pipeline 里 buffers 的顺序一致
-        pass.set_vertex_buffer(0, self.vertex_buffer.slice(..)); // → Vertex::layout()
-        pass.set_vertex_buffer(1, instances.slice(..)); // → Instance::layout()
+    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
+        pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
         pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-        // 参数：(索引范围, base_vertex, 实例范围)
-        pass.draw_indexed(0..self.index_count, 0, 0..instance_count);
-    }
-}
-
-/// 实例数据的 GPU 副本。
-pub struct InstanceBuffer {
-    pub buffer: wgpu::Buffer,
-    pub count: u32,
-}
-
-impl InstanceBuffer {
-    pub fn new(device: &wgpu::Device, label: &str, instances: &[Instance]) -> Self {
-        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some(label),
-            contents: bytemuck::cast_slice(instances),
-            // 注意是 VERTEX，不是 UNIFORM：实例数据走的是顶点属性通道
-            usage: wgpu::BufferUsages::VERTEX,
-        });
-
-        Self {
-            buffer,
-            count: instances.len() as u32,
-        }
+        pass.draw_indexed(0..self.index_count, 0, 0..1);
     }
 }

@@ -1,21 +1,53 @@
 //! 地形生成。
 //!
-//! 路线（由简到繁）：
-//! 1. 平地 —— 先把渲染/网格化跑通
-//! 2. 高度图：`height = noise2d(x, z) * amplitude + base`，`y < height` 填石头/泥土/草
-//! 3. 叠加多层噪声（fBm / octaves）：低频定大形状，高频定细节
-//! 4. 3D 噪声洞穴、树木、水、生物群系
+//! 现在的版本：正弦叠加出来的「丘陵」。它看起来不像真地形，但具备最重要的性质：
+//! **是纯函数**。`height_at(wx, wz)` 只依赖世界坐标和种子，
+//! 因此相邻区块在边界处必然连续，不需要任何「对接」逻辑。
 //!
-//! 概念清单：
-//! - Perlin vs Simplex vs Value noise；`seed` 决定可复现性（**生成必须是纯函数**）
-//! - 边界一致性：相邻区块用同一个噪声函数采样，绝不能用「区块内随机」
-//! - 并行生成：`rayon` 或自建线程池；生成与网格化可以流水线化
-//! - 确定性哈希：`hash(chunk_pos, seed)` 用于树木等「点缀物」
+//! 这正是 MC 区块生成的第一原则：任何两个相邻区块都必须独立算出完全一致的边界结果。
+//! 所以绝不能用「区块内随机数」来决定高度，只能用来点缀（比如树的位置）。
 //!
-//! 依赖建议：`noise` crate（`FastNoiseLite`）或自己实现（想学原理就自己写）。
-//!
-//! TODO(第 7~8 步)：`generate_chunk(pos, seed) -> Chunk`。
+//! 第 9 步会把它换成真正的 Perlin / Simplex 噪声（多个八度叠加，fBm），
+//! 但调用结构完全一样 —— 换掉的只有 `height_at` 里那三行。
 
-pub struct TerrainGenerator {
-    // seed: u64, noise layers...
+use crate::world::block::{self, BlockId};
+use crate::world::chunk::Chunk;
+use crate::world::coords::{ChunkPos, CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z};
+
+/// 世界坐标处的地表高度（可放置方块的层数）。
+pub fn height_at(wx: i32, wz: i32, seed: u32) -> usize {
+    let phase = seed as f32 * 0.0007;
+    let (fx, fz) = (wx as f32, wz as f32);
+
+    let h = (fx * 0.08 + phase).sin() * 3.0
+        + (fz * 0.07 - phase).cos() * 3.0
+        + ((fx + fz) * 0.05).sin() * 2.0;
+
+    let height = (10.0 + h).round();
+    (height.max(1.0) as usize).min(CHUNK_SIZE_Y - 1)
+}
+
+/// 生成一个区块。
+pub fn generate_chunk(pos: ChunkPos, seed: u32) -> Chunk {
+    let mut chunk = Chunk::new();
+    let (ox, oz) = pos.origin();
+
+    for z in 0..CHUNK_SIZE_Z {
+        for x in 0..CHUNK_SIZE_X {
+            let height = height_at(ox + x as i32, oz + z as i32, seed);
+
+            for y in 0..height {
+                let id: BlockId = if y + 1 == height {
+                    block::GRASS // 最上面一层
+                } else if y + 4 >= height {
+                    block::DIRT // 往下 3 层泥土
+                } else {
+                    block::STONE
+                };
+                chunk.set(x, y, z, id);
+            }
+        }
+    }
+
+    chunk
 }

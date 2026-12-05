@@ -1,19 +1,15 @@
-//! 顶点 / 实例数据的 Rust 侧布局。
+//! 顶点数据的 Rust 侧布局。
 //!
 //! 三个必须理解的词：
-//! - `array_stride`：**一个元素占多少字节**
-//! - `step_mode`：`Vertex`（每个顶点前进一次）还是 `Instance`（每个实例前进一次）
-//! - `attributes`：字段在元素内的字节偏移与解释方式
+//! - `array_stride`：**一个顶点占多少字节**
+//! - `offset`：字段在顶点内的字节偏移
+//! - `format`：字段的解释方式（Float32x3 = 3 个 f32 = 12 字节）
 //!
-//! 实例化（instancing）的本质：
-//! 同一份顶点数据被复用 N 次，每次套用不同的「per-instance」数据。
-//! draw call 只发一次，GPU 内部把顶点 × 实例展开成 N 份。
+//! ⚠️ 顶点属性和 uniform 的对齐规则**不同**：
+//! - 顶点属性按 4 字节对齐，所以 `[f32;3]` 挨着排没问题（stride 36）
+//! - WGSL 的 uniform 里 `vec3<f32>` 按 **16 字节**对齐，会留洞
 //!
-//! ```text
-//!           ┌── instance 0 ──┐
-//! 24 顶点 ──┼── instance 1 ──┼──▶ 一次 draw_indexed，画 N 个立方体
-//!           └── instance N ──┘
-//! ```
+//! 顶点色已经在 mesher 里按方块类型烘焙好了，所以这里不需要额外的材质索引。
 
 use bytemuck::{Pod, Zeroable};
 
@@ -24,9 +20,9 @@ use bytemuck::{Pod, Zeroable};
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub struct Vertex {
-    /// 对象空间坐标
+    /// 世界坐标（mesher 直接烘焙，所以渲染时模型矩阵是单位矩阵）
     pub position: [f32; 3],
-    /// 法线（单位向量，对象空间）
+    /// 面法线，六个方向之一
     pub normal: [f32; 3],
     /// 顶点颜色，线性空间
     pub color: [f32; 3],
@@ -42,37 +38,6 @@ impl Vertex {
             // 12 + 12 + 12 = 36 字节
             array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
             step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &Self::ATTRS,
-        }
-    }
-}
-
-/// 一个实例：这个方块摆在哪、多大、什么颜色。
-///
-/// 为什么不用完整的 `mat4`（64 字节）？
-/// - MC 的方块永远不旋转，只有平移 + 统一缩放 → 4 个 f32 就够了
-/// - 内存带宽是这类场景的第一瓶颈：每实例 32 字节 vs 64 字节，差一倍
-///
-/// 如果将来需要旋转（比如掉落的方块），再换成 mat4 或四元数。
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Pod, Zeroable)]
-pub struct Instance {
-    /// xyz = 方块中心的世界坐标，w = 缩放
-    pub offset_scale: [f32; 4],
-    /// rgb = 色调（与顶点色相乘），a = 预留（比如选中高亮强度）
-    pub color: [f32; 4],
-}
-
-impl Instance {
-    /// location 3、4 —— 接在顶点属性的 0/1/2 后面
-    const ATTRS: [wgpu::VertexAttribute; 2] =
-        wgpu::vertex_attr_array![3 => Float32x4, 4 => Float32x4];
-
-    pub fn layout() -> wgpu::VertexBufferLayout<'static> {
-        wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress, // 32 字节
-            // ⭐ 关键：Instance。每个实例前进一次，而不是每个顶点一次。
-            step_mode: wgpu::VertexStepMode::Instance,
             attributes: &Self::ATTRS,
         }
     }
