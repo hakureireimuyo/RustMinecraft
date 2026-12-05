@@ -1,27 +1,21 @@
 //! 渲染层：把 CPU 侧几何变成 GPU draw call。
 //!
-//! 一帧的固定套路：
+//! 一帧的固定套路（现在整个地形只用 **一次** draw call）：
 //!
 //! ```text
-//! 1. 更新 uniform（相机矩阵、模型矩阵）         queue.write_buffer
-//! 2. surface.get_current_texture()             拿到这一帧的 image
-//! 3. encoder ─ render_pass(begin/end)          录制命令：set_pipeline / set_bind_group / draw_indexed
-//! 4. queue.submit([encoder.finish()])          提交
-//! 5. queue.present(frame)                      呈现
+//! 1. 更新 uniform（view_proj）                queue.write_buffer
+//! 2. surface.get_current_texture()
+//! 3. render_pass: set_pipeline / set_bind_group / set_vertex_buffer(0,1) / draw_indexed(.., 0..N)
+//! 4. queue.submit
+//! 5. queue.present
 //! ```
 //!
-//! 深度缓冲怎么工作：
-//! - 每个 fragment 会拿自己的深度（NDC 的 z）和深度缓冲里同位置的值比较
-//! - `CompareFunction::Less` + `depth_write_enabled: true`：更近才通过，通过后把新深度写进去
-//! - 每帧开头 `LoadOp::Clear(1.0)` 把深度重置成「最远」（1.0 在 wgpu 的 [0,1] 深度范围里最远）
-//! - 结束后 `StoreOp::Discard`：深度只在本帧有用，不必写回显存（省带宽）
-
-use glam::Mat4;
+//! 深度缓冲：`CompareFunction::Less` + 写入，每帧 `Clear(1.0)`，结束 `Discard`。
 
 use crate::camera::Camera;
 use crate::gpu::GpuContext;
-use crate::gpu::buffer::Vertex;
-use crate::render::mesh::GpuMesh;
+use crate::gpu::buffer::{Instance, Vertex};
+use crate::render::mesh::{GpuMesh, InstanceBuffer};
 use crate::render::pipeline::DEPTH_FORMAT;
 use crate::render::uniforms::Globals;
 
@@ -31,7 +25,10 @@ pub mod uniforms;
 
 pub struct Renderer {
     pipeline: wgpu::RenderPipeline,
-    mesh: GpuMesh,
+    /// 一个立方体的几何模板（24 顶点 / 36 索引）
+    block_mesh: GpuMesh,
+    /// 世界里所有方块的位置/颜色
+    instances: InstanceBuffer,
     globals_buffer: wgpu::Buffer,
     globals_bind_group: wgpu::BindGroup,
     depth_view: wgpu::TextureView,
@@ -41,10 +38,21 @@ impl Renderer {
     pub fn new(gpu: &GpuContext) -> Self {
         let basic = pipeline::create_basic_pipeline(gpu);
 
-        let (vertices, indices) = build_world_mesh();
-        let mesh = GpuMesh::from_vertices_indices(&gpu.device, "world", &vertices, &indices);
+        // 几何模板：只有一份，无论世界多大
+        let (vertices, indices) = cube_mesh();
+        let block_mesh = GpuMesh::from_vertices_indices(&gpu.device, "block", &vertices, &indices);
 
-        // UNIFORM：shader 里可读；COPY_DST：允许 queue.write_buffer 更新
+        // 实例数据：随世界规模增长的部分
+        let instances = build_instances();
+        log::info!(
+            "实例化：{} 个方块，几何仅 {} 顶点 / {} 索引，实例数据 {} 字节",
+            instances.len(),
+            vertices.len(),
+            indices.len(),
+            instances.len() * std::mem::size_of::<Instance>()
+        );
+        let instances = InstanceBuffer::new(&gpu.device, "block-instances", &instances);
+
         let globals_buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("globals-uniform-buffer"),
             size: Globals::SIZE,
@@ -66,31 +74,23 @@ impl Renderer {
 
         Self {
             pipeline: basic.pipeline,
-            mesh,
+            block_mesh,
+            instances,
             globals_buffer,
             globals_bind_group,
             depth_view,
         }
     }
 
-    /// 窗口尺寸变化时，深度纹理必须跟着重建（尺寸必须和颜色附件的像素尺寸一致）。
     pub fn resize(&mut self, gpu: &GpuContext) {
         let (width, height) = gpu.size();
         self.depth_view = create_depth_view(&gpu.device, width, height);
     }
 
     pub fn render(&mut self, gpu: &mut GpuContext, camera: &Camera) {
-        // ---- 1. 更新 uniform ----
-        // 模型矩阵：地面和参照立方体都已经烘焙在世界坐标里，所以这里是单位矩阵。
-        // 第 6 步做实例化时，模型矩阵会变成 per-instance 顶点属性，
-        // 一个 draw call 就能画上万个方块，而不是每个物体改一次 uniform。
-        let model = Mat4::IDENTITY;
-        let view_proj = camera.view_proj(gpu.aspect_ratio());
-
+        // ---- 1. uniform ----
         let globals = Globals {
-            // to_cols_array_2d：列主序的 [[f32;4];4]，正好对应 WGSL 的 mat4x4
-            view_proj: view_proj.to_cols_array_2d(),
-            model: model.to_cols_array_2d(),
+            view_proj: camera.view_proj(gpu.aspect_ratio()).to_cols_array_2d(),
             camera_pos: camera.position.extend(1.0).to_array(),
         };
         gpu.queue
@@ -101,7 +101,6 @@ impl Renderer {
             wgpu::CurrentSurfaceTexture::Success(frame)
             | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
             wgpu::CurrentSurfaceTexture::Outdated => {
-                log::debug!("surface outdated, reconfiguring");
                 gpu.reconfigure();
                 return;
             }
@@ -143,7 +142,6 @@ impl Renderer {
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &self.depth_view,
                     depth_ops: Some(wgpu::Operations {
-                        // 1.0 = 最远，等价于「清空深度」
                         load: wgpu::LoadOp::Clear(1.0),
                         store: wgpu::StoreOp::Discard,
                     }),
@@ -156,7 +154,9 @@ impl Renderer {
 
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.globals_bind_group, &[]);
-            self.mesh.draw(&mut pass);
+            // ⭐ 一次 draw call 画出全部方块
+            self.block_mesh
+                .draw_instanced(&mut pass, &self.instances.buffer, self.instances.count);
         }
 
         // ---- 4/5. 提交 + 呈现 ----
@@ -165,7 +165,6 @@ impl Renderer {
     }
 }
 
-/// 深度纹理：一张只有深度、没有颜色的纹理，尺寸必须和 surface 一致。
 fn create_depth_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu::TextureView {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("depth-texture"),
@@ -178,26 +177,24 @@ fn create_depth_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Te
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: DEPTH_FORMAT,
-        // 深度缓冲只作为渲染附件用，不需要被采样
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
     });
     texture.create_view(&wgpu::TextureViewDescriptor::default())
 }
 
-/// 生成一个立方体：24 个顶点 + 36 个索引。
+/// 立方体模板：24 个顶点 + 36 个索引，中心在原点、边长 1。
 ///
-/// 关键教学点：**每个面的四个角，从外面看必须是逆时针（CCW）**。
-/// 我按「法线 + 四个角 + 颜色」逐面写出，顺序已经验证过：
-/// 取前三个角做叉积 `(b-a) × (c-a)`，其结果恰好等于该面的法线方向。
-///
-/// 这个写法直接对应 MC 的区块网格生成：遍历 6 个面 → 判断邻居是否透明 →
-/// 输出 4 个顶点 + 6 个索引。第 8 步的 `world/mesher.rs` 就是这个模式的放大版。
-fn cube_mesh(center: [f32; 3]) -> (Vec<Vertex>, Vec<u32>) {
+/// 每个面的四个角**从外面看是逆时针**（已验证：`(b-a) × (c-a)` 恰好等于该面法线）。
+/// 方块在世界里的位置由实例数据决定，所以这里不需要 center 参数。
+fn cube_mesh() -> (Vec<Vertex>, Vec<u32>) {
     type Face = ([f32; 3], [[f32; 3]; 4], [f32; 3]);
 
+    // 顶点色统一为白色，真正的「材质色」来自实例颜色（两者相乘）
+    const WHITE: [f32; 3] = [1.0, 1.0, 1.0];
+
     const FACES: [Face; 6] = [
-        // +X 右面（亮红）
+        // +X
         (
             [1.0, 0.0, 0.0],
             [
@@ -206,9 +203,9 @@ fn cube_mesh(center: [f32; 3]) -> (Vec<Vertex>, Vec<u32>) {
                 [0.5, 0.5, -0.5],
                 [0.5, 0.5, 0.5],
             ],
-            [0.85, 0.35, 0.30],
+            WHITE,
         ),
-        // -X 左面（暗红）
+        // -X
         (
             [-1.0, 0.0, 0.0],
             [
@@ -217,9 +214,9 @@ fn cube_mesh(center: [f32; 3]) -> (Vec<Vertex>, Vec<u32>) {
                 [-0.5, 0.5, 0.5],
                 [-0.5, 0.5, -0.5],
             ],
-            [0.60, 0.25, 0.22],
+            WHITE,
         ),
-        // +Y 顶面（绿）
+        // +Y
         (
             [0.0, 1.0, 0.0],
             [
@@ -228,9 +225,9 @@ fn cube_mesh(center: [f32; 3]) -> (Vec<Vertex>, Vec<u32>) {
                 [0.5, 0.5, -0.5],
                 [-0.5, 0.5, -0.5],
             ],
-            [0.35, 0.80, 0.40],
+            WHITE,
         ),
-        // -Y 底面（暗绿）
+        // -Y
         (
             [0.0, -1.0, 0.0],
             [
@@ -239,9 +236,9 @@ fn cube_mesh(center: [f32; 3]) -> (Vec<Vertex>, Vec<u32>) {
                 [0.5, -0.5, 0.5],
                 [-0.5, -0.5, 0.5],
             ],
-            [0.25, 0.55, 0.30],
+            WHITE,
         ),
-        // +Z 前面（蓝）
+        // +Z
         (
             [0.0, 0.0, 1.0],
             [
@@ -250,9 +247,9 @@ fn cube_mesh(center: [f32; 3]) -> (Vec<Vertex>, Vec<u32>) {
                 [0.5, 0.5, 0.5],
                 [-0.5, 0.5, 0.5],
             ],
-            [0.35, 0.50, 0.85],
+            WHITE,
         ),
-        // -Z 后面（暗蓝）
+        // -Z
         (
             [0.0, 0.0, -1.0],
             [
@@ -261,7 +258,7 @@ fn cube_mesh(center: [f32; 3]) -> (Vec<Vertex>, Vec<u32>) {
                 [-0.5, 0.5, -0.5],
                 [0.5, 0.5, -0.5],
             ],
-            [0.25, 0.38, 0.62],
+            WHITE,
         ),
     ];
 
@@ -272,73 +269,55 @@ fn cube_mesh(center: [f32; 3]) -> (Vec<Vertex>, Vec<u32>) {
         let base = (face_index * 4) as u32;
         for corner in corners {
             vertices.push(Vertex {
-                position: [
-                    corner[0] + center[0],
-                    corner[1] + center[1],
-                    corner[2] + center[2],
-                ],
+                position: *corner,
                 normal: *normal,
                 color: *color,
             });
         }
-        // 四边形的两个三角形：(0,1,2) 和 (0,2,3)，都是 CCW
         indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
 
     (vertices, indices)
 }
 
-/// 地面：16×16 个 1×1 格子拼成的棋盘。
+/// 第 6 步的「世界」：32×32 根方块柱，高度由伪噪声决定。
 ///
-/// 为什么要有它：在纯色天空里飞，你**看不出自己在动**（缺少视差参照物）。
-/// 另外它还演示了「把大量小块几何烘焙进一个 mesh、只发一次 draw call」的思路，
-/// 这正是后面区块网格（chunk mesh）要做的事。
-fn ground_mesh() -> (Vec<Vertex>, Vec<u32>) {
-    const GROUND_SIZE: i32 = 16;
-    const HALF: i32 = GROUND_SIZE / 2;
+/// 注意这里生成的是**实例数据**（每方块 32 字节），
+/// 而不是把 2500 个立方体的顶点全部展开（那会是 2500 × 24 = 6 万个顶点）。
+///
+/// 第 8 步会把 `column_height` 换成真正的噪声函数，并把这些数据挪进 `world` 模块。
+fn build_instances() -> Vec<Instance> {
+    const HALF_SIZE: i32 = 16;
 
-    let mut vertices = Vec::with_capacity((GROUND_SIZE * GROUND_SIZE * 4) as usize);
-    let mut indices = Vec::with_capacity((GROUND_SIZE * GROUND_SIZE * 6) as usize);
+    let mut instances = Vec::new();
 
-    for gz in -HALF..HALF {
-        for gx in -HALF..HALF {
-            let base = vertices.len() as u32;
-            let (x0, x1) = (gx as f32, gx as f32 + 1.0);
-            let (z0, z1) = (gz as f32, gz as f32 + 1.0);
+    for z in -HALF_SIZE..HALF_SIZE {
+        for x in -HALF_SIZE..HALF_SIZE {
+            let height = column_height(x, z);
+            for y in 0..=height {
+                let color = if y == height {
+                    [1.0, 1.0, 1.0, 1.0] // 顶层：草
+                } else if y >= height - 1 {
+                    [0.75, 0.62, 0.45, 1.0] // 泥土
+                } else {
+                    [0.58, 0.58, 0.62, 1.0] // 石头
+                };
 
-            // 棋盘格：两种草色交替，飞行时能清楚感知位移
-            let color = if (gx + gz) & 1 == 0 {
-                [0.30, 0.52, 0.24]
-            } else {
-                [0.26, 0.46, 0.21]
-            };
-
-            // 从 +Y（上方）往下看，这四个角是逆时针
-            let corners = [[x0, 0.0, z1], [x1, 0.0, z1], [x1, 0.0, z0], [x0, 0.0, z0]];
-            for c in corners {
-                vertices.push(Vertex {
-                    position: c,
-                    normal: [0.0, 1.0, 0.0],
+                // 方块中心坐标 = 格子左下角 + 0.5
+                instances.push(Instance {
+                    offset_scale: [x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5, 1.0],
                     color,
                 });
             }
-            indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
         }
     }
 
-    (vertices, indices)
+    instances
 }
 
-/// 把地面和参照立方体合并成一个 mesh：**一次 draw call 画全部**。
-fn build_world_mesh() -> (Vec<Vertex>, Vec<u32>) {
-    let (mut vertices, mut indices) = ground_mesh();
-
-    // 立方体坐在原点地面上（半边长 0.5 → 中心抬到 y = 0.5）
-    let (cube_vertices, cube_indices) = cube_mesh([0.0, 0.5, 0.0]);
-
-    let offset = vertices.len() as u32;
-    vertices.extend(cube_vertices);
-    indices.extend(cube_indices.iter().map(|i| i + offset));
-
-    (vertices, indices)
+/// 简易确定性「地形高度」：几个正弦叠加，代替真正的 Perlin 噪声（第 8 步再换）。
+fn column_height(x: i32, z: i32) -> i32 {
+    let (fx, fz) = (x as f32, z as f32);
+    let h = (fx * 0.28).sin() + (fz * 0.23).cos() + ((fx + fz) * 0.12).sin();
+    (2.0 + h * 1.6).round().clamp(0.0, 5.0) as i32
 }

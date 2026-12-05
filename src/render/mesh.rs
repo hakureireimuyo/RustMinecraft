@@ -1,18 +1,15 @@
-//! GPU 侧网格：几何数据在显存里的表示 + 一次 draw 需要的全部信息。
+//! GPU 侧网格与实例缓冲。
 //!
-//! 为什么需要索引缓冲？
-//! - 立方体如果不用索引：6 个面 × 2 三角形 × 3 顶点 = **36 个顶点**
-//! - 用索引：**24 个顶点 + 36 个索引**（每个面的 4 个角只存一次，被两个三角形共用）
-//! - 顶点里既有位置也有法线/颜色，每个顶点 36 字节 → 省下的带宽非常可观
+//! 现在有两类 buffer：
+//! - **vertex / index buffer**：几何本身（一个立方体 = 24 顶点 + 36 索引）
+//! - **instance buffer**：每个实例的「位置 / 缩放 / 颜色」
 //!
-//! 真实区块里收益更夸张：一个 16×16 的平面如果用网格顶点是 6×256 个，
-//! 复用后只需 4×256 个顶点；再叠加 greedy meshing（第 8 步）还能进一步减少。
-//!
-//! ⚠️ 索引类型：u16 最多 65535 个顶点，一个区块很容易超过 → 这里统一用 u32。
+//! 这就是 MC 的渲染骨架：几何模板只有几百字节，实例数据才是随世界规模线性增长的部分。
+//! 一个 16³ 的区块如果有 2000 个可见方块，用实例化只需 24 个顶点 + 2000×32 字节实例数据。
 
 use wgpu::util::DeviceExt;
 
-use crate::gpu::buffer::Vertex;
+use crate::gpu::buffer::{Instance, Vertex};
 
 pub struct GpuMesh {
     pub vertex_buffer: wgpu::Buffer,
@@ -30,11 +27,8 @@ impl GpuMesh {
         let vertex_label = format!("{label}-vertices");
         let index_label = format!("{label}-indices");
 
-        // create_buffer_init：自动加 COPY_DST 并立刻上传初始数据
         let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some(&vertex_label),
-            // bytemuck::cast_slice 把 &[Vertex] 重解释为 &[u8]；
-            // 前提是 Vertex: Pod（无 padding、布局确定）
             contents: bytemuck::cast_slice(vertices),
             usage: wgpu::BufferUsages::VERTEX,
         });
@@ -52,11 +46,40 @@ impl GpuMesh {
         }
     }
 
-    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        // slot 0 对应 pipeline 里 buffers[0]
-        pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
+    /// 实例化绘制：几何只绑定一次，实例范围决定画多少个。
+    pub fn draw_instanced(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        instances: &wgpu::Buffer,
+        instance_count: u32,
+    ) {
+        // slot 编号必须和 pipeline 里 buffers 的顺序一致
+        pass.set_vertex_buffer(0, self.vertex_buffer.slice(..)); // → Vertex::layout()
+        pass.set_vertex_buffer(1, instances.slice(..)); // → Instance::layout()
         pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
         // 参数：(索引范围, base_vertex, 实例范围)
-        pass.draw_indexed(0..self.index_count, 0, 0..1);
+        pass.draw_indexed(0..self.index_count, 0, 0..instance_count);
+    }
+}
+
+/// 实例数据的 GPU 副本。
+pub struct InstanceBuffer {
+    pub buffer: wgpu::Buffer,
+    pub count: u32,
+}
+
+impl InstanceBuffer {
+    pub fn new(device: &wgpu::Device, label: &str, instances: &[Instance]) -> Self {
+        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some(label),
+            contents: bytemuck::cast_slice(instances),
+            // 注意是 VERTEX，不是 UNIFORM：实例数据走的是顶点属性通道
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+
+        Self {
+            buffer,
+            count: instances.len() as u32,
+        }
     }
 }
