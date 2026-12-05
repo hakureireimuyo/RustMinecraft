@@ -41,8 +41,8 @@ impl Renderer {
     pub fn new(gpu: &GpuContext) -> Self {
         let basic = pipeline::create_basic_pipeline(gpu);
 
-        let (vertices, indices) = cube_mesh();
-        let mesh = GpuMesh::from_vertices_indices(&gpu.device, "cube", &vertices, &indices);
+        let (vertices, indices) = build_world_mesh();
+        let mesh = GpuMesh::from_vertices_indices(&gpu.device, "world", &vertices, &indices);
 
         // UNIFORM：shader 里可读；COPY_DST：允许 queue.write_buffer 更新
         let globals_buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
@@ -79,10 +79,12 @@ impl Renderer {
         self.depth_view = create_depth_view(&gpu.device, width, height);
     }
 
-    pub fn render(&mut self, gpu: &mut GpuContext, camera: &Camera, time: f32) {
+    pub fn render(&mut self, gpu: &mut GpuContext, camera: &Camera) {
         // ---- 1. 更新 uniform ----
-        // 模型矩阵：绕 Y 慢转 + 绕 X 抖动，让三个维度都可观察
-        let model = Mat4::from_rotation_y(time * 0.7) * Mat4::from_rotation_x(time * 0.45);
+        // 模型矩阵：地面和参照立方体都已经烘焙在世界坐标里，所以这里是单位矩阵。
+        // 第 6 步做实例化时，模型矩阵会变成 per-instance 顶点属性，
+        // 一个 draw call 就能画上万个方块，而不是每个物体改一次 uniform。
+        let model = Mat4::IDENTITY;
         let view_proj = camera.view_proj(gpu.aspect_ratio());
 
         let globals = Globals {
@@ -191,7 +193,7 @@ fn create_depth_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Te
 ///
 /// 这个写法直接对应 MC 的区块网格生成：遍历 6 个面 → 判断邻居是否透明 →
 /// 输出 4 个顶点 + 6 个索引。第 8 步的 `world/mesher.rs` 就是这个模式的放大版。
-fn cube_mesh() -> (Vec<Vertex>, Vec<u32>) {
+fn cube_mesh(center: [f32; 3]) -> (Vec<Vertex>, Vec<u32>) {
     type Face = ([f32; 3], [[f32; 3]; 4], [f32; 3]);
 
     const FACES: [Face; 6] = [
@@ -270,7 +272,11 @@ fn cube_mesh() -> (Vec<Vertex>, Vec<u32>) {
         let base = (face_index * 4) as u32;
         for corner in corners {
             vertices.push(Vertex {
-                position: *corner,
+                position: [
+                    corner[0] + center[0],
+                    corner[1] + center[1],
+                    corner[2] + center[2],
+                ],
                 normal: *normal,
                 color: *color,
             });
@@ -278,6 +284,61 @@ fn cube_mesh() -> (Vec<Vertex>, Vec<u32>) {
         // 四边形的两个三角形：(0,1,2) 和 (0,2,3)，都是 CCW
         indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
+
+    (vertices, indices)
+}
+
+/// 地面：16×16 个 1×1 格子拼成的棋盘。
+///
+/// 为什么要有它：在纯色天空里飞，你**看不出自己在动**（缺少视差参照物）。
+/// 另外它还演示了「把大量小块几何烘焙进一个 mesh、只发一次 draw call」的思路，
+/// 这正是后面区块网格（chunk mesh）要做的事。
+fn ground_mesh() -> (Vec<Vertex>, Vec<u32>) {
+    const GROUND_SIZE: i32 = 16;
+    const HALF: i32 = GROUND_SIZE / 2;
+
+    let mut vertices = Vec::with_capacity((GROUND_SIZE * GROUND_SIZE * 4) as usize);
+    let mut indices = Vec::with_capacity((GROUND_SIZE * GROUND_SIZE * 6) as usize);
+
+    for gz in -HALF..HALF {
+        for gx in -HALF..HALF {
+            let base = vertices.len() as u32;
+            let (x0, x1) = (gx as f32, gx as f32 + 1.0);
+            let (z0, z1) = (gz as f32, gz as f32 + 1.0);
+
+            // 棋盘格：两种草色交替，飞行时能清楚感知位移
+            let color = if (gx + gz) & 1 == 0 {
+                [0.30, 0.52, 0.24]
+            } else {
+                [0.26, 0.46, 0.21]
+            };
+
+            // 从 +Y（上方）往下看，这四个角是逆时针
+            let corners = [[x0, 0.0, z1], [x1, 0.0, z1], [x1, 0.0, z0], [x0, 0.0, z0]];
+            for c in corners {
+                vertices.push(Vertex {
+                    position: c,
+                    normal: [0.0, 1.0, 0.0],
+                    color,
+                });
+            }
+            indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        }
+    }
+
+    (vertices, indices)
+}
+
+/// 把地面和参照立方体合并成一个 mesh：**一次 draw call 画全部**。
+fn build_world_mesh() -> (Vec<Vertex>, Vec<u32>) {
+    let (mut vertices, mut indices) = ground_mesh();
+
+    // 立方体坐在原点地面上（半边长 0.5 → 中心抬到 y = 0.5）
+    let (cube_vertices, cube_indices) = cube_mesh([0.0, 0.5, 0.0]);
+
+    let offset = vertices.len() as u32;
+    vertices.extend(cube_vertices);
+    indices.extend(cube_indices.iter().map(|i| i + offset));
 
     (vertices, indices)
 }

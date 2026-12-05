@@ -74,11 +74,44 @@ impl Camera {
     pub fn view_proj(&self, aspect: f32) -> Mat4 {
         self.projection(aspect) * self.view()
     }
+
+    /// 鼠标位移 → 视角。sensitivity 单位是「弧度 / 像素」，0.0022 左右接近 MC 手感。
+    ///
+    /// 注意符号：屏幕坐标 y 朝**下**，而 pitch 正方向是抬头，
+    /// 所以 dy 要**取反**。写反了的症状是「上下颠倒」，非常常见。
+    pub fn apply_look_delta(&mut self, dx: f32, dy: f32, sensitivity: f32) {
+        // clamp 到 ±89°，避免视线与 Y 轴平行导致 look_to_mat4 的 up 向量退化
+        const MAX_PITCH: f32 = std::f32::consts::FRAC_PI_2 - 0.01;
+
+        self.yaw += dx * sensitivity;
+        self.pitch = (self.pitch - dy * sensitivity).clamp(-MAX_PITCH, MAX_PITCH);
+    }
+
+    /// 自由飞行：按「右/上/前」的局部轴移动。
+    ///
+    /// - `axes` 各分量取值 -1/0/1，来自 `InputState::movement_axes()`
+    /// - 先**归一化再乘速度**：否则同时按 W+D 的斜向速度是单方向的 √2 倍
+    /// - 乘 `dt` 保证帧率无关（60fps 和 144fps 下移动距离一致）
+    pub fn fly(&mut self, axes: Vec3, speed: f32, dt: f32) {
+        if axes == Vec3::ZERO {
+            return;
+        }
+
+        let forward = self.forward();
+        // right = forward × up。注意叉乘顺序：反了会让 A/D 左右颠倒
+        let right = forward.cross(Vec3::Y).normalize_or_zero();
+        let up = Vec3::Y;
+
+        let direction = right * axes.x + up * axes.y + forward * axes.z;
+        if direction.length_squared() > 0.0 {
+            self.position += direction.normalize() * speed * dt;
+        }
+    }
 }
 
 impl Default for Camera {
     fn default() -> Self {
-        // 站在 (0,0,3)，看向原点，立方体正好在视野里
-        Self::new(Vec3::new(0.0, 0.0, 3.0), 0.0, 0.0)
+        // 站在地面上方、略微低头看向原点，让地面格子和参照立方体都在视野里
+        Self::new(Vec3::new(0.0, 2.0, 8.0), 0.0, -0.2)
     }
 }

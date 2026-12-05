@@ -2,34 +2,51 @@
 //!
 //! 职责：把「平台窗口事件」翻译成「游戏/渲染动作」，并驱动每一帧。
 //!
-//! 三个回调就够了（winit 0.30 的风格）：
-//! - `resumed`       : 应用真正可以创建窗口的时机（移动端/Web 上窗口可能被系统回收）
-//! - `window_event`  : 键盘、鼠标、尺寸变化、请求重绘……
-//! - `about_to_wait` : 事件处理完、即将进入空闲 → 在这里主动请求下一帧，形成渲染循环
+//! 每帧的顺序（这个顺序很重要）：
 //!
-//! ⚠️ 「每帧」在 winit 里不是自动的：没有 `request_redraw()` 就没有 `RedrawRequested`。
-//! 配合 `PresentMode::AutoVsync`，present 会阻塞到显示器刷新 → 天然锁在刷新率上。
+//! ```text
+//! 1. 算 dt          ← 上一帧到这一帧经过的秒数
+//! 2. 读输入          ← 鼠标位移 → 相机朝向
+//! 3. 更新逻辑        ← WASD → 相机位置（用 dt 积分）
+//! 4. 渲染 + 呈现
+//! 5. 清掉瞬时输入    ← mouse_delta 必须清零，否则会一直累积
+//! ```
+//!
+//! 操作方式：
+//! - 点击窗口 → 抓住鼠标（视角控制开启）
+//! - WASD 前后左右，Space 上升，Shift 下降，Ctrl 加速
+//! - Esc → 释放鼠标
 
 use std::sync::Arc;
 use std::time::Instant;
 
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::WindowEvent;
+use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
-use winit::window::{Window, WindowId};
+use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::window::{CursorGrabMode, Window, WindowId};
 
 use crate::camera::Camera;
 use crate::gpu::GpuContext;
+use crate::input::InputState;
 use crate::render::Renderer;
+
+/// 鼠标灵敏度：弧度 / 像素。0.0022 接近 MC 默认手感。
+const MOUSE_SENSITIVITY: f32 = 0.0022;
+/// 飞行速度：单位 / 秒
+const FLY_SPEED: f32 = 6.0;
 
 pub struct App {
     window: Option<Arc<Window>>,
     gpu: Option<GpuContext>,
     renderer: Option<Renderer>,
     camera: Camera,
-    /// 启动时刻，用于算 `time`（第 4 步驱动立方体旋转）
-    start: Instant,
+    input: InputState,
+    /// 光标是否被抓住（抓住时才处理鼠标位移）
+    grabbed: bool,
+    /// 上一帧时间，用来算 dt
+    last_frame: Instant,
 }
 
 impl App {
@@ -39,8 +56,30 @@ impl App {
             gpu: None,
             renderer: None,
             camera: Camera::default(),
-            start: Instant::now(),
+            input: InputState::default(),
+            grabbed: false,
+            last_frame: Instant::now(),
         }
+    }
+
+    /// 抓住 / 释放光标。
+    fn set_grab(&mut self, grab: bool) {
+        let Some(window) = &self.window else {
+            return;
+        };
+
+        if grab {
+            // Windows 上 Locked 通常可用；失败就退到 Confined（光标被限制在窗口内）
+            if window.set_cursor_grab(CursorGrabMode::Locked).is_err() {
+                let _ = window.set_cursor_grab(CursorGrabMode::Confined);
+            }
+            window.set_cursor_visible(false);
+        } else {
+            let _ = window.set_cursor_grab(CursorGrabMode::None);
+            window.set_cursor_visible(true);
+        }
+
+        self.grabbed = grab;
     }
 }
 
@@ -52,7 +91,6 @@ impl Default for App {
 
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        // 窗口属性：标题 + 逻辑尺寸（逻辑尺寸会自动乘以系统缩放比例）。
         let attributes = Window::default_attributes()
             .with_title("Minecraft (Rust)")
             .with_inner_size(LogicalSize::new(1280.0, 720.0));
@@ -66,9 +104,27 @@ impl ApplicationHandler for App {
         let gpu = GpuContext::new(window.clone());
         let renderer = Renderer::new(&gpu);
 
+        log::info!("操作：左键点击窗口抓鼠标 | WASD 移动 | Space 上升 | Shift 下降 | Ctrl 加速 | Esc 释放鼠标");
+
         self.window = Some(window);
         self.gpu = Some(gpu);
         self.renderer = Some(renderer);
+        self.last_frame = Instant::now();
+    }
+
+    /// 原始鼠标位移走这里（`DeviceEvent` 不属于任何具体窗口）。
+    /// 抓不到光标时鼠标位移没有意义，所以只在 `grabbed` 为真时记录。
+    fn device_event(
+        &mut self,
+        _event_loop: &ActiveEventLoop,
+        _device_id: DeviceId,
+        event: DeviceEvent,
+    ) {
+        if let DeviceEvent::MouseMotion { delta } = event
+            && self.grabbed
+        {
+            self.input.on_mouse_motion(delta.0, delta.1);
+        }
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -81,23 +137,71 @@ impl ApplicationHandler for App {
             WindowEvent::Resized(size) => {
                 if let Some(gpu) = &mut self.gpu {
                     gpu.resize(size.width, size.height);
-                    // 交换链重建后，深度纹理也必须是同样的像素尺寸
+                    // 深度纹理也必须跟着改成同样的像素尺寸
                     if let Some(renderer) = &mut self.renderer {
                         renderer.resize(gpu);
                     }
                 }
-                // 有些平台在 resize 后不会自动补一次重绘，主动要一帧保证画面正确。
                 if let Some(window) = &self.window {
                     window.request_redraw();
                 }
             }
 
+            WindowEvent::KeyboardInput { event, .. } => {
+                // Esc：释放鼠标。放在 on_key 之前，避免这个键被逻辑层消费
+                if event.state.is_pressed()
+                    && event.physical_key == PhysicalKey::Code(KeyCode::Escape)
+                {
+                    self.set_grab(false);
+                }
+                self.input
+                    .on_key(event.physical_key, event.state == ElementState::Pressed);
+            }
+
+            // 左键点击 → 抓住光标，进入「视角控制」模式
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            } => self.set_grab(true),
+
+            // 失焦：清空按键状态，否则「按住 W 切窗口」回来会一直往前走
+            WindowEvent::Focused(false) => {
+                self.input.clear_keys();
+                if self.grabbed {
+                    self.set_grab(false);
+                }
+            }
+
             WindowEvent::RedrawRequested => {
-                let time = self.start.elapsed().as_secs_f32();
+                // ---- 1. dt ----
+                let now = Instant::now();
+                // 上限 0.1s：窗口被拖动/卡顿后不要让相机瞬移几十米
+                let dt = (now - self.last_frame).as_secs_f32().min(0.1);
+                self.last_frame = now;
+
+                // ---- 2. 视角 ----
+                let (dx, dy) = self.input.mouse_delta;
+                if self.grabbed && (dx != 0.0 || dy != 0.0) {
+                    self.camera.apply_look_delta(dx, dy, MOUSE_SENSITIVITY);
+                }
+
+                // ---- 3. 移动 ----
+                let speed = if self.input.is_held(KeyCode::ControlLeft) {
+                    FLY_SPEED * 3.0
+                } else {
+                    FLY_SPEED
+                };
+                self.camera.fly(self.input.movement_axes(), speed, dt);
+
+                // ---- 4. 渲染 ----
                 let camera = &self.camera;
                 if let (Some(gpu), Some(renderer)) = (&mut self.gpu, &mut self.renderer) {
-                    renderer.render(gpu, camera, time);
+                    renderer.render(gpu, camera);
                 }
+
+                // ---- 5. 清瞬时输入 ----
+                self.input.end_frame();
             }
 
             _ => {}
