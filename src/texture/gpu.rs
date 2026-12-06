@@ -103,9 +103,10 @@ pub fn upload(
 
     let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
         label: Some("block-sampler"),
-        address_mode_u: wgpu::AddressMode::ClampToEdge,
-        address_mode_v: wgpu::AddressMode::ClampToEdge,
-        address_mode_w: wgpu::AddressMode::ClampToEdge,
+        // Repeat：贪心合并出来的大矩形，UV 会超过 1（按方块平铺）
+        address_mode_u: wgpu::AddressMode::Repeat,
+        address_mode_v: wgpu::AddressMode::Repeat,
+        address_mode_w: wgpu::AddressMode::Repeat,
         // 放大：最近邻，保持像素块的锐利边缘
         mag_filter: wgpu::FilterMode::Nearest,
         // 缩小 + 级间：线性，配合 mipmap 让远处平滑、不闪烁

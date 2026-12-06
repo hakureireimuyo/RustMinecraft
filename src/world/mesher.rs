@@ -1,48 +1,47 @@
-//! 区块网格生成器 —— **遮挡面剔除 + 环境光遮蔽（AO）**。
+//! 区块网格生成器 —— **遮挡面剔除 + 贪心合并（greedy meshing）+ AO**。
 //!
-//! # 为什么剔除要在 CPU 做
+//! # 三个阶段
 //!
-//! GPU 不知道「方块」这个概念，它只看到三角形。深度测试能挡住被遮住的像素，
-//! 但那时顶点着色器早就跑完了、三角形也装配好了。地下的内部面如果也提交上去，
-//! 浪费的是**整条链路**：显存、顶点变换、三角形建立、光栅化。
+//! 1. **面剔除**：邻居不透明 → 这个面看不见 → 不生成。
+//! 2. **贪心合并**：同一层切片里，把「同贴图 + 同颜色 + 同 AO」的相邻面
+//!    合并成大矩形，而不是每格出 4 个顶点。
+//! 3. **AO**：逐角计算环境光遮蔽，写进顶点属性。
 //!
-//! 所以在 CPU 侧生成网格时就把它们消灭掉：遍历每个方块的 6 个方向，
-//! 查一次邻居，`is_opaque` 就直接跳过——那 4 个顶点根本不会被创建。
+//! # 贪心合并怎么做
 //!
-//! # 环境光遮蔽（Ambient Occlusion）
-//!
-//! 现实里「墙角比平地暗」，因为周围能反射光线的表面更少。方块世界里这个效果尤其明显：
-//! 一个凹进去的角落会明显变暗，正是 MC 画面体积感的主要来源。
-//!
-//! 做法（逐**顶点**，不是逐像素）：对面上每个角，看它周围 3 个方块是否实心
+//! 对每个朝向（6 个），沿法线方向逐层切片；每层是一张二维「面具」：
 //!
 //! ```text
-//!        角周围的三块（都在面的外侧平面上）
-//!        ┌─────────┬─────────┐
-//!        │         │   s2    │
-//!        ├─────────┼─────────┤
-//!        │   s1    │  角(cr) │
-//!        └─────────┴─────────┘
+//!   ┌──┬──┬──┐        扫描：从左上角开始，先向右扩展宽 w，
+//!   │A │A │B │        再向下扩展高 h；把 (u,v,w,h) 合成一个矩形，
+//!   ├──┼──┼──┤        然后把这块从面具上抹掉，继续扫。
+//!   │A │A │B │
+//!   └──┴──┴──┘
+//!        ↓
+//!   2 个矩形（原来 6 个方块面 → 2 个 quad）
 //! ```
 //!
-//! 遮挡数量 → 亮度：0 个 → 1.0，1 个 → 0.75，2 个 → 0.5，3 个 → 0.25；
-//! 若 s1 和 s2 **同时**被挡（内凹角），直接给 0。
+//! 合并条件必须包含：贴图层 layer、颜色 tint、**这个面的 4 个角 AO**。
+//! 只要 AO 不同就不能合并，否则矩形的 AO 会被「拉平」，出现错误的明暗过渡。
 //!
-//! AO 是顶点属性，光栅化时线性插值 → 柔和过渡，不需要逐像素计算。
+//! # UV 为什么改成世界坐标
 //!
-//! # 一个必须处理的细节：四边形对角线
+//! 合并后的矩形横向要跨 w 个方块，UV 必须从 0 涨到 w 才能平铺贴图。
+//! 用「世界坐标」当 UV 天然满足这一点：
 //!
-//! 一个四边形拆成两个三角形，插值路径取决于对角线走向。
-//! 四个角的 AO 不对称时，选错对角线会出现「亮度被拉成 X 形」的伪影。
-//! 规则：若 `ao[0] + ao[2] > ao[1] + ao[3]`，就用 0-2 对角线，否则用 1-3。
+//! ```text
+//! uv = (world_x, world_z)   // 顶面
+//! ```
 //!
-//! # 三个容易写错的地方
+//! 配合采样器的 `AddressMode::Repeat`，纹理按方块对齐、跨区块也连续。
+//! 这也顺带解决了「相邻矩形之间纹理错位」的问题。
 //!
-//! 1. **绕序**：四个角必须从外面看是逆时针。每个方向都验证过
-//!    `(b-a) × (c-a) == 法线`，写错的方向会整片消失。
-//! 2. **跨区块边界**：区块边缘的方块，邻居在隔壁区块里。
-//!    必须通过 `World` 查询，而不是只看本区块（否则接缝处会多出一堵墙）。
-//! 3. **坐标**：顶点直接烘焙成**世界坐标**，所以渲染时模型矩阵是单位矩阵。
+//! # 两个容易写错的地方
+//!
+//! 1. **绕序**：四角顺序必须从外面看是逆时针。合并只是沿两条切向轴
+//!    缩放（正缩放），所以沿用原始四角顺序就不会破坏绕序。
+//! 2. **切片坐标与方块坐标的映射**：每个朝向有自己的
+//!    `(法线轴, 切向 u 轴, 切向 v 轴)`，写反了会得到「穿透」的三角形。
 
 use crate::gpu::buffer::Vertex;
 use crate::world::World;
@@ -65,12 +64,14 @@ impl MeshData {
 }
 
 struct Face {
-    /// 邻居方向（单位向量，整数）
+    /// 邻居方向（单位向量）
     dir: (i32, i32, i32),
     normal: [f32; 3],
-    /// 四个角相对「方块最小角」的偏移
+    /// 四个角相对「方块最小角」的偏移（从外面看逆时针）
     corners: [[f32; 3]; 4],
-    /// 面所在的两个切向轴（0=x, 1=y, 2=z），AO 计算用
+    /// 法线所在的轴：0=x, 1=y, 2=z
+    normal_axis: usize,
+    /// 两个切向轴（u, v）
     axes: (usize, usize),
 }
 
@@ -79,11 +80,12 @@ struct Face {
 /// 验证方法：取前三个角 a、b、c，计算 `(b-a) × (c-a)`，结果必须等于 `normal`。
 /// 例如 +X 面：a=(1,0,1), b=(1,0,0), c=(1,1,0) → cross=(1,0,0) ✓
 const FACES: [Face; 6] = [
-    // +X：法线沿 x，切向 (y, z)
+    // +X：法线沿 x，切片内 u=y, v=z
     Face {
         dir: (1, 0, 0),
         normal: [1.0, 0.0, 0.0],
         corners: [[1.0, 0.0, 1.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [1.0, 1.0, 1.0]],
+        normal_axis: 0,
         axes: (1, 2),
     },
     // -X
@@ -91,13 +93,15 @@ const FACES: [Face; 6] = [
         dir: (-1, 0, 0),
         normal: [-1.0, 0.0, 0.0],
         corners: [[0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 1.0], [0.0, 1.0, 0.0]],
+        normal_axis: 0,
         axes: (1, 2),
     },
-    // +Y：切向 (x, z)
+    // +Y：法线沿 y，切片内 u=x, v=z
     Face {
         dir: (0, 1, 0),
         normal: [0.0, 1.0, 0.0],
         corners: [[0.0, 1.0, 1.0], [1.0, 1.0, 1.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
+        normal_axis: 1,
         axes: (0, 2),
     },
     // -Y
@@ -105,13 +109,15 @@ const FACES: [Face; 6] = [
         dir: (0, -1, 0),
         normal: [0.0, -1.0, 0.0],
         corners: [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 1.0], [0.0, 0.0, 1.0]],
+        normal_axis: 1,
         axes: (0, 2),
     },
-    // +Z：切向 (x, y)
+    // +Z：法线沿 z，切片内 u=x, v=y
     Face {
         dir: (0, 0, 1),
         normal: [0.0, 0.0, 1.0],
         corners: [[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 1.0], [0.0, 1.0, 1.0]],
+        normal_axis: 2,
         axes: (0, 1),
     },
     // -Z
@@ -119,13 +125,22 @@ const FACES: [Face; 6] = [
         dir: (0, 0, -1),
         normal: [0.0, 0.0, -1.0],
         corners: [[1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0]],
+        normal_axis: 2,
         axes: (0, 1),
     },
 ];
 
+/// 一个方块面的「合并键」：这四项相同才能合并。
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct QuadKey {
+    layer: u32,
+    tint: [u8; 3],
+    /// 四个角的 AO，量化成 0..=4 档（便于比较与去噪）
+    ao: [u8; 4],
+}
+
 /// 由三个遮挡信息算出这一角的亮度。
 fn vertex_ao(side1: bool, side2: bool, edge_corner: bool) -> f32 {
-    // 两侧都被挡 = 内凹角，几乎收不到环境光
     if side1 && side2 {
         return 0.0;
     }
@@ -133,26 +148,32 @@ fn vertex_ao(side1: bool, side2: bool, edge_corner: bool) -> f32 {
     1.0 - count as f32 * 0.25
 }
 
-/// 面内局部 UV（0..1）。
-///
-/// 目标：贴图的「上」对准世界的「上」（+Y），并且每个面从外面看都不镜像、不旋转 90°。
-/// `corner` 是相对方块最小角的坐标（每个分量 0 或 1）。
-/// 返回的 v 已经翻转——图像 y 轴向下，世界 y 轴向上。
-///
-/// 顺序与 `FACES` 一致：+X, -X, +Y, -Y, +Z, -Z。
-fn local_uv(face_index: usize, corner: &[f32; 3]) -> (f32, f32) {
-    let (x, y, z) = (corner[0], corner[1], corner[2]);
+/// 把 0..1 的 AO 量化成 0..=4
+fn ao_level(ao: f32) -> u8 {
+    (ao * 4.0).round().clamp(0.0, 4.0) as u8
+}
+
+/// 世界坐标 → 贴图 UV（按方块平铺，配合 `AddressMode::Repeat`）
+fn world_uv(face_index: usize, wx: f32, wy: f32, wz: f32) -> (f32, f32) {
     match face_index {
-        0 => (1.0 - z, 1.0 - y), // +X
-        1 => (z, 1.0 - y),       // -X
-        2 => (x, z),             // +Y（俯视）
-        3 => (x, 1.0 - z),       // -Y（仰视）
-        4 => (x, 1.0 - y),       // +Z
-        _ => (1.0 - x, 1.0 - y), // -Z
+        0 => (-wz, -wy), // +X
+        1 => (wz, -wy),  // -X
+        2 => (wx, wz),   // +Y
+        3 => (wx, -wz),  // -Y
+        4 => (wx, -wy),  // +Z
+        _ => (-wx, -wy), // -Z
     }
 }
 
-/// 生成一个区块的网格。
+fn axis_size(axis: usize, max_y: usize) -> usize {
+    match axis {
+        0 => CHUNK_SIZE_X,
+        1 => max_y.max(1),
+        _ => CHUNK_SIZE_Z,
+    }
+}
+
+/// 生成一个区块的网格（贪心合并）。
 pub fn build_mesh(world: &World, pos: ChunkPos) -> MeshData {
     let mut vertices = Vec::new();
     let mut indices = Vec::new();
@@ -162,8 +183,9 @@ pub fn build_mesh(world: &World, pos: ChunkPos) -> MeshData {
     };
 
     let (origin_x, origin_z) = pos.origin();
+    let max_y = chunk.max_y();
 
-    // 采样邻居方块：优先区块内直接索引，只有跨边界才进 World（HashMap + 坐标换算）
+    // 采样邻居方块：优先区块内直接索引，只有跨边界才进 World
     let sample = |wx: i32, wy: i32, wz: i32| -> block::BlockId {
         let lx = wx - origin_x;
         let lz = wz - origin_z;
@@ -184,35 +206,46 @@ pub fn build_mesh(world: &World, pos: ChunkPos) -> MeshData {
         block::info(sample(wx, wy, wz)).is_opaque
     };
 
-    // 只遍历到最高非空气方块，上面的空气层完全跳过
-    for y in 0..chunk.max_y() {
-        for z in 0..CHUNK_SIZE_Z {
-            for x in 0..CHUNK_SIZE_X {
-                let id = chunk.get(x, y, z);
-                if block::is_air(id) {
-                    continue;
-                }
+    for (face_index, face) in FACES.iter().enumerate() {
+        let an = face.normal_axis;
+        let (au, av) = face.axes;
+        let (dx, dy, dz) = face.dir;
 
-                let info = block::info(id);
-                let wx = origin_x + x as i32;
-                let wy = y as i32;
-                let wz = origin_z + z as i32;
+        let extent_n = axis_size(an, max_y);
+        let extent_u = axis_size(au, max_y);
+        let extent_v = axis_size(av, max_y);
 
-                for (face_index, face) in FACES.iter().enumerate() {
-                    let (dx, dy, dz) = face.dir;
+        // 逐层切片
+        for n in 0..extent_n {
+            // ---- 建立这一层的面具 ----
+            let mut mask: Vec<Option<QuadKey>> = vec![None; extent_u * extent_v];
 
-                    // ⭐ 遮挡面剔除：邻居不透明 → 这个面永远看不到 → 不生成任何顶点
+            for v in 0..extent_v {
+                for u in 0..extent_u {
+                    // 切片坐标 → 方块局部坐标
+                    let mut p = [0i32; 3];
+                    p[an] = n as i32;
+                    p[au] = u as i32;
+                    p[av] = v as i32;
+
+                    let id = chunk.get(p[0] as usize, p[1] as usize, p[2] as usize);
+                    if block::is_air(id) {
+                        continue;
+                    }
+
+                    let wx = origin_x + p[0];
+                    let wy = p[1];
+                    let wz = origin_z + p[2];
+
+                    // 遮挡面剔除
                     if is_opaque(wx + dx, wy + dy, wz + dz) {
                         continue;
                     }
 
-                    let (au, av) = face.axes;
+                    // ---- 四个角的 AO ----
                     let (bx, by, bz) = (wx + dx, wy + dy, wz + dz);
-
-                    // ---- 逐角计算 AO ----
-                    let mut ao = [1.0f32; 4];
+                    let mut ao = [0u8; 4];
                     for (i, corner) in face.corners.iter().enumerate() {
-                        // 这个角在两条切向轴上分别偏向 +1 还是 -1
                         let du = if corner[au] > 0.5 { 1 } else { -1 };
                         let dv = if corner[av] > 0.5 { 1 } else { -1 };
 
@@ -224,41 +257,83 @@ pub fn build_mesh(world: &World, pos: ChunkPos) -> MeshData {
                         cr[au] += du;
                         cr[av] += dv;
 
-                        ao[i] = vertex_ao(
+                        ao[i] = ao_level(vertex_ao(
                             is_opaque(s1[0], s1[1], s1[2]),
                             is_opaque(s2[0], s2[1], s2[2]),
                             is_opaque(cr[0], cr[1], cr[2]),
-                        );
+                        ));
                     }
 
-                    // ---- 顶点 ----
-                    // 这个面用纹理数组的第几层（草方块顶面和侧面不同）
-                    let layer = info.layers[face_index] as u32;
-                    // 这个面的颜色乘数（草顶面灰色贴图 × 绿色 = 有颜色的草）
-                    let t = info.tints[face_index];
-                    let tint = [t[0], t[1], t[2], 255];
+                    mask[v * extent_u + u] = Some(QuadKey {
+                        layer: block::info(id).layers[face_index] as u32,
+                        tint: block::info(id).tints[face_index],
+                        ao,
+                    });
+                }
+            }
 
+            // ---- 贪心扫描 ----
+            let mut v = 0;
+            while v < extent_v {
+                let mut u = 0;
+                while u < extent_u {
+                    let Some(key) = mask[v * extent_u + u] else {
+                        u += 1;
+                        continue;
+                    };
+
+                    // 向右扩展宽度
+                    let mut du = 1;
+                    while u + du < extent_u && mask[v * extent_u + u + du] == Some(key) {
+                        du += 1;
+                    }
+
+                    // 向下扩展高度（整行都要匹配）
+                    let mut dv = 1;
+                    'grow: while v + dv < extent_v {
+                        for k in 0..du {
+                            if mask[(v + dv) * extent_u + u + k] != Some(key) {
+                                break 'grow;
+                            }
+                        }
+                        dv += 1;
+                    }
+
+                    // 抹掉已合并的区域
+                    for k in 0..dv {
+                        for j in 0..du {
+                            mask[(v + k) * extent_u + u + j] = None;
+                        }
+                    }
+
+                    // ---- 生成矩形 ----
                     let base = vertices.len() as u32;
                     for (i, corner) in face.corners.iter().enumerate() {
-                        // UV 是「格子内部」的 0..1，不再需要图集矩形换算
-                        let (u, v) = local_uv(face_index, corner);
+                        let mut lp = [0.0f32; 3];
+                        lp[an] = n as f32 + corner[an];
+                        lp[au] = u as f32 + corner[au] * du as f32;
+                        lp[av] = v as f32 + corner[av] * dv as f32;
+
+                        let wx = origin_x as f32 + lp[0];
+                        let wy = lp[1];
+                        let wz = origin_z as f32 + lp[2];
+
+                        let (tu, tv) = world_uv(face_index, wx, wy, wz);
 
                         vertices.push(Vertex {
-                            position: [
-                                wx as f32 + corner[0],
-                                wy as f32 + corner[1],
-                                wz as f32 + corner[2],
-                            ],
+                            position: [wx, wy, wz],
                             normal: face.normal,
-                            uv: [u, v],
-                            ao: ao[i],
-                            layer,
-                            tint,
+                            uv: [tu, tv],
+                            ao: key.ao[i] as f32 * 0.25,
+                            layer: key.layer,
+                            tint: [key.tint[0], key.tint[1], key.tint[2], 255],
                         });
                     }
 
-                    // ---- 索引：按 AO 选对角线，避免亮度被拉成 X 形 ----
-                    if ao[0] + ao[2] > ao[1] + ao[3] {
+                    // 按 AO 选对角线，避免明暗被拉成 X 形
+                    if key.ao[0] as u16 + key.ao[2] as u16
+                        > key.ao[1] as u16 + key.ao[3] as u16
+                    {
                         indices.extend_from_slice(&[
                             base,
                             base + 1,
@@ -277,7 +352,10 @@ pub fn build_mesh(world: &World, pos: ChunkPos) -> MeshData {
                             base,
                         ]);
                     }
+
+                    u += du;
                 }
+                v += 1;
             }
         }
     }
