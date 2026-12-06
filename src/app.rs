@@ -147,6 +147,16 @@ impl ApplicationHandler for App {
 
         // 世界只“按需生成”：启动时一次性铺完（完整 + 仅表面），
         // 之后相机移动靠 `stream` 的分帧预算补。
+        let (hmin, hmax, havg, hstd) =
+            crate::world::terrain::height_stats(WORLD_SEED, 1024, 4);
+        log::info!(
+            "地形高度 {} .. {}（均值 {:.1}，标准差 {:.1}）",
+            hmin,
+            hmax,
+            havg,
+            hstd
+        );
+
         let mut world = World::new(WORLD_SEED);
         let start_chunk = chunk_of(&self.camera);
         let t0 = Instant::now();

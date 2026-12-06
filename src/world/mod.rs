@@ -26,6 +26,7 @@ pub mod block;
 pub mod chunk;
 pub mod coords;
 pub mod mesher;
+pub mod noise;
 pub mod surface;
 pub mod terrain;
 
