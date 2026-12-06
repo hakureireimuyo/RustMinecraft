@@ -34,9 +34,23 @@ use crate::world::coords::ChunkPos;
 use crate::world::mesher;
 
 pub mod frustum;
+pub mod hud;
 pub mod mesh;
 pub mod pipeline;
 pub mod uniforms;
+
+use crate::render::hud::Hud;
+
+/// 每帧统计，给 F3 面板用
+#[derive(Default, Clone, Copy)]
+pub struct RenderStats {
+    /// 通过视锥剔除、实际绘制的区块数
+    pub drawn: usize,
+    /// 被视锥剔除掉的区块数
+    pub culled: usize,
+    /// 提交的三角形数
+    pub triangles: usize,
+}
 
 /// 每帧最多烘焙多少个区块网格
 const MESH_BUDGET: usize = 4;
@@ -56,6 +70,9 @@ pub struct Renderer {
     globals_bind_group: wgpu::BindGroup,
     atlas_bind_group: wgpu::BindGroup,
     depth_view: wgpu::TextureView,
+    hud: Hud,
+    /// 上一帧的统计（F3 面板下一帧才显示，差一帧看不出来）
+    pub stats: RenderStats,
 }
 
 impl Renderer {
@@ -98,6 +115,8 @@ impl Renderer {
         let (width, height) = gpu.size();
         let depth_view = create_depth_view(&gpu.device, width, height);
 
+        let hud = Hud::new(&gpu.device, &gpu.queue, gpu.config.format);
+
         Self {
             pipeline: chunk_pipeline.pipeline,
             chunk_meshes: HashMap::new(),
@@ -105,6 +124,8 @@ impl Renderer {
             globals_bind_group,
             atlas_bind_group,
             depth_view,
+            hud,
+            stats: RenderStats::default(),
         }
     }
 
@@ -193,7 +214,7 @@ impl Renderer {
         );
     }
 
-    pub fn render(&mut self, gpu: &mut GpuContext, camera: &Camera) {
+    pub fn render(&mut self, gpu: &mut GpuContext, camera: &Camera, overlay: Option<&str>) {
         // ---- 1. uniform ----
         let view_proj = camera.view_proj(gpu.aspect_ratio());
         let globals = Globals {
@@ -236,6 +257,10 @@ impl Renderer {
                     label: Some("frame-encoder"),
                 });
 
+        let mut drawn = 0usize;
+        let mut culled = 0usize;
+        let mut triangles = 0usize;
+
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("main-pass"),
@@ -268,8 +293,64 @@ impl Renderer {
             for chunk in self.chunk_meshes.values().flatten() {
                 if frustum.intersects_aabb(chunk.min, chunk.max) {
                     chunk.mesh.draw(&mut pass);
+                    drawn += 1;
+                    triangles += chunk.mesh.index_count as usize / 3;
+                } else {
+                    culled += 1;
                 }
             }
+        }
+
+        self.stats = RenderStats {
+            drawn,
+            culled,
+            triangles,
+        };
+
+        // ---- 4. HUD（不清屏，直接叠在 3D 画面上）----
+        if let Some(text) = overlay {
+            let (w, h) = gpu.size();
+            let lines: Vec<&str> = text.lines().collect();
+
+            let scale = 2.0f32;
+            let line_h = 8.0 * scale + 2.0;
+            let pad = 6.0f32;
+            let max_chars = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
+            let box_w = max_chars as f32 * 8.0 * scale + pad * 2.0;
+            let box_h = lines.len() as f32 * line_h + pad * 2.0;
+
+            self.hud.begin((w as f32, h as f32));
+            // 半透明背景板，保证文字在任何背景下都能看清
+            self.hud.rect(8.0, 8.0, box_w, box_h, [0.0, 0.0, 0.0, 0.55]);
+            for (i, line) in lines.iter().enumerate() {
+                self.hud.text(
+                    8.0 + pad,
+                    8.0 + pad + i as f32 * line_h,
+                    scale,
+                    [1.0, 1.0, 1.0, 1.0],
+                    line,
+                );
+            }
+            self.hud.finish(&gpu.queue);
+
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("hud-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        // Load：保留刚才 3D 绘制的画面
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            self.hud.draw(&mut pass);
         }
 
         // ---- 4/5. 提交 + 呈现 ----

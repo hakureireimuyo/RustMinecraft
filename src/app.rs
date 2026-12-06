@@ -30,7 +30,7 @@ use winit::window::{CursorGrabMode, Window, WindowId};
 use crate::camera::Camera;
 use crate::gpu::GpuContext;
 use crate::input::InputState;
-use crate::render::Renderer;
+use crate::render::{Renderer, RenderStats};
 use crate::world::World;
 use crate::world::coords::ChunkPos;
 
@@ -40,8 +40,10 @@ const MOUSE_SENSITIVITY: f32 = 0.0022;
 const FLY_SPEED: f32 = 8.0;
 /// 世界种子：决定地形形状（同种子 = 同地形）
 const WORLD_SEED: u32 = 20261205;
-/// 可见半径（区块数）：6 → 13×13 = 169 个区块 ≈ 208×208 方块
-const VIEW_RADIUS: i32 = 6;
+/// 初始可见半径（区块数）：8 → 17×17 = 289 个区块 ≈ 272×272 方块
+const DEFAULT_VIEW_RADIUS: i32 = 8;
+const MIN_VIEW_RADIUS: i32 = 2;
+const MAX_VIEW_RADIUS: i32 = 24;
 
 pub struct App {
     window: Option<Arc<Window>>,
@@ -57,6 +59,14 @@ pub struct App {
     last_frame: Instant,
     /// 上一帧相机所在的区块，用来判断是否需要重新加载周围区块
     last_cam_chunk: Option<ChunkPos>,
+    /// 可见半径（区块），运行时可用 - / = 调整
+    view_radius: i32,
+    /// F3 面板开关
+    show_debug: bool,
+    /// 平滑后的 FPS
+    fps: f32,
+    /// F3 面板文本（每帧重建）
+    overlay: String,
 }
 
 impl App {
@@ -71,6 +81,10 @@ impl App {
             grabbed: false,
             last_frame: Instant::now(),
             last_cam_chunk: None,
+            view_radius: DEFAULT_VIEW_RADIUS,
+            show_debug: true,
+            fps: 0.0,
+            overlay: String::new(),
         }
     }
 
@@ -125,7 +139,7 @@ impl ApplicationHandler for App {
         let mut world = World::new(WORLD_SEED);
         let start_chunk = chunk_of(&self.camera);
         let t0 = Instant::now();
-        world.generate_area(start_chunk, VIEW_RADIUS + 1);
+        world.generate_area(start_chunk, self.view_radius + 1);
         log::info!(
             "初始区块 {} 个（耗时 {:?}）",
             world.loaded_count(),
@@ -206,19 +220,41 @@ impl ApplicationHandler for App {
             }
 
             WindowEvent::RedrawRequested => {
-                // ---- 1. dt ----
+                // ---- 1. dt + FPS ----
                 let now = Instant::now();
                 // 上限 0.1s：窗口被拖动/卡顿后不要让相机瞬移几十米
                 let dt = (now - self.last_frame).as_secs_f32().min(0.1);
                 self.last_frame = now;
+                if dt > 0.0 {
+                    let instant = 1.0 / dt;
+                    // 指数平滑，避免数字乱跳
+                    self.fps = if self.fps == 0.0 {
+                        instant
+                    } else {
+                        self.fps * 0.9 + instant * 0.1
+                    };
+                }
 
-                // ---- 2. 视角 ----
+                // ---- 2. F3 开关 / 视距调整 ----
+                if self.input.just_pressed(KeyCode::F3) {
+                    self.show_debug = !self.show_debug;
+                }
+                if self.input.just_pressed(KeyCode::Minus) {
+                    self.view_radius = (self.view_radius - 2).max(MIN_VIEW_RADIUS);
+                    self.last_cam_chunk = None; // 强制重新加载
+                }
+                if self.input.just_pressed(KeyCode::Equal) {
+                    self.view_radius = (self.view_radius + 2).min(MAX_VIEW_RADIUS);
+                    self.last_cam_chunk = None;
+                }
+
+                // ---- 3. 视角 ----
                 let (dx, dy) = self.input.mouse_delta;
                 if self.grabbed && (dx != 0.0 || dy != 0.0) {
                     self.camera.apply_look_delta(dx, dy, MOUSE_SENSITIVITY);
                 }
 
-                // ---- 3. 移动 ----
+                // ---- 4. 移动 ----
                 let speed = if self.input.is_held(KeyCode::ControlLeft) {
                     FLY_SPEED * 3.0
                 } else {
@@ -226,23 +262,41 @@ impl ApplicationHandler for App {
                 };
                 self.camera.fly(self.input.movement_axes(), speed, dt);
 
-                // ---- 4. 流式加载 + 渲染 ----
+                // ---- 5. 流式加载 ----
                 let cam_chunk = chunk_of(&self.camera);
                 if self.last_cam_chunk != Some(cam_chunk) {
                     // 多生成一圈供邻居查询；卸载半径再大一圈防止抖动
-                    self.world.generate_area(cam_chunk, VIEW_RADIUS + 1);
-                    self.world.unload_outside(cam_chunk, VIEW_RADIUS + 2);
+                    self.world.generate_area(cam_chunk, self.view_radius + 1);
+                    self.world.unload_outside(cam_chunk, self.view_radius + 2);
                     self.last_cam_chunk = Some(cam_chunk);
                 }
+
+                // ---- 6. 渲染 ----
+                let stats = self.renderer.as_ref().map(|r| r.stats).unwrap_or_default();
+                if self.show_debug {
+                    self.overlay = build_overlay(
+                        self.fps,
+                        &self.camera,
+                        cam_chunk,
+                        &self.world,
+                        stats,
+                        self.view_radius,
+                    );
+                }
+                let overlay = if self.show_debug {
+                    Some(self.overlay.as_str())
+                } else {
+                    None
+                };
 
                 let camera = &self.camera;
                 let world = &self.world;
                 if let (Some(gpu), Some(renderer)) = (&mut self.gpu, &mut self.renderer) {
-                    renderer.update(gpu, world, cam_chunk, VIEW_RADIUS);
-                    renderer.render(gpu, camera);
+                    renderer.update(gpu, world, cam_chunk, self.view_radius);
+                    renderer.render(gpu, camera, overlay);
                 }
 
-                // ---- 5. 清瞬时输入 ----
+                // ---- 7. 清瞬时输入 ----
                 self.input.end_frame();
             }
 
@@ -262,5 +316,43 @@ fn chunk_of(camera: &Camera) -> ChunkPos {
     ChunkPos::from_block(
         camera.position.x.floor() as i32,
         camera.position.z.floor() as i32,
+    )
+}
+
+/// 构建 F3 面板文本（字体只支持大写字母，所以标签全用大写）
+fn build_overlay(
+    fps: f32,
+    camera: &Camera,
+    cam_chunk: ChunkPos,
+    world: &World,
+    stats: RenderStats,
+    view_radius: i32,
+) -> String {
+    let p = camera.position;
+    let frame_ms = if fps > 0.0 { 1000.0 / fps } else { 0.0 };
+
+    format!(
+        "FPS {:.0} ({:.1} MS)\n\
+         XYZ {:.1} / {:.1} / {:.1}\n\
+         CHUNK {} / {}\n\
+         YAW {:.0} PITCH {:.0}\n\
+         VIEW {}  LOADED {}\n\
+         DRAWN {}  CULLED {}\n\
+         TRIS {}\n\
+         MINUS / EQUAL CHANGE VIEW",
+        fps,
+        frame_ms,
+        p.x,
+        p.y,
+        p.z,
+        cam_chunk.x,
+        cam_chunk.z,
+        camera.yaw.to_degrees(),
+        camera.pitch.to_degrees(),
+        view_radius,
+        world.loaded_count(),
+        stats.drawn,
+        stats.culled,
+        stats.triangles,
     )
 }

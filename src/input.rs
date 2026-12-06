@@ -31,6 +31,8 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 pub struct InputState {
     /// 当前按住的键（用**物理位置** KeyCode，和键盘布局无关：AZERTY 上 W 的位置也算 W）
     keys: HashSet<KeyCode>,
+    /// 本帧新按下的键（用于开关类操作，例如 F3）
+    pressed: HashSet<KeyCode>,
     /// 本帧累积的鼠标位移（像素）。每帧读完必须清零。
     pub mouse_delta: (f32, f32),
     pub left_clicked: bool,
@@ -42,10 +44,18 @@ impl InputState {
             return; // 未知键（某些多媒体键）忽略
         };
         if pressed {
-            self.keys.insert(code);
+            // insert 返回 true 说明是「新按下」，而不是操作系统的按键重复
+            if self.keys.insert(code) {
+                self.pressed.insert(code);
+            }
         } else {
             self.keys.remove(&code);
         }
+    }
+
+    /// 本帧是否刚刚按下（只在一帧内为真）
+    pub fn just_pressed(&self, code: KeyCode) -> bool {
+        self.pressed.contains(&code)
     }
 
     pub fn on_mouse_motion(&mut self, dx: f64, dy: f64) {
@@ -95,5 +105,6 @@ impl InputState {
     pub fn end_frame(&mut self) {
         self.mouse_delta = (0.0, 0.0);
         self.left_clicked = false;
+        self.pressed.clear();
     }
 }
