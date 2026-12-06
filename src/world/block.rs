@@ -6,13 +6,13 @@
 //! - 属性表可以像数据一样被后续系统读取（光照、碰撞、掉落物），
 //!   而 `match` 会把知识散落在各处。
 //!
-//! # 图集格子索引
+//! # 纹理层索引
 //!
-//! 每个方块记录 **6 个面的贴图格子**，顺序固定为 `+X, -X, +Y, -Y, +Z, -Z`。
-//! 这样草的顶面和侧面能用不同的图（MC 就是这样）。
+//! 每个方块记录 **6 个面的纹理层**，顺序固定为 `+X, -X, +Y, -Y, +Z, -Z`。
+//! 「层」对应纹理数组（texture_2d_array）的第几个 layer，
+//! 也就是 `assets/textures/` 里第几张图。这样草的顶面和侧面能用不同的图。
 //!
-//! 格子编号对应 `assets/textures/atlas.png` 的排列顺序（见 `texture` 模块的文档）。
-//! **拿到真图集后，如果编号不一致，只改这里即可。**
+//! **换素材后如果编号不一致，只改这里即可。**
 
 pub type BlockId = u16;
 
@@ -21,52 +21,52 @@ pub const STONE: BlockId = 1;
 pub const DIRT: BlockId = 2;
 pub const GRASS: BlockId = 3;
 
-/// 图集格子编号（占位图集的排列）
-pub const TILE_STONE: u16 = 0;
-pub const TILE_DIRT: u16 = 1;
-pub const TILE_GRASS_TOP: u16 = 2;
-pub const TILE_GRASS_SIDE: u16 = 3;
+/// 纹理数组的层编号（对应 `texture::source::PART_FILES` 的顺序）
+pub const LAYER_STONE: u16 = 0;
+pub const LAYER_DIRT: u16 = 1;
+pub const LAYER_GRASS_TOP: u16 = 2;
+pub const LAYER_GRASS_SIDE: u16 = 3;
 
 /// 六个面的顺序：+X, -X, +Y, -Y, +Z, -Z
-const fn uniform_tiles(tile: u16) -> [u16; 6] {
-    [tile; 6]
+const fn uniform_layers(layer: u16) -> [u16; 6] {
+    [layer; 6]
 }
 
 pub struct BlockInfo {
     pub name: &'static str,
     /// 邻居是它时，当前面是否被完全遮挡
     pub is_opaque: bool,
-    /// 六个面的图集格子索引
-    pub tiles: [u16; 6],
+    /// 六个面的纹理层索引
+    pub layers: [u16; 6],
 }
 
 static INFO: [BlockInfo; 4] = [
     BlockInfo {
         name: "air",
         is_opaque: false,
-        tiles: uniform_tiles(0),
+        layers: uniform_layers(0),
     },
     BlockInfo {
         name: "stone",
         is_opaque: true,
-        tiles: uniform_tiles(TILE_STONE),
+        layers: uniform_layers(LAYER_STONE),
     },
     BlockInfo {
         name: "dirt",
         is_opaque: true,
-        tiles: uniform_tiles(TILE_DIRT),
+        layers: uniform_layers(LAYER_DIRT),
     },
     BlockInfo {
         name: "grass",
         is_opaque: true,
-        //          +X            -X            +Y（顶）            -Y（底）      +Z            -Z
-        tiles: [
-            TILE_GRASS_SIDE,
-            TILE_GRASS_SIDE,
-            TILE_GRASS_TOP,
-            TILE_DIRT,
-            TILE_GRASS_SIDE,
-            TILE_GRASS_SIDE,
+        //           +X                    -X                    +Y（顶）              -Y（底）        +Z                    -Z
+        layers: [
+            LAYER_GRASS_SIDE,
+            LAYER_GRASS_SIDE,
+            LAYER_GRASS_TOP,
+            LAYER_DIRT,
+            LAYER_GRASS_SIDE,
+            LAYER_GRASS_SIDE,
         ],
     },
 ];

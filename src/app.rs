@@ -99,6 +99,12 @@ impl Default for App {
 
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        // 先把 CPU 密集的素材处理做完（读图 + 缩放），再创建窗口。
+        // 否则窗口先出现、主线程还在处理图片，用户会看到几秒白屏。
+        let t_tex = Instant::now();
+        let tiles = crate::texture::source::load_tiles();
+        log::info!("素材加载耗时 {:?}", t_tex.elapsed());
+
         let attributes = Window::default_attributes()
             .with_title("Minecraft (Rust)")
             .with_inner_size(LogicalSize::new(1280.0, 720.0));
@@ -117,7 +123,7 @@ impl ApplicationHandler for App {
         world.generate(WORLD_SEED, WORLD_RADIUS);
         log::info!("地形生成耗时 {:?}", t0.elapsed());
 
-        let renderer = Renderer::new(&gpu, &world);
+        let renderer = Renderer::new(&gpu, &world, tiles);
 
         log::info!("操作：左键点击窗口抓鼠标 | WASD 移动 | Space 上升 | Shift 下降 | Ctrl 加速 | Esc 释放鼠标");
 

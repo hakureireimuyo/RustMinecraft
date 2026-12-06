@@ -28,16 +28,23 @@ pub struct Vertex {
     pub uv: [f32; 2],
     /// 环境光遮蔽系数，0.0（最暗）~ 1.0（无遮挡）
     pub ao: f32,
+    /// 纹理数组的层索引（即方块这个面用哪张贴图）
+    pub layer: u32,
 }
 
 impl Vertex {
     /// `@location(n)` 编号必须和 WGSL 一一对应
-    const ATTRS: [wgpu::VertexAttribute; 4] =
-        wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32];
+    const ATTRS: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
+        0 => Float32x3,
+        1 => Float32x3,
+        2 => Float32x2,
+        3 => Float32,
+        4 => Uint32
+    ];
 
     pub fn layout() -> wgpu::VertexBufferLayout<'static> {
         wgpu::VertexBufferLayout {
-            // 12 + 12 + 8 + 4 = 36 字节
+            // 12 + 12 + 8 + 4 + 4 = 40 字节
             array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &Self::ATTRS,

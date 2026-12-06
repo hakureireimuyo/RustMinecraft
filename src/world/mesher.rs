@@ -45,7 +45,6 @@
 //! 3. **坐标**：顶点直接烘焙成**世界坐标**，所以渲染时模型矩阵是单位矩阵。
 
 use crate::gpu::buffer::Vertex;
-use crate::texture::AtlasLayout;
 use crate::world::World;
 use crate::world::block;
 use crate::world::coords::{CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z, ChunkPos};
@@ -154,9 +153,7 @@ fn local_uv(face_index: usize, corner: &[f32; 3]) -> (f32, f32) {
 }
 
 /// 生成一个区块的网格。
-///
-/// `atlas` 只用来把「图集格子索引」换算成 UV 矩形，不涉及 GPU。
-pub fn build_mesh(world: &World, pos: ChunkPos, atlas: &AtlasLayout) -> MeshData {
+pub fn build_mesh(world: &World, pos: ChunkPos) -> MeshData {
     let mut vertices = Vec::new();
     let mut indices = Vec::new();
 
@@ -235,17 +232,13 @@ pub fn build_mesh(world: &World, pos: ChunkPos, atlas: &AtlasLayout) -> MeshData
                     }
 
                     // ---- 顶点 ----
-                    // 这个面用图集的哪一格（草方块顶面和侧面不同）
-                    let (uv0, uv1) = atlas.tile_rect(info.tiles[face_index]);
+                    // 这个面用纹理数组的第几层（草方块顶面和侧面不同）
+                    let layer = info.layers[face_index] as u32;
 
                     let base = vertices.len() as u32;
                     for (i, corner) in face.corners.iter().enumerate() {
-                        // 面内的 (0..1, 0..1) 局部坐标 → 图集 UV
+                        // UV 是「格子内部」的 0..1，不再需要图集矩形换算
                         let (u, v) = local_uv(face_index, corner);
-                        let uv = [
-                            uv0[0] + (uv1[0] - uv0[0]) * u,
-                            uv0[1] + (uv1[1] - uv0[1]) * v,
-                        ];
 
                         vertices.push(Vertex {
                             position: [
@@ -254,8 +247,9 @@ pub fn build_mesh(world: &World, pos: ChunkPos, atlas: &AtlasLayout) -> MeshData
                                 wz as f32 + corner[2],
                             ],
                             normal: face.normal,
-                            uv,
+                            uv: [u, v],
                             ao: ao[i],
+                            layer,
                         });
                     }
 

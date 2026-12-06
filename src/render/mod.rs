@@ -12,7 +12,7 @@ use crate::gpu::GpuContext;
 use crate::render::mesh::GpuMesh;
 use crate::render::pipeline::DEPTH_FORMAT;
 use crate::render::uniforms::Globals;
-use crate::texture::TextureAtlas;
+use crate::texture::BlockTextures;
 use crate::world::World;
 use crate::world::coords::ChunkPos;
 use crate::world::mesher;
@@ -32,11 +32,11 @@ pub struct Renderer {
 }
 
 impl Renderer {
-    pub fn new(gpu: &GpuContext, world: &World) -> Self {
+    pub fn new(gpu: &GpuContext, world: &World, tiles: Vec<image::RgbaImage>) -> Self {
         let chunk_pipeline = pipeline::create_chunk_pipeline(gpu);
 
-        // 纹理图集：先加载，因为 mesher 需要它把格子索引换算成 UV
-        let atlas = TextureAtlas::load(&gpu.device, &gpu.queue);
+        // GPU 侧纹理数组（+ 自动 mipmap）
+        let textures = BlockTextures::load(&gpu.device, &gpu.queue, tiles);
 
         // ---- 把每个区块烘焙成 mesh 并上传 ----
         let started = std::time::Instant::now();
@@ -47,7 +47,7 @@ impl Renderer {
         let mut ao_sum = 0.0f64;
 
         for (pos, _chunk) in world.chunks() {
-            let data = mesher::build_mesh(world, *pos, &atlas.layout);
+            let data = mesher::build_mesh(world, *pos);
             if data.is_empty() {
                 continue;
             }
@@ -117,18 +117,18 @@ impl Renderer {
             }],
         });
 
-        // group 1：把图集和采样器绑给 shader
+        // group 1：把纹理数组和采样器绑给 shader
         let atlas_bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("atlas-bind-group"),
+            label: Some("block-textures-bind-group"),
             layout: &chunk_pipeline.atlas_layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&atlas.view),
+                    resource: wgpu::BindingResource::TextureView(textures.view()),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&atlas.sampler),
+                    resource: wgpu::BindingResource::Sampler(textures.sampler()),
                 },
             ],
         });

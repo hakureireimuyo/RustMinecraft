@@ -1,9 +1,10 @@
-// 区块网格渲染：纹理图集 + 固定面明暗 + 顶点 AO
+// 区块渲染：纹理数组 + 固定面明暗 + AO
 //
-// 两个 bind group 的分工：
-//   group 0 → 每帧都变的相机数据（uniform buffer）
-//   group 1 → 不常变的纹理资源（图集 + 采样器）
-// 这样每帧只更新 group 0，group 1 建一次就够。
+// 纹理数组（texture_2d_array）与图集的区别：
+//   - 图集：一张大图，UV 要在整图范围内换算，mip 会把相邻格子混在一起
+//   - 数组：N 张同尺寸贴图叠成「层」，每层有自己的 mip 链，完全不渗色
+//
+// 采样时多一个参数：层索引（对应方块的贴图编号）
 
 struct Globals {
     view_proj: mat4x4<f32>,
@@ -12,15 +13,16 @@ struct Globals {
 
 @group(0) @binding(0) var<uniform> globals: Globals;
 
-// 图集是 sRGB 格式的纹理，采样时硬件会自动把 sRGB 解码成线性值
-@group(1) @binding(0) var atlas: texture_2d<f32>;
-@group(1) @binding(1) var atlas_sampler: sampler;
+// 纹理数组：D2 的 array 版本
+@group(1) @binding(0) var block_textures: texture_2d_array<f32>;
+@group(1) @binding(1) var block_sampler: sampler;
 
 struct VertexInput {
     @location(0) position: vec3<f32>, // 世界坐标
     @location(1) normal: vec3<f32>,
-    @location(2) uv: vec2<f32>, // 已算好半像素内缩的图集 UV
+    @location(2) uv: vec2<f32>, // 层内 0..1
     @location(3) ao: f32,
+    @location(4) layer: u32, // 第几层贴图
 };
 
 struct VertexOutput {
@@ -28,6 +30,8 @@ struct VertexOutput {
     @location(0) normal: vec3<f32>,
     @location(1) uv: vec2<f32>,
     @location(2) ao: f32,
+    // 整数不能插值 → 必须 flat（同一个三角形内取第一个顶点的值）
+    @location(3) @interpolate(flat) layer: u32,
 };
 
 @vertex
@@ -37,11 +41,11 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     out.normal = in.normal;
     out.uv = in.uv;
     out.ao = in.ao;
+    out.layer = in.layer;
     return out;
 }
 
-// 固定面明暗：法线是轴对齐单位向量，恰好只有一项非零。
-// 顶 1.0 / 底 0.5 / ±Z 0.8 / ±X 0.6
+// 固定面明暗：顶 1.0 / 底 0.5 / ±Z 0.8 / ±X 0.6
 fn face_shade(n: vec3<f32>) -> f32 {
     let top = max(n.y, 0.0) * 1.0;
     let bottom = max(-n.y, 0.0) * 0.5;
@@ -53,15 +57,13 @@ fn face_shade(n: vec3<f32>) -> f32 {
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let shade = face_shade(normalize(in.normal));
-
-    // AO 曲线：平方 + 0.15 下限，让墙角明显变暗但不会死黑
     let ao = 0.15 + 0.85 * in.ao * in.ao;
 
-    // 最近邻采样：像素风的关键。texel 已经在图集里，直接取色
-    let texel = textureSample(atlas, atlas_sampler, in.uv);
+    // 第 3 个参数是数组层索引；mip 由硬件按屏幕像素密度自动选择
+    let texel = textureSample(block_textures, block_sampler, in.uv, in.layer);
 
     let lit = texel.rgb * shade * ao;
 
-    // 输出线性颜色；surface 是 sRGB 格式，硬件会自动做 linear → sRGB 编码
+    // 输出线性颜色；surface 是 sRGB 格式，硬件自动做 linear → sRGB 编码
     return vec4<f32>(lit, 1.0);
 }
