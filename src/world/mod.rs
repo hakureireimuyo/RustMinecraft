@@ -276,9 +276,15 @@ impl World {
     }
 
     /// 重建待办队列：按同心环从内到外排列，近的优先
+    ///
+    /// 只收录**圆内**的区块（`dx² + dz² ≤ r²`）。
+    /// 用方形的话，对角方向的加载半径会是正方向的 1.41 倍，
+    /// 转头时远角的地形会突然出现 —— 就是「转角装卸」那个观感问题。
     fn rebuild_queue(&mut self, center: ChunkPos, detail_radius: i32, load_radius: i32) {
         let outer = load_radius + 1;
         let detail = detail_radius + 1;
+        let outer2 = (outer as i64) * (outer as i64);
+        let detail2 = (detail as i64) * (detail as i64);
         let side = (2 * outer + 1) as usize;
         let mut queue = Vec::with_capacity(side * side);
 
@@ -288,8 +294,12 @@ impl World {
                     if dx.abs() != ring && dz.abs() != ring {
                         continue;
                     }
+                    let d2 = (dx as i64) * (dx as i64) + (dz as i64) * (dz as i64);
+                    if d2 > outer2 {
+                        continue;
+                    }
                     let pos = ChunkPos::new(center.x + dx, center.z + dz);
-                    let want_full = dx.abs() <= detail && dz.abs() <= detail;
+                    let want_full = d2 <= detail2;
                     queue.push((pos, want_full));
                 }
             }
@@ -302,13 +312,15 @@ impl World {
         self.queue_load = load_radius;
     }
 
-    /// 卸载超出半径的区块（保留半径比加载半径大一些，避免来回抖动）。
+    /// 卸载超出半径的区块（圆形，半径比加载半径大一些，避免来回抖动）。
     pub fn unload_outside(&mut self, center: ChunkPos, radius: i32) {
+        let r2 = (radius as i64) * (radius as i64);
         let mut removed_full = 0usize;
         let mut removed_surface = 0usize;
         self.chunks.retain(|pos, slot| {
-            let keep =
-                (pos.x - center.x).abs() <= radius && (pos.z - center.z).abs() <= radius;
+            let dx = (pos.x - center.x) as i64;
+            let dz = (pos.z - center.z) as i64;
+            let keep = dx * dx + dz * dz <= r2;
             if !keep {
                 match slot.kind() {
                     ChunkKind::Full => removed_full += 1,

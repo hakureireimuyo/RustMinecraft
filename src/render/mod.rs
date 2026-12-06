@@ -47,10 +47,10 @@ const CLUSTER_CHUNKS: i32 = 4;
 /// 每帧最多烘焙多少个区块的网格
 const MESH_BUDGET_CHUNKS: usize = 4;
 
-/// 切换滞回（单位：区块距离）。
+/// 切换滞回（单位：区块距离，浮点）。
 /// 没有滞回的话，相机在分界线附近微动一下就会反复重建，
 /// 画面会在两种 LOD 之间不停地「变脸」。
-const LOD_HYST: i32 = 8;
+const LOD_HYST: f32 = 8.0;
 
 /// 距离（区块）→ LOD 步长。
 ///
@@ -64,18 +64,19 @@ const LOD_HYST: i32 = 8;
 /// d ≤ 64  →  step 4
 /// d ≤ 96  →  step 8
 /// ```
-fn lod_step_raw(detail: i32, load: i32, distance: i32) -> i32 {
+fn lod_step_raw(detail: i32, load: i32, distance: f32) -> i32 {
     let mut step = 1;
-    let mut r = detail.max(1);
+    let mut r = detail.max(1) as f32;
+    let load = load as f32;
     while distance > r && r < load {
         step = (step * 2).min(16);
-        r *= 2;
+        r *= 2.0;
     }
     step
 }
 
 /// `current` = 该聚簇当前已用的步长。只要距离还在「宽化后的当前档位区间」里就保持不变。
-fn lod_step(detail: i32, load: i32, current: Option<i32>, distance: i32) -> i32 {
+fn lod_step(detail: i32, load: i32, current: Option<i32>, distance: f32) -> i32 {
     let raw = lod_step_raw(detail, load, distance);
     let Some(c) = current else {
         return raw;
@@ -84,8 +85,8 @@ fn lod_step(detail: i32, load: i32, current: Option<i32>, distance: i32) -> i32 
         return c;
     }
     // 当前档位的覆盖区间：[detail * c / 2, detail * c]，两边各外扩 HYST
-    let hi = detail.max(1).saturating_mul(c);
-    let lo = hi / 2;
+    let hi = detail.max(1) as f32 * c as f32;
+    let lo = hi * 0.5;
     if distance <= hi + LOD_HYST && distance + LOD_HYST > lo {
         c
     } else {
@@ -93,8 +94,19 @@ fn lod_step(detail: i32, load: i32, current: Option<i32>, distance: i32) -> i32 
     }
 }
 
-fn chebyshev(a: ClusterPos, b: ClusterPos) -> i32 {
-    (a.x - b.x).abs().max((a.z - b.z).abs())
+/// 聚簇中心到中心的**欧氏距离**（区块单位，浮点）。
+///
+/// 之前用切比雪夫距离（方形判定），于是方形的四角比正方向远 1.41 倍：
+/// 转头朝对角方向时「视距」会突然变长，那片地形就凭空多出/少掉一片，
+/// 看起来就是装卸判定在转角处抽风。
+///
+/// 这里必须用浮点而不能截断成整数：LOD 档位是按距离比较的，
+/// 一旦量化到 1 区块的步进，相机微动就会让同一聚簇在档位边界来回翻越，
+/// 表现为远处地形持续轻微抖动。
+fn cluster_distance(a: ClusterPos, b: ClusterPos) -> f32 {
+    let dx = ((a.x - b.x) * CLUSTER_CHUNKS) as f32;
+    let dz = ((a.z - b.z) * CLUSTER_CHUNKS) as f32;
+    (dx * dx + dz * dz).sqrt()
 }
 
 /// 每簇原点 uniform（group 2）
@@ -308,14 +320,13 @@ impl Renderer {
         load_radius: i32,
     ) {
         let center = ClusterPos::from_chunk(camera_chunk);
-        // 聚簇距离 → 区块距离
-        let chunk_dist =
-            |cp: &ClusterPos| chebyshev(*cp, center) * CLUSTER_CHUNKS;
+        // 聚簇距离 → 区块距离（欧氏）
+        let chunk_dist = |cp: &ClusterPos| cluster_distance(*cp, center);
 
-        let keep = load_radius / CLUSTER_CHUNKS + 2;
-        let in_range = |cp: &ClusterPos| {
-            (cp.x - center.x).abs() <= keep && (cp.z - center.z).abs() <= keep
-        };
+        // 聚簇边长 4 区块，中心到最远角约 2.83 区块；
+        // 再给世界多加载的一圈邻居留出余量，所以最后收一圈。
+        let keep_dist = (load_radius - 3).max(CLUSTER_CHUNKS) as f32;
+        let in_range = |cp: &ClusterPos| cluster_distance(*cp, center) <= keep_dist;
 
         // 卸载远处；相机移动导致 LOD 步长变化的聚簇也要重建。
         //
