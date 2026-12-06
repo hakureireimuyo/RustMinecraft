@@ -47,44 +47,50 @@ const CLUSTER_CHUNKS: i32 = 4;
 /// 每帧最多烘焙多少个区块的网格
 const MESH_BUDGET_CHUNKS: usize = 4;
 
-/// LOD 分界（单位：聚簇的切比雪夫距离）
-/// <= 2 个聚簇（8 区块 = 128 方块）→ step 1（全细节）
-/// <= 5 个聚簇（20 区块 = 320 方块）→ step 2（1/4 几何）
-/// 更远 → step 4（1/16 几何）
-const LOD_NEAR: i32 = 2;
-const LOD_MID: i32 = 5;
-/// 切换滞回（单位：聚簇距离）。
-///
-/// 没有滞回的话，相机在分界线附近微动一下就会 1→2→1→2 反复重建，
+/// 切换滞回（单位：区块距离）。
+/// 没有滞回的话，相机在分界线附近微动一下就会反复重建，
 /// 画面会在两种 LOD 之间不停地「变脸」。
-const LOD_HYST: i32 = 1;
+const LOD_HYST: i32 = 8;
 
-fn lod_step_raw(distance: i32) -> i32 {
-    if distance <= LOD_NEAR {
-        1
-    } else if distance <= LOD_MID {
-        2
-    } else {
-        4
+/// 距离（区块）→ LOD 步长。
+///
+/// 多级分层：从全细节半径开始，**距离每翻一倍，步长翻一倍**，
+/// 一直铺到最远加载半径。层数和分界线都随两个视距自动变化，不再写死 1/2/4。
+///
+/// 例：detail = 16，load = 96
+/// ```text
+/// d ≤ 16  →  step 1
+/// d ≤ 32  →  step 2
+/// d ≤ 64  →  step 4
+/// d ≤ 96  →  step 8
+/// ```
+fn lod_step_raw(detail: i32, load: i32, distance: i32) -> i32 {
+    let mut step = 1;
+    let mut r = detail.max(1);
+    while distance > r && r < load {
+        step = (step * 2).min(16);
+        r *= 2;
     }
+    step
 }
 
-/// `current` = 该聚簇当前已用的步长。
-/// 只要距离还在「宽化后的当前档位区间」里就保持不变，越过 HYST 才换档。
-fn lod_step(current: Option<i32>, distance: i32) -> i32 {
-    let raw = lod_step_raw(distance);
+/// `current` = 该聚簇当前已用的步长。只要距离还在「宽化后的当前档位区间」里就保持不变。
+fn lod_step(detail: i32, load: i32, current: Option<i32>, distance: i32) -> i32 {
+    let raw = lod_step_raw(detail, load, distance);
     let Some(c) = current else {
         return raw;
     };
     if c == raw {
         return c;
     }
-    let keep = match c {
-        1 => distance <= LOD_NEAR + LOD_HYST,
-        2 => (LOD_NEAR - LOD_HYST) < distance && distance <= LOD_MID + LOD_HYST,
-        _ => distance > LOD_MID - LOD_HYST,
-    };
-    if keep { c } else { raw }
+    // 当前档位的覆盖区间：[detail * c / 2, detail * c]，两边各外扩 HYST
+    let hi = detail.max(1).saturating_mul(c);
+    let lo = hi / 2;
+    if distance <= hi + LOD_HYST && distance + LOD_HYST > lo {
+        c
+    } else {
+        raw
+    }
 }
 
 fn chebyshev(a: ClusterPos, b: ClusterPos) -> i32 {
@@ -290,16 +296,23 @@ impl Renderer {
     }
 
     /// 每帧调用：卸载远处聚簇，按预算烘焙区块，凑满一个聚簇就上传。
+    ///
+    /// - `detail_radius`：区块半径，以内是 step=1 的全细节
+    /// - `load_radius`：区块半径，LOD 一直铺到这里
     pub fn update(
         &mut self,
         gpu: &GpuContext,
         world: &World,
         camera_chunk: ChunkPos,
-        view_radius: i32,
+        detail_radius: i32,
+        load_radius: i32,
     ) {
         let center = ClusterPos::from_chunk(camera_chunk);
+        // 聚簇距离 → 区块距离
+        let chunk_dist =
+            |cp: &ClusterPos| chebyshev(*cp, center) * CLUSTER_CHUNKS;
 
-        let keep = view_radius / CLUSTER_CHUNKS + 2;
+        let keep = load_radius / CLUSTER_CHUNKS + 2;
         let in_range = |cp: &ClusterPos| {
             (cp.x - center.x).abs() <= keep && (cp.z - center.z).abs() <= keep
         };
@@ -317,7 +330,15 @@ impl Renderer {
                     return Some(*cp);
                 }
                 match v {
-                    Some(m) if m.step != lod_step(Some(m.step), chebyshev(*cp, center)) => {
+                    Some(m)
+                        if m.step
+                            != lod_step(
+                                detail_radius,
+                                load_radius,
+                                Some(m.step),
+                                chunk_dist(cp),
+                            ) =>
+                    {
                         Some(*cp)
                     }
                     _ => None,
@@ -333,10 +354,12 @@ impl Renderer {
         }
         self.retired.retain(|cp, _| in_range(cp));
         self.partial.retain(|cp, p| {
-            in_range(cp) && p.step == lod_step(Some(p.step), chebyshev(*cp, center))
+            in_range(cp)
+                && p.step
+                    == lod_step(detail_radius, load_radius, Some(p.step), chunk_dist(cp))
         });
 
-        let radius = (view_radius / CLUSTER_CHUNKS).max(1);
+        let radius = (load_radius / CLUSTER_CHUNKS).max(1);
         let mut budget = MESH_BUDGET_CHUNKS;
         let mut blocked: Vec<ClusterPos> = Vec::new();
 
@@ -346,8 +369,15 @@ impl Renderer {
             };
 
             if !self.partial.contains_key(&cp) {
-                self.partial
-                    .insert(cp, PartialCluster::new(lod_step(None, chebyshev(cp, center))));
+                self.partial.insert(
+                    cp,
+                    PartialCluster::new(lod_step(
+                        detail_radius,
+                        load_radius,
+                        None,
+                        chunk_dist(&cp),
+                    )),
+                );
             }
 
             let idx = {

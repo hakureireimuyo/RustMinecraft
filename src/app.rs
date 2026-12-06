@@ -40,10 +40,17 @@ const MOUSE_SENSITIVITY: f32 = 0.0022;
 const FLY_SPEED: f32 = 8.0;
 /// 世界种子：决定地形形状（同种子 = 同地形）
 const WORLD_SEED: u32 = 20261205;
-/// 初始可见半径（区块数）：16 → 33×33 = 1089 个区块 ≈ 528×528 方块
+/// 全细节半径（区块数）：这个范围以内是 step=1 的完整区块
 const DEFAULT_VIEW_RADIUS: i32 = 16;
 const MIN_VIEW_RADIUS: i32 = 2;
 const MAX_VIEW_RADIUS: i32 = 32;
+/// 最远加载半径（区块数）：LOD 一直铺到这里
+const DEFAULT_LOAD_RADIUS: i32 = 96;
+const MIN_LOAD_RADIUS: i32 = 16;
+const MAX_LOAD_RADIUS: i32 = 192;
+/// 每帧最多生成多少个区块（完整 / 仅表面）
+const BUDGET_FULL: usize = 2;
+const BUDGET_SURFACE: usize = 128;
 
 pub struct App {
     window: Option<Arc<Window>>,
@@ -57,10 +64,10 @@ pub struct App {
     grabbed: bool,
     /// 上一帧时间，用来算 dt
     last_frame: Instant,
-    /// 上一帧相机所在的区块，用来判断是否需要重新加载周围区块
-    last_cam_chunk: Option<ChunkPos>,
-    /// 可见半径（区块），运行时可用 - / = 调整
+    /// 全细节半径（区块），运行时可用 - / = 调整
     view_radius: i32,
+    /// 最远加载半径（区块），运行时可用 [ / ] 调整
+    load_radius: i32,
     /// F3 面板开关
     show_debug: bool,
     /// 平滑后的 FPS
@@ -82,8 +89,8 @@ impl App {
             input: InputState::default(),
             grabbed: false,
             last_frame: Instant::now(),
-            last_cam_chunk: None,
-            view_radius: env_view_radius(),
+            view_radius: env_i32("MC_VIEW_RADIUS", DEFAULT_VIEW_RADIUS, MIN_VIEW_RADIUS, MAX_VIEW_RADIUS),
+            load_radius: env_i32("MC_LOAD_RADIUS", DEFAULT_LOAD_RADIUS, MIN_LOAD_RADIUS, MAX_LOAD_RADIUS),
             show_debug: true,
             fps: 0.0,
             overlay: String::new(),
@@ -138,14 +145,24 @@ impl ApplicationHandler for App {
 
         let gpu = GpuContext::new(window.clone());
 
-        // 世界只“按需生成”：先铺一圈初始区块，网格由渲染器按预算慢慢补齐。
+        // 世界只“按需生成”：启动时一次性铺完（完整 + 仅表面），
+        // 之后相机移动靠 `stream` 的分帧预算补。
         let mut world = World::new(WORLD_SEED);
         let start_chunk = chunk_of(&self.camera);
         let t0 = Instant::now();
-        world.generate_area(start_chunk, self.view_radius + 1);
+        world.stream(
+            start_chunk,
+            self.view_radius,
+            self.load_radius,
+            usize::MAX,
+            usize::MAX,
+        );
         log::info!(
-            "初始区块 {} 个（耗时 {:?}）",
+            "初始区块 {} 个（完整 {} / 表面 {}，{:.1} MB，耗时 {:?}）",
             world.loaded_count(),
+            world.full_count(),
+            world.surface_count(),
+            world.memory_bytes() as f64 / (1024.0 * 1024.0),
             t0.elapsed()
         );
 
@@ -164,7 +181,6 @@ impl ApplicationHandler for App {
         self.gpu = Some(gpu);
         self.renderer = Some(renderer);
         self.world = world;
-        self.last_cam_chunk = Some(start_chunk);
         self.last_frame = Instant::now();
     }
 
@@ -251,12 +267,19 @@ impl ApplicationHandler for App {
                 }
                 if self.input.just_pressed(KeyCode::Minus) {
                     self.view_radius = (self.view_radius - 2).max(MIN_VIEW_RADIUS);
-                    self.last_cam_chunk = None; // 强制重新加载
                 }
                 if self.input.just_pressed(KeyCode::Equal) {
                     self.view_radius = (self.view_radius + 2).min(MAX_VIEW_RADIUS);
-                    self.last_cam_chunk = None;
                 }
+                // 最远 LOD 加载半径
+                if self.input.just_pressed(KeyCode::BracketLeft) {
+                    self.load_radius = (self.load_radius - 8).max(MIN_LOAD_RADIUS);
+                }
+                if self.input.just_pressed(KeyCode::BracketRight) {
+                    self.load_radius = (self.load_radius + 8).min(MAX_LOAD_RADIUS);
+                }
+                // LOD 必须铺得比全细节范围远，否则两者相等时没有过渡区
+                self.load_radius = self.load_radius.max(self.view_radius + 8);
                 if self.input.just_pressed(KeyCode::KeyV) {
                     if let Some(gpu) = &mut self.gpu {
                         gpu.toggle_vsync();
@@ -288,13 +311,16 @@ impl ApplicationHandler for App {
                 self.camera.fly(self.input.movement_axes(), speed, dt);
 
                 // ---- 5. 流式加载 ----
+                // 每帧只花固定预算，所以移动时不会卡；队列由 `World` 内部维护，
+                // 相机移动超过 QUEUE_SLACK 个区块才会重建。
                 let cam_chunk = chunk_of(&self.camera);
-                if self.last_cam_chunk != Some(cam_chunk) {
-                    // 多生成一圈供邻居查询；卸载半径再大一圈防止抖动
-                    self.world.generate_area(cam_chunk, self.view_radius + 1);
-                    self.world.unload_outside(cam_chunk, self.view_radius + 2);
-                    self.last_cam_chunk = Some(cam_chunk);
-                }
+                self.world.stream(
+                    cam_chunk,
+                    self.view_radius,
+                    self.load_radius,
+                    BUDGET_FULL,
+                    BUDGET_SURFACE,
+                );
 
                 // ---- 6. 渲染 ----
                 let stats = self.renderer.as_ref().map(|r| r.stats).unwrap_or_default();
@@ -321,6 +347,7 @@ impl ApplicationHandler for App {
                         &self.world,
                         stats,
                         self.view_radius,
+                        self.load_radius,
                         vsync,
                         &mode_text,
                     );
@@ -334,7 +361,7 @@ impl ApplicationHandler for App {
                 let camera = &self.camera;
                 let world = &self.world;
                 if let (Some(gpu), Some(renderer)) = (&mut self.gpu, &mut self.renderer) {
-                    renderer.update(gpu, world, cam_chunk, self.view_radius);
+                    renderer.update(gpu, world, cam_chunk, self.view_radius, self.load_radius);
                     renderer.render(gpu, camera, overlay);
                 }
 
@@ -346,7 +373,7 @@ impl ApplicationHandler for App {
                     let s = renderer.stats;
                     let (quads, faces, _, holes) = renderer.geometry_totals();
                     log::info!(
-                        "FPS {:.0} ({:.2} MS) | 聚簇 {} 画 {} 剔 {} | 三角形 {} | 四边形 {} / 单位面 {} (均值 {:.2}) | 视距 {} | 区块 {} | 洞 {}",
+                        "FPS {:.0} ({:.2} MS) | 聚簇 {} 画 {} 剔 {} | 三角形 {} | 四边形 {} / 单位面 {} (均值 {:.2}) | 细节 {} / LOD {} | 区块 {}(面 {}) {:.0}MB | 洞 {}",
                         self.fps,
                         if self.fps > 0.0 { 1000.0 / self.fps } else { 0.0 },
                         s.clusters,
@@ -357,7 +384,10 @@ impl ApplicationHandler for App {
                         faces,
                         if quads > 0 { faces as f64 / quads as f64 } else { 0.0 },
                         self.view_radius,
+                        self.load_radius,
                         self.world.loaded_count(),
+                        self.world.surface_count(),
+                        self.world.memory_bytes() as f64 / (1024.0 * 1024.0),
                         holes,
                     );
                 }
@@ -377,13 +407,13 @@ impl ApplicationHandler for App {
     }
 }
 
-/// 视距可由环境变量覆盖：`MC_VIEW_RADIUS=32`（方便压测）
-fn env_view_radius() -> i32 {
-    std::env::var("MC_VIEW_RADIUS")
+/// 读一个整数环境变量（方便压测）
+fn env_i32(name: &str, default: i32, min: i32, max: i32) -> i32 {
+    std::env::var(name)
         .ok()
         .and_then(|s| s.parse::<i32>().ok())
-        .unwrap_or(DEFAULT_VIEW_RADIUS)
-        .clamp(MIN_VIEW_RADIUS, MAX_VIEW_RADIUS)
+        .unwrap_or(default)
+        .clamp(min, max)
 }
 
 /// 相机所在的世界坐标 → 区块坐标
@@ -402,6 +432,7 @@ fn build_overlay(
     world: &World,
     stats: RenderStats,
     view_radius: i32,
+    load_radius: i32,
     vsync: bool,
     mode: &str,
 ) -> String {
@@ -414,10 +445,11 @@ fn build_overlay(
          XYZ {:.1} / {:.1} / {:.1}\n\
          CHUNK {} / {}\n\
          YAW {:.0} PITCH {:.0}\n\
-         VIEW {}  LOADED {}\n\
-         CLUSTERS {}  DRAWN {}  CULLED {}\n\
+         DETAIL {}  LOD {}\n\
+         CHUNKS {} (FULL {} / SURF {}) {:.0} MB\n\
+         PENDING {}  CLUSTERS {}  DRAWN {}  CULLED {}\n\
          TRIS {}\n\
-         M MODE   SHIFT M BACK   MINUS / EQUAL VIEW   V VSYNC",
+         M MODE   SHIFT M BACK   MINUS/EQUAL DETAIL   BRACKETS LOD   V VSYNC",
         fps,
         frame_ms,
         if vsync { "ON" } else { "OFF" },
@@ -430,7 +462,12 @@ fn build_overlay(
         camera.yaw.to_degrees(),
         camera.pitch.to_degrees(),
         view_radius,
+        load_radius,
         world.loaded_count(),
+        world.full_count(),
+        world.surface_count(),
+        world.memory_bytes() as f64 / (1024.0 * 1024.0),
+        world.pending_count(),
         stats.clusters,
         stats.drawn,
         stats.culled,

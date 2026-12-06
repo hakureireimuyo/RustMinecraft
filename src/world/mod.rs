@@ -26,6 +26,7 @@ pub mod block;
 pub mod chunk;
 pub mod coords;
 pub mod mesher;
+pub mod surface;
 pub mod terrain;
 
 use std::collections::HashMap;
@@ -33,10 +34,88 @@ use std::collections::HashMap;
 use block::BlockId;
 use chunk::Chunk;
 use coords::{CHUNK_SIZE_Y, ChunkPos};
+use surface::SurfaceChunk;
+
+/// 相机移动超过这么多区块才重建待办队列
+const QUEUE_SLACK: i32 = 4;
+
+/// 区块的两种精度。
+///
+/// - `Full`    ：完整 16×256×16 方块数组（128 KB），供全细节 mesh 与方块编辑
+/// - `Surface` ：只有逐列高度 + 顶层方块（~1 KB），远景 LOD 用
+///
+/// 远景用 `Surface` 是「超远视距」的前提：
+/// 半径 96 区块一共 3.7 万个区块，全用 Full 要 4.7 GB，
+/// 用 Surface 只要 37 MB。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ChunkKind {
+    Full,
+    Surface,
+}
+
+pub enum ChunkSlot {
+    Full(Box<Chunk>),
+    Surface(Box<SurfaceChunk>),
+}
+
+impl ChunkSlot {
+    #[inline]
+    pub fn get(&self, x: usize, y: usize, z: usize) -> BlockId {
+        match self {
+            ChunkSlot::Full(c) => c.get(x, y, z),
+            ChunkSlot::Surface(c) => c.get(x, y, z),
+        }
+    }
+
+    #[inline]
+    pub fn height(&self, x: usize, z: usize) -> usize {
+        match self {
+            ChunkSlot::Full(c) => c.column_height(x, z),
+            ChunkSlot::Surface(c) => c.column_height(x, z),
+        }
+    }
+
+    #[inline]
+    pub fn top_id(&self, x: usize, z: usize) -> BlockId {
+        match self {
+            ChunkSlot::Full(c) => c.column_top_id(x, z),
+            ChunkSlot::Surface(c) => c.column_top_id(x, z),
+        }
+    }
+
+    pub fn max_y(&self) -> usize {
+        match self {
+            ChunkSlot::Full(c) => c.max_y(),
+            ChunkSlot::Surface(c) => c.max_y(),
+        }
+    }
+
+    pub fn kind(&self) -> ChunkKind {
+        match self {
+            ChunkSlot::Full(_) => ChunkKind::Full,
+            ChunkSlot::Surface(_) => ChunkKind::Surface,
+        }
+    }
+
+    pub fn byte_size(&self) -> usize {
+        match self {
+            ChunkSlot::Full(c) => c.byte_size(),
+            ChunkSlot::Surface(c) => c.byte_size(),
+        }
+    }
+}
 
 pub struct World {
-    chunks: HashMap<ChunkPos, Chunk>,
+    chunks: HashMap<ChunkPos, ChunkSlot>,
     seed: u32,
+    /// 待生成的区块，已按「由近到远」排好；`true` = 需要全细节
+    queue: Vec<(ChunkPos, bool)>,
+    cursor: usize,
+    queue_center: Option<ChunkPos>,
+    queue_detail: i32,
+    queue_load: i32,
+    full_count: usize,
+    surface_count: usize,
 }
 
 impl World {
@@ -44,6 +123,13 @@ impl World {
         Self {
             chunks: HashMap::new(),
             seed,
+            queue: Vec::new(),
+            cursor: 0,
+            queue_center: None,
+            queue_detail: -1,
+            queue_load: -1,
+            full_count: 0,
+            surface_count: 0,
         }
     }
 
@@ -51,25 +137,42 @@ impl World {
         self.seed
     }
 
-    pub fn chunk(&self, pos: ChunkPos) -> Option<&Chunk> {
+    pub fn slot(&self, pos: ChunkPos) -> Option<&ChunkSlot> {
         self.chunks.get(&pos)
     }
 
-    pub fn chunk_mut(&mut self, pos: ChunkPos) -> Option<&mut Chunk> {
-        self.chunks.get_mut(&pos)
+    /// 取完整区块（只有 `Full` 精度才有）。体素 mesher 必须用它。
+    pub fn chunk(&self, pos: ChunkPos) -> Option<&Chunk> {
+        match self.chunks.get(&pos) {
+            Some(ChunkSlot::Full(c)) => Some(c),
+            _ => None,
+        }
     }
 
-    pub fn insert(&mut self, pos: ChunkPos, chunk: Chunk) {
-        self.chunks.insert(pos, chunk);
-    }
-
-    /// 遍历所有已加载区块（顺序不确定）
-    pub fn chunks(&self) -> impl Iterator<Item = (&ChunkPos, &Chunk)> {
+    pub fn chunks(&self) -> impl Iterator<Item = (&ChunkPos, &ChunkSlot)> {
         self.chunks.iter()
     }
 
     pub fn loaded_count(&self) -> usize {
         self.chunks.len()
+    }
+
+    pub fn full_count(&self) -> usize {
+        self.full_count
+    }
+
+    pub fn surface_count(&self) -> usize {
+        self.surface_count
+    }
+
+    /// 已加载地形数据的总字节数（估算）
+    pub fn memory_bytes(&self) -> usize {
+        self.chunks.values().map(|s| s.byte_size()).sum()
+    }
+
+    /// 还差多少个区块没生成
+    pub fn pending_count(&self) -> usize {
+        self.queue.len().saturating_sub(self.cursor)
     }
 
     /// **世界坐标**查方块，会跨区块。
@@ -83,38 +186,139 @@ impl World {
         }
         let pos = ChunkPos::from_block(wx, wz);
         match self.chunks.get(&pos) {
-            Some(chunk) => chunk.get_local(
-                ChunkPos::local_x(wx) as i32,
-                wy,
-                ChunkPos::local_z(wz) as i32,
+            Some(slot) => slot.get(
+                ChunkPos::local_x(wx),
+                wy as usize,
+                ChunkPos::local_z(wz),
             ),
             None => block::AIR,
         }
     }
 
-    /// 生成单个区块（若尚未存在）。返回是否真的生成了。
-    pub fn ensure_chunk(&mut self, pos: ChunkPos) -> bool {
-        if self.chunks.contains_key(&pos) {
-            return false;
+    /// 该世界坐标所在列的地表高度与顶部方块（未加载返回 `(0, AIR)`）。
+    ///
+    /// 这是 LOD mesher 的主要数据入口：所有「找一根柱子多高」的活
+    /// 都变成一次 HashMap 查询 + 一次数组读，不再逐层扫。
+    pub fn column(&self, wx: i32, wz: i32) -> (usize, BlockId) {
+        let pos = ChunkPos::from_block(wx, wz);
+        match self.chunks.get(&pos) {
+            Some(slot) => {
+                let (x, z) = (ChunkPos::local_x(wx), ChunkPos::local_z(wz));
+                (slot.height(x, z), slot.top_id(x, z))
+            }
+            None => (0, block::AIR),
         }
-        let chunk = terrain::generate_chunk(pos, self.seed);
-        self.chunks.insert(pos, chunk);
-        true
     }
 
-    /// 生成以 `center` 为中心、半径 `radius` 的方形区域（共 (2r+1)² 个区块）。
-    pub fn generate_area(&mut self, center: ChunkPos, radius: i32) {
-        for cz in center.z - radius..=center.z + radius {
-            for cx in center.x - radius..=center.x + radius {
-                self.ensure_chunk(ChunkPos::new(cx, cz));
+    /// 流式生成：按由近到远的顺序，补上缺失的区块。
+    ///
+    /// - `detail_radius` 以内（+1 圈邻居）生成 **完整** 区块
+    /// - `detail_radius` 到 `load_radius` 之间生成 **表面** 区块
+    ///
+    /// 每帧只花 `budget_full` / `budget_surface` 个名额，
+    /// 所以相机移动时不会卡顿；启动时传一个很大的预算就能一次生成完。
+    pub fn stream(
+        &mut self,
+        center: ChunkPos,
+        detail_radius: i32,
+        load_radius: i32,
+        budget_full: usize,
+        budget_surface: usize,
+    ) {
+        let stale = match self.queue_center {
+            Some(c) => {
+                (c.x - center.x).abs() > QUEUE_SLACK || (c.z - center.z).abs() > QUEUE_SLACK
+            }
+            None => true,
+        } || self.queue_detail != detail_radius
+            || self.queue_load != load_radius;
+
+        if stale {
+            self.rebuild_queue(center, detail_radius, load_radius);
+            self.unload_outside(center, load_radius + 2);
+        }
+
+        let mut made_full = 0usize;
+        let mut made_surface = 0usize;
+
+        while self.cursor < self.queue.len() {
+            let (pos, want_full) = self.queue[self.cursor];
+            let satisfied = match self.chunks.get(&pos) {
+                Some(ChunkSlot::Full(_)) => true,
+                // 只有 Surface 不够 —— 需要升级成全细节
+                Some(ChunkSlot::Surface(_)) => !want_full,
+                None => false,
+            };
+            if satisfied {
+                self.cursor += 1;
+                continue;
+            }
+
+            if want_full {
+                if made_full >= budget_full {
+                    break;
+                }
+                let chunk = terrain::generate_chunk(pos, self.seed);
+                self.chunks.insert(pos, ChunkSlot::Full(Box::new(chunk)));
+                self.full_count += 1;
+                made_full += 1;
+            } else {
+                if made_surface >= budget_surface {
+                    break;
+                }
+                let chunk = terrain::generate_surface(pos, self.seed);
+                self.chunks.insert(pos, ChunkSlot::Surface(Box::new(chunk)));
+                self.surface_count += 1;
+                made_surface += 1;
+            }
+            self.cursor += 1;
+        }
+    }
+
+    /// 重建待办队列：按同心环从内到外排列，近的优先
+    fn rebuild_queue(&mut self, center: ChunkPos, detail_radius: i32, load_radius: i32) {
+        let outer = load_radius + 1;
+        let detail = detail_radius + 1;
+        let side = (2 * outer + 1) as usize;
+        let mut queue = Vec::with_capacity(side * side);
+
+        for ring in 0..=outer {
+            for dz in -ring..=ring {
+                for dx in -ring..=ring {
+                    if dx.abs() != ring && dz.abs() != ring {
+                        continue;
+                    }
+                    let pos = ChunkPos::new(center.x + dx, center.z + dz);
+                    let want_full = dx.abs() <= detail && dz.abs() <= detail;
+                    queue.push((pos, want_full));
+                }
             }
         }
+
+        self.queue = queue;
+        self.cursor = 0;
+        self.queue_center = Some(center);
+        self.queue_detail = detail_radius;
+        self.queue_load = load_radius;
     }
 
-    /// 卸载超出半径的区块（保留半径比生成半径大一些，避免来回抖动）。
+    /// 卸载超出半径的区块（保留半径比加载半径大一些，避免来回抖动）。
     pub fn unload_outside(&mut self, center: ChunkPos, radius: i32) {
-        self.chunks
-            .retain(|pos, _| (pos.x - center.x).abs() <= radius && (pos.z - center.z).abs() <= radius);
+        let mut removed_full = 0usize;
+        let mut removed_surface = 0usize;
+        self.chunks.retain(|pos, slot| {
+            let keep =
+                (pos.x - center.x).abs() <= radius && (pos.z - center.z).abs() <= radius;
+            if !keep {
+                match slot.kind() {
+                    ChunkKind::Full => removed_full += 1,
+                    ChunkKind::Surface => removed_surface += 1,
+                }
+            }
+            keep
+        });
+        self.full_count -= removed_full;
+        self.surface_count -= removed_surface;
     }
 
     /// 8 个邻居是否都已加载。网格生成必须等这个条件成立，

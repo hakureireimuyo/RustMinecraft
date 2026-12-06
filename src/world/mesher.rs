@@ -136,16 +136,21 @@ pub fn build_mesh(
     origin: [i32; 3],
     step: i32,
 ) -> Option<MeshData> {
-    let chunk = world.chunk(pos)?;
+    if world.slot(pos).is_none() {
+        return None;
+    }
     if !world.has_neighbors(pos) {
         return None;
     }
 
-    // step > 1 → 走高度场 LOD 路径
+    // step > 1 → 走高度场 LOD 路径（此时本区块可能只有高度图，没有方块数组）
     let step = step.max(1);
     if step > 1 {
-        return build_heightmap_mesh(world, pos, greedy, origin, step);
+        return Some(build_heightmap_mesh(world, pos, greedy, origin, step));
     }
+
+    // 全细节网格必须要完整的方块数组
+    let chunk = world.chunk(pos)?;
 
     let (chunk_x, chunk_z) = pos.origin();
     let max_y = chunk.max_y().max(1) as i32;
@@ -542,58 +547,48 @@ fn build_heightmap_mesh(
     greedy: bool,
     origin: [i32; 3],
     s: i32,
-) -> Option<MeshData> {
-    let chunk = world.chunk(pos)?;
+) -> MeshData {
     let (chunk_x, chunk_z) = pos.origin();
-    let max_y = chunk.max_y().max(1) as i32;
 
     let ex = CHUNK_SIZE_X as i32 / s;
     let ez = CHUNK_SIZE_Z as i32 / s;
 
-    let sample = |wx: i32, wy: i32, wz: i32| -> block::BlockId {
-        let lx = wx - chunk_x;
-        let lz = wz - chunk_z;
-        if lx >= 0
-            && lz >= 0
-            && wy >= 0
-            && (lx as usize) < CHUNK_SIZE_X
-            && (lz as usize) < CHUNK_SIZE_Z
-            && (wy as usize) < CHUNK_SIZE_Y
-        {
-            chunk.get(lx as usize, wy as usize, lz as usize)
-        } else {
-            world.block_at(wx, wy, wz)
-        }
-    };
-
-    // 一根 step×step 方块柱里最高的实心方块（`best == -1` 表示全空）
-    let column_top = |wx0: i32, wz0: i32, upper: i32| -> (i32, block::BlockId) {
-        let mut best = -1;
-        let mut best_id = block::AIR;
+    // 一根 step×step 方块柱：
+    //   hi   该范围内最高的实心 y（-1 = 全空）
+    //   lo   该范围内**最低的一列**的地表顶部 y
+    //   id   hi 那一格外形用的方块（决定贴图）
+    //
+    // 全部通过 `world.column()` 直接读高度缓存，不再逐层采样。
+    // 这一步是「远景只生成表面」能成立的关键：
+    // 远景区块里根本没有方块数组，只有高度图。
+    let column_extent = |wx0: i32, wz0: i32| -> (i32, i32, block::BlockId) {
+        let mut hi = -1i32;
+        let mut lo = i32::MAX;
+        let mut hi_id = block::AIR;
         for dz in 0..s {
             for dx in 0..s {
-                let mut y = upper;
-                while y > best {
-                    let id = sample(wx0 + dx, y, wz0 + dz);
-                    if !block::is_air(id) {
-                        best = y;
-                        best_id = id;
-                        break;
-                    }
-                    y -= 1;
+                let (h, id) = world.column(wx0 + dx, wz0 + dz);
+                let top = h as i32 - 1;
+                if top > hi {
+                    hi = top;
+                    hi_id = id;
                 }
+                lo = lo.min(top);
             }
         }
-        (best, best_id)
+        if hi < 0 {
+            lo = -1;
+        }
+        (hi, lo, hi_id)
     };
 
     let mut tops = vec![-1i32; (ex * ez) as usize];
     let mut ids = vec![block::AIR; (ex * ez) as usize];
     for cz in 0..ez {
         for cx in 0..ex {
-            let (t, id) = column_top(chunk_x + cx * s, chunk_z + cz * s, max_y - 1);
+            let (hi, _, id) = column_extent(chunk_x + cx * s, chunk_z + cz * s);
             let i = (cz * ex + cx) as usize;
-            tops[i] = t;
+            tops[i] = hi;
             ids[i] = id;
         }
     }
@@ -609,43 +604,13 @@ fn build_heightmap_mesh(
     //   用最低列做下沿，墙一定把缝盖满；多出来的部分被邻居的实体挡住，看不见。
     const MAX_SKIRT: i32 = 48;
 
-    let neighbor_upper = |wx: i32, wz: i32| -> i32 {
-        world
-            .chunk(ChunkPos::from_block(wx, wz))
-            .map(|c| (c.max_y().max(1) as i32) - 1)
-            .unwrap_or(CHUNK_SIZE_Y as i32 - 1)
-    };
-
-    // 该 s×s 范围里「各列 top」的最小值（全空返回 -1）。
-    // `upper` 是已知最大高度，用它收窄扫描范围。
-    let column_min_top = |wx0: i32, wz0: i32, upper: i32| -> i32 {
-        let mut lowest = i32::MAX;
-        for dz in 0..s {
-            for dx in 0..s {
-                let mut y = upper;
-                let mut found = -1;
-                while y >= 0 {
-                    if !block::is_air(sample(wx0 + dx, y, wz0 + dz)) {
-                        found = y;
-                        break;
-                    }
-                    y -= 1;
-                }
-                lowest = lowest.min(found);
-            }
-        }
-        if lowest == i32::MAX { -1 } else { lowest }
-    };
-
     let wall_lo = |cx: i32, cz: i32, dx: i32, dz: i32, t: i32| -> i32 {
         let (cx2, cz2) = (cx + dx, cz + dz);
         if cx2 >= 0 && cz2 >= 0 && cx2 < ex && cz2 < ez {
             tops[(cz2 * ex + cx2) as usize]
         } else {
-            let wx = chunk_x + cx2 * s;
-            let wz = chunk_z + cz2 * s;
-            let hi = column_top(wx, wz, neighbor_upper(wx, wz)).0;
-            column_min_top(wx, wz, hi).max(t - MAX_SKIRT)
+            let (_, lo, _) = column_extent(chunk_x + cx2 * s, chunk_z + cz2 * s);
+            lo.max(t - MAX_SKIRT)
         }
     };
 
@@ -830,7 +795,9 @@ fn build_heightmap_mesh(
                     }
                     for dz2 in 0..s {
                         for dx2 in 0..s {
-                            if !block::info(sample(wx + dx2, y, wz + dz2)).is_opaque {
+                            // 「邻居这一层是空气」= y 超过它的地表高度
+                            let (h, _) = world.column(wx + dx2, wz + dz2);
+                            if (y as usize) >= h {
                                 holes += 1;
                             }
                         }
@@ -840,11 +807,11 @@ fn build_heightmap_mesh(
         }
     }
 
-    Some(MeshData {
+    MeshData {
         vertices,
         indices,
         quads,
         faces,
         holes,
-    })
+    }
 }

@@ -13,6 +13,7 @@
 use crate::world::block::{self, BlockId};
 use crate::world::chunk::Chunk;
 use crate::world::coords::{ChunkPos, CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z};
+use crate::world::surface::SurfaceChunk;
 
 /// 世界坐标处的地表高度（可放置方块的层数）。
 ///
@@ -54,6 +55,24 @@ pub fn generate_chunk(pos: ChunkPos, seed: u32) -> Chunk {
                 };
                 chunk.set(x, y, z, id);
             }
+        }
+    }
+
+    chunk
+}
+
+/// 只生成表面的轻量区块（远景 LOD 用）。
+///
+/// 跟 `generate_chunk` 算出完全一样的高度，只是不往下填方块，
+/// 省掉 65536 次写入 —— 这是远景能拉远到几百格的前提。
+pub fn generate_surface(pos: ChunkPos, seed: u32) -> SurfaceChunk {
+    let mut chunk = SurfaceChunk::new();
+    let (ox, oz) = pos.origin();
+
+    for z in 0..CHUNK_SIZE_Z {
+        for x in 0..CHUNK_SIZE_X {
+            let height = height_at(ox + x as i32, oz + z as i32, seed);
+            chunk.set_column(x, z, height, block::GRASS);
         }
     }
 
