@@ -149,8 +149,18 @@ pub fn build_mesh(
         return Some(build_heightmap_mesh(world, pos, greedy, origin, step));
     }
 
-    // 全细节网格必须要完整的方块数组
-    let chunk = world.chunk(pos)?;
+    // 全细节网格必须要完整的方块数组。
+    //
+    // 如果这个区块还是「仅表面」精度，绝对**不能**返回 None：
+    // 一个聚簇要 16 个 chunk 全部成功才会上传，只要有一个返回 None，
+    // 整个聚簇就永远不渲染 —— 表现就是「整块地形凭空消失，走近才补上」。
+    //
+    // 所以这里退化成 s=1 的高度场网格：
+    // 我们的地形没有洞穴，高度场是完全正确的几何，只少了 AO，
+    // 而这个距离（>100 格）的 AO 早就淡出到 0 了，看不出差别。
+    let Some(chunk) = world.chunk(pos) else {
+        return Some(build_heightmap_mesh(world, pos, greedy, origin, 1));
+    };
 
     let (chunk_x, chunk_z) = pos.origin();
     let max_y = chunk.max_y().max(1) as i32;

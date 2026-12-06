@@ -40,6 +40,15 @@ use surface::SurfaceChunk;
 /// 相机移动超过这么多区块才重建待办队列
 const QUEUE_SLACK: i32 = 4;
 
+/// 全细节精度要多铺出去的区块数。
+///
+/// 渲染层是按**聚簇中心距离**决定 step 的，而一个聚簇是 4×4 区块：
+/// 中心到最远角是 `√2 × 2 ≈ 2.83` 区块，再加邻居查询要的一圈。
+/// 所以 `detail_radius` 边上那些聚簇内部，离相机最远的 chunk 实际在
+/// `detail_radius + 3.83` 处。它们也必须是完整区块，
+/// 否则 step=1 拿不到方块数组。
+const FULL_MARGIN: i32 = 4;
+
 /// 区块的两种精度。
 ///
 /// - `Full`    ：完整 16×256×16 方块数组（128 KB），供全细节 mesh 与方块编辑
@@ -115,6 +124,8 @@ pub struct World {
     queue_center: Option<ChunkPos>,
     queue_detail: i32,
     queue_load: i32,
+    /// 上一次检查「全细节区是否都升级完」时相机所在区块
+    full_center: Option<ChunkPos>,
     full_count: usize,
     surface_count: usize,
 }
@@ -129,6 +140,7 @@ impl World {
             queue_center: None,
             queue_detail: -1,
             queue_load: -1,
+            full_center: None,
             full_count: 0,
             surface_count: 0,
         }
@@ -239,6 +251,17 @@ impl World {
             self.unload_outside(center, load_radius + 2);
         }
 
+        // 全细节区必须全部是完整区块。
+        //
+        // 待办队列只在相机移动超过 QUEUE_SLACK 时才重建，
+        // 中间这段慢速移动里，新进入全细节区的 Surface 区块不会被队列覆盖，
+        // 于是渲染层拿着 step=1 却只能拿到高度图 —— 表现为「靠近才补全」。
+        // 所以这里单独按相机位置补一遍升级。
+        if self.full_center != Some(center) {
+            self.full_center = Some(center);
+            self.upgrade_full_region(center, detail_radius + FULL_MARGIN, budget_full);
+        }
+
         let mut made_full = 0usize;
         let mut made_surface = 0usize;
 
@@ -276,6 +299,39 @@ impl World {
         }
     }
 
+    /// 把全细节区里精度不够的区块升级成完整区块。
+    ///
+    /// 预算用不完就下一帧接着补（把 `full_center` 清空让它重新扫）。
+    fn upgrade_full_region(&mut self, center: ChunkPos, radius: i32, budget: usize) {
+        let r2 = (radius as i64) * (radius as i64);
+        let mut made = 0usize;
+
+        for dz in -radius..=radius {
+            for dx in -radius..=radius {
+                if (dx as i64) * (dx as i64) + (dz as i64) * (dz as i64) > r2 {
+                    continue;
+                }
+                let pos = ChunkPos::new(center.x + dx, center.z + dz);
+                if matches!(self.chunks.get(&pos), Some(ChunkSlot::Full(_))) {
+                    continue;
+                }
+                if made >= budget {
+                    // 这一帧的额度用完了，下一帧从头再扫（已 Full 的会直接跳过）
+                    self.full_center = None;
+                    return;
+                }
+                let chunk = terrain::generate_chunk(pos, self.seed);
+                if let Some(old) = self.chunks.insert(pos, ChunkSlot::Full(Box::new(chunk))) {
+                    if old.kind() == ChunkKind::Surface {
+                        self.surface_count -= 1;
+                    }
+                }
+                self.full_count += 1;
+                made += 1;
+            }
+        }
+    }
+
     /// 重建待办队列：按同心环从内到外排列，近的优先
     ///
     /// 只收录**圆内**的区块（`dx² + dz² ≤ r²`）。
@@ -283,7 +339,7 @@ impl World {
     /// 转头时远角的地形会突然出现 —— 就是「转角装卸」那个观感问题。
     fn rebuild_queue(&mut self, center: ChunkPos, detail_radius: i32, load_radius: i32) {
         let outer = load_radius + 1;
-        let detail = detail_radius + 1;
+        let detail = detail_radius + FULL_MARGIN;
         let outer2 = (outer as i64) * (outer as i64);
         let detail2 = (detail as i64) * (detail as i64);
         let side = (2 * outer + 1) as usize;
