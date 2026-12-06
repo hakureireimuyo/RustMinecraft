@@ -29,33 +29,47 @@ fn noise(seed: u32) -> &'static Perlin {
     NOISE.get_or_init(|| Perlin::new(seed))
 }
 
+/// fBm 的粗糙度（`persistence`）。可用 `MC_PERSISTENCE` 覆盖，方便对比。
+///
+/// - 0.3 → 平缓圆润
+/// - 0.5 → 经典分形（默认）
+/// - 0.7 → 崎岖多锯齿
+static PERSISTENCE: OnceLock<f32> = OnceLock::new();
+
+fn persistence() -> f32 {
+    *PERSISTENCE.get_or_init(|| {
+        std::env::var("MC_PERSISTENCE")
+            .ok()
+            .and_then(|s| s.parse::<f32>().ok())
+            .unwrap_or(0.5)
+            .clamp(0.1, 0.9)
+    })
+}
+
 /// 世界坐标处的地表高度（可放置方块的层数）。
 ///
-/// 三层 Perlin 叠加，只把「正弦」换成了「梯度噪声」。
+/// 一次 fBm 调用代替原来手写的三层叠加：
 ///
-/// - **低频** 0.0035：大陆，决定哪里是高山、哪里是盆地
-/// - **中频** 0.020 ：丘陵
-/// - **高频** 0.080 ：细节
+/// ```text
+/// 频率 0.0025  →  特征尺度约 400 格（大陆）
+/// 每层 ×2，共 5 层
+/// 最细 0.040   →  特征尺度约 25 格（丘陵细节）
+/// ```
 ///
-/// 两个必须的修正：
+/// **八度数不能随便加**。试过 7 个八度（最细 0.16，波长 6 格），结果：
+/// 相邻方块高差变得很大，网格里多出大量碎侧面，
+/// 三角形从 55 万涨到更高、帧时间反而 **翻倍**（4.3 ms → 9.5 ms）。
+/// 而且方块尺度的细节本来就该由块本身提供，不该塞进高度场。
 ///
-/// 1. **振幅要放大**。虽然 `Perlin::get` 归一化到 `[-1, 1]`，
-///    但那是理论极值 —— 四个角点的梯度同时指向采样点才会取到。
-///    实际分布集中在 `±0.4` 附近（实测标准差只有正弦的 45%），
-///    所以这里乘了约 1.9 倍把起伏找回来。
-///    第 2 步的 fBm 会用「按八度归一化」来根治这件事。
-///
-/// 2. **每层加非整数偏移**。Perlin 在整数格点上的值恒为 0，
-///    不加偏移就会看到规则的「等高线网格」（格点零点）。
+/// 振幅 140：fBm 归一化后标准差约 0.15，`140 × 0.15 ≈ 21`。
+/// 更大的话谷底会撞到 `y = 1` 的硬下限，变成一片死平的山谷。
 pub fn height_at(wx: i32, wz: i32, seed: u32) -> usize {
     let p = noise(seed);
     let (fx, fz) = (wx as f32, wz as f32);
 
-    let continent = p.get(fx * 0.0035, fz * 0.0035) * 65.0;
-    let hills = p.get(fx * 0.020 + 31.7, fz * 0.020 - 17.3) * 27.0;
-    let detail = p.get(fx * 0.080 - 8.9, fz * 0.080 + 5.5) * 6.0;
+    let base = p.fbm(fx * 0.0025, fz * 0.0025, 5, 2.0, persistence());
 
-    let height = (85.0 + continent + hills + detail).round();
+    let height = (85.0 + base * 140.0).round();
     (height.max(1.0) as usize).min(CHUNK_SIZE_Y - 1)
 }
 

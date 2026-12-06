@@ -140,4 +140,51 @@ impl Perlin {
 
         lerp(x1, x2, v) * std::f32::consts::SQRT_2
     }
+
+    /// 分形布朗运动（fractional Brownian motion）：多八度噪声叠加。
+    ///
+    /// # 三个参数
+    ///
+    /// - `octaves`：叠几层。每多一层就多一级细节，代价是多一次 `get()`。
+    /// - `lacunarity`：频率倍数，通常 `2.0` —— 每层特征尺度减半。
+    /// - `persistence`：振幅衰减，通常 `0.5`。
+    ///   这个参数**直接控制粗糙度**，是最值得调的一个：
+    ///
+    ///   ```text
+    ///   0.3 → 低频占绝对主导，地形平缓圆润，像被水磨过
+    ///   0.5 → 经典分形，山体既有大轮廓又有细节
+    ///   0.7 → 高频强烈，看起来布满锯齿，接近「噪声感」
+    ///   ```
+    ///
+    /// # 为什么要除以总振幅
+    ///
+    /// 不归一化的话，改 `octaves` 或 `persistence` 会连带改变输出幅度，
+    /// 地形高度参数就得跟着重调。归一化之后输出始终在 `[-1, 1]` 量级，
+    /// 「起伏多大」和「多粗糙」变成两个独立旋钮。
+    ///
+    /// 这正好治掉了第 1 步那个 1.9 倍的魔法数：
+    /// 归一化后 fBm 的标准差约为 `0.15`（不是 0.7），所以振幅要按这个来算。
+    ///
+    /// # 每层加不同的偏移
+    ///
+    /// 同一张置换表在 2 倍频下采样时，不同八度的格点会重合，
+    /// 叠加出可见的周期性条纹。给每层加一个互不相同的偏移就能打散。
+    /// （`37.13` 是质数感的任意小数，只要不接近整数就行。）
+    pub fn fbm(&self, x: f32, y: f32, octaves: u32, lacunarity: f32, persistence: f32) -> f32 {
+        let mut sum = 0.0;
+        let mut norm = 0.0;
+        let mut amp = 1.0;
+        let mut freq = 1.0;
+        let mut offset = 0.0;
+
+        for _ in 0..octaves {
+            sum += self.get(x * freq + offset, y * freq - offset) * amp;
+            norm += amp;
+            amp *= persistence;
+            freq *= lacunarity;
+            offset += 37.13;
+        }
+
+        if norm > 0.0 { sum / norm } else { 0.0 }
+    }
 }

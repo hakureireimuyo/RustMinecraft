@@ -48,9 +48,12 @@ const MAX_VIEW_RADIUS: i32 = 32;
 const DEFAULT_LOAD_RADIUS: i32 = 96;
 const MIN_LOAD_RADIUS: i32 = 16;
 const MAX_LOAD_RADIUS: i32 = 192;
-/// 每帧最多生成多少个区块（完整 / 仅表面）
+/// 每帧最多生成多少个区块（完整 / 仅表面）。
+///
+/// fBm 每列要算 7 个八度，一个表面区块 256 列 ≈ 1800 次噪声，
+/// 48 个/帧大约 1.5 ms，是移动时不掉帧的上限。
 const BUDGET_FULL: usize = 2;
-const BUDGET_SURFACE: usize = 128;
+const BUDGET_SURFACE: usize = 48;
 
 pub struct App {
     window: Option<Arc<Window>>,
