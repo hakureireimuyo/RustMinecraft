@@ -33,6 +33,8 @@ pub struct GpuContext {
     pub config: wgpu::SurfaceConfiguration,
     /// 每帧清屏颜色。
     pub clear_color: wgpu::Color,
+    /// 设备是否支持线框渲染（`PolygonMode::Line`）
+    pub supports_wireframe: bool,
 }
 
 impl GpuContext {
@@ -79,9 +81,20 @@ impl GpuContext {
         // ---- 4. Device + Queue ----
         // device 是「逻辑设备」，一切资源（buffer/texture/pipeline）都由它创建；
         // queue 负责把录制好的命令提交给 GPU。
+        // 线框调试需要这个特性；不是所有后端都支持（WebGL 就没有），先探测再请求
+        let supports_wireframe = adapter
+            .features()
+            .contains(wgpu::Features::POLYGON_MODE_LINE);
+        let required_features = if supports_wireframe {
+            wgpu::Features::POLYGON_MODE_LINE
+        } else {
+            wgpu::Features::empty()
+        };
+
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("main-device"),
+                required_features,
                 ..Default::default()
             })
             .await
@@ -128,6 +141,7 @@ impl GpuContext {
                 b: 0.83,
                 a: 1.0,
             },
+            supports_wireframe,
         }
     }
 

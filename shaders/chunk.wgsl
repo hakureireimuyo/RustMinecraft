@@ -1,10 +1,7 @@
-// 区块渲染：纹理数组 + 固定面明暗 + AO
+// 区块渲染：一个顶点着色器 + 多个片元入口（调试模式）
 //
-// 纹理数组（texture_2d_array）与图集的区别：
-//   - 图集：一张大图，UV 要在整图范围内换算，mip 会把相邻格子混在一起
-//   - 数组：N 张同尺寸贴图叠成「层」，每层有自己的 mip 链，完全不渗色
-//
-// 采样时多一个参数：层索引（对应方块的贴图编号）
+// 顶点阶段完全相同，只是片元阶段换成不同的可视化方式。
+// 这样切换模式不需要重建网格，也不影响性能测量的可比性。
 
 struct Globals {
     view_proj: mat4x4<f32>,
@@ -13,18 +10,17 @@ struct Globals {
 
 @group(0) @binding(0) var<uniform> globals: Globals;
 
-// 纹理数组：D2 的 array 版本
 @group(1) @binding(0) var block_textures: texture_2d_array<f32>;
 @group(1) @binding(1) var block_sampler: sampler;
 
 struct VertexInput {
     @location(0) position: vec3<f32>, // 世界坐标
     @location(1) normal: vec3<f32>,
-    @location(2) uv: vec2<f32>, // 层内 0..1
+    @location(2) uv: vec2<f32>,
     @location(3) ao: f32,
-    @location(4) layer: u32, // 第几层贴图
-    // RGBA8（Unorm8x4）会在这里自动变成 vec4<f32>，每个分量 0..1
-    @location(5) tint: vec4<f32>, // 顶点色乘数
+    @location(4) layer: u32,
+    // rgb = 颜色乘数，a = 调试用：这个四边形的面积（方块数）
+    @location(5) tint: vec4<f32>,
 };
 
 struct VertexOutput {
@@ -32,9 +28,9 @@ struct VertexOutput {
     @location(0) normal: vec3<f32>,
     @location(1) uv: vec2<f32>,
     @location(2) ao: f32,
-    // 整数不能插值 → 必须 flat（同一个三角形内取第一个顶点的值）
     @location(3) @interpolate(flat) layer: u32,
     @location(4) tint: vec4<f32>,
+    @location(5) world_pos: vec3<f32>,
 };
 
 @vertex
@@ -46,6 +42,7 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     out.ao = in.ao;
     out.layer = in.layer;
     out.tint = in.tint;
+    out.world_pos = in.position;
     return out;
 }
 
@@ -58,17 +55,57 @@ fn face_shade(n: vec3<f32>) -> f32 {
     return top + bottom + sides_z + sides_x;
 }
 
+fn ao_curve(ao: f32) -> f32 {
+    return 0.15 + 0.85 * ao * ao;
+}
+
+// ---------------- 模式 0：最终画面 ----------------
 @fragment
-fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+fn fs_textured(in: VertexOutput) -> @location(0) vec4<f32> {
     let shade = face_shade(normalize(in.normal));
-    let ao = 0.15 + 0.85 * in.ao * in.ao;
-
-    // 第 3 个参数是数组层索引；mip 由硬件按屏幕像素密度自动选择
+    let ao = ao_curve(in.ao);
     let texel = textureSample(block_textures, block_sampler, in.uv, in.layer);
+    return vec4<f32>(texel.rgb * in.tint.rgb * shade * ao, 1.0);
+}
 
-    // 贴图 × 顶点色（草顶面靠它把灰度图染成绿色）× 面明暗 × AO
-    let lit = texel.rgb * in.tint.rgb * shade * ao;
+// ---------------- 模式 1/2：纯几何（Solid / Wireframe 共用） ----------------
+@fragment
+fn fs_solid(in: VertexOutput) -> @location(0) vec4<f32> {
+    let shade = face_shade(normalize(in.normal));
+    return vec4<f32>(vec3<f32>(0.8, 0.8, 0.8) * shade, 1.0);
+}
 
-    // 输出线性颜色；surface 是 sRGB 格式，硬件自动做 linear → sRGB 编码
-    return vec4<f32>(lit, 1.0);
+// ---------------- 模式 3：AO ----------------
+@fragment
+fn fs_ao(in: VertexOutput) -> @location(0) vec4<f32> {
+    return vec4<f32>(vec3<f32>(in.ao), 1.0);
+}
+
+// ---------------- 模式 4：法线 ----------------
+@fragment
+fn fs_normal(in: VertexOutput) -> @location(0) vec4<f32> {
+    return vec4<f32>(normalize(in.normal) * 0.5 + vec3<f32>(0.5), 1.0);
+}
+
+// ---------------- 模式 5：四边形面积热力图 ----------------
+// 每片方块 = 1，越大的合并矩形越暖（蓝 → 绿 → 黄 → 红）
+@fragment
+fn fs_quad_area(in: VertexOutput) -> @location(0) vec4<f32> {
+    // tint 是 Unorm8x4：进到 shader 已经是 0..1，要先还原成 0..255
+    let area = in.tint.a * 255.0;
+    let t = clamp(area / 48.0, 0.0, 1.0);
+    let r = clamp(t * 2.0, 0.0, 1.0);
+    let g = clamp(2.0 - t * 4.0, 0.0, 1.0) + clamp(t * 4.0 - 2.0, 0.0, 1.0);
+    let b = clamp(1.0 - t * 2.0, 0.0, 1.0);
+    return vec4<f32>(vec3<f32>(r, g, b) * 0.9, 1.0);
+}
+
+// ---------------- 模式 6：区块随机色 ----------------
+@fragment
+fn fs_chunk_color(in: VertexOutput) -> @location(0) vec4<f32> {
+    // 用世界坐标推出所属区块
+    let cell = floor(in.world_pos.xz / 16.0);
+    let h = fract(sin(dot(cell, vec2<f32>(12.9898, 78.233))) * 43758.5453);
+    let rgb = vec3<f32>(h, fract(h * 7.31), fract(h * 3.17));
+    return vec4<f32>(rgb * 0.55 + 0.2, 1.0);
 }

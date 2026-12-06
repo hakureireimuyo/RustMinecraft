@@ -36,10 +36,13 @@ use crate::world::mesher;
 pub mod frustum;
 pub mod hud;
 pub mod mesh;
+pub mod modes;
 pub mod pipeline;
 pub mod uniforms;
 
 use crate::render::hud::Hud;
+use crate::render::modes::RenderMode;
+use crate::render::pipeline::ChunkPipelines;
 
 /// 每帧统计，给 F3 面板用
 #[derive(Default, Clone, Copy)]
@@ -63,7 +66,9 @@ struct ChunkMesh {
 }
 
 pub struct Renderer {
-    pipeline: wgpu::RenderPipeline,
+    pipelines: ChunkPipelines,
+    /// 当前调试模式
+    mode: RenderMode,
     /// `None` 表示这个区块已经处理过，但没有任何可见面（例如全空气）
     chunk_meshes: HashMap<ChunkPos, Option<ChunkMesh>>,
     globals_buffer: wgpu::Buffer,
@@ -77,7 +82,7 @@ pub struct Renderer {
 
 impl Renderer {
     pub fn new(gpu: &GpuContext, tiles: Vec<image::RgbaImage>) -> Self {
-        let chunk_pipeline = pipeline::create_chunk_pipeline(gpu);
+        let pipelines = pipeline::create_chunk_pipelines(gpu);
 
         let textures = BlockTextures::load(&gpu.device, &gpu.queue, tiles);
 
@@ -90,7 +95,7 @@ impl Renderer {
 
         let globals_bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("globals-bind-group"),
-            layout: &chunk_pipeline.globals_layout,
+            layout: &pipelines.globals_layout,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
                 resource: globals_buffer.as_entire_binding(),
@@ -99,7 +104,7 @@ impl Renderer {
 
         let atlas_bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("block-textures-bind-group"),
-            layout: &chunk_pipeline.atlas_layout,
+            layout: &pipelines.atlas_layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
@@ -118,7 +123,8 @@ impl Renderer {
         let hud = Hud::new(&gpu.device, &gpu.queue, gpu.config.format);
 
         Self {
-            pipeline: chunk_pipeline.pipeline,
+            pipelines,
+            mode: RenderMode::Textured,
             chunk_meshes: HashMap::new(),
             globals_buffer,
             globals_bind_group,
@@ -132,6 +138,20 @@ impl Renderer {
     pub fn resize(&mut self, gpu: &GpuContext) {
         let (width, height) = gpu.size();
         self.depth_view = create_depth_view(&gpu.device, width, height);
+    }
+
+    /// 切换到下一个调试模式，返回新模式名
+    pub fn cycle_mode(&mut self) -> RenderMode {
+        self.mode = self.mode.next();
+        self.mode
+    }
+
+    pub fn mode(&self) -> RenderMode {
+        self.mode
+    }
+
+    pub fn set_mode(&mut self, mode: RenderMode) {
+        self.mode = mode;
     }
 
     /// 每帧调用：同步区块网格（卸载远处的、补缺失的）。
@@ -286,7 +306,7 @@ impl Renderer {
                 multiview_mask: None,
             });
 
-            pass.set_pipeline(&self.pipeline);
+            pass.set_pipeline(self.pipelines.get(self.mode));
             pass.set_bind_group(0, &self.globals_bind_group, &[]);
             pass.set_bind_group(1, &self.atlas_bind_group, &[]);
 

@@ -146,7 +146,14 @@ impl ApplicationHandler for App {
             t0.elapsed()
         );
 
-        let renderer = Renderer::new(&gpu, tiles);
+        let mut renderer = Renderer::new(&gpu, tiles);
+        // 允许用 `MC_MODE=0..6` 指定初始渲染模式（方便截图/对比）
+        if let Ok(v) = std::env::var("MC_MODE")
+            && let Ok(i) = v.parse::<usize>()
+            && let Some(mode) = crate::render::modes::RenderMode::from_index(i)
+        {
+            renderer.set_mode(mode);
+        }
 
         log::info!("操作：左键点击窗口抓鼠标 | WASD 移动 | Space 上升 | Shift 下降 | Ctrl 加速 | Esc 释放鼠标");
 
@@ -252,6 +259,11 @@ impl ApplicationHandler for App {
                         gpu.toggle_vsync();
                     }
                 }
+                if self.input.just_pressed(KeyCode::KeyM) {
+                    if let Some(renderer) = &mut self.renderer {
+                        renderer.cycle_mode();
+                    }
+                }
 
                 // ---- 3. 视角 ----
                 let (dx, dy) = self.input.mouse_delta;
@@ -279,6 +291,11 @@ impl ApplicationHandler for App {
                 // ---- 6. 渲染 ----
                 let stats = self.renderer.as_ref().map(|r| r.stats).unwrap_or_default();
                 let vsync = self.gpu.as_ref().map(|g| g.vsync_enabled()).unwrap_or(true);
+                let mode = self
+                    .renderer
+                    .as_ref()
+                    .map(|r| r.mode().name())
+                    .unwrap_or("-");
                 if self.show_debug {
                     self.overlay = build_overlay(
                         self.fps,
@@ -288,6 +305,7 @@ impl ApplicationHandler for App {
                         stats,
                         self.view_radius,
                         vsync,
+                        mode,
                     );
                 }
                 let overlay = if self.show_debug {
@@ -344,22 +362,25 @@ fn build_overlay(
     stats: RenderStats,
     view_radius: i32,
     vsync: bool,
+    mode: &str,
 ) -> String {
     let p = camera.position;
     let frame_ms = if fps > 0.0 { 1000.0 / fps } else { 0.0 };
 
     format!(
         "FPS {:.0} ({:.1} MS)  VSYNC {}\n\
+         MODE {}\n\
          XYZ {:.1} / {:.1} / {:.1}\n\
          CHUNK {} / {}\n\
          YAW {:.0} PITCH {:.0}\n\
          VIEW {}  LOADED {}\n\
          DRAWN {}  CULLED {}\n\
          TRIS {}\n\
-         MINUS / EQUAL VIEW   V VSYNC",
+         M MODE   MINUS / EQUAL VIEW   V VSYNC",
         fps,
         frame_ms,
         if vsync { "ON" } else { "OFF" },
+        mode,
         p.x,
         p.y,
         p.z,

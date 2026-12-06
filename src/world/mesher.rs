@@ -326,7 +326,14 @@ pub fn build_mesh(world: &World, pos: ChunkPos) -> MeshData {
                             uv: [tu, tv],
                             ao: key.ao[i] as f32 * 0.25,
                             layer: key.layer,
-                            tint: [key.tint[0], key.tint[1], key.tint[2], 255],
+                            // a 通道复用为「四边形面积（方块数）」，
+                            // 只给 QuadArea 调试模式用，正常渲染忽略
+                            tint: [
+                                key.tint[0],
+                                key.tint[1],
+                                key.tint[2],
+                                (du * dv).min(255) as u8,
+                            ],
                         });
                     }
 

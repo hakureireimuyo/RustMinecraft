@@ -1,25 +1,39 @@
-//! 管线创建。
+//! 管线创建：**每种调试模式一条 RenderPipeline**。
 //!
-//! 现在只有一种管线：区块网格（顶点 / 索引，不含实例槽）。
+//! 它们共用同一个顶点着色器和顶点布局，只换：
+//! - 片元入口（`fs_textured` / `fs_ao` / ...）
+//! - 光栅化状态（线框模式用 `PolygonMode::Line` + 关闭背面剔除）
 //!
-//! 和第 6 步的实例化管线相比只改了一处：`buffers` 里少了一个 `Instance::layout()`，
-//! 因为几何已经按区块烘焙好，每个区块只有一次 draw。
+//! 做成多条管线而不是在 shader 里 `if mode == 1`，有两个好处：
+//! 1. 没有分支开销，且驱动能针对每种模式单独优化
+//! 2. 切换模式只改一次 `set_pipeline`，不影响几何数据的可比性
+//!
+//! ⚠️ `PolygonMode::Line` 需要设备特性 `POLYGON_MODE_LINE`，
+//! 不是所有后端都支持（WebGL 就没有），所以启动时探测一次。
 
 use crate::gpu::GpuContext;
 use crate::gpu::buffer::Vertex;
+use crate::render::modes::RenderMode;
 
 /// 深度缓冲格式。`Depth32Float` 精度高、带宽适中。
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
-pub struct ChunkPipeline {
-    pub pipeline: wgpu::RenderPipeline,
+pub struct ChunkPipelines {
     /// group 0：每帧的相机 uniform
     pub globals_layout: wgpu::BindGroupLayout,
-    /// group 1：纹理图集 + 采样器
+    /// group 1：方块贴图（纹理数组）+ 采样器
     pub atlas_layout: wgpu::BindGroupLayout,
+    /// 下标 = `RenderMode as usize`
+    pipelines: Vec<wgpu::RenderPipeline>,
 }
 
-pub fn create_chunk_pipeline(gpu: &GpuContext) -> ChunkPipeline {
+impl ChunkPipelines {
+    pub fn get(&self, mode: RenderMode) -> &wgpu::RenderPipeline {
+        &self.pipelines[mode as usize]
+    }
+}
+
+pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
     let shader = gpu
         .device
         .create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -44,10 +58,7 @@ pub fn create_chunk_pipeline(gpu: &GpuContext) -> ChunkPipeline {
             }],
         });
 
-    // group 1：纹理 + 采样器
-    //
-    // `sample_type: Float { filterable: true }` 决定了这张贴图能不能用过滤采样；
-    // `SamplerBindingType::Filtering` 表示采样器可以带过滤（Nearest 也属于这一类）。
+    // group 1：纹理数组 + 采样器
     let atlas_layout = gpu
         .device
         .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -58,7 +69,6 @@ pub fn create_chunk_pipeline(gpu: &GpuContext) -> ChunkPipeline {
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        // 纹理数组：D2 的数组版本
                         view_dimension: wgpu::TextureViewDimension::D2Array,
                         multisampled: false,
                     },
@@ -77,62 +87,85 @@ pub fn create_chunk_pipeline(gpu: &GpuContext) -> ChunkPipeline {
         .device
         .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("chunk-pipeline-layout"),
-            // 顺序必须和 shader 里的 @group(0) / @group(1) 一致
             bind_group_layouts: &[Some(&globals_layout), Some(&atlas_layout)],
             immediate_size: 0,
         });
 
-    let pipeline = gpu
-        .device
-        .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("chunk-pipeline"),
-            layout: Some(&layout),
+    let mut pipelines = Vec::with_capacity(RenderMode::ALL.len());
 
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[Some(Vertex::layout())],
-            },
+    for mode in RenderMode::ALL {
+        // 线框需要设备支持；不支持时自动退回填充模式
+        let wireframe = mode.is_wireframe() && gpu.supports_wireframe;
+        if mode.is_wireframe() && !gpu.supports_wireframe {
+            log::warn!("设备不支持 POLYGON_MODE_LINE，线框模式将退化为填充模式");
+        }
 
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: Some(wgpu::Face::Back),
-                unclipped_depth: false,
-                polygon_mode: wgpu::PolygonMode::Fill,
-                conservative: false,
-            },
+        let pipeline = gpu
+            .device
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(mode.name()),
+                layout: Some(&layout),
 
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    // 所有模式共用同一个顶点着色器
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(Vertex::layout())],
+                },
 
-            multisample: wgpu::MultisampleState::default(),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    strip_index_format: None,
+                    front_face: wgpu::FrontFace::Ccw,
+                    // 线框模式不剔除背面，否则会看到「半空中的线」
+                    cull_mode: if wireframe {
+                        None
+                    } else {
+                        Some(wgpu::Face::Back)
+                    },
+                    unclipped_depth: false,
+                    polygon_mode: if wireframe {
+                        wgpu::PolygonMode::Line
+                    } else {
+                        wgpu::PolygonMode::Fill
+                    },
+                    conservative: false,
+                },
 
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: gpu.config.format,
-                    blend: Some(wgpu::BlendState::REPLACE),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
 
-            multiview_mask: None,
-            cache: None,
-        });
+                multisample: wgpu::MultisampleState::default(),
 
-    ChunkPipeline {
-        pipeline,
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(mode.entry_point()),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: gpu.config.format,
+                        blend: Some(wgpu::BlendState::REPLACE),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+
+                multiview_mask: None,
+                cache: None,
+            });
+
+        pipelines.push(pipeline);
+    }
+
+    log::info!("已创建 {} 条调试渲染管线", pipelines.len());
+
+    ChunkPipelines {
         globals_layout,
         atlas_layout,
+        pipelines,
     }
 }
