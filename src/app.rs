@@ -344,14 +344,18 @@ impl ApplicationHandler for App {
                     && let Some(renderer) = &self.renderer
                 {
                     let s = renderer.stats;
+                    let (quads, faces, _) = renderer.geometry_totals();
                     log::info!(
-                        "FPS {:.0} ({:.2} MS) | 聚簇 {} 画 {} 剔 {} | 三角形 {} | 视距 {} | 已加载区块 {}",
+                        "FPS {:.0} ({:.2} MS) | 聚簇 {} 画 {} 剔 {} | 三角形 {} | 四边形 {} / 单位面 {} (均值 {:.2}) | 视距 {} | 区块 {}",
                         self.fps,
                         if self.fps > 0.0 { 1000.0 / self.fps } else { 0.0 },
                         s.clusters,
                         s.drawn,
                         s.culled,
                         s.triangles,
+                        quads,
+                        faces,
+                        if quads > 0 { faces as f64 / quads as f64 } else { 0.0 },
                         self.view_radius,
                         self.world.loaded_count(),
                     );
