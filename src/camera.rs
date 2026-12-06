@@ -82,8 +82,18 @@ impl Camera {
     pub fn apply_look_delta(&mut self, dx: f32, dy: f32, sensitivity: f32) {
         // clamp 到 ±89°，避免视线与 Y 轴平行导致 look_to_mat4 的 up 向量退化
         const MAX_PITCH: f32 = std::f32::consts::FRAC_PI_2 - 0.01;
+        const TAU: f32 = std::f32::consts::TAU;
 
-        self.yaw += dx * sensitivity;
+        // yaw 环绕回 [0, 2π)。
+        //
+        // 为什么必须做：f32 的尾数只有 24 位，数值越大精度越差。
+        // 一直往一个方向转会累积到几万弧度，此时最小可分辨步长约 0.5°，
+        // 表现为「转动变得一格一格」。环绕之后 yaw 永远在 6.28 以内，
+        // 精度始终是一流的。sin/cos 本来就是周期函数，环绕不改变朝向。
+        //
+        // 用 rem_euclid 而不是 `%`：后者对负数向 0 取整，会得到负的 yaw。
+        self.yaw = (self.yaw + dx * sensitivity).rem_euclid(TAU);
+
         self.pitch = (self.pitch - dy * sensitivity).clamp(-MAX_PITCH, MAX_PITCH);
     }
 
