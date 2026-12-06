@@ -234,6 +234,9 @@ pub fn build_mesh(world: &World, pos: ChunkPos) -> MeshData {
                     // ---- 顶点 ----
                     // 这个面用纹理数组的第几层（草方块顶面和侧面不同）
                     let layer = info.layers[face_index] as u32;
+                    // 这个面的颜色乘数（草顶面灰色贴图 × 绿色 = 有颜色的草）
+                    let t = info.tints[face_index];
+                    let tint = [t[0], t[1], t[2], 255];
 
                     let base = vertices.len() as u32;
                     for (i, corner) in face.corners.iter().enumerate() {
@@ -250,6 +253,7 @@ pub fn build_mesh(world: &World, pos: ChunkPos) -> MeshData {
                             uv: [u, v],
                             ao: ao[i],
                             layer,
+                            tint,
                         });
                     }
 

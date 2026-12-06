@@ -30,21 +30,25 @@ pub struct Vertex {
     pub ao: f32,
     /// 纹理数组的层索引（即方块这个面用哪张贴图）
     pub layer: u32,
+    /// 顶点色乘数，RGBA8。用 `Unorm8x4` 上传，省空间且够用。
+    /// 草方块顶面靠它乘上群系色（贴图本身是灰度）。
+    pub tint: [u8; 4],
 }
 
 impl Vertex {
     /// `@location(n)` 编号必须和 WGSL 一一对应
-    const ATTRS: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
+    const ATTRS: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
         0 => Float32x3,
         1 => Float32x3,
         2 => Float32x2,
         3 => Float32,
-        4 => Uint32
+        4 => Uint32,
+        5 => Unorm8x4
     ];
 
     pub fn layout() -> wgpu::VertexBufferLayout<'static> {
         wgpu::VertexBufferLayout {
-            // 12 + 12 + 8 + 4 + 4 = 40 字节
+            // 12 + 12 + 8 + 4 + 4 + 4 = 44 字节
             array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &Self::ATTRS,

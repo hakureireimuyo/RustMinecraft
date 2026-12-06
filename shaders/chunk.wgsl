@@ -23,6 +23,8 @@ struct VertexInput {
     @location(2) uv: vec2<f32>, // 层内 0..1
     @location(3) ao: f32,
     @location(4) layer: u32, // 第几层贴图
+    // RGBA8（Unorm8x4）会在这里自动变成 vec4<f32>，每个分量 0..1
+    @location(5) tint: vec4<f32>, // 顶点色乘数
 };
 
 struct VertexOutput {
@@ -32,6 +34,7 @@ struct VertexOutput {
     @location(2) ao: f32,
     // 整数不能插值 → 必须 flat（同一个三角形内取第一个顶点的值）
     @location(3) @interpolate(flat) layer: u32,
+    @location(4) tint: vec4<f32>,
 };
 
 @vertex
@@ -42,6 +45,7 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     out.uv = in.uv;
     out.ao = in.ao;
     out.layer = in.layer;
+    out.tint = in.tint;
     return out;
 }
 
@@ -62,7 +66,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // 第 3 个参数是数组层索引；mip 由硬件按屏幕像素密度自动选择
     let texel = textureSample(block_textures, block_sampler, in.uv, in.layer);
 
-    let lit = texel.rgb * shade * ao;
+    // 贴图 × 顶点色（草顶面靠它把灰度图染成绿色）× 面明暗 × AO
+    let lit = texel.rgb * in.tint.rgb * shade * ao;
 
     // 输出线性颜色；surface 是 sRGB 格式，硬件自动做 linear → sRGB 编码
     return vec4<f32>(lit, 1.0);

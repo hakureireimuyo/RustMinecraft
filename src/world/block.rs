@@ -32,12 +32,21 @@ const fn uniform_layers(layer: u16) -> [u16; 6] {
     [layer; 6]
 }
 
+/// 草方块顶面的颜色。
+/// MC 的 `grass_block_top` 是**灰度图**，真实颜色靠这个乘数着色，
+/// 所以换群系只需要换这个值（不需要换贴图）。
+/// `#91BD59` = MC 平原草色。
+const GRASS_GREEN: [u8; 3] = [145, 189, 89];
+const WHITE: [u8; 3] = [255, 255, 255];
+
 pub struct BlockInfo {
     pub name: &'static str,
     /// 邻居是它时，当前面是否被完全遮挡
     pub is_opaque: bool,
     /// 六个面的纹理层索引
     pub layers: [u16; 6],
+    /// 六个面的颜色乘数（白色 = 不改变贴图）
+    pub tints: [[u8; 3]; 6],
 }
 
 static INFO: [BlockInfo; 4] = [
@@ -45,16 +54,19 @@ static INFO: [BlockInfo; 4] = [
         name: "air",
         is_opaque: false,
         layers: uniform_layers(0),
+        tints: [WHITE; 6],
     },
     BlockInfo {
         name: "stone",
         is_opaque: true,
         layers: uniform_layers(LAYER_STONE),
+        tints: [WHITE; 6],
     },
     BlockInfo {
         name: "dirt",
         is_opaque: true,
         layers: uniform_layers(LAYER_DIRT),
+        tints: [WHITE; 6],
     },
     BlockInfo {
         name: "grass",
@@ -67,6 +79,16 @@ static INFO: [BlockInfo; 4] = [
             LAYER_DIRT,
             LAYER_GRASS_SIDE,
             LAYER_GRASS_SIDE,
+        ],
+        // 只有顶面染成草绿：灰度的 grass_top × 这个颜色 = 有颜色的草
+        // 侧面贴图里已经画好了绿色草边，不需要再乘
+        tints: [
+            WHITE,
+            WHITE,
+            GRASS_GREEN,
+            WHITE,
+            WHITE,
+            WHITE,
         ],
     },
 ];
