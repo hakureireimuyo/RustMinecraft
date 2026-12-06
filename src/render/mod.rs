@@ -119,10 +119,12 @@ struct ClusterOrigin {
 #[derive(Default, Clone, Copy)]
 pub struct RenderStats {
     pub clusters: usize,
-    /// 实际绘制的聚簇数（= draw call 数）
+    /// 实际绘制的聚簇数
     pub drawn: usize,
     pub culled: usize,
     pub triangles: usize,
+    /// 实际提交的 draw_indexed 次数（按区块分段后可能多于 drawn）
+    pub draws: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -164,6 +166,22 @@ struct ClusterMesh {
     step: i32,
     /// 该聚簇几何里的空洞数（自检用）
     holes: u32,
+    /// 簇内 16 个区块各自的索引区间与 AABB（按区块剔除用）
+    chunks: Vec<ChunkDraw>,
+}
+
+/// 一个区块在聚簇 mesh 里的切片。
+///
+/// mesher 是按区块顺序追加顶点的，所以每个区块对应一段**连续**的索引，
+/// 于是「按区块剔除」不需要逐块 draw：把可见块合并成若干连续段，
+/// 每段提交一次 `draw_indexed` 就行。
+/// 视锥是凸的，投在 4×4 网格上通常只切出一两块区域，
+/// 所以 draw call 只会从 1 涨到 1～3 次，而三角形能少画一大截。
+struct ChunkDraw {
+    index_start: u32,
+    index_count: u32,
+    min: Vec3,
+    max: Vec3,
 }
 
 /// 正在拼装的聚簇
@@ -179,6 +197,7 @@ struct PartialCluster {
     /// 本次拼装使用的 LOD 步长
     step: i32,
     holes: u32,
+    chunks: Vec<ChunkDraw>,
 }
 
 impl PartialCluster {
@@ -194,6 +213,7 @@ impl PartialCluster {
             faces: 0,
             step,
             holes: 0,
+            chunks: Vec::new(),
         }
     }
 }
@@ -418,6 +438,7 @@ impl Renderer {
 
                 if !data.is_empty() {
                     let base = p.vertices.len() as u32;
+                    let index_start = p.indices.len() as u32;
                     p.vertices.extend_from_slice(&data.vertices);
                     p.indices.extend(data.indices.iter().map(|i| i + base));
                     p.quads += data.quads;
@@ -425,17 +446,28 @@ impl Renderer {
                     p.holes += data.holes;
 
                     let (ox, oz) = pos.origin();
-                    p.min = p.min.min(Vec3::new(ox as f32, 0.0, oz as f32));
                     // 必须用 `slot()` 而不是 `chunk()`：
                     // `chunk()` 只对完整精度的区块返回 Some，远景的 Surface 区块会拿到 None，
                     // 于是 max_y 退化成 1，整个聚簇的 AABB 变成 [0, 2] 的贴地薄片。
                     // 那样视锥剔除会拿一个根本不代表地形的盒子去判断，
                     // 转动视角时远处地形就会莫名其妙地成片消失/出现。
-                    p.max = p.max.max(Vec3::new(
+                    let top = world.slot(pos).map(|c| c.max_y()).unwrap_or(1) as f32 + 1.0;
+
+                    let cmin = Vec3::new(ox as f32, 0.0, oz as f32);
+                    let cmax = Vec3::new(
                         ox as f32 + CHUNK_SIZE_X as f32,
-                        world.slot(pos).map(|c| c.max_y()).unwrap_or(1) as f32 + 1.0,
+                        top,
                         oz as f32 + CHUNK_SIZE_Z as f32,
-                    ));
+                    );
+                    p.min = p.min.min(cmin);
+                    p.max = p.max.max(cmax);
+
+                    p.chunks.push(ChunkDraw {
+                        index_start,
+                        index_count: (p.indices.len() as u32) - index_start,
+                        min: cmin,
+                        max: cmax,
+                    });
                 }
 
                 p.meshed[idx] = true;
@@ -499,6 +531,7 @@ impl Renderer {
                 faces: p.faces,
                 step: p.step,
                 holes: p.holes,
+                chunks: p.chunks,
             }),
         );
     }
@@ -571,6 +604,7 @@ impl Renderer {
         let mut drawn = 0usize;
         let mut culled = 0usize;
         let mut triangles = 0usize;
+        let mut draws = 0usize;
 
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -602,15 +636,44 @@ impl Renderer {
             pass.set_bind_group(1, &self.atlas_bind_group, &[]);
 
             for cluster in self.clusters.values().flatten() {
-                if frustum.intersects_aabb(cluster.min, cluster.max) {
-                    // 每个聚簇换一次 group 2（原点）
-                    pass.set_bind_group(2, &cluster.bind_group, &[]);
-                    cluster.mesh.draw(&mut pass);
-                    drawn += 1;
-                    triangles += cluster.mesh.index_count as usize / 3;
-                } else {
+                if !frustum.intersects_aabb(cluster.min, cluster.max) {
                     culled += 1;
+                    continue;
                 }
+                drawn += 1;
+
+                // 逐区块剔除。
+                //
+                // mesher 按区块顺序追加索引，所以一个区块 = 一段连续索引。
+                // 视锥是凸的，投在 4×4 的区块网格上只会切出一两块区域，
+                // 于是「连续可见区块」通常就是 1～3 段，每段一次 draw_indexed。
+                // 这样既不用为每个区块单独提交 draw call，又能把视锥外的地块挖掉。
+                pass.set_bind_group(2, &cluster.bind_group, &[]);
+                cluster.mesh.bind(&mut pass);
+
+                let mut run_start: Option<u32> = None;
+                let mut run_count = 0u32;
+                let mut runs = 0usize;
+
+                for c in &cluster.chunks {
+                    if frustum.intersects_aabb(c.min, c.max) {
+                        if run_start.is_none() {
+                            run_start = Some(c.index_start);
+                        }
+                        run_count += c.index_count;
+                        triangles += c.index_count as usize / 3;
+                    } else if let Some(s) = run_start.take() {
+                        cluster.mesh.draw_range(&mut pass, s, run_count);
+                        run_count = 0;
+                        runs += 1;
+                    }
+                }
+                if let Some(s) = run_start {
+                    cluster.mesh.draw_range(&mut pass, s, run_count);
+                    runs += 1;
+                }
+
+                draws += runs;
             }
 
             // 过渡期的旧几何（新 LOD 还没烘完）。
@@ -628,6 +691,7 @@ impl Renderer {
             drawn,
             culled,
             triangles,
+            draws,
         };
 
         if let Some(text) = overlay {
