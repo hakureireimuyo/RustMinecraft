@@ -81,7 +81,7 @@ impl App {
             grabbed: false,
             last_frame: Instant::now(),
             last_cam_chunk: None,
-            view_radius: DEFAULT_VIEW_RADIUS,
+            view_radius: env_view_radius(),
             show_debug: true,
             fps: 0.0,
             overlay: String::new(),
@@ -316,6 +316,15 @@ impl ApplicationHandler for App {
             window.request_redraw();
         }
     }
+}
+
+/// 视距可由环境变量覆盖：`MC_VIEW_RADIUS=32`（方便压测）
+fn env_view_radius() -> i32 {
+    std::env::var("MC_VIEW_RADIUS")
+        .ok()
+        .and_then(|s| s.parse::<i32>().ok())
+        .unwrap_or(DEFAULT_VIEW_RADIUS)
+        .clamp(MIN_VIEW_RADIUS, MAX_VIEW_RADIUS)
 }
 
 /// 相机所在的世界坐标 → 区块坐标
