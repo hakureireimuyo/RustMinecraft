@@ -45,6 +45,7 @@
 //! 3. **坐标**：顶点直接烘焙成**世界坐标**，所以渲染时模型矩阵是单位矩阵。
 
 use crate::gpu::buffer::Vertex;
+use crate::texture::AtlasLayout;
 use crate::world::World;
 use crate::world::block;
 use crate::world::coords::{CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z, ChunkPos};
@@ -133,8 +134,29 @@ fn vertex_ao(side1: bool, side2: bool, edge_corner: bool) -> f32 {
     1.0 - count as f32 * 0.25
 }
 
+/// 面内局部 UV（0..1）。
+///
+/// 目标：贴图的「上」对准世界的「上」（+Y），并且每个面从外面看都不镜像、不旋转 90°。
+/// `corner` 是相对方块最小角的坐标（每个分量 0 或 1）。
+/// 返回的 v 已经翻转——图像 y 轴向下，世界 y 轴向上。
+///
+/// 顺序与 `FACES` 一致：+X, -X, +Y, -Y, +Z, -Z。
+fn local_uv(face_index: usize, corner: &[f32; 3]) -> (f32, f32) {
+    let (x, y, z) = (corner[0], corner[1], corner[2]);
+    match face_index {
+        0 => (1.0 - z, 1.0 - y), // +X
+        1 => (z, 1.0 - y),       // -X
+        2 => (x, z),             // +Y（俯视）
+        3 => (x, 1.0 - z),       // -Y（仰视）
+        4 => (x, 1.0 - y),       // +Z
+        _ => (1.0 - x, 1.0 - y), // -Z
+    }
+}
+
 /// 生成一个区块的网格。
-pub fn build_mesh(world: &World, pos: ChunkPos) -> MeshData {
+///
+/// `atlas` 只用来把「图集格子索引」换算成 UV 矩形，不涉及 GPU。
+pub fn build_mesh(world: &World, pos: ChunkPos, atlas: &AtlasLayout) -> MeshData {
     let mut vertices = Vec::new();
     let mut indices = Vec::new();
 
@@ -179,7 +201,7 @@ pub fn build_mesh(world: &World, pos: ChunkPos) -> MeshData {
                 let wy = y as i32;
                 let wz = origin_z + z as i32;
 
-                for face in FACES.iter() {
+                for (face_index, face) in FACES.iter().enumerate() {
                     let (dx, dy, dz) = face.dir;
 
                     // ⭐ 遮挡面剔除：邻居不透明 → 这个面永远看不到 → 不生成任何顶点
@@ -213,8 +235,18 @@ pub fn build_mesh(world: &World, pos: ChunkPos) -> MeshData {
                     }
 
                     // ---- 顶点 ----
+                    // 这个面用图集的哪一格（草方块顶面和侧面不同）
+                    let (uv0, uv1) = atlas.tile_rect(info.tiles[face_index]);
+
                     let base = vertices.len() as u32;
                     for (i, corner) in face.corners.iter().enumerate() {
+                        // 面内的 (0..1, 0..1) 局部坐标 → 图集 UV
+                        let (u, v) = local_uv(face_index, corner);
+                        let uv = [
+                            uv0[0] + (uv1[0] - uv0[0]) * u,
+                            uv0[1] + (uv1[1] - uv0[1]) * v,
+                        ];
+
                         vertices.push(Vertex {
                             position: [
                                 wx as f32 + corner[0],
@@ -222,7 +254,7 @@ pub fn build_mesh(world: &World, pos: ChunkPos) -> MeshData {
                                 wz as f32 + corner[2],
                             ],
                             normal: face.normal,
-                            color: info.color,
+                            uv,
                             ao: ao[i],
                         });
                     }

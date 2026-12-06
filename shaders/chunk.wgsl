@@ -1,11 +1,9 @@
-// 区块网格渲染：MC 风格的固定面明暗 + 顶点 AO
+// 区块网格渲染：纹理图集 + 固定面明暗 + 顶点 AO
 //
-// 为什么不用真实的 Lambert 光照？
-// - 方块的面法线只有 6 种，逐像素算 dot(n, L) 的结果和「按面的朝向选一个常数」
-//   几乎没有区别，但要多做几百万次乘加。
-// - MC 的做法是给每个朝向一个固定系数：顶面 1.0、±Z 侧面 0.8、±X 侧面 0.6、底面 0.5。
-//   便宜、稳定，并且在视觉上强化了「方块」的几何感。
-// - 真正的方向性光照留给太阳、生物、实体的动态光照系统。
+// 两个 bind group 的分工：
+//   group 0 → 每帧都变的相机数据（uniform buffer）
+//   group 1 → 不常变的纹理资源（图集 + 采样器）
+// 这样每帧只更新 group 0，group 1 建一次就够。
 
 struct Globals {
     view_proj: mat4x4<f32>,
@@ -14,17 +12,21 @@ struct Globals {
 
 @group(0) @binding(0) var<uniform> globals: Globals;
 
+// 图集是 sRGB 格式的纹理，采样时硬件会自动把 sRGB 解码成线性值
+@group(1) @binding(0) var atlas: texture_2d<f32>;
+@group(1) @binding(1) var atlas_sampler: sampler;
+
 struct VertexInput {
     @location(0) position: vec3<f32>, // 世界坐标
     @location(1) normal: vec3<f32>,
-    @location(2) color: vec3<f32>,
+    @location(2) uv: vec2<f32>, // 已算好半像素内缩的图集 UV
     @location(3) ao: f32,
 };
 
 struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) normal: vec3<f32>,
-    @location(1) color: vec3<f32>,
+    @location(1) uv: vec2<f32>,
     @location(2) ao: f32,
 };
 
@@ -33,14 +35,13 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     var out: VertexOutput;
     out.clip_position = globals.view_proj * vec4<f32>(in.position, 1.0);
     out.normal = in.normal;
-    out.color = in.color;
-    // AO 会被线性插值，顶点阶段不做任何处理
+    out.uv = in.uv;
     out.ao = in.ao;
     return out;
 }
 
-// 固定面明暗：法线是轴对齐单位向量，所以恰好只有一项非零。
-// 无分支写法：顶 1.0 / 底 0.5 / ±Z 0.8 / ±X 0.6
+// 固定面明暗：法线是轴对齐单位向量，恰好只有一项非零。
+// 顶 1.0 / 底 0.5 / ±Z 0.8 / ±X 0.6
 fn face_shade(n: vec3<f32>) -> f32 {
     let top = max(n.y, 0.0) * 1.0;
     let bottom = max(-n.y, 0.0) * 0.5;
@@ -53,17 +54,13 @@ fn face_shade(n: vec3<f32>) -> f32 {
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let shade = face_shade(normalize(in.normal));
 
-    // AO 曲线：直接用 in.ao（1.0 / 0.75 / 0.5 / 0.25 / 0）对比太温和，
-    // 平方后再留一个 0.15 的下限，让墙角明显变暗但不会死黑。
-    //   无遮挡 1.00 → 1.00
-    //   一侧遮挡 0.75 → 0.63
-    //   两侧遮挡 0.50 → 0.36
-    //   三角遮挡 0.25 → 0.20
-    //   内凹角   0.00 → 0.15
+    // AO 曲线：平方 + 0.15 下限，让墙角明显变暗但不会死黑
     let ao = 0.15 + 0.85 * in.ao * in.ao;
 
-    // 颜色 × 面朝向系数 × 环境光遮蔽
-    let lit = in.color * shade * ao;
+    // 最近邻采样：像素风的关键。texel 已经在图集里，直接取色
+    let texel = textureSample(atlas, atlas_sampler, in.uv);
+
+    let lit = texel.rgb * shade * ao;
 
     // 输出线性颜色；surface 是 sRGB 格式，硬件会自动做 linear → sRGB 编码
     return vec4<f32>(lit, 1.0);

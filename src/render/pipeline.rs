@@ -13,7 +13,10 @@ pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 pub struct ChunkPipeline {
     pub pipeline: wgpu::RenderPipeline,
-    pub bind_group_layout: wgpu::BindGroupLayout,
+    /// group 0：每帧的相机 uniform
+    pub globals_layout: wgpu::BindGroupLayout,
+    /// group 1：纹理图集 + 采样器
+    pub atlas_layout: wgpu::BindGroupLayout,
 }
 
 pub fn create_chunk_pipeline(gpu: &GpuContext) -> ChunkPipeline {
@@ -24,27 +27,57 @@ pub fn create_chunk_pipeline(gpu: &GpuContext) -> ChunkPipeline {
             source: wgpu::ShaderSource::Wgsl(include_str!("../../shaders/chunk.wgsl").into()),
         });
 
-    let bind_group_layout =
-        gpu.device
-            .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("globals-bind-group-layout"),
-                entries: &[wgpu::BindGroupLayoutEntry {
+    // group 0 / binding 0：uniform buffer
+    let globals_layout = gpu
+        .device
+        .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("globals-bind-group-layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+
+    // group 1：纹理 + 采样器
+    //
+    // `sample_type: Float { filterable: true }` 决定了这张贴图能不能用过滤采样；
+    // `SamplerBindingType::Filtering` 表示采样器可以带过滤（Nearest 也属于这一类）。
+    let atlas_layout = gpu
+        .device
+        .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("atlas-bind-group-layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
                     },
                     count: None,
-                }],
-            });
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
 
     let layout = gpu
         .device
         .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("chunk-pipeline-layout"),
-            bind_group_layouts: &[Some(&bind_group_layout)],
+            // 顺序必须和 shader 里的 @group(0) / @group(1) 一致
+            bind_group_layouts: &[Some(&globals_layout), Some(&atlas_layout)],
             immediate_size: 0,
         });
 
@@ -98,6 +131,7 @@ pub fn create_chunk_pipeline(gpu: &GpuContext) -> ChunkPipeline {
 
     ChunkPipeline {
         pipeline,
-        bind_group_layout,
+        globals_layout,
+        atlas_layout,
     }
 }

@@ -12,6 +12,7 @@ use crate::gpu::GpuContext;
 use crate::render::mesh::GpuMesh;
 use crate::render::pipeline::DEPTH_FORMAT;
 use crate::render::uniforms::Globals;
+use crate::texture::TextureAtlas;
 use crate::world::World;
 use crate::world::coords::ChunkPos;
 use crate::world::mesher;
@@ -26,12 +27,16 @@ pub struct Renderer {
     chunk_meshes: Vec<(ChunkPos, GpuMesh)>,
     globals_buffer: wgpu::Buffer,
     globals_bind_group: wgpu::BindGroup,
+    atlas_bind_group: wgpu::BindGroup,
     depth_view: wgpu::TextureView,
 }
 
 impl Renderer {
     pub fn new(gpu: &GpuContext, world: &World) -> Self {
         let chunk_pipeline = pipeline::create_chunk_pipeline(gpu);
+
+        // 纹理图集：先加载，因为 mesher 需要它把格子索引换算成 UV
+        let atlas = TextureAtlas::load(&gpu.device, &gpu.queue);
 
         // ---- 把每个区块烘焙成 mesh 并上传 ----
         let started = std::time::Instant::now();
@@ -42,7 +47,7 @@ impl Renderer {
         let mut ao_sum = 0.0f64;
 
         for (pos, _chunk) in world.chunks() {
-            let data = mesher::build_mesh(world, *pos);
+            let data = mesher::build_mesh(world, *pos, &atlas.layout);
             if data.is_empty() {
                 continue;
             }
@@ -105,11 +110,27 @@ impl Renderer {
 
         let globals_bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("globals-bind-group"),
-            layout: &chunk_pipeline.bind_group_layout,
+            layout: &chunk_pipeline.globals_layout,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
                 resource: globals_buffer.as_entire_binding(),
             }],
+        });
+
+        // group 1：把图集和采样器绑给 shader
+        let atlas_bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("atlas-bind-group"),
+            layout: &chunk_pipeline.atlas_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&atlas.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&atlas.sampler),
+                },
+            ],
         });
 
         let (width, height) = gpu.size();
@@ -120,6 +141,7 @@ impl Renderer {
             chunk_meshes,
             globals_buffer,
             globals_bind_group,
+            atlas_bind_group,
             depth_view,
         }
     }
@@ -196,6 +218,7 @@ impl Renderer {
 
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.globals_bind_group, &[]);
+            pass.set_bind_group(1, &self.atlas_bind_group, &[]);
 
             for (_pos, mesh) in &self.chunk_meshes {
                 mesh.draw(&mut pass);
