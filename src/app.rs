@@ -260,8 +260,13 @@ impl ApplicationHandler for App {
                     }
                 }
                 if self.input.just_pressed(KeyCode::KeyM) {
+                    let back = self.input.is_held(KeyCode::ShiftLeft);
                     if let Some(renderer) = &mut self.renderer {
-                        renderer.cycle_mode();
+                        if back {
+                            renderer.prev_mode();
+                        } else {
+                            renderer.cycle_mode();
+                        }
                     }
                 }
 
@@ -291,11 +296,20 @@ impl ApplicationHandler for App {
                 // ---- 6. 渲染 ----
                 let stats = self.renderer.as_ref().map(|r| r.stats).unwrap_or_default();
                 let vsync = self.gpu.as_ref().map(|g| g.vsync_enabled()).unwrap_or(true);
-                let mode = self
+                let mode_text = self
                     .renderer
                     .as_ref()
-                    .map(|r| r.mode().name())
-                    .unwrap_or("-");
+                    .map(|r| {
+                        let m = r.mode();
+                        format!(
+                            "{}/{} {} - {}",
+                            m.index() + 1,
+                            crate::render::modes::RenderMode::ALL.len(),
+                            m.name(),
+                            m.hint()
+                        )
+                    })
+                    .unwrap_or_default();
                 if self.show_debug {
                     self.overlay = build_overlay(
                         self.fps,
@@ -305,7 +319,7 @@ impl ApplicationHandler for App {
                         stats,
                         self.view_radius,
                         vsync,
-                        mode,
+                        &mode_text,
                     );
                 }
                 let overlay = if self.show_debug {
@@ -376,7 +390,7 @@ fn build_overlay(
          VIEW {}  LOADED {}\n\
          DRAWN {}  CULLED {}\n\
          TRIS {}\n\
-         M MODE   MINUS / EQUAL VIEW   V VSYNC",
+         M MODE   SHIFT M BACK   MINUS / EQUAL VIEW   V VSYNC",
         fps,
         frame_ms,
         if vsync { "ON" } else { "OFF" },

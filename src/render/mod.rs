@@ -140,9 +140,15 @@ impl Renderer {
         self.depth_view = create_depth_view(&gpu.device, width, height);
     }
 
-    /// 切换到下一个调试模式，返回新模式名
+    /// 切换到下一个调试模式，返回新模式
     pub fn cycle_mode(&mut self) -> RenderMode {
         self.mode = self.mode.next();
+        self.mode
+    }
+
+    /// 切换到上一个调试模式
+    pub fn prev_mode(&mut self) -> RenderMode {
+        self.mode = self.mode.prev();
         self.mode
     }
 

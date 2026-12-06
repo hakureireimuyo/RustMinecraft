@@ -42,8 +42,30 @@ impl RenderMode {
         Self::ALL[(i + 1) % Self::ALL.len()]
     }
 
+    pub fn prev(self) -> Self {
+        let i = self as usize;
+        Self::ALL[(i + Self::ALL.len() - 1) % Self::ALL.len()]
+    }
+
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
     pub fn from_index(i: usize) -> Option<Self> {
         Self::ALL.get(i).copied()
+    }
+
+    /// HUD 上显示的一句话说明（字体只支持大写字母）
+    pub fn hint(self) -> &'static str {
+        match self {
+            Self::Textured => "FINAL RESULT",
+            Self::Solid => "GEOMETRY ONLY",
+            Self::Wireframe => "MERGED QUADS",
+            Self::Ao => "AMBIENT OCCLUSION",
+            Self::Normal => "FACE NORMALS",
+            Self::QuadArea => "QUAD AREA HEATMAP",
+            Self::ChunkColor => "CHUNK BOUNDARIES",
+        }
     }
 
     /// F3 面板上显示的名字（字体只支持大写字母）

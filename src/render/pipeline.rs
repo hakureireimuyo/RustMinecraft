@@ -136,7 +136,13 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: DEPTH_FORMAT,
                     depth_write_enabled: Some(true),
-                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    // 线框用 LessEqual：共边的两个三角形深度完全相同，
+                    // 用 Less 会因为浮点误差把一部分边线裁掉，看起来像「断线」
+                    depth_compare: Some(if wireframe {
+                        wgpu::CompareFunction::LessEqual
+                    } else {
+                        wgpu::CompareFunction::Less
+                    }),
                     stencil: wgpu::StencilState::default(),
                     bias: wgpu::DepthBiasState::default(),
                 }),
