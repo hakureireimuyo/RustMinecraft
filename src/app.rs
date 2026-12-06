@@ -67,6 +67,8 @@ pub struct App {
     fps: f32,
     /// F3 面板文本（每帧重建）
     overlay: String,
+    /// 帧计数，用于周期性输出性能日志
+    frame_counter: u64,
 }
 
 impl App {
@@ -85,6 +87,7 @@ impl App {
             show_debug: true,
             fps: 0.0,
             overlay: String::new(),
+            frame_counter: 0,
         }
     }
 
@@ -335,7 +338,26 @@ impl ApplicationHandler for App {
                     renderer.render(gpu, camera, overlay);
                 }
 
-                // ---- 7. 清瞬时输入 ----
+                // ---- 7. 周期性性能日志 ----
+                self.frame_counter += 1;
+                if self.frame_counter % 120 == 0
+                    && let Some(renderer) = &self.renderer
+                {
+                    let s = renderer.stats;
+                    log::info!(
+                        "FPS {:.0} ({:.2} MS) | 聚簇 {} 画 {} 剔 {} | 三角形 {} | 视距 {} | 已加载区块 {}",
+                        self.fps,
+                        if self.fps > 0.0 { 1000.0 / self.fps } else { 0.0 },
+                        s.clusters,
+                        s.drawn,
+                        s.culled,
+                        s.triangles,
+                        self.view_radius,
+                        self.world.loaded_count(),
+                    );
+                }
+
+                // ---- 8. 清瞬时输入 ----
                 self.input.end_frame();
             }
 
@@ -388,7 +410,7 @@ fn build_overlay(
          CHUNK {} / {}\n\
          YAW {:.0} PITCH {:.0}\n\
          VIEW {}  LOADED {}\n\
-         DRAWN {}  CULLED {}\n\
+         CLUSTERS {}  DRAWN {}  CULLED {}\n\
          TRIS {}\n\
          M MODE   SHIFT M BACK   MINUS / EQUAL VIEW   V VSYNC",
         fps,
@@ -404,6 +426,7 @@ fn build_overlay(
         camera.pitch.to_degrees(),
         view_radius,
         world.loaded_count(),
+        stats.clusters,
         stats.drawn,
         stats.culled,
         stats.triangles,
