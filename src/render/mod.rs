@@ -1,14 +1,30 @@
-//! 渲染层：把 CPU 侧几何变成 GPU draw call。
+//! 渲染层：区块网格的增量上传、视锥剔除、每帧绘制。
 //!
-//! 现在每个区块一个 `GpuMesh`，一帧里循环 draw：
+//! # 一帧的结构
 //!
 //! ```text
-//! set_pipeline（一次）
-//! for chunk in chunks { set_vertex_buffer / set_index_buffer / draw_indexed }
+//! update()  ── 卸载远处区块 → 有预算地补缺失的网格
+//! render()  ── 更新 uniform → 视锥剔除 → draw
 //! ```
+//!
+//! # 为什么要「预算」
+//!
+//! 生成一个区块网格在 debug 下要几毫秒。如果一帧里补 200 个，就会卡住好几秒。
+//! 所以每帧只补固定数量（`MESH_BUDGET`），世界会在前一两秒内「慢慢长出来」，
+//! 但画面始终流畅。这也是真实游戏里「区块加载排队」的基本思路。
+//!
+//! # 卸载半径为什么比可见半径大
+//!
+//! 玩家在区块边界来回走时，如果加载/卸载用同一个半径，会反复卸载再生成。
+//! 卸载半径多留一圈可以避免这种抖动（类似 CPU 缓存的工作方式）。
+
+use std::collections::HashMap;
+
+use glam::Vec3;
 
 use crate::camera::Camera;
 use crate::gpu::GpuContext;
+use crate::render::frustum::Frustum;
 use crate::render::mesh::GpuMesh;
 use crate::render::pipeline::DEPTH_FORMAT;
 use crate::render::uniforms::Globals;
@@ -17,14 +33,25 @@ use crate::world::World;
 use crate::world::coords::ChunkPos;
 use crate::world::mesher;
 
+pub mod frustum;
 pub mod mesh;
 pub mod pipeline;
 pub mod uniforms;
 
+/// 每帧最多烘焙多少个区块网格
+const MESH_BUDGET: usize = 4;
+
+/// 一个区块的 GPU 资源 + 用于视锥剔除的包围盒
+struct ChunkMesh {
+    mesh: GpuMesh,
+    min: Vec3,
+    max: Vec3,
+}
+
 pub struct Renderer {
     pipeline: wgpu::RenderPipeline,
-    /// 每个已加载区块的 GPU 网格
-    chunk_meshes: Vec<(ChunkPos, GpuMesh)>,
+    /// `None` 表示这个区块已经处理过，但没有任何可见面（例如全空气）
+    chunk_meshes: HashMap<ChunkPos, Option<ChunkMesh>>,
     globals_buffer: wgpu::Buffer,
     globals_bind_group: wgpu::BindGroup,
     atlas_bind_group: wgpu::BindGroup,
@@ -32,75 +59,11 @@ pub struct Renderer {
 }
 
 impl Renderer {
-    pub fn new(gpu: &GpuContext, world: &World, tiles: Vec<image::RgbaImage>) -> Self {
+    pub fn new(gpu: &GpuContext, tiles: Vec<image::RgbaImage>) -> Self {
         let chunk_pipeline = pipeline::create_chunk_pipeline(gpu);
 
-        // GPU 侧纹理数组（+ 自动 mipmap）
         let textures = BlockTextures::load(&gpu.device, &gpu.queue, tiles);
 
-        // ---- 把每个区块烘焙成 mesh 并上传 ----
-        let started = std::time::Instant::now();
-        let mut chunk_meshes = Vec::new();
-        let mut total_vertices = 0usize;
-        let mut total_triangles = 0usize;
-        let mut ao_min = 1.0f32;
-        let mut ao_sum = 0.0f64;
-
-        for (pos, _chunk) in world.chunks() {
-            let data = mesher::build_mesh(world, *pos);
-            if data.is_empty() {
-                continue;
-            }
-
-            for v in &data.vertices {
-                ao_min = ao_min.min(v.ao);
-                ao_sum += v.ao as f64;
-            }
-
-            total_vertices += data.vertices.len();
-            total_triangles += data.triangle_count();
-
-            let label = format!("chunk-{}-{}", pos.x, pos.z);
-            let mesh =
-                GpuMesh::from_vertices_indices(&gpu.device, &label, &data.vertices, &data.indices);
-            chunk_meshes.push((*pos, mesh));
-        }
-
-        log::info!(
-            "区块网格：{} 个区块 / {} 顶点 / {} 三角形（面剔除后，耗时 {:?}）",
-            chunk_meshes.len(),
-            total_vertices,
-            total_triangles,
-            started.elapsed()
-        );
-
-        log::info!(
-            "AO 统计：min={:.2} avg={:.3}",
-            ao_min,
-            ao_sum / total_vertices.max(1) as f64
-        );
-
-        // 对照组：如果不做面剔除，每个非空气方块都要出 6 个面 = 12 个三角形
-        let mut naive_triangles = 0usize;
-        for (_, chunk) in world.chunks() {
-            for y in 0..chunk.max_y() {
-                for z in 0..crate::world::coords::CHUNK_SIZE_Z {
-                    for x in 0..crate::world::coords::CHUNK_SIZE_X {
-                        if !crate::world::block::is_air(chunk.get(x, y, z)) {
-                            naive_triangles += 12;
-                        }
-                    }
-                }
-            }
-        }
-        log::info!(
-            "面剔除效果：不剔除 {} 三角形 → 剔除后 {} 三角形，减少 {:.1}%",
-            naive_triangles,
-            total_triangles,
-            (1.0 - total_triangles as f64 / naive_triangles.max(1) as f64) * 100.0
-        );
-
-        // ---- 全局 uniform ----
         let globals_buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("globals-uniform-buffer"),
             size: Globals::SIZE,
@@ -117,7 +80,6 @@ impl Renderer {
             }],
         });
 
-        // group 1：把纹理数组和采样器绑给 shader
         let atlas_bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("block-textures-bind-group"),
             layout: &chunk_pipeline.atlas_layout,
@@ -138,7 +100,7 @@ impl Renderer {
 
         Self {
             pipeline: chunk_pipeline.pipeline,
-            chunk_meshes,
+            chunk_meshes: HashMap::new(),
             globals_buffer,
             globals_bind_group,
             atlas_bind_group,
@@ -151,10 +113,91 @@ impl Renderer {
         self.depth_view = create_depth_view(&gpu.device, width, height);
     }
 
+    /// 每帧调用：同步区块网格（卸载远处的、补缺失的）。
+    pub fn update(
+        &mut self,
+        gpu: &GpuContext,
+        world: &World,
+        camera_chunk: ChunkPos,
+        view_radius: i32,
+    ) {
+        // ---- 1. 卸载远处区块 ----
+        let keep = view_radius + 2;
+        self.chunk_meshes.retain(|pos, _| {
+            (pos.x - camera_chunk.x).abs() <= keep && (pos.z - camera_chunk.z).abs() <= keep
+        });
+
+        // ---- 2. 找出需要烘焙的区块 ----
+        let mut pending: Vec<ChunkPos> = world
+            .chunks()
+            .map(|(pos, _)| *pos)
+            .filter(|pos| {
+                // 只在可见半径内
+                (pos.x - camera_chunk.x).abs() <= view_radius
+                    && (pos.z - camera_chunk.z).abs() <= view_radius
+            })
+            // 还没处理过
+            .filter(|pos| !self.chunk_meshes.contains_key(pos))
+            // 邻居齐全（否则遮挡判断与 AO 会算错）
+            .filter(|pos| world.has_neighbors(*pos))
+            .collect();
+
+        if pending.is_empty() {
+            return;
+        }
+
+        // 近的优先，玩家周围的区块先出现
+        pending.sort_by_key(|pos| {
+            let dx = pos.x - camera_chunk.x;
+            let dz = pos.z - camera_chunk.z;
+            dx * dx + dz * dz
+        });
+
+        // ---- 3. 按预算烘焙（每个区块一次 mesher + 一次 buffer 上传）----
+        for pos in pending.into_iter().take(MESH_BUDGET) {
+            let data = mesher::build_mesh(world, pos);
+            if data.is_empty() {
+                // 记下来，避免下一帧重复尝试
+                self.chunk_meshes.insert(pos, None);
+                continue;
+            }
+
+            let label = format!("chunk-{}-{}", pos.x, pos.z);
+            let mesh = GpuMesh::from_vertices_indices(
+                &gpu.device,
+                &label,
+                &data.vertices,
+                &data.indices,
+            );
+
+            let (origin_x, origin_z) = pos.origin();
+            let top = world
+                .chunk(pos)
+                .map(|c| c.max_y() as f32 + 1.0)
+                .unwrap_or(1.0);
+
+            self.chunk_meshes.insert(
+                pos,
+                Some(ChunkMesh {
+                    mesh,
+                    min: Vec3::new(origin_x as f32, 0.0, origin_z as f32),
+                    max: Vec3::new(origin_x as f32 + 16.0, top, origin_z as f32 + 16.0),
+                }),
+            );
+        }
+
+        log::debug!(
+            "区块网格：已加载 {}（已烘焙 {}）",
+            world.loaded_count(),
+            self.chunk_meshes.len()
+        );
+    }
+
     pub fn render(&mut self, gpu: &mut GpuContext, camera: &Camera) {
         // ---- 1. uniform ----
+        let view_proj = camera.view_proj(gpu.aspect_ratio());
         let globals = Globals {
-            view_proj: camera.view_proj(gpu.aspect_ratio()).to_cols_array_2d(),
+            view_proj: view_proj.to_cols_array_2d(),
             camera_pos: camera.position.extend(1.0).to_array(),
         };
         gpu.queue
@@ -184,7 +227,9 @@ impl Renderer {
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
 
-        // ---- 3. 录制 ----
+        // ---- 3. 视锥剔除 ----
+        let frustum = Frustum::from_view_proj(view_proj);
+
         let mut encoder =
             gpu.device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -220,8 +265,10 @@ impl Renderer {
             pass.set_bind_group(0, &self.globals_bind_group, &[]);
             pass.set_bind_group(1, &self.atlas_bind_group, &[]);
 
-            for (_pos, mesh) in &self.chunk_meshes {
-                mesh.draw(&mut pass);
+            for chunk in self.chunk_meshes.values().flatten() {
+                if frustum.intersects_aabb(chunk.min, chunk.max) {
+                    chunk.mesh.draw(&mut pass);
+                }
             }
         }
 

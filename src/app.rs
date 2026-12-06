@@ -32,6 +32,7 @@ use crate::gpu::GpuContext;
 use crate::input::InputState;
 use crate::render::Renderer;
 use crate::world::World;
+use crate::world::coords::ChunkPos;
 
 /// 鼠标灵敏度：弧度 / 像素。0.0022 接近 MC 默认手感。
 const MOUSE_SENSITIVITY: f32 = 0.0022;
@@ -39,8 +40,8 @@ const MOUSE_SENSITIVITY: f32 = 0.0022;
 const FLY_SPEED: f32 = 8.0;
 /// 世界种子：决定地形形状（同种子 = 同地形）
 const WORLD_SEED: u32 = 20261205;
-/// 以原点为中心生成 (2r+1)² 个区块（3 → 7×7 = 49 个区块 = 112×112 方块）
-const WORLD_RADIUS: i32 = 3;
+/// 可见半径（区块数）：6 → 13×13 = 169 个区块 ≈ 208×208 方块
+const VIEW_RADIUS: i32 = 6;
 
 pub struct App {
     window: Option<Arc<Window>>,
@@ -54,6 +55,8 @@ pub struct App {
     grabbed: bool,
     /// 上一帧时间，用来算 dt
     last_frame: Instant,
+    /// 上一帧相机所在的区块，用来判断是否需要重新加载周围区块
+    last_cam_chunk: Option<ChunkPos>,
 }
 
 impl App {
@@ -62,11 +65,12 @@ impl App {
             window: None,
             gpu: None,
             renderer: None,
-            world: World::new(),
+            world: World::new(0),
             camera: Camera::default(),
             input: InputState::default(),
             grabbed: false,
             last_frame: Instant::now(),
+            last_cam_chunk: None,
         }
     }
 
@@ -117,13 +121,18 @@ impl ApplicationHandler for App {
 
         let gpu = GpuContext::new(window.clone());
 
-        // 先有世界，再让渲染器把它烘焙成网格
-        let mut world = World::new();
+        // 世界只“按需生成”：先铺一圈初始区块，网格由渲染器按预算慢慢补齐。
+        let mut world = World::new(WORLD_SEED);
+        let start_chunk = chunk_of(&self.camera);
         let t0 = Instant::now();
-        world.generate(WORLD_SEED, WORLD_RADIUS);
-        log::info!("地形生成耗时 {:?}", t0.elapsed());
+        world.generate_area(start_chunk, VIEW_RADIUS + 1);
+        log::info!(
+            "初始区块 {} 个（耗时 {:?}）",
+            world.loaded_count(),
+            t0.elapsed()
+        );
 
-        let renderer = Renderer::new(&gpu, &world, tiles);
+        let renderer = Renderer::new(&gpu, tiles);
 
         log::info!("操作：左键点击窗口抓鼠标 | WASD 移动 | Space 上升 | Shift 下降 | Ctrl 加速 | Esc 释放鼠标");
 
@@ -131,6 +140,7 @@ impl ApplicationHandler for App {
         self.gpu = Some(gpu);
         self.renderer = Some(renderer);
         self.world = world;
+        self.last_cam_chunk = Some(start_chunk);
         self.last_frame = Instant::now();
     }
 
@@ -216,9 +226,19 @@ impl ApplicationHandler for App {
                 };
                 self.camera.fly(self.input.movement_axes(), speed, dt);
 
-                // ---- 4. 渲染 ----
+                // ---- 4. 流式加载 + 渲染 ----
+                let cam_chunk = chunk_of(&self.camera);
+                if self.last_cam_chunk != Some(cam_chunk) {
+                    // 多生成一圈供邻居查询；卸载半径再大一圈防止抖动
+                    self.world.generate_area(cam_chunk, VIEW_RADIUS + 1);
+                    self.world.unload_outside(cam_chunk, VIEW_RADIUS + 2);
+                    self.last_cam_chunk = Some(cam_chunk);
+                }
+
                 let camera = &self.camera;
+                let world = &self.world;
                 if let (Some(gpu), Some(renderer)) = (&mut self.gpu, &mut self.renderer) {
+                    renderer.update(gpu, world, cam_chunk, VIEW_RADIUS);
                     renderer.render(gpu, camera);
                 }
 
@@ -235,4 +255,12 @@ impl ApplicationHandler for App {
             window.request_redraw();
         }
     }
+}
+
+/// 相机所在的世界坐标 → 区块坐标
+fn chunk_of(camera: &Camera) -> ChunkPos {
+    ChunkPos::from_block(
+        camera.position.x.floor() as i32,
+        camera.position.z.floor() as i32,
+    )
 }
