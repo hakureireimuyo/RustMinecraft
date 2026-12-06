@@ -426,9 +426,14 @@ impl Renderer {
 
                     let (ox, oz) = pos.origin();
                     p.min = p.min.min(Vec3::new(ox as f32, 0.0, oz as f32));
+                    // 必须用 `slot()` 而不是 `chunk()`：
+                    // `chunk()` 只对完整精度的区块返回 Some，远景的 Surface 区块会拿到 None，
+                    // 于是 max_y 退化成 1，整个聚簇的 AABB 变成 [0, 2] 的贴地薄片。
+                    // 那样视锥剔除会拿一个根本不代表地形的盒子去判断，
+                    // 转动视角时远处地形就会莫名其妙地成片消失/出现。
                     p.max = p.max.max(Vec3::new(
                         ox as f32 + CHUNK_SIZE_X as f32,
-                        world.chunk(pos).map(|c| c.max_y()).unwrap_or(1) as f32 + 1.0,
+                        world.slot(pos).map(|c| c.max_y()).unwrap_or(1) as f32 + 1.0,
                         oz as f32 + CHUNK_SIZE_Z as f32,
                     ));
                 }
