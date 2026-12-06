@@ -40,10 +40,10 @@ const MOUSE_SENSITIVITY: f32 = 0.0022;
 const FLY_SPEED: f32 = 8.0;
 /// 世界种子：决定地形形状（同种子 = 同地形）
 const WORLD_SEED: u32 = 20261205;
-/// 初始可见半径（区块数）：8 → 17×17 = 289 个区块 ≈ 272×272 方块
-const DEFAULT_VIEW_RADIUS: i32 = 8;
+/// 初始可见半径（区块数）：16 → 33×33 = 1089 个区块 ≈ 528×528 方块
+const DEFAULT_VIEW_RADIUS: i32 = 16;
 const MIN_VIEW_RADIUS: i32 = 2;
-const MAX_VIEW_RADIUS: i32 = 24;
+const MAX_VIEW_RADIUS: i32 = 32;
 
 pub struct App {
     window: Option<Arc<Window>>,
@@ -247,6 +247,11 @@ impl ApplicationHandler for App {
                     self.view_radius = (self.view_radius + 2).min(MAX_VIEW_RADIUS);
                     self.last_cam_chunk = None;
                 }
+                if self.input.just_pressed(KeyCode::KeyV) {
+                    if let Some(gpu) = &mut self.gpu {
+                        gpu.toggle_vsync();
+                    }
+                }
 
                 // ---- 3. 视角 ----
                 let (dx, dy) = self.input.mouse_delta;
@@ -273,6 +278,7 @@ impl ApplicationHandler for App {
 
                 // ---- 6. 渲染 ----
                 let stats = self.renderer.as_ref().map(|r| r.stats).unwrap_or_default();
+                let vsync = self.gpu.as_ref().map(|g| g.vsync_enabled()).unwrap_or(true);
                 if self.show_debug {
                     self.overlay = build_overlay(
                         self.fps,
@@ -281,6 +287,7 @@ impl ApplicationHandler for App {
                         &self.world,
                         stats,
                         self.view_radius,
+                        vsync,
                     );
                 }
                 let overlay = if self.show_debug {
@@ -327,21 +334,23 @@ fn build_overlay(
     world: &World,
     stats: RenderStats,
     view_radius: i32,
+    vsync: bool,
 ) -> String {
     let p = camera.position;
     let frame_ms = if fps > 0.0 { 1000.0 / fps } else { 0.0 };
 
     format!(
-        "FPS {:.0} ({:.1} MS)\n\
+        "FPS {:.0} ({:.1} MS)  VSYNC {}\n\
          XYZ {:.1} / {:.1} / {:.1}\n\
          CHUNK {} / {}\n\
          YAW {:.0} PITCH {:.0}\n\
          VIEW {}  LOADED {}\n\
          DRAWN {}  CULLED {}\n\
          TRIS {}\n\
-         MINUS / EQUAL CHANGE VIEW",
+         MINUS / EQUAL VIEW   V VSYNC",
         fps,
         frame_ms,
+        if vsync { "ON" } else { "OFF" },
         p.x,
         p.y,
         p.z,

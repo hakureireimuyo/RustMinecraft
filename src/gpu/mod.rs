@@ -95,8 +95,12 @@ impl GpuContext {
             .expect("surface 不支持任何 texture format");
 
         // 垂直同步：把提交节奏锁到显示器刷新率（不撕裂，但会限帧）。
-        // 想测性能上限时换成 PresentMode::AutoNoVsync。
-        config.present_mode = wgpu::PresentMode::AutoVsync;
+        // 想测性能上限时：设环境变量 `MC_NO_VSYNC=1`，或运行时按 V 键切换。
+        config.present_mode = if std::env::var("MC_NO_VSYNC").is_ok() {
+            wgpu::PresentMode::AutoNoVsync
+        } else {
+            wgpu::PresentMode::AutoVsync
+        };
 
         surface.configure(&device, &config);
 
@@ -142,6 +146,19 @@ impl GpuContext {
     /// 用当前 config 重新配置交换链（遇到 Outdated 时调用）。
     pub fn reconfigure(&mut self) {
         self.surface.configure(&self.device, &self.config);
+    }
+
+    /// 切换垂直同步（测性能上限时关掉）。
+    pub fn toggle_vsync(&mut self) {
+        self.config.present_mode = match self.config.present_mode {
+            wgpu::PresentMode::AutoVsync => wgpu::PresentMode::AutoNoVsync,
+            _ => wgpu::PresentMode::AutoVsync,
+        };
+        self.surface.configure(&self.device, &self.config);
+    }
+
+    pub fn vsync_enabled(&self) -> bool {
+        matches!(self.config.present_mode, wgpu::PresentMode::AutoVsync)
     }
 
     pub fn size(&self) -> (u32, u32) {

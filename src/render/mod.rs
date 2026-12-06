@@ -53,7 +53,7 @@ pub struct RenderStats {
 }
 
 /// 每帧最多烘焙多少个区块网格
-const MESH_BUDGET: usize = 4;
+const MESH_BUDGET: usize = 6;
 
 /// 一个区块的 GPU 资源 + 用于视锥剔除的包围盒
 struct ChunkMesh {
