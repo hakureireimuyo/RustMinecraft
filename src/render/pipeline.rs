@@ -23,6 +23,8 @@ pub struct ChunkPipelines {
     pub globals_layout: wgpu::BindGroupLayout,
     /// group 1：方块贴图（纹理数组）+ 采样器
     pub atlas_layout: wgpu::BindGroupLayout,
+    /// group 2：每个聚簇的原点 uniform
+    pub cluster_layout: wgpu::BindGroupLayout,
     /// 下标 = `RenderMode as usize`
     pipelines: Vec<wgpu::RenderPipeline>,
 }
@@ -83,16 +85,36 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
             ],
         });
 
+    // group 2：每个聚簇的原点（顶点着色器里 world = local + origin）
+    let cluster_layout =
+        gpu.device
+            .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("cluster-origin-bind-group-layout"),
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                }],
+            });
+
     let layout = gpu
         .device
         .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("chunk-pipeline-layout"),
-            bind_group_layouts: &[Some(&globals_layout), Some(&atlas_layout)],
+            bind_group_layouts: &[
+                Some(&globals_layout),
+                Some(&atlas_layout),
+                Some(&cluster_layout),
+            ],
             immediate_size: 0,
         });
 
     let mut pipelines = Vec::with_capacity(RenderMode::ALL.len());
-
     for mode in RenderMode::ALL {
         // 线框需要设备支持；不支持时自动退回填充模式
         let wireframe = mode.is_wireframe() && gpu.supports_wireframe;
@@ -172,6 +194,7 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
     ChunkPipelines {
         globals_layout,
         atlas_layout,
+        cluster_layout,
         pipelines,
     }
 }

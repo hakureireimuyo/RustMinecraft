@@ -1,29 +1,29 @@
-//! 渲染层：**渲染聚簇 + 跨区块贪心合并** + 视锥剔除 + 调试模式。
+//! 渲染层：**逐区块网格 → 聚簇拼装（减少 draw call）+ 顶点压缩**。
 //!
-//! # 数据流
-//!
-//! ```text
-//! 世界（16×16 区块）───build_region_mesh(4×4 区块)───▶ 一个聚簇的顶点/索引
-//!                                                        │
-//!                                            一次 draw call 画 64×64 方块
-//! ```
-//!
-//! 因为 mesher 直接吃「一个区域」，贪心矩形可以跨过区块边界，
-//! 不再被 16×16 的网格线切断。
-//!
-//! # 每帧
+//! # 结构
 //!
 //! ```text
-//! update()  ── 卸载远处聚簇 → 最多烘焙 1 个聚簇（区域网格较贵）
-//! render()  ── uniform → 视锥剔除（按聚簇 AABB）→ draw
+//! 区块网格（16×16，独立的 mesher 结果）
+//!     │  每帧按预算烘焙若干个区块，攒进 CPU 侧缓冲区
+//!     ▼
+//! 聚簇（4×4 区块 = 64×64）：凑满 16 个 → 一次上传 → 一次 draw call
+//!     │
+//!     ▼
+//! 顶点是压缩格式（12 字节），世界坐标 = 局部坐标 + 聚簇原点（group 2 uniform）
 //! ```
+//!
+//! 关键决定：**区块彼此独立**。改一个方块只需要重建它自己（以及相邻一圈），
+//! 不会牵动整个 64×64 区域。
 
 use std::collections::HashMap;
 
+use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
+use wgpu::util::DeviceExt;
 
 use crate::camera::Camera;
 use crate::gpu::GpuContext;
+use crate::gpu::buffer::Vertex;
 use crate::render::frustum::Frustum;
 use crate::render::hud::Hud;
 use crate::render::mesh::GpuMesh;
@@ -42,22 +42,71 @@ pub mod modes;
 pub mod pipeline;
 pub mod uniforms;
 
-/// 一个聚簇包含 4×4 个区块（= 64×64 方块）
+/// 一个聚簇 = 4×4 个区块
 const CLUSTER_CHUNKS: i32 = 4;
-/// 每帧最多烘焙几个聚簇（一个聚簇要算 64×64 区域的网格，比较贵）
-const CLUSTERS_PER_FRAME: usize = 1;
+/// 每帧最多烘焙多少个区块的网格
+const MESH_BUDGET_CHUNKS: usize = 4;
 
-/// 每帧统计，给 F3 面板用
+/// LOD 分界（单位：聚簇的切比雪夫距离）
+/// <= 2 个聚簇（8 区块 = 128 方块）→ step 1（全细节）
+/// <= 5 个聚簇（20 区块 = 320 方块）→ step 2（1/4 几何）
+/// 更远 → step 4（1/16 几何）
+const LOD_NEAR: i32 = 2;
+const LOD_MID: i32 = 5;
+/// 切换滞回（单位：聚簇距离）。
+///
+/// 没有滞回的话，相机在分界线附近微动一下就会 1→2→1→2 反复重建，
+/// 画面会在两种 LOD 之间不停地「变脸」。
+const LOD_HYST: i32 = 1;
+
+fn lod_step_raw(distance: i32) -> i32 {
+    if distance <= LOD_NEAR {
+        1
+    } else if distance <= LOD_MID {
+        2
+    } else {
+        4
+    }
+}
+
+/// `current` = 该聚簇当前已用的步长。
+/// 只要距离还在「宽化后的当前档位区间」里就保持不变，越过 HYST 才换档。
+fn lod_step(current: Option<i32>, distance: i32) -> i32 {
+    let raw = lod_step_raw(distance);
+    let Some(c) = current else {
+        return raw;
+    };
+    if c == raw {
+        return c;
+    }
+    let keep = match c {
+        1 => distance <= LOD_NEAR + LOD_HYST,
+        2 => (LOD_NEAR - LOD_HYST) < distance && distance <= LOD_MID + LOD_HYST,
+        _ => distance > LOD_MID - LOD_HYST,
+    };
+    if keep { c } else { raw }
+}
+
+fn chebyshev(a: ClusterPos, b: ClusterPos) -> i32 {
+    (a.x - b.x).abs().max((a.z - b.z).abs())
+}
+
+/// 每簇原点 uniform（group 2）
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+struct ClusterOrigin {
+    origin: [f32; 4],
+}
+
 #[derive(Default, Clone, Copy)]
 pub struct RenderStats {
     pub clusters: usize,
-    /// 通过视锥剔除、实际绘制的聚簇数（= draw call 数）
+    /// 实际绘制的聚簇数（= draw call 数）
     pub drawn: usize,
     pub culled: usize,
     pub triangles: usize,
 }
 
-/// 聚簇坐标：覆盖 CLUSTER_CHUNKS × CLUSTER_CHUNKS 个区块
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 struct ClusterPos {
     x: i32,
@@ -75,36 +124,82 @@ impl ClusterPos {
     fn first_chunk(self) -> ChunkPos {
         ChunkPos::new(self.x * CLUSTER_CHUNKS, self.z * CLUSTER_CHUNKS)
     }
+
+    /// 聚簇原点（世界坐标）
+    fn origin(self) -> [i32; 3] {
+        [
+            self.x * CLUSTER_CHUNKS * CHUNK_SIZE_X as i32,
+            0,
+            self.z * CLUSTER_CHUNKS * CHUNK_SIZE_Z as i32,
+        ]
+    }
 }
 
 struct ClusterMesh {
     mesh: GpuMesh,
+    bind_group: wgpu::BindGroup,
     min: Vec3,
     max: Vec3,
-    /// 四边形数量与覆盖的单位面数（用于统计合并效果）
     quads: u32,
     faces: u32,
+    /// 构建时用的 LOD 步长（相机移动后可能过期）
+    step: i32,
+    /// 该聚簇几何里的空洞数（自检用）
+    holes: u32,
+}
+
+/// 正在拼装的聚簇
+struct PartialCluster {
+    vertices: Vec<Vertex>,
+    indices: Vec<u32>,
+    min: Vec3,
+    max: Vec3,
+    meshed: [bool; (CLUSTER_CHUNKS * CLUSTER_CHUNKS) as usize],
+    left: usize,
+    quads: u32,
+    faces: u32,
+    /// 本次拼装使用的 LOD 步长
+    step: i32,
+    holes: u32,
+}
+
+impl PartialCluster {
+    fn new(step: i32) -> Self {
+        Self {
+            vertices: Vec::new(),
+            indices: Vec::new(),
+            min: Vec3::splat(f32::MAX),
+            max: Vec3::splat(f32::MIN),
+            meshed: [false; (CLUSTER_CHUNKS * CLUSTER_CHUNKS) as usize],
+            left: (CLUSTER_CHUNKS * CLUSTER_CHUNKS) as usize,
+            quads: 0,
+            faces: 0,
+            step,
+            holes: 0,
+        }
+    }
 }
 
 pub struct Renderer {
     pipelines: ChunkPipelines,
     mode: RenderMode,
-    /// `None` = 已处理但没有任何可见面
+    greedy: bool,
     clusters: HashMap<ClusterPos, Option<ClusterMesh>>,
+    partial: HashMap<ClusterPos, PartialCluster>,
+    /// LOD 档位变化后「退休」的旧几何。新几何烘培完成前继续画它，
+    /// 否则那片区域会空白几帧（切换时的闪烁）。
+    retired: HashMap<ClusterPos, ClusterMesh>,
     globals_buffer: wgpu::Buffer,
     globals_bind_group: wgpu::BindGroup,
     atlas_bind_group: wgpu::BindGroup,
     depth_view: wgpu::TextureView,
     hud: Hud,
-    /// 是否开启贪心合并（可用 `MC_NO_GREEDY=1` 关掉做对比）
-    greedy: bool,
     pub stats: RenderStats,
 }
 
 impl Renderer {
     pub fn new(gpu: &GpuContext, tiles: Vec<image::RgbaImage>) -> Self {
         let pipelines = pipeline::create_chunk_pipelines(gpu);
-
         let textures = BlockTextures::load(&gpu.device, &gpu.queue, tiles);
 
         let globals_buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
@@ -145,13 +240,15 @@ impl Renderer {
         Self {
             pipelines,
             mode: RenderMode::Textured,
+            greedy: std::env::var("MC_NO_GREEDY").is_err(),
             clusters: HashMap::new(),
+            partial: HashMap::new(),
+            retired: HashMap::new(),
             globals_buffer,
             globals_bind_group,
             atlas_bind_group,
             depth_view,
             hud,
-            greedy: std::env::var("MC_NO_GREEDY").is_err(),
             stats: RenderStats::default(),
         }
     }
@@ -179,18 +276,20 @@ impl Renderer {
         self.mode = mode;
     }
 
-    /// 已烘焙几何的合并统计：(四边形数, 单位面数, 聚簇数)
-    pub fn geometry_totals(&self) -> (u64, u64, usize) {
+    /// 已烘焙几何的合并统计：(四边形数, 单位面数, 聚簇数, 空洞数)
+    pub fn geometry_totals(&self) -> (u64, u64, usize, u64) {
         let mut quads = 0u64;
         let mut faces = 0u64;
+        let mut holes = 0u64;
         for cluster in self.clusters.values().flatten() {
             quads += cluster.quads as u64;
             faces += cluster.faces as u64;
+            holes += cluster.holes as u64;
         }
-        (quads, faces, self.clusters.len())
+        (quads, faces, self.clusters.len(), holes)
     }
 
-    /// 每帧调用：卸载远处聚簇，并烘焙新的聚簇。
+    /// 每帧调用：卸载远处聚簇，按预算烘焙区块，凑满一个聚簇就上传。
     pub fn update(
         &mut self,
         gpu: &GpuContext,
@@ -200,95 +299,190 @@ impl Renderer {
     ) {
         let center = ClusterPos::from_chunk(camera_chunk);
 
-        // ---- 1. 卸载远处聚簇 ----
         let keep = view_radius / CLUSTER_CHUNKS + 2;
-        self.clusters.retain(|cp, _| {
+        let in_range = |cp: &ClusterPos| {
             (cp.x - center.x).abs() <= keep && (cp.z - center.z).abs() <= keep
+        };
+
+        // 卸载远处；相机移动导致 LOD 步长变化的聚簇也要重建。
+        //
+        // 重建时不能直接丢——一个聚簇要 16 个区块、每帧只烘 4 个，
+        // 中间至少 4 帧那片地形是空的。所以先把旧几何放进 `retired`，
+        // 新几何上传时再丢掉。
+        let stale: Vec<ClusterPos> = self
+            .clusters
+            .iter()
+            .filter_map(|(cp, v)| {
+                if !in_range(cp) {
+                    return Some(*cp);
+                }
+                match v {
+                    Some(m) if m.step != lod_step(Some(m.step), chebyshev(*cp, center)) => {
+                        Some(*cp)
+                    }
+                    _ => None,
+                }
+            })
+            .collect();
+        for cp in stale {
+            if let Some(Some(m)) = self.clusters.remove(&cp)
+                && in_range(&cp)
+            {
+                self.retired.insert(cp, m);
+            }
+        }
+        self.retired.retain(|cp, _| in_range(cp));
+        self.partial.retain(|cp, p| {
+            in_range(cp) && p.step == lod_step(Some(p.step), chebyshev(*cp, center))
         });
 
-        // ---- 2. 收集候选（范围内的、还没建的），近的优先 ----
         let radius = (view_radius / CLUSTER_CHUNKS).max(1);
-        let mut candidates: Vec<(i32, ClusterPos)> = Vec::new();
+        let mut budget = MESH_BUDGET_CHUNKS;
+        let mut blocked: Vec<ClusterPos> = Vec::new();
+
+        while budget > 0 {
+            let Some(cp) = self.nearest_unfinished(center, radius, &blocked) else {
+                break;
+            };
+
+            if !self.partial.contains_key(&cp) {
+                self.partial
+                    .insert(cp, PartialCluster::new(lod_step(None, chebyshev(cp, center))));
+            }
+
+            let idx = {
+                let p = &self.partial[&cp];
+                match p.meshed.iter().position(|done| !done) {
+                    Some(i) => i,
+                    None => break,
+                }
+            };
+
+            let (cx0, cz0) = (cp.x * CLUSTER_CHUNKS, cp.z * CLUSTER_CHUNKS);
+            let pos = ChunkPos::new(
+                cx0 + idx as i32 % CLUSTER_CHUNKS,
+                cz0 + idx as i32 / CLUSTER_CHUNKS,
+            );
+            let origin = cp.origin();
+            let step = self.partial[&cp].step;
+
+            // 邻居没就绪 → 这个聚簇本帧跳过
+            let Some(data) = mesher::build_mesh(world, pos, self.greedy, origin, step) else {
+                blocked.push(cp);
+                continue;
+            };
+
+            let complete = {
+                let p = self.partial.get_mut(&cp).unwrap();
+
+                if !data.is_empty() {
+                    let base = p.vertices.len() as u32;
+                    p.vertices.extend_from_slice(&data.vertices);
+                    p.indices.extend(data.indices.iter().map(|i| i + base));
+                    p.quads += data.quads;
+                    p.faces += data.faces;
+                    p.holes += data.holes;
+
+                    let (ox, oz) = pos.origin();
+                    p.min = p.min.min(Vec3::new(ox as f32, 0.0, oz as f32));
+                    p.max = p.max.max(Vec3::new(
+                        ox as f32 + CHUNK_SIZE_X as f32,
+                        world.chunk(pos).map(|c| c.max_y()).unwrap_or(1) as f32 + 1.0,
+                        oz as f32 + CHUNK_SIZE_Z as f32,
+                    ));
+                }
+
+                p.meshed[idx] = true;
+                p.left -= 1;
+                p.left == 0
+            };
+
+            budget -= 1;
+
+            if complete {
+                let p = self.partial.remove(&cp).unwrap();
+                self.upload_cluster(gpu, cp, p);
+            }
+        }
+    }
+
+    fn upload_cluster(&mut self, gpu: &GpuContext, cp: ClusterPos, p: PartialCluster) {
+        if p.indices.is_empty() {
+            self.clusters.insert(cp, None);
+            return;
+        }
+
+        let label = format!("cluster-{}-{}", cp.x, cp.z);
+        let mesh =
+            GpuMesh::from_vertices_indices(&gpu.device, &label, &p.vertices, &p.indices);
+
+        // 新几何就绪，旧 LOD 的过渡几何可以退场了
+        self.retired.remove(&cp);
+
+        // 每簇一个原点 uniform（16 字节）
+        let origin = cp.origin();
+        let uniform = ClusterOrigin {
+            origin: [origin[0] as f32, origin[1] as f32, origin[2] as f32, 0.0],
+        };
+        let buffer_label = format!("{label}-origin");
+        let origin_buffer = gpu
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(&buffer_label),
+                contents: bytemuck::bytes_of(&uniform),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+
+        let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(&buffer_label),
+            layout: &self.pipelines.cluster_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: origin_buffer.as_entire_binding(),
+            }],
+        });
+
+        self.clusters.insert(
+            cp,
+            Some(ClusterMesh {
+                mesh,
+                bind_group,
+                min: p.min,
+                max: p.max,
+                quads: p.quads,
+                faces: p.faces,
+                step: p.step,
+                holes: p.holes,
+            }),
+        );
+    }
+
+    fn nearest_unfinished(
+        &self,
+        center: ClusterPos,
+        radius: i32,
+        blocked: &[ClusterPos],
+    ) -> Option<ClusterPos> {
+        let mut best: Option<(i32, ClusterPos)> = None;
         for dz in -radius..=radius {
             for dx in -radius..=radius {
                 let cp = ClusterPos {
                     x: center.x + dx,
                     z: center.z + dz,
                 };
-                if !self.clusters.contains_key(&cp) {
-                    candidates.push((dx * dx + dz * dz, cp));
+                if self.clusters.contains_key(&cp) || blocked.contains(&cp) {
+                    continue;
+                }
+                let d = dx * dx + dz * dz;
+                if best.is_none_or(|(bd, _)| d < bd) {
+                    best = Some((d, cp));
                 }
             }
         }
-        candidates.sort_by_key(|(d, _)| *d);
-
-        // ---- 3. 按预算烘焙 ----
-        let mut built = 0usize;
-        for (_, cp) in candidates {
-            if built >= CLUSTERS_PER_FRAME {
-                break;
-            }
-
-            let first = cp.first_chunk();
-            // 依赖未就绪（区块或外圈邻居缺失）→ 跳过这个聚簇，试下一个
-            let Some(data) = mesher::build_region_mesh(world, first, CLUSTER_CHUNKS, self.greedy) else {
-                continue;
-            };
-            built += 1;
-
-            if data.is_empty() {
-                self.clusters.insert(cp, None);
-                continue;
-            }
-
-            // 包围盒：只用于视锥剔除，用区域范围 + 最高方块高度即可
-            let mut top = 1.0f32;
-            for dz in 0..CLUSTER_CHUNKS {
-                for dx in 0..CLUSTER_CHUNKS {
-                    let pos = ChunkPos::new(first.x + dx, first.z + dz);
-                    if let Some(chunk) = world.chunk(pos) {
-                        top = top.max(chunk.max_y() as f32 + 1.0);
-                    }
-                }
-            }
-
-            let (ox, oz) = first.origin();
-            let min = Vec3::new(ox as f32, 0.0, oz as f32);
-            let max = Vec3::new(
-                ox as f32 + (CLUSTER_CHUNKS as f32) * CHUNK_SIZE_X as f32,
-                top,
-                oz as f32 + (CLUSTER_CHUNKS as f32) * CHUNK_SIZE_Z as f32,
-            );
-
-            let label = format!("cluster-{}-{}", cp.x, cp.z);
-            let mesh = GpuMesh::from_vertices_indices(
-                &gpu.device,
-                &label,
-                &data.vertices,
-                &data.indices,
-            );
-
-            self.clusters.insert(
-                cp,
-                Some(ClusterMesh {
-                    mesh,
-                    min,
-                    max,
-                    quads: data.quads,
-                    faces: data.faces,
-                }),
-            );
-        }
-
-        log::debug!(
-            "聚簇：已建 {}，世界区块 {}",
-            self.clusters.len(),
-            world.loaded_count()
-        );
+        best.map(|(_, cp)| cp)
     }
 
     pub fn render(&mut self, gpu: &mut GpuContext, camera: &Camera, overlay: Option<&str>) {
-        // ---- 1. uniform ----
         let view_proj = camera.view_proj(gpu.aspect_ratio());
         let globals = Globals {
             view_proj: view_proj.to_cols_array_2d(),
@@ -297,7 +491,6 @@ impl Renderer {
         gpu.queue
             .write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&globals));
 
-        // ---- 2. 取帧 ----
         let frame = match gpu.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame)
             | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
@@ -321,7 +514,6 @@ impl Renderer {
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
 
-        // ---- 3. 视锥剔除 + 绘制 ----
         let frustum = Frustum::from_view_proj(view_proj);
 
         let mut encoder =
@@ -365,11 +557,22 @@ impl Renderer {
 
             for cluster in self.clusters.values().flatten() {
                 if frustum.intersects_aabb(cluster.min, cluster.max) {
+                    // 每个聚簇换一次 group 2（原点）
+                    pass.set_bind_group(2, &cluster.bind_group, &[]);
                     cluster.mesh.draw(&mut pass);
                     drawn += 1;
                     triangles += cluster.mesh.index_count as usize / 3;
                 } else {
                     culled += 1;
+                }
+            }
+
+            // 过渡期的旧几何（新 LOD 还没烘完）。
+            // 同一位置不会同时存在新旧两份，所以只会填住本来会空掉的那一帧区块。
+            for cluster in self.retired.values() {
+                if frustum.intersects_aabb(cluster.min, cluster.max) {
+                    pass.set_bind_group(2, &cluster.bind_group, &[]);
+                    cluster.mesh.draw(&mut pass);
                 }
             }
         }
@@ -381,7 +584,6 @@ impl Renderer {
             triangles,
         };
 
-        // ---- 4. HUD ----
         if let Some(text) = overlay {
             let (w, h) = gpu.size();
             let lines: Vec<&str> = text.lines().collect();
@@ -425,7 +627,6 @@ impl Renderer {
             self.hud.draw(&mut pass);
         }
 
-        // ---- 5. 提交 + 呈现 ----
         gpu.queue.submit(std::iter::once(encoder.finish()));
         gpu.queue.present(frame);
     }
