@@ -401,7 +401,7 @@ impl Renderer {
             shadow_bind_group,
             shadow_matrix: None,
             shadows_enabled: std::env::var_os("MC_NO_SHADOWS").is_none(),
-            occlusion_enabled: std::env::var_os("MC_NO_OCCLUSION").is_none(),
+            occlusion_enabled: std::env::var_os("MC_OCCLUSION").is_some(),
             hud,
             stats: RenderStats::default(),
         }
