@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, Vec2, Vec3};
+use glam::{Mat4, Vec3};
 use wgpu::util::DeviceExt;
 
 use crate::camera::Camera;
@@ -37,6 +37,7 @@ use crate::world::coords::{CHUNK_SIZE_X, CHUNK_SIZE_Z, ChunkPos};
 use crate::world::mesher;
 
 pub mod frustum;
+mod hiz;
 pub mod hud;
 pub mod mesh;
 pub mod modes;
@@ -125,8 +126,8 @@ pub struct RenderStats {
     /// 实际绘制的聚簇数
     pub drawn: usize,
     pub culled: usize,
-    /// 视线被地形遮挡而跳过的区块数
-    pub occluded_chunks: usize,
+    /// 被深度金字塔遮挡的 16³ 子区块数
+    pub occluded_sections: usize,
     pub triangles: usize,
     /// 实际提交的 draw_indexed 次数（按区块分段后可能多于 drawn）
     pub draws: usize,
@@ -228,23 +229,16 @@ struct ClusterMesh {
     step: i32,
     /// 该聚簇几何里的空洞数（自检用）
     holes: u32,
-    /// 簇内 16 个区块各自的索引区间与 AABB（按区块剔除用）
-    chunks: Vec<ChunkDraw>,
+    sections: Vec<SectionDraw>,
 }
 
-/// 一个区块在聚簇 mesh 里的切片。
-///
-/// mesher 是按区块顺序追加顶点的，所以每个区块对应一段**连续**的索引，
-/// 于是「按区块剔除」不需要逐块 draw：把可见块合并成若干连续段，
-/// 每段提交一次 `draw_indexed` 就行。
-/// 视锥是凸的，投在 4×4 网格上通常只切出一两块区域，
-/// 所以 draw call 只会从 1 涨到 1～3 次，而三角形能少画一大截。
-struct ChunkDraw {
+/// 一个非空 16³ 子区块对应一段连续索引，可与相邻可见段合并提交。
+struct SectionDraw {
     index_start: u32,
     index_count: u32,
     min: Vec3,
     max: Vec3,
-    occlusion_points: Vec<Vec3>,
+    id: [i32; 3],
 }
 
 /// 正在拼装的聚簇
@@ -260,7 +254,7 @@ struct PartialCluster {
     /// 本次拼装使用的 LOD 步长
     step: i32,
     holes: u32,
-    chunks: Vec<ChunkDraw>,
+    sections: Vec<SectionDraw>,
 }
 
 impl PartialCluster {
@@ -276,7 +270,7 @@ impl PartialCluster {
             faces: 0,
             step,
             holes: 0,
-            chunks: Vec::new(),
+            sections: Vec::new(),
         }
     }
 }
@@ -301,7 +295,7 @@ pub struct Renderer {
     shadow_bind_group: wgpu::BindGroup,
     shadow_matrix: Option<Mat4>,
     shadows_enabled: bool,
-    occlusion_enabled: bool,
+    hiz: Option<hiz::HiZ>,
     hud: Hud,
     pub stats: RenderStats,
 }
@@ -344,6 +338,7 @@ impl Renderer {
 
         let (width, height) = gpu.size();
         let depth_view = create_depth_view(&gpu.device, width, height);
+        let hiz = std::env::var_os("MC_OCCLUSION").map(|_| hiz::HiZ::new(&gpu.device, &depth_view, (width, height)));
         let shadow_view = gpu
             .device
             .create_texture(&wgpu::TextureDescriptor {
@@ -403,7 +398,7 @@ impl Renderer {
             shadow_bind_group,
             shadow_matrix: None,
             shadows_enabled: std::env::var_os("MC_NO_SHADOWS").is_none(),
-            occlusion_enabled: std::env::var_os("MC_OCCLUSION").is_some(),
+            hiz,
             hud,
             stats: RenderStats::default(),
         }
@@ -412,6 +407,9 @@ impl Renderer {
     pub fn resize(&mut self, gpu: &GpuContext) {
         let (width, height) = gpu.size();
         self.depth_view = create_depth_view(&gpu.device, width, height);
+        if self.hiz.is_some() {
+            self.hiz = Some(hiz::HiZ::new(&gpu.device, &self.depth_view, (width, height)));
+        }
     }
 
     pub fn cycle_mode(&mut self) -> RenderMode {
@@ -558,7 +556,7 @@ impl Renderer {
 
                 if !data.is_empty() {
                     let base = p.vertices.len() as u32;
-                    let index_start = p.indices.len() as u32;
+                    let mut index_start = p.indices.len() as u32;
                     p.vertices.reserve(data.vertices.len());
                     p.indices.reserve(data.indices.len());
                     p.vertices.extend_from_slice(&data.vertices);
@@ -568,29 +566,16 @@ impl Renderer {
                     p.holes += data.holes;
 
                     let (ox, oz) = pos.origin();
-                    // 必须用 `slot()` 而不是 `chunk()`：
-                    // `chunk()` 只对完整精度的区块返回 Some，远景的 Surface 区块会拿到 None，
-                    // 于是 max_y 退化成 1，整个聚簇的 AABB 变成 [0, 2] 的贴地薄片。
-                    // 那样视锥剔除会拿一个根本不代表地形的盒子去判断，
-                    // 转动视角时远处地形就会莫名其妙地成片消失/出现。
-                    let top = world.slot(pos).map(|c| c.max_y()).unwrap_or(1) as f32 + 1.0;
-
-                    let cmin = Vec3::new(ox as f32, 0.0, oz as f32);
-                    let cmax = Vec3::new(
-                        ox as f32 + CHUNK_SIZE_X as f32,
-                        top,
-                        oz as f32 + CHUNK_SIZE_Z as f32,
-                    );
-                    p.min = p.min.min(cmin);
-                    p.max = p.max.max(cmax);
-
-                    p.chunks.push(ChunkDraw {
-                        index_start,
-                        index_count: (p.indices.len() as u32) - index_start,
-                        min: cmin,
-                        max: cmax,
-                        occlusion_points: world.occlusion_points(pos),
-                    });
+                    for (layer, index_count) in data.section_counts.into_iter().enumerate() {
+                        if index_count == 0 { continue; }
+                        let id = [ox, (layer * mesher::SECTION_HEIGHT) as i32, oz];
+                        let min = Vec3::from_array(id.map(|v| v as f32));
+                        let max = min + Vec3::new(CHUNK_SIZE_X as f32, mesher::SECTION_HEIGHT as f32, CHUNK_SIZE_Z as f32);
+                        p.min = p.min.min(min);
+                        p.max = p.max.max(max);
+                        p.sections.push(SectionDraw { index_start, index_count, min, max, id });
+                        index_start += index_count;
+                    }
                 }
 
                 p.meshed[idx] = true;
@@ -607,7 +592,8 @@ impl Renderer {
 
     fn upload_cluster(&mut self, gpu: &GpuContext, cp: ClusterPos, p: PartialCluster) {
         // 新几何就绪，旧 LOD 的过渡几何可以退场了。
-        if self.retired.remove(&cp).is_some() || !p.indices.is_empty() {
+        let replaced = self.retired.remove(&cp).is_some();
+        if replaced || !p.indices.is_empty() {
             self.shadow_matrix = None;
         }
         if p.indices.is_empty() {
@@ -652,7 +638,7 @@ impl Renderer {
                 faces: p.faces,
                 step: p.step,
                 holes: p.holes,
-                chunks: p.chunks,
+                sections: p.sections,
             }),
         );
     }
@@ -694,7 +680,7 @@ impl Renderer {
         gpu: &mut GpuContext,
         camera: &Camera,
         culling_camera: &Camera,
-        world: &World,
+        velocity: Vec3,
         overlay: Option<&str>,
         snapshot_view: bool,
     ) {
@@ -775,11 +761,12 @@ impl Renderer {
 
         let mut drawn = 0usize;
         let mut culled = 0usize;
-        let mut occluded_chunks = 0usize;
+        let mut occluded_sections = 0usize;
         let mut triangles = 0usize;
         let mut draws = 0usize;
-        let culling_camera_xz = Vec2::new(culling_camera.position.x, culling_camera.position.z);
-        let culling_camera_world = culling_camera.position.to_array();
+        let capture = self.hiz.as_mut().is_some_and(|h| h.prepare(Instant::now())) && !snapshot_view;
+        let hidden = self.hiz.as_ref().map(hiz::HiZ::hidden);
+        let mut candidates = Vec::new();
 
         if shadows && self.shadow_matrix != Some(light_view_proj) {
             self.draw_shadow_map(&mut encoder, light_view_proj);
@@ -824,7 +811,7 @@ impl Renderer {
                     view: &self.depth_view,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Discard,
+                        store: if capture { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard },
                     }),
                     stencil_ops: None,
                 }),
@@ -843,18 +830,13 @@ impl Renderer {
             pass.set_bind_group(1, &self.atlas_bind_group, &[]);
             pass.set_bind_group(3, &self.shadow_bind_group, &[]);
 
-            for cluster in self.clusters.values().flatten() {
+            for cluster in self.clusters.values().flatten().chain(self.retired.values()) {
                 if !culling_frustum.intersects_aabb(cluster.min, cluster.max) {
                     culled += 1;
                     continue;
                 }
 
-                // 逐区块剔除。
-                //
-                // mesher 按区块顺序追加索引，所以一个区块 = 一段连续索引。
-                // 视锥是凸的，投在 4×4 的区块网格上只会切出一两块区域，
-                // 于是「连续可见区块」通常就是 1～3 段，每段一次 draw_indexed。
-                // 这样既不用为每个区块单独提交 draw call，又能把视锥外的地块挖掉。
+                // 相邻可见子区块共享一次 draw。
                 pass.set_bind_group(2, &cluster.bind_group, &[]);
                 cluster.mesh.bind(&mut pass);
 
@@ -862,20 +844,13 @@ impl Renderer {
                 let mut run_count = 0u32;
                 let mut runs = 0usize;
 
-                for c in &cluster.chunks {
+                for c in &cluster.sections {
                     let in_frustum = culling_frustum.intersects_aabb(c.min, c.max);
-                    let center = (c.min + c.max) * 0.5;
-                    let center_xz = Vec2::new(center.x, center.z);
-                    let occluded = in_frustum
-                        && self.occlusion_enabled
-                        && culling_camera_xz.distance(center_xz) > 32.0
-                        && !c.occlusion_points.is_empty()
-                        && c.occlusion_points
-                            .iter()
-                            .all(|point| world.ray_occluded(culling_camera_world, *point));
+                    if capture && in_frustum { candidates.push((c.id, c.min, c.max)); }
+                    let occluded = in_frustum && hidden.is_some_and(|ids| ids.contains(&c.id));
 
                     if occluded {
-                        occluded_chunks += 1;
+                        occluded_sections += 1;
                     }
                     if in_frustum && !occluded {
                         if run_start.is_none() {
@@ -898,24 +873,21 @@ impl Renderer {
                 drawn += usize::from(runs > 0);
             }
 
-            // 过渡期的旧几何（新 LOD 还没烘完）。
-            // 同一位置不会同时存在新旧两份，所以只会填住本来会空掉的那一帧区块。
-            for cluster in self.retired.values() {
-                if culling_frustum.intersects_aabb(cluster.min, cluster.max) {
-                    pass.set_bind_group(2, &cluster.bind_group, &[]);
-                    cluster.mesh.draw(&mut pass);
-                }
-            }
         }
 
         self.stats = RenderStats {
-            clusters: self.clusters.len(),
+            clusters: self.clusters.len() + self.retired.len(),
             drawn,
             culled,
-            occluded_chunks,
+            occluded_sections,
             triangles,
             draws,
         };
+
+        if capture {
+            let motion = hiz::Prediction::new(culling_view_proj, velocity, (width, height), culling_camera);
+            self.hiz.as_mut().unwrap().capture(&mut encoder, culling_view_proj, motion, candidates);
+        }
 
         if let Some(text) = overlay {
             let (w, h) = gpu.size();
@@ -977,7 +949,7 @@ fn create_depth_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Te
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: DEPTH_FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
     texture.create_view(&wgpu::TextureViewDescriptor::default())

@@ -6,9 +6,13 @@ use crate::world::block::{self, BlockId};
 use crate::world::coords::{CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z, ChunkPos};
 use crate::world::surface::{SolidSpan, SurfaceChunk};
 
+pub const SECTION_HEIGHT: usize = 16;
+const SECTION_COUNT: usize = CHUNK_SIZE_Y.div_ceil(SECTION_HEIGHT);
+
 pub struct MeshData {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
+    pub section_counts: [u32; SECTION_COUNT],
     pub quads: u32,
     /// 贪心合并前的单位面数。
     pub faces: u32,
@@ -90,6 +94,7 @@ impl QuadKey {
 
 struct MeshBuilder {
     data: MeshData,
+    section_indices: [Vec<u32>; SECTION_COUNT],
     base: [i32; 3],
     greedy: bool,
 }
@@ -100,11 +105,13 @@ impl MeshBuilder {
             data: MeshData {
                 vertices: Vec::with_capacity(1024),
                 indices: Vec::with_capacity(1536),
+                section_counts: [0; SECTION_COUNT],
                 quads: 0,
                 faces: 0,
                 holes: 0,
             },
             base,
+            section_indices: Default::default(),
             greedy,
         }
     }
@@ -133,7 +140,9 @@ impl MeshBuilder {
                     while u + du < width && mask[idx(u + du, v)] == Some(key) {
                         du += 1;
                     }
-                    while v + dv < rows && (u..u + du).all(|x| mask[idx(x, v + dv)] == Some(key)) {
+                    while v + dv < rows
+                        && (av != 1 || (v_start + v + dv) / SECTION_HEIGHT == (v_start + v) / SECTION_HEIGHT)
+                        && (u..u + du).all(|x| mask[idx(x, v + dv)] == Some(key)) {
                         dv += 1;
                     }
                 }
@@ -162,12 +171,28 @@ impl MeshBuilder {
                 } else {
                     [1, 2, 3, 1, 3, 0]
                 };
-                self.data.indices.extend(order.map(|i| base_index + i));
+                // A top face on a section boundary belongs to the voxel below it.
+                let y = if face.normal_axis == 1 {
+                    (plane - face.dir[1].max(0)) as usize
+                } else {
+                    v_start + v
+                };
+                self.section_indices[y / SECTION_HEIGHT].extend(order.map(|i| base_index + i));
                 self.data.quads += 1;
                 self.data.faces += (du * dv) as u32;
                 u += du;
             }
+
         }
+    }
+
+    fn finish(mut self) -> MeshData {
+        self.data.indices.reserve(self.data.quads as usize * 6);
+        for (count, indices) in self.data.section_counts.iter_mut().zip(self.section_indices) {
+            *count = indices.len() as u32;
+            self.data.indices.extend(indices);
+        }
+        self.data
     }
 }
 
@@ -232,14 +257,14 @@ pub fn build_mesh(
             {
                 return block::info(chunk.get(x as usize, y as usize, z as usize)).is_opaque;
             }
-            let dx = if x < 0 {
+            let dx: i32 = if x < 0 {
                 -1
             } else if x >= CHUNK_SIZE_X as i32 {
                 1
             } else {
                 0
             };
-            let dz = if z < 0 {
+            let dz: i32 = if z < 0 {
                 -1
             } else if z >= CHUNK_SIZE_Z as i32 {
                 1
@@ -266,7 +291,7 @@ pub fn build_mesh(
     } else {
         mesh_spans(&mut mesh, slot.surface(), step, column, None);
     }
-    Some(mesh.data)
+    Some(mesh.finish())
 }
 
 #[cfg(test)]
@@ -615,7 +640,7 @@ mod tests {
                 mesh.indices.len(),
             )
         };
-        assert_eq!(expected, (1936, 1351, 0, 5404, 8106));
+        assert_eq!(expected, (1936, 1357, 0, 5428, 8142));
         for _ in 0..WARMUP {
             let mesh = build_mesh(&world, pos, true, [0; 3], 1).unwrap();
             assert_eq!(
@@ -674,6 +699,7 @@ mod tests {
             if (3..8).contains(&x) && (4..9).contains(&z) {
                 spans.push(span(30, 35));
             }
+
             spans
         });
         let sample = |[x, y, z]: [i32; 3]| {
@@ -707,6 +733,27 @@ mod tests {
         };
         assert_eq!(fast.data.faces, exact.data.faces);
         assert_eq!(quads(&fast.data), quads(&exact.data));
+    }
+
+    #[test]
+    fn section_indices_cover_each_outer_face_without_crossing_layers() {
+        let surface = make_surface(|_, _| vec![span(0, 32), span(48, 64)]);
+        for step in [1, 4, 16] {
+            let mut mesh = MeshBuilder::new([0; 3], true);
+            mesh_spans(&mut mesh, &surface, step, |_, _| &[], None);
+            let mesh = mesh.finish();
+            assert_eq!(mesh.faces, 4 * 16 * 48 + 4 * 16 * 16);
+            assert_eq!(&mesh.section_counts[..4], &[30, 30, 0, 36]);
+            let mut indices = mesh.indices.as_slice();
+            for (layer, count) in mesh.section_counts.into_iter().enumerate() {
+                let (section, rest) = indices.split_at(count as usize);
+                let y = layer * SECTION_HEIGHT;
+                assert!(section.iter().all(|&i| (y..=y + SECTION_HEIGHT)
+                    .contains(&(mesh.vertices[i as usize].pos[1] as usize))));
+                indices = rest;
+            }
+            assert!(indices.is_empty());
+        }
     }
 
     fn plane_cells(mesh: &MeshData, face_index: usize, plane: u16) -> BTreeSet<(u16, u16)> {

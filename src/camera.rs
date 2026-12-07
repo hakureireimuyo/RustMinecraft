@@ -103,9 +103,9 @@ impl Camera {
     /// - `axes` 各分量取值 -1/0/1，来自 `InputState::movement_axes()`
     /// - 先**归一化再乘速度**：否则同时按 W+D 的斜向速度是单方向的 √2 倍
     /// - 乘 `dt` 保证帧率无关（60fps 和 144fps 下移动距离一致）
-    pub fn fly(&mut self, axes: Vec3, speed: f32, dt: f32) {
+    pub fn fly(&mut self, axes: Vec3, speed: f32, dt: f32) -> Vec3 {
         if axes == Vec3::ZERO {
-            return;
+            return Vec3::ZERO;
         }
 
         let forward = self.forward();
@@ -114,9 +114,9 @@ impl Camera {
         let up = Vec3::Y;
 
         let direction = right * axes.x + up * axes.y + forward * axes.z;
-        if direction.length_squared() > 0.0 {
-            self.position += direction.normalize() * speed * dt;
-        }
+        let velocity = direction.normalize_or_zero() * speed;
+        self.position += velocity * dt;
+        velocity
     }
 }
 

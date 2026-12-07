@@ -33,6 +33,7 @@ use crate::input::InputState;
 use crate::render::{Renderer, RenderStats};
 use crate::world::World;
 use crate::world::coords::ChunkPos;
+use crate::world::terrain::MapKind;
 
 /// 鼠标灵敏度：弧度 / 像素。0.0022 接近 MC 默认手感。
 const MOUSE_SENSITIVITY: f32 = 0.0022;
@@ -83,13 +84,17 @@ pub struct App {
 }
 
 impl App {
-    pub fn new() -> Self {
+    pub fn new(kind: MapKind) -> Self {
+        log::info!("地图: {kind:?} | Hi-Z: {}", std::env::var_os("MC_OCCLUSION").is_some());
         Self {
             window: None,
             gpu: None,
             renderer: None,
-            world: World::new(WORLD_SEED),
-            camera: Camera::default(),
+            world: World::with_map(WORLD_SEED, kind),
+            camera: match kind {
+                MapKind::Natural => Camera::default(),
+                MapKind::OcclusionTest => Camera::new(glam::Vec3::new(8.0, 40.0, 56.0), 0.0, 0.0),
+            },
             free_camera: None,
             free_view: false,
             input: InputState::default(),
@@ -127,7 +132,7 @@ impl App {
 
 impl Default for App {
     fn default() -> Self {
-        Self::new()
+        Self::new(MapKind::Natural)
     }
 }
 
@@ -308,7 +313,7 @@ impl ApplicationHandler for App {
                     FLY_SPEED
                 };
                 let axes = self.input.movement_axes();
-                if self.free_view {
+                let velocity = if self.free_view {
                     let camera = self
                         .free_camera
                         .as_mut()
@@ -317,12 +322,13 @@ impl ApplicationHandler for App {
                         camera.apply_look_delta(dx, dy, MOUSE_SENSITIVITY);
                     }
                     camera.fly(axes, speed, dt);
+                    glam::Vec3::ZERO
                 } else {
                     if self.grabbed && (dx != 0.0 || dy != 0.0) {
                         self.camera.apply_look_delta(dx, dy, MOUSE_SENSITIVITY);
                     }
-                    self.camera.fly(axes, speed, dt);
-                }
+                    self.camera.fly(axes, speed, dt)
+                };
 
                 // ---- 5. 流式加载 ----
                 // 每帧只花固定预算，所以移动时不会卡；队列由 `World` 内部维护，
@@ -402,7 +408,7 @@ impl ApplicationHandler for App {
                     }
                     mesh_ms = mesh_start.elapsed().as_secs_f32() * 1000.0;
                     let render_start = Instant::now();
-                    renderer.render(gpu, camera, &self.camera, world, overlay, self.free_view);
+                    renderer.render(gpu, camera, &self.camera, velocity, overlay, self.free_view);
                     render_ms = render_start.elapsed().as_secs_f32() * 1000.0;
                 }
 
@@ -414,7 +420,7 @@ impl ApplicationHandler for App {
                     let s = renderer.stats;
                     let (quads, faces, _, holes) = renderer.geometry_totals();
                     log::info!(
-                        "FPS {:.0} ({:.2} MS) | 生成/网格/提交 {:.2}/{:.2}/{:.2} MS | 聚簇 {} 画 {} (draw {}) 剔 {} | 遮挡区块 {} | 三角形 {} | 四边形 {} / 单位面 {} (均值 {:.2}) | 细节 {} / LOD {} | 区块 {}(面 {}) {:.0}MB | 缺面 {}",
+                        "FPS {:.0} ({:.2} MS) | 生成/网格/提交 {:.2}/{:.2}/{:.2} MS | 聚簇 {} 画 {} (draw {}) 剔 {} | 遮挡子区块 {} | 三角形 {} | 四边形 {} / 单位面 {} (均值 {:.2}) | 细节 {} / LOD {} | 区块 {}(面 {}) {:.0}MB | 缺面 {}",
                         self.fps,
                         if self.fps > 0.0 { 1000.0 / self.fps } else { 0.0 },
                         stream_ms,
@@ -424,7 +430,7 @@ impl ApplicationHandler for App {
                         s.drawn,
                         s.draws,
                         s.culled,
-                        s.occluded_chunks,
+                        s.occluded_sections,
                         s.triangles,
                         quads,
                         faces,
@@ -495,7 +501,7 @@ fn build_overlay(
          YAW {:.0} PITCH {:.0}\n\
          DETAIL {}  LOD {}\n\
          CHUNKS {} (FULL {} / SURF {}) {:.0} MB\n\
-         PENDING {}  CLUSTERS {}  DRAWN {}  CULLED {}  OCCLUDED {}\n\
+         PENDING {}  CLUSTERS {}  DRAWN {}  CULLED {}  OCCLUDED SECTIONS {}\n\
          TRIS {}\n\
          M MODE   SHIFT M BACK   MINUS/EQUAL DETAIL   BRACKETS LOD   V VSYNC   F4 FREE VIEW",
         fps,
@@ -524,7 +530,7 @@ fn build_overlay(
         stats.clusters,
         stats.drawn,
         stats.culled,
-        stats.occluded_chunks,
+        stats.occluded_sections,
         stats.triangles,
     )
 }

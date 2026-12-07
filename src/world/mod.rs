@@ -37,7 +37,7 @@ use block::BlockId;
 use chunk::Chunk;
 use coords::{CHUNK_SIZE_Y, ChunkPos};
 use surface::{SolidSpan, SurfaceChunk};
-use terrain::Terrain;
+use terrain::{MapKind, Terrain};
 
 /// 相机移动超过这么多区块才重建待办队列
 const QUEUE_SLACK: i32 = 4;
@@ -123,9 +123,13 @@ pub struct World {
 
 impl World {
     pub fn new(seed: u32) -> Self {
+        Self::with_map(seed, MapKind::Natural)
+    }
+
+    pub fn with_map(seed: u32, kind: MapKind) -> Self {
         Self {
             chunks: HashMap::new(),
-            terrain: Terrain::new(seed),
+            terrain: Terrain::new(seed, kind),
             memory_bytes: 0,
             queue: Vec::new(),
             cursor: 0,
@@ -551,6 +555,24 @@ impl Default for World {
 mod tests {
     use super::*;
     use crate::world::coords::{CHUNK_SIZE_X, CHUNK_SIZE_Z};
+
+    #[test]
+    fn occlusion_map_has_hidden_and_visible_targets_from_spawn() {
+        let mut world = World::with_map(0, MapKind::OcclusionTest);
+        for z in -2..=3 {
+            for x in 0..=2 {
+                let pos = ChunkPos::new(x, z);
+                let surface = world.terrain.generate_surface(pos);
+                world.chunks.insert(pos, ChunkSlot::Surface(Box::new(surface)));
+            }
+        }
+        let eye = [8.0, 40.0, 56.0];
+        // Probe the front faces of the towers, not points buried inside them.
+        for (x, y, hidden) in [(8, 40, true), (8, 84, false), (46, 40, false)] {
+            assert_ne!(world.block_at(x, y, -17), block::AIR);
+            assert_eq!(world.ray_occluded(eye, glam::Vec3::new(x as f32, y as f32, -16.0)), hidden);
+        }
+    }
 
     #[test]
     fn initial_stream_loads_nearby_chunks_within_the_frame_budget() {
