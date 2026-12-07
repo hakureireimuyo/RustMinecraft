@@ -161,7 +161,7 @@ impl ApplicationHandler for App {
         }
 
         log::info!(
-            "操作：左键点击窗口抓鼠标 | WASD 移动 | Space 上升 | Shift 下降 | Ctrl 加速 | F4 自由视角（无剔除） | Esc 释放鼠标"
+            "操作：左键点击窗口抓鼠标 | WASD 移动 | Space 上升 | Shift 下降 | Ctrl 加速 | F4 世界快照自由视角 | Esc 释放鼠标"
         );
 
         self.window = Some(window);
@@ -260,7 +260,7 @@ impl ApplicationHandler for App {
                     log::info!(
                         "自由视角 {}",
                         if self.free_view {
-                            "已启用：绕过面剔除"
+                            "已启用：冻结当前世界与网格"
                         } else {
                             "已关闭"
                         }
@@ -335,14 +335,17 @@ impl ApplicationHandler for App {
                 let cam_chunk = chunk_of(camera);
                 let stream_chunk = chunk_of(&self.camera);
                 let stream_start = Instant::now();
-                self.world.stream(
-                    stream_chunk,
-                    self.view_radius,
-                    self.load_radius,
-                    BUDGET_FULL,
-                    BUDGET_SURFACE,
-                    stream_start + STREAM_TIME_BUDGET,
-                );
+                // 自由视角检查激活时的世界与 LOD 快照，不再加载或重建几何。
+                if !self.free_view {
+                    self.world.stream(
+                        stream_chunk,
+                        self.view_radius,
+                        self.load_radius,
+                        BUDGET_FULL,
+                        BUDGET_SURFACE,
+                        stream_start + STREAM_TIME_BUDGET,
+                    );
+                }
                 let stream_ms = stream_start.elapsed().as_secs_f32() * 1000.0;
 
                 // ---- 6. 渲染 ----
@@ -386,16 +389,25 @@ impl ApplicationHandler for App {
                 let (mut mesh_ms, mut render_ms) = (0.0, 0.0);
                 if let (Some(gpu), Some(renderer)) = (&mut self.gpu, &mut self.renderer) {
                     let mesh_start = Instant::now();
-                    renderer.update(
-                        gpu,
-                        world,
-                        stream_chunk,
-                        self.view_radius,
-                        self.load_radius,
-                    );
+                    if !self.free_view {
+                        renderer.update(
+                            gpu,
+                            world,
+                            stream_chunk,
+                            self.view_radius,
+                            self.load_radius,
+                        );
+                    }
                     mesh_ms = mesh_start.elapsed().as_secs_f32() * 1000.0;
                     let render_start = Instant::now();
-                    renderer.render(gpu, camera, world, overlay, self.free_view);
+                    renderer.render(
+                        gpu,
+                        camera,
+                        &self.camera,
+                        world,
+                        overlay,
+                        self.free_view,
+                    );
                     render_ms = render_start.elapsed().as_secs_f32() * 1000.0;
                 }
 
@@ -496,7 +508,7 @@ fn build_overlay(
         if vsync { "ON" } else { "OFF" },
         mode,
         if free_view {
-            "FREE / NO CULL"
+            "FREE / SNAPSHOT"
         } else {
             "NORMAL"
         },

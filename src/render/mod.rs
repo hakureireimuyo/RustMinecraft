@@ -691,11 +691,13 @@ impl Renderer {
         &mut self,
         gpu: &mut GpuContext,
         camera: &Camera,
+        culling_camera: &Camera,
         world: &World,
         overlay: Option<&str>,
-        no_culling: bool,
+        double_sided: bool,
     ) {
         let view_proj = camera.view_proj(gpu.aspect_ratio());
+        let culling_view_proj = culling_camera.view_proj(gpu.aspect_ratio());
         let time_seconds = self.start_time.elapsed().as_secs_f32();
         let sun = shadow::sun_direction(time_seconds);
         let daylight = shadow::daylight(sun.y);
@@ -749,7 +751,7 @@ impl Renderer {
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
 
-        let frustum = Frustum::from_view_proj(view_proj);
+        let culling_frustum = Frustum::from_view_proj(culling_view_proj);
 
         let mut encoder = gpu
             .device
@@ -762,8 +764,8 @@ impl Renderer {
         let mut occluded_chunks = 0usize;
         let mut triangles = 0usize;
         let mut draws = 0usize;
-        let camera_xz = Vec2::new(camera.position.x, camera.position.z);
-        let camera_world = camera.position.to_array();
+        let culling_camera_xz = Vec2::new(culling_camera.position.x, culling_camera.position.z);
+        let culling_camera_world = culling_camera.position.to_array();
 
         if shadows && self.shadow_matrix != Some(light_view_proj) {
             self.draw_shadow_map(&mut encoder, light_view_proj);
@@ -817,7 +819,7 @@ impl Renderer {
                 multiview_mask: None,
             });
 
-            let pipeline = if no_culling {
+            let pipeline = if double_sided {
                 self.pipelines.get_unculled(self.mode)
             } else {
                 self.pipelines.get(self.mode)
@@ -828,7 +830,7 @@ impl Renderer {
             pass.set_bind_group(3, &self.shadow_bind_group, &[]);
 
             for cluster in self.clusters.values().flatten() {
-                if !no_culling && !frustum.intersects_aabb(cluster.min, cluster.max) {
+                if !culling_frustum.intersects_aabb(cluster.min, cluster.max) {
                     culled += 1;
                     continue;
                 }
@@ -847,17 +849,16 @@ impl Renderer {
                 let mut runs = 0usize;
 
                 for c in &cluster.chunks {
-                    let in_frustum = no_culling || frustum.intersects_aabb(c.min, c.max);
+                    let in_frustum = culling_frustum.intersects_aabb(c.min, c.max);
                     let center = (c.min + c.max) * 0.5;
                     let center_xz = Vec2::new(center.x, center.z);
-                    let occluded = !no_culling
-                        && in_frustum
+                    let occluded = in_frustum
                         && self.occlusion_enabled
-                        && camera_xz.distance(center_xz) > 32.0
+                        && culling_camera_xz.distance(center_xz) > 32.0
                         && !c.occlusion_points.is_empty()
                         && c.occlusion_points
                             .iter()
-                            .all(|point| world.ray_occluded(camera_world, *point));
+                            .all(|point| world.ray_occluded(culling_camera_world, *point));
 
                     if occluded {
                         occluded_chunks += 1;
@@ -886,7 +887,7 @@ impl Renderer {
             // 过渡期的旧几何（新 LOD 还没烘完）。
             // 同一位置不会同时存在新旧两份，所以只会填住本来会空掉的那一帧区块。
             for cluster in self.retired.values() {
-                if no_culling || frustum.intersects_aabb(cluster.min, cluster.max) {
+                if culling_frustum.intersects_aabb(cluster.min, cluster.max) {
                     pass.set_bind_group(2, &cluster.bind_group, &[]);
                     cluster.mesh.draw(&mut pass);
                 }
