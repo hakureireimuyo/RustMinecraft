@@ -16,9 +16,10 @@
 //! 不会牵动整个 64×64 区域。
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use bytemuck::{Pod, Zeroable};
-use glam::Vec3;
+use glam::{Mat4, Vec3};
 use wgpu::util::DeviceExt;
 
 use crate::camera::Camera;
@@ -40,12 +41,14 @@ pub mod hud;
 pub mod mesh;
 pub mod modes;
 pub mod pipeline;
+mod shadow;
 pub mod uniforms;
 
 /// 一个聚簇 = 4×4 个区块
 const CLUSTER_CHUNKS: i32 = 4;
 /// 每帧最多烘焙多少个区块的网格
 const MESH_BUDGET_CHUNKS: usize = 4;
+const MESH_TIME_BUDGET: Duration = Duration::from_millis(3);
 
 /// 切换滞回（单位：区块距离，浮点）。
 /// 没有滞回的话，相机在分界线附近微动一下就会反复重建，
@@ -145,6 +148,14 @@ impl ClusterPos {
         ChunkPos::new(self.x * CLUSTER_CHUNKS, self.z * CLUSTER_CHUNKS)
     }
 
+    fn chunk_at(self, index: usize) -> ChunkPos {
+        let first = self.first_chunk();
+        ChunkPos::new(
+            first.x + index as i32 % CLUSTER_CHUNKS,
+            first.z + index as i32 / CLUSTER_CHUNKS,
+        )
+    }
+
     /// 聚簇原点（世界坐标）
     fn origin(self) -> [i32; 3] {
         [
@@ -152,6 +163,49 @@ impl ClusterPos {
             0,
             self.z * CLUSTER_CHUNKS * CHUNK_SIZE_Z as i32,
         ]
+    }
+}
+
+// 单次扫描只考虑可烘焙的聚簇，避免未加载时反复搜索同一片区域。
+fn nearest_ready_cluster(
+    center: ClusterPos,
+    keep_dist: f32,
+    mut is_ready: impl FnMut(ClusterPos) -> bool,
+) -> Option<ClusterPos> {
+    let radius = (keep_dist / CLUSTER_CHUNKS as f32) as i32;
+    let max_d2 = (keep_dist / CLUSTER_CHUNKS as f32).powi(2);
+    for ring in 0..=radius {
+        for dz in -ring..=ring {
+            for dx in -ring..=ring {
+                if dx.abs() != ring && dz.abs() != ring {
+                    continue;
+                }
+                let d2 = dx * dx + dz * dz;
+                if d2 as f32 > max_d2 {
+                    continue;
+                }
+                let cp = ClusterPos { x: center.x + dx, z: center.z + dz };
+                if is_ready(cp) {
+                    return Some(cp);
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cluster_selection_skips_unloaded_and_out_of_range_chunks() {
+        let center = ClusterPos { x: 0, z: 0 };
+        let ready = ClusterPos { x: 0, z: -2 };
+        let outside = ClusterPos { x: 2, z: 2 };
+        assert_eq!(nearest_ready_cluster(center, 8.0, |_| false), None);
+        assert_eq!(nearest_ready_cluster(center, 8.0, |cp| cp == outside), None);
+        assert_eq!(nearest_ready_cluster(center, 8.0, |cp| cp == ready || cp == outside), Some(ready));
     }
 }
 
@@ -231,6 +285,10 @@ pub struct Renderer {
     globals_bind_group: wgpu::BindGroup,
     atlas_bind_group: wgpu::BindGroup,
     depth_view: wgpu::TextureView,
+    shadow_view: wgpu::TextureView,
+    shadow_bind_group: wgpu::BindGroup,
+    shadow_matrix: Option<Mat4>,
+    shadows_enabled: bool,
     hud: Hud,
     pub stats: RenderStats,
 }
@@ -273,6 +331,31 @@ impl Renderer {
 
         let (width, height) = gpu.size();
         let depth_view = create_depth_view(&gpu.device, width, height);
+        let shadow_view = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("sun-shadow-map"),
+            size: wgpu::Extent3d { width: shadow::SIZE, height: shadow::SIZE, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        }).create_view(&wgpu::TextureViewDescriptor::default());
+        let shadow_sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("sun-shadow-comparison-sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            ..Default::default()
+        });
+        let shadow_bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("shadow-map-bind-group"),
+            layout: &pipelines.shadow_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&shadow_view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&shadow_sampler) },
+            ],
+        });
         let hud = Hud::new(&gpu.device, &gpu.queue, gpu.config.format);
 
         Self {
@@ -286,6 +369,10 @@ impl Renderer {
             globals_bind_group,
             atlas_bind_group,
             depth_view,
+            shadow_view,
+            shadow_bind_group,
+            shadow_matrix: None,
+            shadows_enabled: std::env::var_os("MC_NO_SHADOWS").is_none(),
             hud,
             stats: RenderStats::default(),
         }
@@ -339,6 +426,7 @@ impl Renderer {
         detail_radius: i32,
         load_radius: i32,
     ) {
+        let deadline = Instant::now() + MESH_TIME_BUDGET;
         let center = ClusterPos::from_chunk(camera_chunk);
         // 聚簇距离 → 区块距离（欧氏）
         let chunk_dist = |cp: &ClusterPos| cluster_distance(*cp, center);
@@ -377,25 +465,41 @@ impl Renderer {
             })
             .collect();
         for cp in stale {
-            if let Some(Some(m)) = self.clusters.remove(&cp)
-                && in_range(&cp)
-            {
-                self.retired.insert(cp, m);
+            if let Some(Some(m)) = self.clusters.remove(&cp) {
+                if in_range(&cp) {
+                    self.retired.insert(cp, m);
+                } else {
+                    self.shadow_matrix = None;
+                }
             }
         }
+        let retired_count = self.retired.len();
         self.retired.retain(|cp, _| in_range(cp));
+        if self.retired.len() != retired_count {
+            self.shadow_matrix = None;
+        }
         self.partial.retain(|cp, p| {
             in_range(cp)
                 && p.step
                     == lod_step(detail_radius, load_radius, Some(p.step), chunk_dist(cp))
         });
 
-        let radius = (load_radius / CLUSTER_CHUNKS).max(1);
-        let mut budget = MESH_BUDGET_CHUNKS;
-        let mut blocked: Vec<ClusterPos> = Vec::new();
-
-        while budget > 0 {
-            let Some(cp) = self.nearest_unfinished(center, radius, &blocked) else {
+        for i in 0..MESH_BUDGET_CHUNKS {
+            if i > 0 && Instant::now() >= deadline {
+                break;
+            }
+            let Some(cp) = nearest_ready_cluster(center, keep_dist, |cp| {
+                if self.clusters.contains_key(&cp) {
+                    return false;
+                }
+                let idx = self.partial.get(&cp).map_or(Some(0), |p| {
+                    p.meshed.iter().position(|done| !done)
+                });
+                idx.is_some_and(|idx| {
+                    let pos = cp.chunk_at(idx);
+                    world.slot(pos).is_some() && world.has_neighbors(pos)
+                })
+            }) else {
                 break;
             };
 
@@ -419,18 +523,13 @@ impl Renderer {
                 }
             };
 
-            let (cx0, cz0) = (cp.x * CLUSTER_CHUNKS, cp.z * CLUSTER_CHUNKS);
-            let pos = ChunkPos::new(
-                cx0 + idx as i32 % CLUSTER_CHUNKS,
-                cz0 + idx as i32 / CLUSTER_CHUNKS,
-            );
+            let pos = cp.chunk_at(idx);
             let origin = cp.origin();
             let step = self.partial[&cp].step;
 
-            // 邻居没就绪 → 这个聚簇本帧跳过
             let Some(data) = mesher::build_mesh(world, pos, self.greedy, origin, step) else {
-                blocked.push(cp);
-                continue;
+                log::warn!("已就绪区块 {:?} 未能生成网格", pos);
+                break;
             };
 
             let complete = {
@@ -475,8 +574,6 @@ impl Renderer {
                 p.left == 0
             };
 
-            budget -= 1;
-
             if complete {
                 let p = self.partial.remove(&cp).unwrap();
                 self.upload_cluster(gpu, cp, p);
@@ -485,6 +582,10 @@ impl Renderer {
     }
 
     fn upload_cluster(&mut self, gpu: &GpuContext, cp: ClusterPos, p: PartialCluster) {
+        // 新几何就绪，旧 LOD 的过渡几何可以退场了。
+        if self.retired.remove(&cp).is_some() || !p.indices.is_empty() {
+            self.shadow_matrix = None;
+        }
         if p.indices.is_empty() {
             self.clusters.insert(cp, None);
             return;
@@ -493,9 +594,6 @@ impl Renderer {
         let label = format!("cluster-{}-{}", cp.x, cp.z);
         let mesh =
             GpuMesh::from_vertices_indices(&gpu.device, &label, &p.vertices, &p.indices);
-
-        // 新几何就绪，旧 LOD 的过渡几何可以退场了
-        self.retired.remove(&cp);
 
         // 每簇一个原点 uniform（16 字节）
         let origin = cp.origin();
@@ -536,36 +634,49 @@ impl Renderer {
         );
     }
 
-    fn nearest_unfinished(
-        &self,
-        center: ClusterPos,
-        radius: i32,
-        blocked: &[ClusterPos],
-    ) -> Option<ClusterPos> {
-        let mut best: Option<(i32, ClusterPos)> = None;
-        for dz in -radius..=radius {
-            for dx in -radius..=radius {
-                let cp = ClusterPos {
-                    x: center.x + dx,
-                    z: center.z + dz,
-                };
-                if self.clusters.contains_key(&cp) || blocked.contains(&cp) {
-                    continue;
-                }
-                let d = dx * dx + dz * dz;
-                if best.is_none_or(|(bd, _)| d < bd) {
-                    best = Some((d, cp));
-                }
+    fn draw_shadow_map(&self, encoder: &mut wgpu::CommandEncoder, matrix: Mat4) {
+        let light_frustum = Frustum::from_view_proj(matrix);
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("sun-shadow-pass"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &self.shadow_view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        pass.set_pipeline(&self.pipelines.shadow_pipeline);
+        pass.set_bind_group(0, &self.globals_bind_group, &[]);
+        pass.set_bind_group(1, &self.atlas_bind_group, &[]);
+        for cluster in self.clusters.values().flatten().chain(self.retired.values()) {
+            // 投影物可能在相机视锥之外，只按太阳视锥剔除。
+            if light_frustum.intersects_aabb(cluster.min, cluster.max) {
+                pass.set_bind_group(2, &cluster.bind_group, &[]);
+                cluster.mesh.draw(&mut pass);
             }
         }
-        best.map(|(_, cp)| cp)
     }
 
     pub fn render(&mut self, gpu: &mut GpuContext, camera: &Camera, overlay: Option<&str>) {
         let view_proj = camera.view_proj(gpu.aspect_ratio());
+        let sun = shadow::sun_direction();
+        let shadows = self.shadows_enabled && self.mode == RenderMode::Textured;
+        let light_view_proj = if shadows { shadow::light_matrix(camera.position, sun) } else { Mat4::IDENTITY };
         let globals = Globals {
             view_proj: view_proj.to_cols_array_2d(),
-            camera_pos: camera.position.extend(1.0).to_array(),
+            camera_pos_far: camera.position.extend(camera.zfar).to_array(),
+            sky_color: [
+                gpu.clear_color.r as f32,
+                gpu.clear_color.g as f32,
+                gpu.clear_color.b as f32,
+                gpu.clear_color.a as f32,
+            ],
+            light_view_proj: light_view_proj.to_cols_array_2d(),
+            sun: sun.extend(if shadows { 1.0 } else { 0.0 }).to_array(),
         };
         gpu.queue
             .write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&globals));
@@ -606,6 +717,11 @@ impl Renderer {
         let mut triangles = 0usize;
         let mut draws = 0usize;
 
+        if shadows && self.shadow_matrix != Some(light_view_proj) {
+            self.draw_shadow_map(&mut encoder, light_view_proj);
+            self.shadow_matrix = Some(light_view_proj);
+        }
+
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("main-pass"),
@@ -634,6 +750,7 @@ impl Renderer {
             pass.set_pipeline(self.pipelines.get(self.mode));
             pass.set_bind_group(0, &self.globals_bind_group, &[]);
             pass.set_bind_group(1, &self.atlas_bind_group, &[]);
+            pass.set_bind_group(3, &self.shadow_bind_group, &[]);
 
             for cluster in self.clusters.values().flatten() {
                 if !frustum.intersects_aabb(cluster.min, cluster.max) {

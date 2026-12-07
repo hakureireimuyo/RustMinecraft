@@ -6,10 +6,7 @@
 //! - `vec4<f32>`   → align 16, size 16
 //! - `mat4x4<f32>` → 4 个 `vec4`，align 16, size 64
 //!
-//! 现在全局数据只剩「相机」相关的两项，因为**模型矩阵已经搬到实例属性里**了：
-//! 实例化之后，每个物体不再需要自己的 uniform，而是自己的顶点属性。
-//!
-//! 总大小 = 64 + 16 = **80 字节**。
+//! 相机、天空颜色与太阳投影共用每帧 uniform，总大小为 **176 字节**。
 
 use bytemuck::{Pod, Zeroable};
 
@@ -18,8 +15,13 @@ use bytemuck::{Pod, Zeroable};
 pub struct Globals {
     /// 投影 × 视图（每帧变）
     pub view_proj: [[f32; 4]; 4],
-    /// 相机世界坐标，xyz + w 填充（做高光/雾效/距离衰减时会用到）
-    pub camera_pos: [f32; 4],
+    /// xyz = 相机世界坐标，w = 远裁剪距离。
+    pub camera_pos_far: [f32; 4],
+    /// 线性空间的清屏色，供地形雾效使用。
+    pub sky_color: [f32; 4],
+    pub light_view_proj: [[f32; 4]; 4],
+    /// xyz = 朝向太阳的单位向量，w = 是否启用阴影。
+    pub sun: [f32; 4],
 }
 
 impl Globals {

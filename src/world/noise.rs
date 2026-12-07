@@ -1,4 +1,4 @@
-//! Perlin 梯度噪声（2D）。
+//! Perlin 梯度噪声（2D 地表与 3D 密度场）。
 //!
 //! # 为什么不用「正弦叠加」
 //!
@@ -73,6 +73,18 @@ fn grad(hash: u8, x: f32, y: f32) -> f32 {
 }
 
 #[inline]
+fn grad3(hash: u8, x: f32, y: f32, z: f32) -> f32 {
+    let (a, b) = match (hash >> 2) % 3 {
+        0 => (x, y),
+        1 => (x, z),
+        _ => (y, z),
+    };
+    let a = if hash & 1 == 0 { a } else { -a };
+    let b = if hash & 2 == 0 { b } else { -b };
+    (a + b) * SQRT_HALF
+}
+
+#[inline]
 fn xorshift(mut x: u32) -> u32 {
     x ^= x << 13;
     x ^= x >> 17;
@@ -92,8 +104,8 @@ impl Perlin {
             *v = i as u8;
         }
 
-        // Fisher-Yates 洗牌。seed|1 保证 rng 不会退化到 0
-        let mut rng = seed | 1;
+        // Fisher-Yates 洗牌。零种子使用非零初始状态。
+        let mut rng = if seed == 0 { 0xA341_316C } else { seed };
         for i in (1..256).rev() {
             rng = xorshift(rng);
             let j = (rng as usize) % (i + 1);
@@ -132,13 +144,33 @@ impl Perlin {
         let bb = self.perm[b + 1];
 
         let x1 = lerp(grad(aa, xf, yf), grad(ba, xf - 1.0, yf), u);
-        let x2 = lerp(
-            grad(ab, xf, yf - 1.0),
-            grad(bb, xf - 1.0, yf - 1.0),
-            u,
-        );
+        let x2 = lerp(grad(ab, xf, yf - 1.0), grad(bb, xf - 1.0, yf - 1.0), u);
 
         lerp(x1, x2, v) * std::f32::consts::SQRT_2
+    }
+
+    pub fn get3(&self, x: f32, y: f32, z: f32) -> f32 {
+        let (ix, iy, iz) = (x.floor(), y.floor(), z.floor());
+        let (x, y, z) = (x - ix, y - iy, z - iz);
+        let (ix, iy, iz) = (
+            (ix as i32 & 255) as usize,
+            (iy as i32 & 255) as usize,
+            (iz as i32 & 255) as usize,
+        );
+        let u = fade(x);
+        let v = fade(y);
+        let plane = |dz: usize| {
+            let row = |dy: usize| {
+                let dot = |dx: usize| {
+                    let a = self.perm[ix + dx] as usize + iy + dy;
+                    let hash = self.perm[self.perm[a] as usize + iz + dz];
+                    grad3(hash, x - dx as f32, y - dy as f32, z - dz as f32)
+                };
+                lerp(dot(0), dot(1), u)
+            };
+            lerp(row(0), row(1), v)
+        };
+        lerp(plane(0), plane(1), fade(z))
     }
 
     /// 分形布朗运动（fractional Brownian motion）：多八度噪声叠加。

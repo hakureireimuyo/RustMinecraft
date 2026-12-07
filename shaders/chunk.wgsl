@@ -9,7 +9,10 @@
 
 struct Globals {
     view_proj: mat4x4<f32>,
-    camera_pos: vec4<f32>,
+    camera_pos_far: vec4<f32>,
+    sky_color: vec4<f32>,
+    light_view_proj: mat4x4<f32>,
+    sun: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;
@@ -23,6 +26,8 @@ struct ClusterOrigin {
 };
 
 @group(2) @binding(0) var<uniform> cluster: ClusterOrigin;
+@group(3) @binding(0) var shadow_map: texture_depth_2d;
+@group(3) @binding(1) var shadow_sampler: sampler_comparison;
 
 struct VertexInput {
     @location(0) local_pos: vec4<u32>,
@@ -31,12 +36,14 @@ struct VertexInput {
 
 struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
-    @location(0) normal: vec3<f32>,
+    @location(0) @interpolate(flat) normal: vec3<f32>,
     @location(1) uv: vec2<f32>,
     @location(2) ao: f32,
     @location(3) @interpolate(flat) layer: u32,
     @location(4) world_pos: vec3<f32>,
     @location(5) area: f32,
+    @location(6) @interpolate(flat) sky_light: vec3<f32>,
+    @location(7) @interpolate(flat) sun_light: vec3<f32>,
 };
 
 // 面序号 → 法线（顺序必须和 Rust 侧 FACES 一致）
@@ -63,6 +70,11 @@ fn face_uv(f: u32, p: vec3<f32>) -> vec2<f32> {
     }
 }
 
+// 轴对齐的法线在整张面上不变，冷暖光照在顶点阶段算一次。
+const SUN_COLOR: vec3<f32> = vec3<f32>(1.00, 0.79, 0.55);
+const SKY_LIGHT: vec3<f32> = vec3<f32>(0.42, 0.53, 0.68);
+const GROUND_BOUNCE: vec3<f32> = vec3<f32>(0.21, 0.17, 0.14);
+
 @vertex
 fn vs_main(in: VertexInput) -> VertexOutput {
     var out: VertexOutput;
@@ -77,12 +89,15 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     let world = local + cluster.origin.xyz;
 
     out.clip_position = globals.view_proj * vec4<f32>(world, 1.0);
-    out.normal = face_normal(face);
+    let normal = face_normal(face);
+    out.normal = normal;
     out.uv = face_uv(face, world);
     out.ao = f32(ao_level) * 0.25;
     out.layer = layer;
     out.world_pos = world;
     out.area = f32(area);
+    out.sky_light = mix(GROUND_BOUNCE, SKY_LIGHT, normal.y * 0.5 + 0.5);
+    out.sun_light = SUN_COLOR * (0.80 * max(dot(normal, globals.sun.xyz), 0.0));
     return out;
 }
 
@@ -95,36 +110,42 @@ fn face_shade(n: vec3<f32>) -> f32 {
     return top + bottom + sides_z + sides_x;
 }
 
-fn ao_curve(ao: f32) -> f32 {
-    return 0.15 + 0.85 * ao * ao;
+@vertex
+fn vs_shadow(in: VertexInput) -> @builtin(position) vec4<f32> {
+    let world = vec3<f32>(in.local_pos.xyz) + cluster.origin.xyz;
+    return globals.light_view_proj * vec4<f32>(world, 1.0);
 }
 
-// AO 随距离淡出。
-//
-// 远处的 LOD 粗网格不计算 AO（算了会把贪心合并打碎，三角形 +33%）。
-// 但如果就这么硬切，近处有阴影、远处一片平亮，LOD 交界处会出现一条
-// 很明显、且会跟着相机跑的「明暗分界线」。
-//
-// 所以这里把 AO 强度按距离平滑归零：
-//   距离 < 100  → 完整 AO
-//   距离 > 210  → 完全无 AO（等价于亮 1.0）
-// 中间是 smoothstep 过渡，视觉上完全看不出界线。
-fn ao_fade(dist: f32) -> f32 {
-    return 1.0 - smoothstep(100.0, 210.0, dist);
-}
-
-fn ao_at(in: VertexOutput) -> f32 {
-    let dist = distance(globals.camera_pos.xyz, in.world_pos);
-    return mix(1.0, ao_curve(in.ao), ao_fade(dist));
+fn sun_visibility(world: vec3<f32>, normal: vec3<f32>) -> f32 {
+    if globals.sun.w == 0.0 || dot(normal, globals.sun.xyz) <= 0.0 {
+        return 1.0;
+    }
+    let p = (globals.light_view_proj * vec4<f32>(world + normal * 0.10, 1.0)).xyz;
+    let edge = max(abs(p.x), abs(p.y));
+    if edge >= 1.0 || p.z <= 0.0 || p.z >= 1.0 {
+        return 1.0;
+    }
+    let uv = p.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
+    // 线性深度比较过滤四个相邻样本，阴影范围边缘平滑淡出。
+    let visible = textureSampleCompareLevel(shadow_map, shadow_sampler, uv, p.z - 0.00012);
+    return mix(visible, 1.0, smoothstep(0.80, 1.0, edge));
 }
 
 // ---------------- 模式 0：最终画面 ----------------
 @fragment
 fn fs_textured(in: VertexOutput) -> @location(0) vec4<f32> {
-    let shade = face_shade(normalize(in.normal));
-    let ao = ao_at(in);
     let texel = textureSample(block_textures, block_sampler, in.uv, in.layer);
-    return vec4<f32>(texel.rgb * shade * ao, 1.0);
+    let dist = distance(globals.camera_pos_far.xyz, in.world_pos);
+
+    // 粗 LOD 没有 AO。近处缝隙压暗，远处平滑过渡到无遮挡。
+    let occlusion = (1.0 - in.ao * in.ao) * (1.0 - smoothstep(100.0, 210.0, dist));
+    let light = in.sky_light * (1.0 - 0.78 * occlusion)
+              + in.sun_light * (1.0 - 0.62 * occlusion) * sun_visibility(in.world_pos, in.normal);
+    let lit_color = texel.rgb * light;
+
+    // 在同一线性色彩空间中混合雾色和天空清屏色。
+    let fog = smoothstep(0.12, 0.88, dist / globals.camera_pos_far.w);
+    return vec4<f32>(mix(lit_color, globals.sky_color.rgb, fog * fog), 1.0);
 }
 
 // ---------------- 模式 1/2：纯几何 ----------------

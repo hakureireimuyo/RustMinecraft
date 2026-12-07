@@ -18,7 +18,7 @@
 //! - Esc → 释放鼠标
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -49,11 +49,10 @@ const DEFAULT_LOAD_RADIUS: i32 = 96;
 const MIN_LOAD_RADIUS: i32 = 16;
 const MAX_LOAD_RADIUS: i32 = 192;
 /// 每帧最多生成多少个区块（完整 / 仅表面）。
-///
-/// fBm 每列要算 7 个八度，一个表面区块 256 列 ≈ 1800 次噪声，
-/// 48 个/帧大约 1.5 ms，是移动时不掉帧的上限。
+/// 表面生成包含共享 3D 密度采样；已加载的表面区块升级时复用实心区间。
 const BUDGET_FULL: usize = 2;
-const BUDGET_SURFACE: usize = 48;
+const BUDGET_SURFACE: usize = 12;
+const STREAM_TIME_BUDGET: Duration = Duration::from_millis(3);
 
 pub struct App {
     window: Option<Arc<Window>>,
@@ -87,7 +86,7 @@ impl App {
             window: None,
             gpu: None,
             renderer: None,
-            world: World::new(0),
+            world: World::new(WORLD_SEED),
             camera: Camera::default(),
             input: InputState::default(),
             grabbed: false,
@@ -148,37 +147,6 @@ impl ApplicationHandler for App {
 
         let gpu = GpuContext::new(window.clone());
 
-        // 世界只“按需生成”：启动时一次性铺完（完整 + 仅表面），
-        // 之后相机移动靠 `stream` 的分帧预算补。
-        let (hmin, hmax, havg, hstd) =
-            crate::world::terrain::height_stats(WORLD_SEED, 1024, 4);
-        log::info!(
-            "地形高度 {} .. {}（均值 {:.1}，标准差 {:.1}）",
-            hmin,
-            hmax,
-            havg,
-            hstd
-        );
-
-        let mut world = World::new(WORLD_SEED);
-        let start_chunk = chunk_of(&self.camera);
-        let t0 = Instant::now();
-        world.stream(
-            start_chunk,
-            self.view_radius,
-            self.load_radius,
-            usize::MAX,
-            usize::MAX,
-        );
-        log::info!(
-            "初始区块 {} 个（完整 {} / 表面 {}，{:.1} MB，耗时 {:?}）",
-            world.loaded_count(),
-            world.full_count(),
-            world.surface_count(),
-            world.memory_bytes() as f64 / (1024.0 * 1024.0),
-            t0.elapsed()
-        );
-
         let mut renderer = Renderer::new(&gpu, tiles);
         // 允许用 `MC_MODE=0..6` 指定初始渲染模式（方便截图/对比）
         if let Ok(v) = std::env::var("MC_MODE")
@@ -193,7 +161,6 @@ impl ApplicationHandler for App {
         self.window = Some(window);
         self.gpu = Some(gpu);
         self.renderer = Some(renderer);
-        self.world = world;
         self.last_frame = Instant::now();
     }
 
@@ -261,11 +228,12 @@ impl ApplicationHandler for App {
             WindowEvent::RedrawRequested => {
                 // ---- 1. dt + FPS ----
                 let now = Instant::now();
+                let frame_time = (now - self.last_frame).as_secs_f32();
                 // 上限 0.1s：窗口被拖动/卡顿后不要让相机瞬移几十米
-                let dt = (now - self.last_frame).as_secs_f32().min(0.1);
+                let dt = frame_time.min(0.1);
                 self.last_frame = now;
-                if dt > 0.0 {
-                    let instant = 1.0 / dt;
+                if frame_time > 0.0 {
+                    let instant = 1.0 / frame_time;
                     // 指数平滑，避免数字乱跳
                     self.fps = if self.fps == 0.0 {
                         instant
@@ -327,32 +295,35 @@ impl ApplicationHandler for App {
                 // 每帧只花固定预算，所以移动时不会卡；队列由 `World` 内部维护，
                 // 相机移动超过 QUEUE_SLACK 个区块才会重建。
                 let cam_chunk = chunk_of(&self.camera);
+                let stream_start = Instant::now();
                 self.world.stream(
                     cam_chunk,
                     self.view_radius,
                     self.load_radius,
                     BUDGET_FULL,
                     BUDGET_SURFACE,
+                    stream_start + STREAM_TIME_BUDGET,
                 );
+                let stream_ms = stream_start.elapsed().as_secs_f32() * 1000.0;
 
                 // ---- 6. 渲染 ----
                 let stats = self.renderer.as_ref().map(|r| r.stats).unwrap_or_default();
                 let vsync = self.gpu.as_ref().map(|g| g.vsync_enabled()).unwrap_or(true);
-                let mode_text = self
-                    .renderer
-                    .as_ref()
-                    .map(|r| {
-                        let m = r.mode();
-                        format!(
-                            "{}/{} {} - {}",
-                            m.index() + 1,
-                            crate::render::modes::RenderMode::ALL.len(),
-                            m.name(),
-                            m.hint()
-                        )
-                    })
-                    .unwrap_or_default();
                 if self.show_debug {
+                    let mode_text = self
+                        .renderer
+                        .as_ref()
+                        .map(|r| {
+                            let m = r.mode();
+                            format!(
+                                "{}/{} {} - {}",
+                                m.index() + 1,
+                                crate::render::modes::RenderMode::ALL.len(),
+                                m.name(),
+                                m.hint()
+                            )
+                        })
+                        .unwrap_or_default();
                     self.overlay = build_overlay(
                         self.fps,
                         &self.camera,
@@ -373,9 +344,14 @@ impl ApplicationHandler for App {
 
                 let camera = &self.camera;
                 let world = &self.world;
+                let (mut mesh_ms, mut render_ms) = (0.0, 0.0);
                 if let (Some(gpu), Some(renderer)) = (&mut self.gpu, &mut self.renderer) {
+                    let mesh_start = Instant::now();
                     renderer.update(gpu, world, cam_chunk, self.view_radius, self.load_radius);
+                    mesh_ms = mesh_start.elapsed().as_secs_f32() * 1000.0;
+                    let render_start = Instant::now();
                     renderer.render(gpu, camera, overlay);
+                    render_ms = render_start.elapsed().as_secs_f32() * 1000.0;
                 }
 
                 // ---- 7. 周期性性能日志 ----
@@ -386,9 +362,12 @@ impl ApplicationHandler for App {
                     let s = renderer.stats;
                     let (quads, faces, _, holes) = renderer.geometry_totals();
                     log::info!(
-                        "FPS {:.0} ({:.2} MS) | 聚簇 {} 画 {} (draw {}) 剔 {} | 三角形 {} | 四边形 {} / 单位面 {} (均值 {:.2}) | 细节 {} / LOD {} | 区块 {}(面 {}) {:.0}MB | 洞 {}",
+                        "FPS {:.0} ({:.2} MS) | 生成/网格/提交 {:.2}/{:.2}/{:.2} MS | 聚簇 {} 画 {} (draw {}) 剔 {} | 三角形 {} | 四边形 {} / 单位面 {} (均值 {:.2}) | 细节 {} / LOD {} | 区块 {}(面 {}) {:.0}MB | 缺面 {}",
                         self.fps,
                         if self.fps > 0.0 { 1000.0 / self.fps } else { 0.0 },
+                        stream_ms,
+                        mesh_ms,
+                        render_ms,
                         s.clusters,
                         s.drawn,
                         s.draws,

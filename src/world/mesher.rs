@@ -1,46 +1,18 @@
-//! 区块网格生成器 —— **遮挡面剔除 + 区块内贪心合并 + AO**。
-//!
-//! # 为什么回到「逐区块」
-//!
-//! 之前试过把一整个 4×4 区块的区域一起 mesher，让贪心矩形跨过区块边界。
-//! 实测三角形只减少 **1.5%**（平均合并面积本来就只有 2 格），
-//! 却带来了一个真实的代价：**任何一个方块改动都要重建 64×64 的区域**。
-//! 收益远小于耦合成本，所以回退成逐区块构建。
-//!
-//! 现在每个区块独立构建，聚簇只负责把 16 个区块的网格拼进同一对 buffer
-//! （减少 draw call，不改变几何）。
-//!
-//! # 顶点是压缩格式
-//!
-//! 顶点只存「相对聚簇原点的局部整数坐标 + 打包字段」，共 12 字节。
-//! 法线/UV 由着色器根据面序号推导，见 `gpu::buffer::Vertex`。
-//!
-//! # 三个性能细节
-//!
-//! - **移位代替除法**：区块边长 16 = `1 << 4`，`div_euclid(16)` → `>> 4`，
-//!   `rem_euclid(16)` → `& 15`（算术右移对负数也是向下取整，语义等价）。
-//! - **mask 复用**：每个面方向只分配一次 mask，逐层 `fill(None)`。
-//! - **只遍历到 max_y**：地形上方的空气层直接跳过。
+//! 近景与远景都从实心区间提取外露面；近景仅对外露面计算逐体素 AO。
 
 use crate::gpu::buffer::Vertex;
 use crate::world::World;
-use crate::world::block;
+use crate::world::block::{self, BlockId};
 use crate::world::coords::{CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z, ChunkPos};
-
-/// 16 = 1 << 4
-const CHUNK_SHIFT: i32 = 4;
-const CHUNK_MASK_X: i32 = CHUNK_SIZE_X as i32 - 1;
-const CHUNK_MASK_Z: i32 = CHUNK_SIZE_Z as i32 - 1;
+use crate::world::surface::{SolidSpan, SurfaceChunk};
 
 pub struct MeshData {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
-    /// 输出的四边形数量
     pub quads: u32,
-    /// 这些四边形一共覆盖了多少个「单位面」
+    /// 贪心合并前的单位面数。
     pub faces: u32,
-    /// 自检：有地表但没有顶面覆盖的粗列数。正常必须为 0。
-    /// > 0 说明该位置从上方看是透空的 —— 也就是「空洞」。
+    /// LOD 中请求但未被输出矩形覆盖的单位面数。
     pub holes: u32,
 }
 
@@ -55,80 +27,151 @@ impl MeshData {
 }
 
 struct Face {
-    dir: (i32, i32, i32),
-    /// 四个角相对「方块最小角」的偏移（从外面看逆时针）
-    corners: [[f32; 3]; 4],
+    dir: [i32; 3],
+    corners: [[i32; 3]; 4],
     normal_axis: usize,
     axes: (usize, usize),
 }
 
-/// 六个方向的绕序表（顺序必须和着色器里的 `face_normal` / `face_uv` 一致）。
-///
-/// 验证方法：取前三个角 a、b、c，计算 `(b-a) × (c-a)`，必须等于该面的法线。
+// 顺序与着色器里的 face_normal / face_uv 一致。
 const FACES: [Face; 6] = [
     Face {
-        dir: (1, 0, 0),
-        corners: [[1.0, 0.0, 1.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [1.0, 1.0, 1.0]],
+        dir: [1, 0, 0],
+        corners: [[1, 0, 1], [1, 0, 0], [1, 1, 0], [1, 1, 1]],
         normal_axis: 0,
-        axes: (1, 2),
+        axes: (2, 1),
     },
     Face {
-        dir: (-1, 0, 0),
-        corners: [[0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 1.0], [0.0, 1.0, 0.0]],
+        dir: [-1, 0, 0],
+        corners: [[0, 0, 0], [0, 0, 1], [0, 1, 1], [0, 1, 0]],
         normal_axis: 0,
-        axes: (1, 2),
+        axes: (2, 1),
     },
     Face {
-        dir: (0, 1, 0),
-        corners: [[0.0, 1.0, 1.0], [1.0, 1.0, 1.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
+        dir: [0, 1, 0],
+        corners: [[0, 1, 1], [1, 1, 1], [1, 1, 0], [0, 1, 0]],
         normal_axis: 1,
         axes: (0, 2),
     },
     Face {
-        dir: (0, -1, 0),
-        corners: [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 1.0], [0.0, 0.0, 1.0]],
+        dir: [0, -1, 0],
+        corners: [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]],
         normal_axis: 1,
         axes: (0, 2),
     },
     Face {
-        dir: (0, 0, 1),
-        corners: [[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 1.0], [0.0, 1.0, 1.0]],
+        dir: [0, 0, 1],
+        corners: [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]],
         normal_axis: 2,
         axes: (0, 1),
     },
     Face {
-        dir: (0, 0, -1),
-        corners: [[1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0]],
+        dir: [0, 0, -1],
+        corners: [[1, 0, 0], [0, 0, 0], [0, 1, 0], [1, 1, 0]],
         normal_axis: 2,
         axes: (0, 1),
     },
 ];
 
-/// 一个方块面的「合并键」
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct QuadKey {
     layer: u8,
     ao: [u8; 4],
 }
 
-fn vertex_ao(side1: bool, side2: bool, edge_corner: bool) -> f32 {
-    if side1 && side2 {
-        return 0.0;
+impl QuadKey {
+    fn new(id: BlockId, face: usize) -> Self {
+        Self {
+            layer: block::info(id).layers[face] as u8,
+            ao: [4; 4],
+        }
     }
-    let count = side1 as u8 + side2 as u8 + edge_corner as u8;
-    1.0 - count as f32 * 0.25
 }
 
-fn ao_level(ao: f32) -> u8 {
-    (ao * 4.0).round().clamp(0.0, 4.0) as u8
+struct MeshBuilder {
+    data: MeshData,
+    base: [i32; 3],
+    greedy: bool,
 }
 
-/// 生成一个区块的网格。
-///
-/// - `greedy = false`：每个单位面各出一个四边形（用于测量合并收益）
-/// - `origin`：聚簇原点（世界坐标）。顶点存的是相对它的小整数坐标
-///
-/// 返回 `None` 表示 8 个邻居还没全部加载（边缘的面剔除与 AO 会算错）。
+impl MeshBuilder {
+    fn new(base: [i32; 3], greedy: bool) -> Self {
+        Self {
+            data: MeshData {
+                vertices: Vec::new(),
+                indices: Vec::new(),
+                quads: 0,
+                faces: 0,
+                holes: 0,
+            },
+            base,
+            greedy,
+        }
+    }
+
+    fn emit_plane(
+        &mut self,
+        face_index: usize,
+        plane: i32,
+        v_start: usize,
+        width: usize,
+        mask: &mut [Option<QuadKey>],
+    ) {
+        let face = &FACES[face_index];
+        let (au, av) = face.axes;
+        let rows = mask.len() / width;
+        let idx = |u, v| v * width + u;
+        for v in 0..rows {
+            let mut u = 0;
+            while u < width {
+                let Some(key) = mask[idx(u, v)] else {
+                    u += 1;
+                    continue;
+                };
+                let (mut du, mut dv) = (1, 1);
+                if self.greedy {
+                    while u + du < width && mask[idx(u + du, v)] == Some(key) {
+                        du += 1;
+                    }
+                    while v + dv < rows && (u..u + du).all(|x| mask[idx(x, v + dv)] == Some(key)) {
+                        dv += 1;
+                    }
+                }
+                for row in v..v + dv {
+                    let start = idx(u, row);
+                    mask[start..start + du].fill(None);
+                }
+
+                let base_index = self.data.vertices.len() as u32;
+                let area = (du * dv).min(255) as u8;
+                for (i, corner) in face.corners.iter().enumerate() {
+                    let mut p = self.base;
+                    p[face.normal_axis] += plane;
+                    p[au] += u as i32 + corner[au] * du as i32;
+                    p[av] += (v_start + v) as i32 + corner[av] * dv as i32;
+                    self.data.vertices.push(Vertex::new(
+                        p.map(|value| value as u16),
+                        face_index as u32,
+                        key.ao[i],
+                        key.layer,
+                        area,
+                    ));
+                }
+                let order = if key.ao[0] + key.ao[2] > key.ao[1] + key.ao[3] {
+                    [0, 1, 2, 0, 2, 3]
+                } else {
+                    [1, 2, 3, 1, 3, 0]
+                };
+                self.data.indices.extend(order.map(|i| base_index + i));
+                self.data.quads += 1;
+                self.data.faces += (du * dv) as u32;
+                u += du;
+            }
+        }
+    }
+}
+
+/// 缺少邻居时暂不生成网格，避免边界误判和 AO 接缝。
 pub fn build_mesh(
     world: &World,
     pos: ChunkPos,
@@ -136,692 +179,488 @@ pub fn build_mesh(
     origin: [i32; 3],
     step: i32,
 ) -> Option<MeshData> {
-    if world.slot(pos).is_none() {
-        return None;
-    }
+    let slot = world.slot(pos)?;
     if !world.has_neighbors(pos) {
         return None;
     }
 
-    // step > 1 → 走高度场 LOD 路径（此时本区块可能只有高度图，没有方块数组）
-    let step = step.max(1);
-    if step > 1 {
-        return Some(build_heightmap_mesh(world, pos, greedy, origin, step));
+    let (ox, oz) = pos.origin();
+    let mut mesh = MeshBuilder::new([ox - origin[0], -origin[1], oz - origin[2]], greedy);
+    let step = step.max(1) as usize;
+    if step == 1
+        && let Some(chunk) = world.chunk(pos)
+    {
+        let opaque = |[x, y, z]: [i32; 3]| {
+            if !(0..CHUNK_SIZE_Y as i32).contains(&y) {
+                return false;
+            }
+            let id =
+                if (0..CHUNK_SIZE_X as i32).contains(&x) && (0..CHUNK_SIZE_Z as i32).contains(&z) {
+                    chunk.get(x as usize, y as usize, z as usize)
+                } else {
+                    world.block_at(ox + x, y, oz + z)
+                };
+            block::info(id).is_opaque
+        };
+        mesh_spans(
+            &mut mesh,
+            slot.surface(),
+            step,
+            |x, z| world.column(ox + x, oz + z),
+            Some(&opaque),
+        );
+    } else {
+        mesh_spans(
+            &mut mesh,
+            slot.surface(),
+            step,
+            |x, z| world.column(ox + x, oz + z),
+            None,
+        );
     }
+    Some(mesh.data)
+}
 
-    // 全细节网格必须要完整的方块数组。
-    //
-    // 如果这个区块还是「仅表面」精度，绝对**不能**返回 None：
-    // 一个聚簇要 16 个 chunk 全部成功才会上传，只要有一个返回 None，
-    // 整个聚簇就永远不渲染 —— 表现就是「整块地形凭空消失，走近才补上」。
-    //
-    // 所以这里退化成 s=1 的高度场网格：
-    // 我们的地形没有洞穴，高度场是完全正确的几何，只少了 AO，
-    // 而这个距离（>100 格）的 AO 早就淡出到 0 了，看不出差别。
-    let Some(chunk) = world.chunk(pos) else {
-        return Some(build_heightmap_mesh(world, pos, greedy, origin, 1));
-    };
-
-    let (chunk_x, chunk_z) = pos.origin();
-    let max_y = chunk.max_y().max(1) as i32;
-
-    // 区块内快速采样（邻居可能跨到隔壁区块 → 走 World）
-    let sample = |wx: i32, wy: i32, wz: i32| -> block::BlockId {
-        let lx = wx - chunk_x;
-        let lz = wz - chunk_z;
-        if lx >= 0
-            && lz >= 0
-            && wy >= 0
-            && (lx as usize) < CHUNK_SIZE_X
-            && (lz as usize) < CHUNK_SIZE_Z
-            && (wy as usize) < CHUNK_SIZE_Y
-        {
-            chunk.get(lx as usize, wy as usize, lz as usize)
-        } else {
-            world.block_at(wx, wy, wz)
-        }
-    };
-
-    // 顶点坐标 = 世界坐标 - 聚簇原点
-    let base = [chunk_x - origin[0], -origin[1], chunk_z - origin[2]];
-
-    // ------------------------------------------------------------------
-    // LOD 粗体素占用表
-    // ------------------------------------------------------------------
-    //
-    // 为什么不能「点采样」：
-    //
-    // 直接把 `world.block_at(x*step, y*step, z*step)` 当作整个 step³ 粗体素的
-    // 内容，等价于**丢弃**了其余 (step³-1) 个方块。地形在陡坡处一列里可能
-    // 有 step 格高差，采样点恰好落在空气上，那一整根粗列就被判成空的 →
-    // 远处山体出现一个个透空的窟窿（截图上的「空洞」）。
-    //
-    // 正确做法是**膨胀采样**（上包络）：一个粗体素只要它覆盖的 step³ 区域里
-    // 有任意一个实心方块，就算实心。这样 LOD 只会让地形「变胖/变高」，
-    // 永远不会穿孔。
-    //
-    // 实现上不做 step³ 次穷举（s=4 时是 64 次）—— 而是按粗列 (cx, cz) 先求出
-    // 该 step×step 方块列里**最高的实心 y**，然后从下往上填：
-    //     cy 实心  <=>  cy * step <= top
-    // 这一步把 O(step³) 降到 O(step² + 列高)，比原来的逐格遍历还快。
-    let s = step;
-    let ex = CHUNK_SIZE_X as i32 / s;
-    let ez = CHUNK_SIZE_Z as i32 / s;
-    let ey = ((max_y + s - 1) / s).max(1);
-
-    let occ_index = |x: i32, y: i32, z: i32| -> usize { ((y * ez + z) * ex + x) as usize };
-    let mut occ: Vec<u8> = vec![0; (ex * ey * ez) as usize];
-
-    // ---- 空洞自检 ----
-    // surface[c]：这个粗列有地表（有实心方块）
-    // covered[c]：这个粗列被某个朝上顶面盖住了
-    // holes = surface - covered ，应该恒为 0
-    let mut surface = vec![false; (ex * ez) as usize];
-    let mut covered = vec![false; (ex * ez) as usize];
-
-    for cz in 0..ez {
-        for cx in 0..ex {
-            let wx0 = chunk_x + cx * s;
-            let wz0 = chunk_z + cz * s;
-
-            // 从高往低扫，直到 step×step 每一列都找到自己的 top
-            let mut found = [false; 16];
-            let mut remaining = s * s;
-            let mut top = -1i32;
-            let mut top_id: block::BlockId = block::AIR;
-            let mut y = max_y - 1;
-            while remaining > 0 && y >= 0 {
-                for dz in 0..s {
-                    for dx in 0..s {
-                        let i = (dz * s + dx) as usize;
-                        if found[i] {
-                            continue;
-                        }
-                        let id = sample(wx0 + dx, y, wz0 + dz);
-                        if !block::is_air(id) {
-                            found[i] = true;
-                            remaining -= 1;
-                            if y > top {
-                                top = y;
-                                top_id = id;
-                            }
-                        }
-                    }
-                }
-                y -= 1;
-            }
-
-            let ci = (cz * ex + cx) as usize;
-            let _ = ci;
-
-            if top < 0 {
-                continue;
-            }
-            surface[ci] = true;
-            // 自下而上填充：粗体素底面 cy*step 一旦高于 top 就停止
-            for cy in 0..ey {
-                if cy * s > top {
-                    break;
-                }
-                // 贴图 id 用该粗体素底部的真实方块；底部若是洞穴空气则退回 top_id
-                let bottom = sample(wx0, cy * s, wz0);
-                let id = if block::is_air(bottom) { top_id } else { bottom };
-                occ[occ_index(cx, cy, cz)] = id.min(255) as u8;
-            }
-        }
-    }
-
-    // 粗体素访问器：表内直接查（膨胀后的 LOD 几何自洽）；
-    // 表外（跨区块）退回**精确**世界采样。
-    let block_at_coarse = |x: i32, y: i32, z: i32| -> block::BlockId {
-        if x >= 0 && y >= 0 && z >= 0 && x < ex && y < ey && z < ez {
-            occ[occ_index(x, y, z)] as block::BlockId
-        } else {
-            sample(chunk_x + x * s, y * s, chunk_z + z * s)
-        }
-    };
-
-    // 遮挡判定：
-    //
-    // 表内 —— 查膨胀后的粗体素，LOD 几何自洽。
-    //
-    // 跨区块 —— 必须**保守**：只有当邻居在 [y*step, y*step+step) 这 step 个方块
-    // 上**全部**不透明时才算遮挡。因为邻居 cluster 的 LOD 可能比我们细（step 更小），
-    // 它的真实表面可能落在我们粗体素的中部，下半段实心上半段是空气。
-    // 若只看一层（点采样）就会错误剔除侧面 → 两个 LOD 交接处露出一条缝。
-    // 保守判定宁可多生成一面墙，把缝盖住。
-    let coarse_opaque = |x: i32, y: i32, z: i32| -> bool {
-        if x >= 0 && y >= 0 && z >= 0 && x < ex && y < ey && z < ez {
-            block::info(occ[occ_index(x, y, z)] as block::BlockId).is_opaque
-        } else {
-            let wx = chunk_x + x * s;
-            let wz = chunk_z + z * s;
-            for k in 0..s {
-                if !block::info(sample(wx, y * s + k, wz)).is_opaque {
-                    return false;
-                }
-            }
-            true
-        }
-    };
-
-    let extents = [ex, ey, ez];
-
-    let mut vertices = Vec::new();
-    let mut indices = Vec::new();
-    let mut quads = 0u32;
-    let mut faces = 0u32;
-
-    for (face_index, face) in FACES.iter().enumerate() {
+#[cfg(test)]
+fn mesh_full(mesh: &mut MeshBuilder, height: usize, sample: impl Fn([i32; 3]) -> BlockId) {
+    let extents = [CHUNK_SIZE_X, height, CHUNK_SIZE_Z];
+    let opaque = |p| block::info(sample(p)).is_opaque;
+    for (direction, face) in FACES.iter().enumerate() {
         let an = face.normal_axis;
         let (au, av) = face.axes;
-        let (dx, dy, dz) = face.dir;
-
-        let (extent_n, extent_u, extent_v) = (extents[an], extents[au], extents[av]);
-        let stride = extent_u as usize;
-        let mi = |v: i32, u: i32| v as usize * stride + u as usize;
-        let mut mask: Vec<Option<QuadKey>> = vec![None; (extent_u * extent_v) as usize];
-
-        for n in 0..extent_n {
-            mask.fill(None);
-
-            for v in 0..extent_v {
-                for u in 0..extent_u {
-                    let mut p = [0i32; 3];
-                    p[an] = n;
-                    p[au] = u;
-                    p[av] = v;
-
-                    let id = block_at_coarse(p[0], p[1], p[2]);
-                    if block::is_air(id) {
+        let (width, rows) = (extents[au], extents[av]);
+        let mut mask = vec![None; width * rows];
+        for n in 0..extents[an] {
+            for v in 0..rows {
+                for u in 0..width {
+                    let mut p = [0; 3];
+                    p[an] = n as i32;
+                    p[au] = u as i32;
+                    p[av] = v as i32;
+                    let id = sample(p);
+                    p[an] += face.dir[an];
+                    if block::is_air(id) || opaque(p) {
                         continue;
                     }
-
-                    // 遮挡面剔除（同样在粗体素空间里做，索引差是 ±1 而不是 ±step）
-                    if coarse_opaque(p[0] + dx, p[1] + dy, p[2] + dz) {
-                        continue;
+                    let mut key = QuadKey::new(id, direction);
+                    for (i, corner) in face.corners.iter().enumerate() {
+                        let mut a = p;
+                        let mut b = p;
+                        a[au] += 2 * corner[au] - 1;
+                        b[av] += 2 * corner[av] - 1;
+                        let mut c = a;
+                        c[av] = b[av];
+                        let (a, b) = (opaque(a), opaque(b));
+                        key.ao[i] = if a && b {
+                            0
+                        } else {
+                            4 - a as u8 - b as u8 - opaque(c) as u8
+                        };
                     }
-
-                    // 四角 AO：只在全细节网格上算。
-                    //
-                    // 粗网格算 AO 会把 greedy 合并彻底打碎（相邻粗体素的 AO 不同），
-                    // 实测三角形从 320k 涨到 425k（+33%），不划算。
-                    // 于是改为在着色器里按距离把 AO **平滑淡出**：
-                    // 近处仍然有完整 AO，远处强度逐渐归零，看不到「明暗分界线」。
-                    let mut ao = [4u8; 4];
-                    if s == 1 {
-                        let b = [p[0] + dx, p[1] + dy, p[2] + dz];
-                        for (i, corner) in face.corners.iter().enumerate() {
-                            let du = if corner[au] > 0.5 { 1 } else { -1 };
-                            let dv = if corner[av] > 0.5 { 1 } else { -1 };
-
-                            let mut s1 = b;
-                            s1[au] += du;
-                            let mut s2 = b;
-                            s2[av] += dv;
-                            let mut cr = b;
-                            cr[au] += du;
-                            cr[av] += dv;
-
-                            ao[i] = ao_level(vertex_ao(
-                                coarse_opaque(s1[0], s1[1], s1[2]),
-                                coarse_opaque(s2[0], s2[1], s2[2]),
-                                coarse_opaque(cr[0], cr[1], cr[2]),
-                            ));
-                        }
-                    }
-
-                    mask[mi(v, u)] = Some(QuadKey {
-                        layer: block::info(id).layers[face_index] as u8,
-                        ao,
-                    });
+                    mask[v * width + u] = Some(key);
                 }
             }
+            mesh.emit_plane(
+                direction,
+                n as i32 + face.dir[an].max(0),
+                0,
+                width,
+                &mut mask,
+            );
+        }
+    }
+}
 
-            // ---- 贪心扫描 ----
-            let mut v = 0;
-            while v < extent_v {
-                let mut u = 0;
-                while u < extent_u {
-                    let Some(key) = mask[mi(v, u)] else {
-                        u += 1;
-                        continue;
+fn exposed_key(
+    direction: usize,
+    id: BlockId,
+    plane: i32,
+    u: usize,
+    v: usize,
+    opaque: Option<&dyn Fn([i32; 3]) -> bool>,
+) -> QuadKey {
+    let mut key = QuadKey::new(id, direction);
+    if let Some(opaque) = opaque {
+        let face = &FACES[direction];
+        let (au, av) = face.axes;
+        let mut p = [0; 3];
+        p[face.normal_axis] = plane + face.dir[face.normal_axis].min(0);
+        p[au] = u as i32;
+        p[av] = v as i32;
+        for (i, corner) in face.corners.iter().enumerate() {
+            let mut a = p;
+            let mut b = p;
+            a[au] += 2 * corner[au] - 1;
+            b[av] += 2 * corner[av] - 1;
+            let mut c = a;
+            c[av] = b[av];
+            let (a, b) = (opaque(a), opaque(b));
+            key.ao[i] = if a && b {
+                0
+            } else {
+                4 - a as u8 - b as u8 - opaque(c) as u8
+            };
+        }
+    }
+    key
+}
+
+fn is_border(x: usize, z: usize) -> bool {
+    x == 0 || z == 0 || x + 1 == CHUNK_SIZE_X || z + 1 == CHUNK_SIZE_Z
+}
+
+struct CoarseColumns {
+    offsets: Vec<u16>,
+    spans: Vec<SolidSpan>,
+}
+
+fn coarse_columns(surface: &SurfaceChunk, step: usize) -> CoarseColumns {
+    if step == 1 {
+        return CoarseColumns {
+            offsets: Vec::new(),
+            spans: Vec::new(),
+        };
+    }
+    let stride = CHUNK_SIZE_X.div_ceil(step);
+    let block_count = stride * CHUNK_SIZE_Z.div_ceil(step);
+    let mut offsets = Vec::with_capacity(block_count + 1);
+    let mut spans = Vec::with_capacity(block_count * 16);
+    let mut pending = Vec::with_capacity(CHUNK_SIZE_X * CHUNK_SIZE_Z);
+    offsets.push(0);
+    for z0 in (0..CHUNK_SIZE_Z).step_by(step) {
+        for x0 in (0..CHUNK_SIZE_X).step_by(step) {
+            pending.clear();
+            for z in z0.max(1)..(z0 + step).min(CHUNK_SIZE_Z - 1) {
+                for x in x0.max(1)..(x0 + step).min(CHUNK_SIZE_X - 1) {
+                    pending.extend_from_slice(surface.column(x, z));
+                }
+            }
+            pending.sort_unstable_by_key(|span| span.start);
+            let mut write = 0;
+            for read in 0..pending.len() {
+                let span = pending[read];
+                match pending[..write].last_mut() {
+                    Some(last) if span.start <= last.end => {
+                        if span.end > last.end {
+                            last.end = span.end;
+                            last.grassy = span.grassy;
+                        } else if span.end == last.end {
+                            last.grassy |= span.grassy;
+                        }
+                    }
+                    _ => {
+                        pending[write] = span;
+                        write += 1;
+                    }
+                }
+            }
+            pending.truncate(write);
+            spans.extend_from_slice(&pending);
+            offsets.push(spans.len() as u16);
+        }
+    }
+    CoarseColumns { offsets, spans }
+}
+
+fn mesh_spans<'a>(
+    mesh: &mut MeshBuilder,
+    surface: &SurfaceChunk,
+    step: usize,
+    neighbor: impl Fn(i32, i32) -> &'a [SolidSpan],
+    opaque: Option<&dyn Fn([i32; 3]) -> bool>,
+) {
+    let coarse = coarse_columns(surface, step);
+    let stride = CHUNK_SIZE_X.div_ceil(step);
+    let column = |x: i32, z: i32| {
+        if !(0..CHUNK_SIZE_X as i32).contains(&x) || !(0..CHUNK_SIZE_Z as i32).contains(&z) {
+            return neighbor(x, z);
+        }
+        let (x, z) = (x as usize, z as usize);
+        // 边缘保留原列：无论邻块使用哪个 LOD，两侧在边界都减去同一份占用。
+        if step == 1 || is_border(x, z) {
+            surface.column(x, z)
+        } else {
+            let i = z / step * stride + x / step;
+            &coarse.spans[coarse.offsets[i] as usize..coarse.offsets[i + 1] as usize]
+        }
+    };
+
+    let mut required = 0;
+    let mut mask = vec![None; CHUNK_SIZE_X.max(CHUNK_SIZE_Z) * CHUNK_SIZE_Y];
+    let mut ends = Vec::new();
+    for direction in [2, 3] {
+        ends.clear();
+        let top = direction == 2;
+        for z in 0..CHUNK_SIZE_Z {
+            for x in 0..CHUNK_SIZE_X {
+                for &span in column(x as i32, z as i32) {
+                    let (plane, y) = if top {
+                        (span.end, span.end - 1)
+                    } else {
+                        (span.start, span.start)
                     };
+                    ends.push((plane, z * CHUNK_SIZE_X + x, span.material(y)));
+                }
+            }
+        }
+        ends.sort_unstable_by_key(|&(plane, _, _)| plane);
+        required += ends.len() as u32;
+        let mask = &mut mask[..CHUNK_SIZE_X * CHUNK_SIZE_Z];
+        for group in ends.chunk_by(|a, b| a.0 == b.0) {
+            for &(plane, index, id) in group {
+                mask[index] = Some(exposed_key(
+                    direction,
+                    id,
+                    plane as i32,
+                    index % CHUNK_SIZE_X,
+                    index / CHUNK_SIZE_X,
+                    opaque,
+                ));
+            }
+            mesh.emit_plane(direction, group[0].0 as i32, 0, CHUNK_SIZE_X, mask);
+        }
+    }
 
-                    let mut du = 1;
-                    if greedy {
-                        while u + du < extent_u && mask[mi(v, u + du)] == Some(key) {
-                            du += 1;
-                        }
-                    }
-
-                    let mut dv = 1;
-                    if greedy {
-                        'grow: while v + dv < extent_v {
-                            for k in 0..du {
-                                if mask[mi(v + dv, u + k)] != Some(key) {
-                                    break 'grow;
-                                }
-                            }
-                            dv += 1;
-                        }
-                    }
-
-                    for k in 0..dv {
-                        for j in 0..du {
-                            mask[mi(v + k, u + j)] = None;
-                        }
-                    }
-
-                    // ---- 生成矩形 ----
-                    quads += 1;
-                    faces += (du * dv) as u32;
-                    let area = (du * dv).min(255) as u8;
-
-                    // 自检：朝上的顶面盖住了哪些粗列
-                    if dy == 1 {
-                        for k in 0..dv {
-                            for j in 0..du {
-                                covered[mi(v + k, u + j)] = true;
-                            }
-                        }
-                    }
-
-                    let base_index = vertices.len() as u32;
-                    for (i, corner) in face.corners.iter().enumerate() {
-                        let mut lp = [0i32; 3];
-                        lp[an] = (n + corner[an] as i32) * step;
-                        lp[au] = (u + corner[au] as i32 * du) * step;
-                        lp[av] = (v + corner[av] as i32 * dv) * step;
-
-                        // 相对聚簇原点的局部坐标
-                        let local = [
-                            (base[0] + lp[0]) as u16,
-                            (base[1] + lp[1]) as u16,
-                            (base[2] + lp[2]) as u16,
-                        ];
-
-                        vertices.push(Vertex::new(
-                            local,
-                            face_index as u32,
-                            key.ao[i],
-                            key.layer,
-                            area,
+    for direction in [0, 1, 4, 5] {
+        let face = &FACES[direction];
+        let [dx, _, dz] = face.dir;
+        let along_x = dx != 0;
+        let (planes, width) = if along_x {
+            (CHUNK_SIZE_X, CHUNK_SIZE_Z)
+        } else {
+            (CHUNK_SIZE_Z, CHUNK_SIZE_X)
+        };
+        for n in 0..planes {
+            let plane = n as i32 + face.dir[face.normal_axis].max(0);
+            let (mut min_y, mut max_y) = (CHUNK_SIZE_Y, 0);
+            for u in 0..width {
+                let (x, z) = if along_x { (n, u) } else { (u, n) };
+                let (x, z) = (x as i32, z as i32);
+                let here = column(x, z);
+                let there = column(x + dx, z + dz);
+                if here == there {
+                    continue;
+                }
+                exposed_spans(here, there, |span, lo, hi| {
+                    required += u32::from(hi - lo);
+                    min_y = min_y.min(lo as usize);
+                    max_y = max_y.max(hi as usize);
+                    for y in lo..hi {
+                        mask[y as usize * width + u] = Some(exposed_key(
+                            direction,
+                            span.material(y),
+                            plane,
+                            u,
+                            y as usize,
+                            opaque,
                         ));
                     }
-
-                    if key.ao[0] as u16 + key.ao[2] as u16
-                        > key.ao[1] as u16 + key.ao[3] as u16
-                    {
-                        indices.extend_from_slice(&[
-                            base_index,
-                            base_index + 1,
-                            base_index + 2,
-                            base_index,
-                            base_index + 2,
-                            base_index + 3,
-                        ]);
-                    } else {
-                        indices.extend_from_slice(&[
-                            base_index + 1,
-                            base_index + 2,
-                            base_index + 3,
-                            base_index + 1,
-                            base_index + 3,
-                            base_index,
-                        ]);
-                    }
-
-                    u += du;
-                }
-                v += 1;
+                });
             }
-        }
-    }
-
-    let holes = surface
-        .iter()
-        .zip(covered.iter())
-        .filter(|(surf, cov)| **surf && !**cov)
-        .count() as u32;
-
-    Some(MeshData {
-        vertices,
-        indices,
-        quads,
-        faces,
-        holes,
-    })
-}
-
-/// 把一个面推入网格（corner 表来自 `FACES`，从外面看逆时针）。
-///
-/// `min` / `size` 是这个面所在盒子的最小角与尺寸（世界坐标，方块单位）。
-/// 顶点只存整数值，所以调用方必须保证 `min + corner * size` 是精确整数。
-fn push_quad(
-    vertices: &mut Vec<Vertex>,
-    indices: &mut Vec<u32>,
-    base: [i32; 3],
-    min: [f32; 3],
-    size: [f32; 3],
-    face_index: usize,
-    layer: u8,
-    area: u8,
-) {
-    let bi = vertices.len() as u32;
-    for corner in FACES[face_index].corners {
-        let lp = [
-            (min[0] + corner[0] * size[0]) as i32,
-            (min[1] + corner[1] * size[1]) as i32,
-            (min[2] + corner[2] * size[2]) as i32,
-        ];
-        vertices.push(Vertex::new(
-            [
-                (base[0] + lp[0]) as u16,
-                (base[1] + lp[1]) as u16,
-                (base[2] + lp[2]) as u16,
-            ],
-            face_index as u32,
-            4,
-            layer,
-            area,
-        ));
-    }
-    indices.extend_from_slice(&[bi, bi + 1, bi + 2, bi, bi + 2, bi + 3]);
-}
-
-/// LOD 粗网格（step > 1）：**高度场网格**。
-///
-/// # 为什么不能把粗体素当成一个立方体
-///
-/// 之前粗体素的顶面高度被量化到 step 的倍数（`ceil(top / step) * step`），
-/// 导致粗网格整体比真实地形高出 0..step-1 格。这在 LOD 交界处就是一条
-/// 看得见的「台阶断层」—— 地形忽然抬高了一截。
-///
-/// # 换个思路：只在 XZ 上抽稀，Y 用真实高度
-///
-/// 远处的地形本质上是高度场（没有洞穴、没有悬空平台），所以：
-///
-/// ```text
-/// 粗格 (cx, cz) 的高度 = 它覆盖的 step×step 个方块列里的最高实心 y
-/// ```
-///
-/// 顶面画在 `y = top + 1`，相邻粗格高度不同就补一段垂直墙面。
-/// 这样粗网格的最高点和全细节网格完全一致，交界处严丝合缝。
-///
-/// 代价：粗格用「范围内的最大值」，所以陡坡处会略微向外鼓一点点；
-/// 但那是真实地形高差，不是量化误差，量级只有原来的 1/step。
-fn build_heightmap_mesh(
-    world: &World,
-    pos: ChunkPos,
-    greedy: bool,
-    origin: [i32; 3],
-    s: i32,
-) -> MeshData {
-    let (chunk_x, chunk_z) = pos.origin();
-
-    let ex = CHUNK_SIZE_X as i32 / s;
-    let ez = CHUNK_SIZE_Z as i32 / s;
-
-    // 一根 step×step 方块柱：
-    //   hi   该范围内最高的实心 y（-1 = 全空）
-    //   lo   该范围内**最低的一列**的地表顶部 y
-    //   id   hi 那一格外形用的方块（决定贴图）
-    //
-    // 全部通过 `world.column()` 直接读高度缓存，不再逐层采样。
-    // 这一步是「远景只生成表面」能成立的关键：
-    // 远景区块里根本没有方块数组，只有高度图。
-    let column_extent = |wx0: i32, wz0: i32| -> (i32, i32, block::BlockId) {
-        let mut hi = -1i32;
-        let mut lo = i32::MAX;
-        let mut hi_id = block::AIR;
-        for dz in 0..s {
-            for dx in 0..s {
-                let (h, id) = world.column(wx0 + dx, wz0 + dz);
-                let top = h as i32 - 1;
-                if top > hi {
-                    hi = top;
-                    hi_id = id;
-                }
-                lo = lo.min(top);
-            }
-        }
-        if hi < 0 {
-            lo = -1;
-        }
-        (hi, lo, hi_id)
-    };
-
-    let mut tops = vec![-1i32; (ex * ez) as usize];
-    let mut ids = vec![block::AIR; (ex * ez) as usize];
-    for cz in 0..ez {
-        for cx in 0..ex {
-            let (hi, _, id) = column_extent(chunk_x + cx * s, chunk_z + cz * s);
-            let i = (cz * ex + cx) as usize;
-            tops[i] = hi;
-            ids[i] = id;
-        }
-    }
-
-    // ---- 墙的下沿怎么取 ----
-    //
-    // 同区块内：邻居粗格的高度本身就够（同 LOD，两边顶面必然对齐）。
-    //
-    // 跨区块：必须用邻居那 s×s 范围里**最低的那一列**的 top，不能用最高值。
-    //   因为全细节网格（step=1）在交界处是逐列精确高度，而我们的粗格只有一个
-    //   「s×s 最高值」。如果按最高值判断「邻居已经挡住我了」，邻居在交界处的
-    //   低洼列就会露出一条缝 —— 这就是和全细节区块衔接处的主要空洞来源。
-    //   用最低列做下沿，墙一定把缝盖满；多出来的部分被邻居的实体挡住，看不见。
-    const MAX_SKIRT: i32 = 48;
-
-    let wall_lo = |cx: i32, cz: i32, dx: i32, dz: i32, t: i32| -> i32 {
-        let (cx2, cz2) = (cx + dx, cz + dz);
-        if cx2 >= 0 && cz2 >= 0 && cx2 < ex && cz2 < ez {
-            tops[(cz2 * ex + cx2) as usize]
-        } else {
-            let (_, lo, _) = column_extent(chunk_x + cx2 * s, chunk_z + cz2 * s);
-            lo.max(t - MAX_SKIRT)
-        }
-    };
-
-    let base = [chunk_x - origin[0], -origin[1], chunk_z - origin[2]];
-
-    let mut vertices: Vec<Vertex> = Vec::new();
-    let mut indices: Vec<u32> = Vec::new();
-    let mut quads = 0u32;
-    let mut faces = 0u32;
-    let mut covered = vec![false; (ex * ez) as usize];
-
-    // ---- 顶面：在 (cx, cz) 平面上做 2D 贪心合并 ----
-    let mut mask: Vec<Option<(i32, u8)>> = vec![None; (ex * ez) as usize];
-    for i in 0..(ex * ez) as usize {
-        if tops[i] >= 0 {
-            mask[i] = Some((tops[i], block::info(ids[i]).layers[2] as u8));
-        }
-    }
-
-    for cz in 0..ez {
-        for cx in 0..ex {
-            let Some(key) = mask[(cz * ex + cx) as usize] else {
-                continue;
-            };
-
-            let mut du = 1;
-            if greedy {
-                while cx + du < ex && mask[(cz * ex + cx + du) as usize] == Some(key) {
-                    du += 1;
-                }
-            }
-
-            let mut dv = 1;
-            if greedy {
-                'grow: while cz + dv < ez {
-                    for k in 0..du {
-                        if mask[((cz + dv) * ex + cx + k) as usize] != Some(key) {
-                            break 'grow;
-                        }
-                    }
-                    dv += 1;
-                }
-            }
-
-            for k in 0..dv {
-                for j in 0..du {
-                    let idx = ((cz + k) * ex + cx + j) as usize;
-                    mask[idx] = None;
-                    covered[idx] = true;
-                }
-            }
-
-            push_quad(
-                &mut vertices,
-                &mut indices,
-                base,
-                [(cx * s) as f32, (key.0 + 1) as f32, (cz * s) as f32],
-                [(du * s) as f32, 0.0, (dv * s) as f32],
-                2,
-                key.1,
-                (du * dv).min(255) as u8,
-            );
-            quads += 1;
-            faces += (du * dv) as u32;
-        }
-    }
-
-    // ---- 侧面：和 4 邻居比高度，多出来的部分补一堵墙 ----
-    //
-    // 这里也做贪心：同一方向上相邻粗格的「落差高度 + 贴图」一样时，
-    // 可以拼成一堵长墙。山坡上连续高差相同的情况非常多，
-    // 这一步能把墙面四边形数量砍掉一大截（不影响外观）。
-    const SIDES: [(usize, i32, i32); 4] = [(0, 1, 0), (1, -1, 0), (4, 0, 1), (5, 0, -1)];
-    let mut used = vec![false; (ex * ez) as usize];
-    // 自检：每格每个方向的墙实际覆盖的 y 区间 [lo, hi)
-    let mut wall: Vec<[Option<(i32, i32)>; 4]> = vec![[None; 4]; (ex * ez) as usize];
-    for (slot, (face_index, dx, dz)) in SIDES.iter().copied().enumerate() {
-        used.fill(false);
-        // ±X 的面沿 z 延伸，±Z 的面沿 x 延伸
-        let (ax, az) = if dx != 0 { (0, 1) } else { (1, 0) };
-
-        for cz in 0..ez {
-            for cx in 0..ex {
-                let i = (cz * ex + cx) as usize;
-                if used[i] {
-                    continue;
-                }
-                let t = tops[i];
-                if t < 0 {
-                    continue;
-                }
-                let (cx2, cz2) = (cx + dx, cz + dz);
-                let in_chunk = cx2 >= 0 && cz2 >= 0 && cx2 < ex && cz2 < ez;
-
-                let lo = wall_lo(cx, cz, dx, dz, t);
-                if t <= lo {
-                    continue;
-                }
-                let height = t - lo;
-                let layer = block::info(ids[i]).layers[face_index] as u8;
-
-                // 只合并「邻居也在本区块内」的墙 —— 跳区块的墙下沿靠扫描得出，
-                // 每格都可能不同，合并会错位（这正是之前出现洞的原因）。
-                let mut len = 1;
-                if greedy && in_chunk {
-                    loop {
-                        let (nx, nz) = (cx + ax * len, cz + az * len);
-                        if nx >= ex || nz >= ez {
-                            break;
-                        }
-                        let ni = (nz * ex + nx) as usize;
-                        if used[ni] || tops[ni] != t {
-                            break;
-                        }
-                        if wall_lo(nx, nz, dx, dz, t) != lo {
-                            break;
-                        }
-                        if block::info(ids[ni]).layers[face_index] as u8 != layer {
-                            break;
-                        }
-                        len += 1;
-                    }
-                }
-
-                for k in 0..len {
-                    let (nx, nz) = (cx + ax * k, cz + az * k);
-                    let ni = (nz * ex + nx) as usize;
-                    used[ni] = true;
-                    wall[ni][slot] = Some((lo + 1, t + 1));
-                }
-
-                let size_x = if ax != 0 { (len * s) as f32 } else { s as f32 };
-                let size_z = if az != 0 { (len * s) as f32 } else { s as f32 };
-
-                push_quad(
-                    &mut vertices,
-                    &mut indices,
-                    base,
-                    [(cx * s) as f32, (lo + 1) as f32, (cz * s) as f32],
-                    [size_x, height as f32, size_z],
-                    face_index,
-                    layer,
-                    (height * len).min(255) as u8,
+            if min_y < max_y {
+                mesh.emit_plane(
+                    direction,
+                    plane,
+                    min_y,
+                    width,
+                    &mut mask[min_y * width..max_y * width],
                 );
-                quads += 1;
-                faces += (height * len) as u32;
             }
         }
     }
+    mesh.data.holes = required
+        .checked_sub(mesh.data.faces)
+        .expect("LOD emitted more faces than requested");
+}
 
-    let mut holes = (0..(ex * ez) as usize)
-        .filter(|&i| tops[i] >= 0 && !covered[i])
-        .count() as u32;
-
-    // ---- 严格自检：交界处逐层检查是否露空 ----
-    //
-    // 之前那套自检是「拿生成时的规则再去验一遍生成结果」，自己和自己对照，
-    // 永远相等 —— 真正的洞（跳 LOD 衔接处）根本检测不到。
-    //
-    // 现在改成完全独立的判据：对区块边界的每一格、每一层 y：
-    //   本侧柱体实心（y <= top），且邻居那一层确实是空气  →  这一层必须有墙面。
-    // 墙面没盖住就 +1。与生成逻辑无关，能真实反映漏面。
-    for (slot, (_, dx, dz)) in SIDES.iter().copied().enumerate() {
-        for cz in 0..ez {
-            for cx in 0..ex {
-                let i = (cz * ex + cx) as usize;
-                let t = tops[i];
-                if t < 0 {
-                    continue;
-                }
-                let (cx2, cz2) = (cx + dx, cz + dz);
-                if cx2 >= 0 && cz2 >= 0 && cx2 < ex && cz2 < ez {
-                    continue;
-                }
-                let (lo, hi) = wall[i][slot].unwrap_or((0, 0));
-                let wx = chunk_x + cx2 * s;
-                let wz = chunk_z + cz2 * s;
-                for y in 0..=t {
-                    // 层 y（对应 [y, y+1]）被墙面 [lo, hi) 盖住的条件
-                    if y >= lo && y < hi {
-                        continue;
-                    }
-                    for dz2 in 0..s {
-                        for dx2 in 0..s {
-                            // 「邻居这一层是空气」= y 超过它的地表高度
-                            let (h, _) = world.column(wx + dx2, wz + dz2);
-                            if (y as usize) >= h {
-                                holes += 1;
-                            }
-                        }
-                    }
-                }
+fn exposed_spans(
+    here: &[SolidSpan],
+    there: &[SolidSpan],
+    mut emit: impl FnMut(SolidSpan, u16, u16),
+) {
+    let mut next = 0;
+    for &span in here {
+        let mut y = span.start;
+        while next < there.len() && there[next].end <= y {
+            next += 1;
+        }
+        for other in &there[next..] {
+            if other.start >= span.end {
+                break;
             }
+            if y < other.start {
+                emit(span, y, other.start);
+            }
+            y = y.max(other.end);
+            if y >= span.end {
+                break;
+            }
+        }
+        if y < span.end {
+            emit(span, y, span.end);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    fn make_surface(mut column: impl FnMut(usize, usize) -> Vec<SolidSpan>) -> SurfaceChunk {
+        let mut surface = SurfaceChunk::new();
+        for z in 0..CHUNK_SIZE_Z {
+            for x in 0..CHUNK_SIZE_X {
+                surface.push_column(&column(x, z));
+            }
+        }
+        surface
+    }
+
+    fn span(start: u16, end: u16) -> SolidSpan {
+        SolidSpan {
+            start,
+            end,
+            grassy: false,
         }
     }
 
-    MeshData {
-        vertices,
-        indices,
-        quads,
-        faces,
-        holes,
+    #[test]
+    fn span_meshing_matches_voxel_meshing_with_ao_and_materials() {
+        let surface = make_surface(|x, z| {
+            let roof = 12 + ((x + z) % 5) as u16;
+            let mut spans = vec![
+                span(0, 4),
+                SolidSpan {
+                    start: 8,
+                    end: roof,
+                    grassy: true,
+                },
+            ];
+            if (3..8).contains(&x) && (4..9).contains(&z) {
+                spans.push(span(30, 35));
+            }
+            spans
+        });
+        let sample = |[x, y, z]: [i32; 3]| {
+            if (0..CHUNK_SIZE_X as i32).contains(&x)
+                && (0..CHUNK_SIZE_Z as i32).contains(&z)
+                && y >= 0
+            {
+                surface.get(x as usize, y as usize, z as usize)
+            } else {
+                block::AIR
+            }
+        };
+        let mut exact = MeshBuilder::new([0; 3], true);
+        mesh_full(&mut exact, surface.max_y(), sample);
+        let mut fast = MeshBuilder::new([0; 3], true);
+        mesh_spans(
+            &mut fast,
+            &surface,
+            1,
+            |_, _| &[],
+            Some(&|p| block::info(sample(p)).is_opaque),
+        );
+        let quads = |data: &MeshData| {
+            let mut out = data
+                .vertices
+                .chunks_exact(4)
+                .map(|quad| std::array::from_fn::<_, 4, _>(|i| (quad[i].pos, quad[i].packed)))
+                .collect::<Vec<_>>();
+            out.sort_unstable();
+            out
+        };
+        assert_eq!(fast.data.faces, exact.data.faces);
+        assert_eq!(quads(&fast.data), quads(&exact.data));
+    }
+
+    fn plane_cells(mesh: &MeshData, face_index: usize, plane: u16) -> BTreeSet<(u16, u16)> {
+        let face = &FACES[face_index];
+        let (u, v) = face.axes;
+        let mut cells = BTreeSet::new();
+        for quad in mesh.vertices.chunks_exact(4) {
+            if quad[0].packed & 7 != face_index as u32 || quad[0].pos[face.normal_axis] != plane {
+                continue;
+            }
+            let bounds = |axis: usize| {
+                let a = quad[0].pos[axis];
+                let b = quad[2].pos[axis];
+                a.min(b)..a.max(b)
+            };
+            for b in bounds(v) {
+                for a in bounds(u) {
+                    assert!(cells.insert((a, b)), "duplicate face cell");
+                }
+            }
+        }
+        cells
+    }
+
+    #[test]
+    fn lod_preserves_cave_roof_and_island_underside_at_exact_heights() {
+        let surface = make_surface(|x, z| {
+            let mut spans = vec![span(0, 9), span(17, 25)];
+            if (x, z) == (5, 5) {
+                spans.push(span(71, 81));
+            }
+            spans
+        });
+        for step in [2, 4, 8, 16] {
+            let mut mesh = MeshBuilder::new([0; 3], true);
+            mesh_spans(&mut mesh, &surface, step, |_, _| &[], None);
+            for (face, y) in [(2, 9), (3, 17), (2, 25), (3, 71), (2, 81)] {
+                assert!(
+                    plane_cells(&mesh.data, face, y).contains(&(4, 4)),
+                    "missing face {face} at {y}, step {step}"
+                );
+            }
+            assert!(
+                plane_cells(&mesh.data, 0, 16)
+                    .iter()
+                    .all(|&(_, y)| !(9..17).contains(&y) && y < 25)
+            );
+            assert_eq!(mesh.data.holes, 0);
+        }
+    }
+
+    #[test]
+    fn mixed_lod_boundary_matches_exact_voxel_faces() {
+        let left =
+            make_surface(|_, z| vec![span(0, 11), span(20 + z as u16 % 4, 37), span(100, 113)]);
+        let right = make_surface(|x, z| {
+            if x == 0 && z % 2 == 0 {
+                vec![span(0, 16), span(28, 35), span(102, 117)]
+            } else {
+                vec![span(0, 8), span(25, 37)]
+            }
+        });
+        let neighbor = |x: i32, z: i32| {
+            if x == CHUNK_SIZE_X as i32 && (0..CHUNK_SIZE_Z as i32).contains(&z) {
+                right.column(0, z as usize)
+            } else {
+                &[]
+            }
+        };
+        let mut exact = MeshBuilder::new([0; 3], false);
+        mesh_full(&mut exact, left.max_y(), |[x, y, z]| {
+            if y < 0 || y >= CHUNK_SIZE_Y as i32 || z < 0 || z >= CHUNK_SIZE_Z as i32 {
+                return block::AIR;
+            }
+            if (0..CHUNK_SIZE_X as i32).contains(&x) {
+                left.get(x as usize, y as usize, z as usize)
+            } else if x == CHUNK_SIZE_X as i32 {
+                right.get(0, y as usize, z as usize)
+            } else {
+                block::AIR
+            }
+        });
+        let expected = plane_cells(&exact.data, 0, CHUNK_SIZE_X as u16);
+        assert!(expected.contains(&(0, 100)) && !expected.contains(&(0, 105)));
+        for step in [1, 2, 4, 8, 16] {
+            let mut lod = MeshBuilder::new([0; 3], true);
+            mesh_spans(&mut lod, &left, step, neighbor, None);
+            assert_eq!(plane_cells(&lod.data, 0, CHUNK_SIZE_X as u16), expected);
+        }
     }
 }
