@@ -203,6 +203,147 @@ impl World {
         })
     }
 
+    /// 为保守的区块遮挡剔除采样地表与洞穴边界。
+    pub(crate) fn occlusion_points(&self, pos: ChunkPos) -> Vec<glam::Vec3> {
+        const GRID: [i32; 3] = [2, 8, 14];
+        const MAX_POINTS: usize = 32;
+
+        let (ox, oz) = pos.origin();
+        let mut points = Vec::with_capacity(MAX_POINTS);
+        let mut columns = Vec::with_capacity(GRID.len() * GRID.len());
+        for z in GRID {
+            for x in GRID {
+                let column = self.column(ox + x, oz + z);
+                columns.push((x, z, column));
+                if let Some(top) = column.last() {
+                    points.push(glam::Vec3::new(
+                        (ox + x) as f32 + 0.5,
+                        top.end as f32 - 0.02,
+                        (oz + z) as f32 + 0.5,
+                    ));
+                }
+            }
+        }
+
+        for (x, z, column) in columns {
+            for pair in column.windows(2) {
+                if pair[1].start - pair[0].end < 1 {
+                    continue;
+                }
+                if points.len() + 2 > MAX_POINTS {
+                    return points;
+                }
+                points.push(glam::Vec3::new(
+                    (ox + x) as f32 + 0.5,
+                    pair[0].end as f32 - 0.02,
+                    (oz + z) as f32 + 0.5,
+                ));
+                points.push(glam::Vec3::new(
+                    (ox + x) as f32 + 0.5,
+                    pair[1].start as f32 + 0.02,
+                    (oz + z) as f32 + 0.5,
+                ));
+            }
+        }
+        points
+    }
+
+    /// 沿 XZ 列追踪，并检查射线高度区间是否与实心段相交。
+    /// 未加载列和树叶按可通视处理，避免错误剔除。
+    pub(crate) fn ray_occluded(&self, from: [f32; 3], to: glam::Vec3) -> bool {
+        const END_MARGIN: f32 = 1.0;
+        const MAX_COLUMNS: usize = 4096;
+
+        let delta = [to.x - from[0], to.y - from[1], to.z - from[2]];
+        let length = (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt();
+        if !length.is_finite() || length <= END_MARGIN {
+            return false;
+        }
+        let end_t = 1.0 - END_MARGIN / length;
+
+        let step_x = if delta[0] > 0.0 {
+            1
+        } else if delta[0] < 0.0 {
+            -1
+        } else {
+            0
+        };
+        let step_z = if delta[2] > 0.0 {
+            1
+        } else if delta[2] < 0.0 {
+            -1
+        } else {
+            0
+        };
+        let mut cell_x = from[0].floor() as i32;
+        let mut cell_z = from[2].floor() as i32;
+        if step_x < 0 && from[0] == cell_x as f32 {
+            cell_x -= 1;
+        }
+        if step_z < 0 && from[2] == cell_z as f32 {
+            cell_z -= 1;
+        }
+
+        let (delta_x, mut next_x) = if step_x == 0 {
+            (f32::INFINITY, f32::INFINITY)
+        } else {
+            let boundary = if step_x > 0 { cell_x + 1 } else { cell_x };
+            (1.0 / delta[0].abs(), (boundary as f32 - from[0]) / delta[0])
+        };
+        let (delta_z, mut next_z) = if step_z == 0 {
+            (f32::INFINITY, f32::INFINITY)
+        } else {
+            let boundary = if step_z > 0 { cell_z + 1 } else { cell_z };
+            (1.0 / delta[2].abs(), (boundary as f32 - from[2]) / delta[2])
+        };
+
+        let mut t = 0.0;
+        for _ in 0..MAX_COLUMNS {
+            let next_t = next_x.min(next_z).min(end_t);
+            let y0 = from[1] + delta[1] * t;
+            let y1 = from[1] + delta[1] * next_t;
+            let ray_min_y = y0.min(y1);
+            let ray_max_y = y0.max(y1);
+
+            for span in self.column(cell_x, cell_z) {
+                if !block::info(span.base).blocks_sight && !span.grassy {
+                    continue;
+                }
+                let span_min_y = span.start as f32;
+                let span_max_y = span.end as f32;
+                let intersects = if (ray_max_y - ray_min_y).abs() < f32::EPSILON {
+                    ray_min_y >= span_min_y && ray_min_y < span_max_y
+                } else {
+                    ray_max_y > span_min_y && ray_min_y < span_max_y
+                };
+                if intersects {
+                    return true;
+                }
+            }
+
+            if next_t >= end_t {
+                return false;
+            }
+            if next_x < next_z {
+                cell_x += step_x;
+                t = next_x;
+                next_x += delta_x;
+            } else if next_z < next_x {
+                cell_z += step_z;
+                t = next_z;
+                next_z += delta_z;
+            } else {
+                cell_x += step_x;
+                cell_z += step_z;
+                t = next_x;
+                next_x += delta_x;
+                next_z += delta_z;
+            }
+        }
+
+        false
+    }
+
     /// 流式生成：按由近到远的顺序，补上缺失的区块。
     ///
     /// - `detail_radius` 以内（+1 圈邻居）生成 **完整** 区块
@@ -409,6 +550,7 @@ impl Default for World {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::world::coords::{CHUNK_SIZE_X, CHUNK_SIZE_Z};
 
     #[test]
     fn initial_stream_loads_nearby_chunks_within_the_frame_budget() {
@@ -448,5 +590,164 @@ mod tests {
         for (y, id) in before.into_iter().enumerate() {
             assert_eq!(world.block_at(x, y as i32, z), id);
         }
+    }
+
+    fn world_with_wall(
+        pos: ChunkPos,
+        block_id: BlockId,
+        opening_z: Option<i32>,
+    ) -> World {
+        let mut world = World::new(0);
+        let mut surface = SurfaceChunk::new();
+        for z in 0..CHUNK_SIZE_Z as i32 {
+            for x in 0..CHUNK_SIZE_X as i32 {
+                if x == 6 && opening_z != Some(z) {
+                    surface.push_column(&[SolidSpan {
+                        start: 0,
+                        end: CHUNK_SIZE_Y as u16,
+                        base: block_id,
+                        grassy: false,
+                    }]);
+                } else {
+                    surface.push_column(&[]);
+                }
+            }
+        }
+        world
+            .chunks
+            .insert(pos, ChunkSlot::Surface(Box::new(surface)));
+        world
+    }
+
+    #[test]
+    fn line_of_sight_detects_solid_walls_but_respects_openings() {
+        let from = [2.5, 10.0, 8.5];
+        let to = glam::Vec3::new(13.5, 10.0, 8.5);
+
+        let pos = ChunkPos::new(0, 0);
+        assert!(world_with_wall(pos, block::STONE, None).ray_occluded(from, to));
+        assert!(!world_with_wall(pos, block::STONE, Some(8)).ray_occluded(from, to));
+    }
+
+    #[test]
+    fn cutout_foliage_does_not_count_as_a_solid_sight_blocker() {
+        let world = world_with_wall(ChunkPos::new(0, 0), block::OAK_LEAVES, None);
+
+        assert!(!world.ray_occluded([2.5, 10.0, 8.5], glam::Vec3::new(13.5, 10.0, 8.5)));
+    }
+
+    #[test]
+    fn unloaded_columns_are_treated_as_open() {
+        let world = World::new(0);
+
+        assert!(!world.ray_occluded([-2.5, 10.0, 8.5], glam::Vec3::new(13.5, 10.0, 8.5)));
+    }
+
+    #[test]
+    fn line_of_sight_works_across_negative_chunk_coordinates() {
+        let world = world_with_wall(ChunkPos::new(-1, 0), block::STONE, None);
+
+        assert!(world.ray_occluded(
+            [-14.5, 10.0, 8.5],
+            glam::Vec3::new(-1.5, 10.0, 8.5)
+        ));
+    }
+
+    #[test]
+    fn occlusion_samples_include_cave_floor_and_ceiling_surfaces() {
+        let mut world = World::new(0);
+        let mut surface = SurfaceChunk::new();
+        let spans = [
+            SolidSpan {
+                start: 0,
+                end: 5,
+                base: block::STONE,
+                grassy: false,
+            },
+            SolidSpan {
+                start: 10,
+                end: 20,
+                base: block::STONE,
+                grassy: false,
+            },
+        ];
+        for _ in 0..CHUNK_SIZE_X * CHUNK_SIZE_Z {
+            surface.push_column(&spans);
+        }
+        world
+            .chunks
+            .insert(ChunkPos::new(0, 0), ChunkSlot::Surface(Box::new(surface)));
+
+        let samples = world.occlusion_points(ChunkPos::new(0, 0));
+        assert!(samples.iter().any(|point| (point.y - 4.98).abs() < 0.001));
+        assert!(samples.iter().any(|point| (point.y - 10.02).abs() < 0.001));
+    }
+
+    #[test]
+    fn fixed_occlusion_workload_benchmark() {
+        use std::hint::black_box;
+
+        const WARMUP: usize = 10;
+        const BATCHES: usize = 7;
+        const ITERATIONS: usize = 50;
+
+        let mut world = World::new(20261205);
+        for z in -3..=3 {
+            for x in -3..=3 {
+                let pos = ChunkPos::new(x, z);
+                let surface = world.terrain.generate_surface(pos);
+                world
+                    .chunks
+                    .insert(pos, ChunkSlot::Surface(Box::new(surface)));
+            }
+        }
+        let mut targets = Vec::new();
+        for z in -2..=2 {
+            for x in -2..=2 {
+                let points = world.occlusion_points(ChunkPos::new(x, z));
+                if !points.is_empty() {
+                    targets.push(points);
+                }
+            }
+        }
+        let from = [-8.0, 96.0, -8.0];
+        let visible: Vec<_> = targets
+            .iter()
+            .map(|points| points.iter().any(|point| !world.ray_occluded(from, *point)))
+            .collect();
+        assert!(!targets.is_empty());
+        let occluded_count = visible.iter().filter(|visible| !**visible).count();
+        assert!(occluded_count > 0);
+        assert!(occluded_count < visible.len());
+
+        for _ in 0..WARMUP {
+            for (points, expected) in targets.iter().zip(&visible) {
+                let result = points.iter().any(|point| !world.ray_occluded(from, *point));
+                assert_eq!(result, *expected);
+                black_box(result);
+            }
+        }
+
+        let mut batch_us = Vec::with_capacity(BATCHES);
+        for _ in 0..BATCHES {
+            let start = Instant::now();
+            for _ in 0..ITERATIONS {
+                for (points, expected) in targets.iter().zip(&visible) {
+                    let result = points.iter().any(|point| !world.ray_occluded(from, *point));
+                    assert_eq!(result, *expected);
+                    black_box(result);
+                }
+            }
+            batch_us.push(
+                start.elapsed().as_secs_f64() * 1_000_000.0 / (ITERATIONS * targets.len()) as f64,
+            );
+        }
+        batch_us.sort_by(f64::total_cmp);
+        eprintln!(
+            "fixed occlusion: median {:.1} us/chunk, {} target chunks, {} occluded",
+            batch_us[BATCHES / 2],
+            targets.len(),
+            occluded_count
+        );
     }
 }

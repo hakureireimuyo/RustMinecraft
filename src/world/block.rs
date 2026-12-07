@@ -47,6 +47,8 @@ pub struct BlockInfo {
     pub name: &'static str,
     /// 邻居是它时，当前面是否被完全遮挡
     pub is_opaque: bool,
+    /// 是否能阻断从相机到目标点的视线。
+    pub blocks_sight: bool,
     /// 六个面的稳定材质编号，由资源清单解析为纹理数组层。
     pub materials: [u8; 6],
     /// 六个面的颜色乘数（白色 = 不改变贴图）
@@ -57,24 +59,28 @@ static INFO: [BlockInfo; 6] = [
     BlockInfo {
         name: "air",
         is_opaque: false,
+        blocks_sight: false,
         materials: uniform_materials(MATERIAL_STONE),
         tints: [WHITE; 6],
     },
     BlockInfo {
         name: "stone",
         is_opaque: true,
+        blocks_sight: true,
         materials: uniform_materials(MATERIAL_STONE),
         tints: [WHITE; 6],
     },
     BlockInfo {
         name: "dirt",
         is_opaque: true,
+        blocks_sight: true,
         materials: uniform_materials(MATERIAL_DIRT),
         tints: [WHITE; 6],
     },
     BlockInfo {
         name: "grass",
         is_opaque: true,
+        blocks_sight: true,
         //           +X                    -X                    +Y（顶）              -Y（底）        +Z                    -Z
         materials: [
             MATERIAL_GRASS_SIDE,
@@ -91,6 +97,7 @@ static INFO: [BlockInfo; 6] = [
     BlockInfo {
         name: "jungle_log",
         is_opaque: true,
+        blocks_sight: true,
         materials: [
             MATERIAL_JUNGLE_LOG,
             MATERIAL_JUNGLE_LOG,
@@ -104,6 +111,7 @@ static INFO: [BlockInfo; 6] = [
     BlockInfo {
         name: "oak_leaves",
         is_opaque: true,
+        blocks_sight: false,
         materials: uniform_materials(MATERIAL_OAK_LEAVES),
         tints: [WHITE; 6],
     },

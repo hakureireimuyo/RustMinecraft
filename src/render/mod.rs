@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec2, Vec3};
 use wgpu::util::DeviceExt;
 
 use crate::camera::Camera;
@@ -125,6 +125,8 @@ pub struct RenderStats {
     /// 实际绘制的聚簇数
     pub drawn: usize,
     pub culled: usize,
+    /// 视线被地形遮挡而跳过的区块数
+    pub occluded_chunks: usize,
     pub triangles: usize,
     /// 实际提交的 draw_indexed 次数（按区块分段后可能多于 drawn）
     pub draws: usize,
@@ -242,6 +244,7 @@ struct ChunkDraw {
     index_count: u32,
     min: Vec3,
     max: Vec3,
+    occlusion_points: Vec<Vec3>,
 }
 
 /// 正在拼装的聚簇
@@ -297,6 +300,7 @@ pub struct Renderer {
     shadow_bind_group: wgpu::BindGroup,
     shadow_matrix: Option<Mat4>,
     shadows_enabled: bool,
+    occlusion_enabled: bool,
     hud: Hud,
     pub stats: RenderStats,
 }
@@ -397,6 +401,7 @@ impl Renderer {
             shadow_bind_group,
             shadow_matrix: None,
             shadows_enabled: std::env::var_os("MC_NO_SHADOWS").is_none(),
+            occlusion_enabled: std::env::var_os("MC_NO_OCCLUSION").is_none(),
             hud,
             stats: RenderStats::default(),
         }
@@ -582,6 +587,7 @@ impl Renderer {
                         index_count: (p.indices.len() as u32) - index_start,
                         min: cmin,
                         max: cmax,
+                        occlusion_points: world.occlusion_points(pos),
                     });
                 }
 
@@ -681,7 +687,13 @@ impl Renderer {
         }
     }
 
-    pub fn render(&mut self, gpu: &mut GpuContext, camera: &Camera, overlay: Option<&str>) {
+    pub fn render(
+        &mut self,
+        gpu: &mut GpuContext,
+        camera: &Camera,
+        world: &World,
+        overlay: Option<&str>,
+    ) {
         let view_proj = camera.view_proj(gpu.aspect_ratio());
         let time_seconds = self.start_time.elapsed().as_secs_f32();
         let sun = shadow::sun_direction(time_seconds);
@@ -746,8 +758,11 @@ impl Renderer {
 
         let mut drawn = 0usize;
         let mut culled = 0usize;
+        let mut occluded_chunks = 0usize;
         let mut triangles = 0usize;
         let mut draws = 0usize;
+        let camera_xz = Vec2::new(camera.position.x, camera.position.z);
+        let camera_world = camera.position.to_array();
 
         if shadows && self.shadow_matrix != Some(light_view_proj) {
             self.draw_shadow_map(&mut encoder, light_view_proj);
@@ -811,7 +826,6 @@ impl Renderer {
                     culled += 1;
                     continue;
                 }
-                drawn += 1;
 
                 // 逐区块剔除。
                 //
@@ -827,7 +841,21 @@ impl Renderer {
                 let mut runs = 0usize;
 
                 for c in &cluster.chunks {
-                    if frustum.intersects_aabb(c.min, c.max) {
+                    let in_frustum = frustum.intersects_aabb(c.min, c.max);
+                    let center = (c.min + c.max) * 0.5;
+                    let center_xz = Vec2::new(center.x, center.z);
+                    let occluded = in_frustum
+                        && self.occlusion_enabled
+                        && camera_xz.distance(center_xz) > 32.0
+                        && !c.occlusion_points.is_empty()
+                        && c.occlusion_points
+                            .iter()
+                            .all(|point| world.ray_occluded(camera_world, *point));
+
+                    if occluded {
+                        occluded_chunks += 1;
+                    }
+                    if in_frustum && !occluded {
                         if run_start.is_none() {
                             run_start = Some(c.index_start);
                         }
@@ -845,6 +873,7 @@ impl Renderer {
                 }
 
                 draws += runs;
+                drawn += usize::from(runs > 0);
             }
 
             // 过渡期的旧几何（新 LOD 还没烘完）。
@@ -861,6 +890,7 @@ impl Renderer {
             clusters: self.clusters.len(),
             drawn,
             culled,
+            occluded_chunks,
             triangles,
             draws,
         };

@@ -350,7 +350,7 @@ impl ApplicationHandler for App {
                     renderer.update(gpu, world, cam_chunk, self.view_radius, self.load_radius);
                     mesh_ms = mesh_start.elapsed().as_secs_f32() * 1000.0;
                     let render_start = Instant::now();
-                    renderer.render(gpu, camera, overlay);
+                    renderer.render(gpu, camera, world, overlay);
                     render_ms = render_start.elapsed().as_secs_f32() * 1000.0;
                 }
 
@@ -362,7 +362,7 @@ impl ApplicationHandler for App {
                     let s = renderer.stats;
                     let (quads, faces, _, holes) = renderer.geometry_totals();
                     log::info!(
-                        "FPS {:.0} ({:.2} MS) | 生成/网格/提交 {:.2}/{:.2}/{:.2} MS | 聚簇 {} 画 {} (draw {}) 剔 {} | 三角形 {} | 四边形 {} / 单位面 {} (均值 {:.2}) | 细节 {} / LOD {} | 区块 {}(面 {}) {:.0}MB | 缺面 {}",
+                        "FPS {:.0} ({:.2} MS) | 生成/网格/提交 {:.2}/{:.2}/{:.2} MS | 聚簇 {} 画 {} (draw {}) 剔 {} | 遮挡区块 {} | 三角形 {} | 四边形 {} / 单位面 {} (均值 {:.2}) | 细节 {} / LOD {} | 区块 {}(面 {}) {:.0}MB | 缺面 {}",
                         self.fps,
                         if self.fps > 0.0 { 1000.0 / self.fps } else { 0.0 },
                         stream_ms,
@@ -372,6 +372,7 @@ impl ApplicationHandler for App {
                         s.drawn,
                         s.draws,
                         s.culled,
+                        s.occluded_chunks,
                         s.triangles,
                         quads,
                         faces,
@@ -440,7 +441,7 @@ fn build_overlay(
          YAW {:.0} PITCH {:.0}\n\
          DETAIL {}  LOD {}\n\
          CHUNKS {} (FULL {} / SURF {}) {:.0} MB\n\
-         PENDING {}  CLUSTERS {}  DRAWN {}  CULLED {}\n\
+         PENDING {}  CLUSTERS {}  DRAWN {}  CULLED {}  OCCLUDED {}\n\
          TRIS {}\n\
          M MODE   SHIFT M BACK   MINUS/EQUAL DETAIL   BRACKETS LOD   V VSYNC",
         fps,
@@ -464,6 +465,7 @@ fn build_overlay(
         stats.clusters,
         stats.drawn,
         stats.culled,
+        stats.occluded_chunks,
         stats.triangles,
     )
 }
