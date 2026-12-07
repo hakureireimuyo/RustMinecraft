@@ -17,7 +17,7 @@
 //! 关于深度精度：透视投影下深度值是非线性分布的，绝大部分精度被 near 平面附近吃掉。
 //! near 设得太小（比如 0.001）会导致远处 z-fighting。MC 里 near 用 0.1 就够了。
 
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Quat, Vec3};
 
 #[derive(Clone)]
 pub struct Camera {
@@ -26,6 +26,7 @@ pub struct Camera {
     pub yaw: f32,
     /// 俯仰，弧度。正值抬头
     pub pitch: f32,
+    glide_attitude: Option<Quat>,
     /// 垂直视野角（弧度）。MC 默认约 70°
     pub fov_y: f32,
     pub znear: f32,
@@ -38,6 +39,7 @@ impl Camera {
             position,
             yaw,
             pitch,
+            glide_attitude: None,
             fov_y: 70f32.to_radians(),
             znear: 0.1,
             zfar: 1000.0,
@@ -47,6 +49,9 @@ impl Camera {
     /// 由 yaw/pitch 求朝向向量。
     /// yaw = 0, pitch = 0 → (0, 0, -1)，即朝 -Z（右手系里「前」的方向）。
     pub fn forward(&self) -> Vec3 {
+        if let Some(q) = self.glide_attitude {
+            return q * Vec3::NEG_Z;
+        }
         Vec3::new(
             self.yaw.sin() * self.pitch.cos(),
             self.pitch.sin(),
@@ -54,10 +59,35 @@ impl Camera {
         )
     }
 
+    pub fn up(&self) -> Vec3 {
+        self.glide_attitude.map_or(Vec3::Y, |q| q * Vec3::Y)
+    }
+
     /// 世界 → 相机空间。`rh::view` 表示右手系、相机看向 -Z。
     pub fn view(&self) -> Mat4 {
-        glam::camera::rh::view::look_to_mat4(self.position, self.forward(), Vec3::Y)
+        glam::camera::rh::view::look_to_mat4(self.position, self.forward(), self.up())
     }
+
+    pub fn begin_glide(&mut self) {
+        self.glide_attitude =
+            Some(Quat::from_rotation_y(-self.yaw) * Quat::from_rotation_x(self.pitch));
+    }
+
+    pub fn level_view(&mut self) {
+        self.glide_attitude = None;
+        self.pitch = self.pitch.clamp(-Self::MAX_PITCH, Self::MAX_PITCH);
+    }
+
+    pub fn roll(&mut self, right: f32, dt: f32) {
+        if right != 0.0
+            && let Some(q) = self.glide_attitude
+        {
+            self.glide_attitude =
+                Some((q * Quat::from_rotation_z(-right * std::f32::consts::PI * dt)).normalize());
+        }
+    }
+
+    const MAX_PITCH: f32 = std::f32::consts::FRAC_PI_2 - 0.01;
 
     /// 相机 → 裁剪空间。aspect = 宽 / 高，必须是**物理像素**的比值。
     ///
@@ -82,8 +112,22 @@ impl Camera {
     /// 所以 dy 要**取反**。写反了的症状是「上下颠倒」，非常常见。
     pub fn apply_look_delta(&mut self, dx: f32, dy: f32, sensitivity: f32) {
         // clamp 到 ±89°，避免视线与 Y 轴平行导致 look_to_mat4 的 up 向量退化
-        const MAX_PITCH: f32 = std::f32::consts::FRAC_PI_2 - 0.01;
         const TAU: f32 = std::f32::consts::TAU;
+
+        if let Some(q) = self.glide_attitude {
+            let q = (q
+                * Quat::from_rotation_y(-dx * sensitivity)
+                * Quat::from_rotation_x(-dy * sensitivity))
+            .normalize();
+            self.glide_attitude = Some(q);
+            let f = q * Vec3::NEG_Z;
+            let horizontal = f.x.hypot(f.z);
+            if horizontal > 1e-6 {
+                self.yaw = f.x.atan2(-f.z).rem_euclid(TAU);
+            }
+            self.pitch = f.y.atan2(horizontal);
+            return;
+        }
 
         // yaw 环绕回 [0, 2π)。
         //
@@ -95,7 +139,7 @@ impl Camera {
         // 用 rem_euclid 而不是 `%`：后者对负数向 0 取整，会得到负的 yaw。
         self.yaw = (self.yaw + dx * sensitivity).rem_euclid(TAU);
 
-        self.pitch = (self.pitch - dy * sensitivity).clamp(-MAX_PITCH, MAX_PITCH);
+        self.pitch = (self.pitch - dy * sensitivity).clamp(-Self::MAX_PITCH, Self::MAX_PITCH);
     }
 
     /// 自由飞行：按「右/上/前」的局部轴移动。

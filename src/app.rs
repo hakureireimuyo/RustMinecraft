@@ -14,7 +14,10 @@
 //!
 //! 操作方式：
 //! - 点击窗口 → 抓住鼠标（视角控制开启）
-//! - WASD 前后左右，Space 上升，Shift 下降，Ctrl 加速
+//! - 自由飞行：WASD 移动，Shift 下降，Ctrl 加速，单击 Space 展开鞘翅
+//! - G 切换鞘翅，鼠标按机身朝向转向，A/D 滚转使升力侧倾，右键沿机头助推
+//! - 鞘翅触地或撞墙时收翼，恢复直立行走；在空中撞墙后会下落
+//! - 滑翔时点右键助推；落地后 Space 跳跃，下落时单击 Space 展翼，双击 Space 转自由飞行
 //! - Esc → 释放鼠标
 
 use std::sync::Arc;
@@ -30,6 +33,7 @@ use winit::window::{CursorGrabMode, Window, WindowId};
 use crate::camera::Camera;
 use crate::gpu::GpuContext;
 use crate::input::InputState;
+use crate::player::Movement;
 use crate::render::{Renderer, RenderStats};
 use crate::world::World;
 use crate::world::coords::ChunkPos;
@@ -59,9 +63,9 @@ pub struct App {
     window: Option<Arc<Window>>,
     gpu: Option<GpuContext>,
     renderer: Option<Renderer>,
-    /// 世界数据（目前只用于生成和 mesher；第 9 步做碰撞时会真正被使用）
     world: World,
     camera: Camera,
+    movement: Movement,
     free_camera: Option<Camera>,
     free_view: bool,
     input: InputState,
@@ -96,6 +100,7 @@ impl App {
                 MapKind::OcclusionTest => Camera::new(glam::Vec3::new(8.0, 40.0, 56.0), 0.0, 0.0),
             },
             free_camera: None,
+            movement: Movement::Free,
             free_view: false,
             input: InputState::default(),
             grabbed: false,
@@ -166,7 +171,7 @@ impl ApplicationHandler for App {
         }
 
         log::info!(
-            "操作：左键点击窗口抓鼠标 | WASD 移动 | Space 上升 | Shift 下降 | Ctrl 加速 | F4 世界快照自由视角 | Esc 释放鼠标"
+            "操作：左键抓鼠标 | 行走：Space 跳跃，双击 Space 自由飞行 | 下落或自由飞行时单击 Space 展翼 | 鞘翅：A/D 滚转，右键助推，G 收翼 | F4 快照视角 | Esc 释放鼠标"
         );
 
         self.window = Some(window);
@@ -211,6 +216,11 @@ impl ApplicationHandler for App {
             }
 
             WindowEvent::KeyboardInput { event, .. } => {
+                if !self.free_view && !event.repeat && event.state.is_pressed()
+                    && event.physical_key == PhysicalKey::Code(KeyCode::Space)
+                {
+                    self.movement.tap_space(&mut self.camera, Instant::now());
+                }
                 // Esc：释放鼠标。放在 on_key 之前，避免这个键被逻辑层消费
                 if event.state.is_pressed()
                     && event.physical_key == PhysicalKey::Code(KeyCode::Escape)
@@ -228,8 +238,15 @@ impl ApplicationHandler for App {
                 ..
             } => self.set_grab(true),
 
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Right,
+                ..
+            } if self.grabbed && !self.free_view => self.movement.boost(),
+
             // 失焦：清空按键状态，否则「按住 W 切窗口」回来会一直往前走
             WindowEvent::Focused(false) => {
+                self.movement.clear_taps();
                 self.input.clear_keys();
                 if self.grabbed {
                     self.set_grab(false);
@@ -258,8 +275,11 @@ impl ApplicationHandler for App {
                     self.show_debug = !self.show_debug;
                 }
                 if self.input.just_pressed(KeyCode::F4) {
+                    self.movement.clear_taps();
                     if self.free_camera.is_none() {
-                        self.free_camera = Some(self.camera.clone());
+                        let mut observer = self.camera.clone();
+                        observer.level_view();
+                        self.free_camera = Some(observer);
                     }
                     self.free_view = !self.free_view;
                     log::info!(
@@ -327,7 +347,11 @@ impl ApplicationHandler for App {
                     if self.grabbed && (dx != 0.0 || dy != 0.0) {
                         self.camera.apply_look_delta(dx, dy, MOUSE_SENSITIVITY);
                     }
-                    self.camera.fly(axes, speed, dt)
+                    if self.input.just_pressed(KeyCode::KeyG) {
+                        self.movement.toggle_glide(&mut self.camera);
+                    }
+                    self.movement.advance(&mut self.camera, axes, speed,
+                        self.input.just_pressed(KeyCode::Space), dt, &self.world)
                 };
 
                 // ---- 5. 流式加载 ----
@@ -385,6 +409,7 @@ impl ApplicationHandler for App {
                         vsync,
                         &mode_text,
                         self.free_view,
+                        self.movement.label(),
                     );
                 }
                 let overlay = if self.show_debug {
@@ -488,6 +513,7 @@ fn build_overlay(
     vsync: bool,
     mode: &str,
     free_view: bool,
+    movement: &str,
 ) -> String {
     let p = camera.position;
     let frame_ms = if fps > 0.0 { 1000.0 / fps } else { 0.0 };
@@ -495,7 +521,7 @@ fn build_overlay(
     format!(
         "FPS {:.0} ({:.1} MS)  VSYNC {}\n\
          MODE {}\n\
-         VIEW {}\n\
+         VIEW {}   SPACE JUMP / DEPLOY   DOUBLE SPACE FLY   A/D ROLL   RMB BOOST\n\
          XYZ {:.1} / {:.1} / {:.1}\n\
          CHUNK {} / {}\n\
          YAW {:.0} PITCH {:.0}\n\
@@ -511,7 +537,7 @@ fn build_overlay(
         if free_view {
             "FREE / SNAPSHOT"
         } else {
-            "NORMAL"
+            movement
         },
         p.x,
         p.y,
