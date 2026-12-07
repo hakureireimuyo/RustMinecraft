@@ -13,6 +13,8 @@ struct Globals {
     sky_color: vec4<f32>,
     light_view_proj: mat4x4<f32>,
     sun: vec4<f32>,
+    inv_view_proj: mat4x4<f32>,
+    sky_params: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;
@@ -74,6 +76,7 @@ fn face_uv(f: u32, p: vec3<f32>) -> vec2<f32> {
 const SUN_COLOR: vec3<f32> = vec3<f32>(1.00, 0.79, 0.55);
 const SKY_LIGHT: vec3<f32> = vec3<f32>(0.42, 0.53, 0.68);
 const GROUND_BOUNCE: vec3<f32> = vec3<f32>(0.21, 0.17, 0.14);
+const NIGHT_LIGHT: vec3<f32> = vec3<f32>(0.025, 0.035, 0.085);
 
 @vertex
 fn vs_main(in: VertexInput) -> VertexOutput {
@@ -96,8 +99,14 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     out.layer = layer;
     out.world_pos = world;
     out.area = f32(area);
-    out.sky_light = mix(GROUND_BOUNCE, SKY_LIGHT, normal.y * 0.5 + 0.5);
-    out.sun_light = SUN_COLOR * (0.80 * max(dot(normal, globals.sun.xyz), 0.0));
+    let daylight = globals.sky_params.w;
+    let day_ambient = mix(GROUND_BOUNCE, SKY_LIGHT, normal.y * 0.5 + 0.5);
+    out.sky_light = mix(NIGHT_LIGHT, day_ambient, daylight);
+
+    let warm_sun = mix(vec3<f32>(1.0, 0.38, 0.18), SUN_COLOR, smoothstep(0.0, 0.55, globals.sun.y));
+    let sun_amount = 0.95 * daylight * max(dot(normal, globals.sun.xyz), 0.0);
+    let moon_amount = 0.14 * (1.0 - daylight) * max(dot(normal, -globals.sun.xyz), 0.0);
+    out.sun_light = warm_sun * sun_amount + vec3<f32>(0.20, 0.30, 0.58) * moon_amount;
     return out;
 }
 
@@ -111,9 +120,30 @@ fn face_shade(n: vec3<f32>) -> f32 {
 }
 
 @vertex
-fn vs_shadow(in: VertexInput) -> @builtin(position) vec4<f32> {
-    let world = vec3<f32>(in.local_pos.xyz) + cluster.origin.xyz;
-    return globals.light_view_proj * vec4<f32>(world, 1.0);
+fn vs_shadow(in: VertexInput) -> ShadowVertexOutput {
+    let face = (in.packed >> 0u) & 0x7u;
+    let layer = (in.packed >> 8u) & 0xFFu;
+    let local = vec3<f32>(f32(in.local_pos.x), f32(in.local_pos.y), f32(in.local_pos.z));
+    let world = local + cluster.origin.xyz;
+    var out: ShadowVertexOutput;
+    out.position = globals.light_view_proj * vec4<f32>(world, 1.0);
+    out.uv = face_uv(face, world);
+    out.layer = layer;
+    return out;
+}
+
+struct ShadowVertexOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) @interpolate(flat) layer: u32,
+};
+
+@fragment
+fn fs_shadow(in: ShadowVertexOutput) {
+    let alpha = textureSample(block_textures, block_sampler, in.uv, in.layer).a;
+    if alpha < 0.5 {
+        discard;
+    }
 }
 
 fn sun_visibility(world: vec3<f32>, normal: vec3<f32>) -> f32 {
@@ -126,21 +156,135 @@ fn sun_visibility(world: vec3<f32>, normal: vec3<f32>) -> f32 {
         return 1.0;
     }
     let uv = p.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
-    // 线性深度比较过滤四个相邻样本，阴影范围边缘平滑淡出。
-    let visible = textureSampleCompareLevel(shadow_map, shadow_sampler, uv, p.z - 0.00012);
-    return mix(visible, 1.0, smoothstep(0.80, 1.0, edge));
+    let texel = 1.0 / vec2<f32>(textureDimensions(shadow_map));
+    let radius = texel * 0.75;
+    let ndotl = max(dot(normal, globals.sun.xyz), 0.0);
+    let depth_bias = 0.00012 + (1.0 - ndotl) * 0.00012;
+    let depth = p.z - depth_bias;
+    let visible =
+        textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-radius.x, -radius.y), depth)
+        + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>( radius.x, -radius.y), depth)
+        + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-radius.x,  radius.y), depth)
+        + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>( radius.x,  radius.y), depth);
+    let filtered = visible * 0.25;
+    return mix(filtered, 1.0, smoothstep(0.80, 1.0, edge));
+}
+
+fn hash21(p: vec2<f32>) -> f32 {
+    var p3 = fract(vec3<f32>(p.x, p.y, p.x) * vec3<f32>(0.1031, 0.1030, 0.0973));
+    p3 += vec3<f32>(dot(p3, p3.yzx + vec3<f32>(33.33)));
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+fn value_noise(p: vec2<f32>) -> f32 {
+    let cell = floor(p);
+    var local = fract(p);
+    local = local * local * (3.0 - 2.0 * local);
+    let a = hash21(cell);
+    let b = hash21(cell + vec2<f32>(1.0, 0.0));
+    let c = hash21(cell + vec2<f32>(0.0, 1.0));
+    let d = hash21(cell + vec2<f32>(1.0, 1.0));
+    return mix(mix(a, b, local.x), mix(c, d, local.x), local.y);
+}
+
+struct SkyVertexOutput {
+    @builtin(position) position: vec4<f32>,
+};
+
+@vertex
+fn vs_sky(@builtin(vertex_index) vertex_index: u32) -> SkyVertexOutput {
+    let positions = array<vec2<f32>, 3>(
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>(3.0, -1.0),
+        vec2<f32>(-1.0, 3.0),
+    );
+    var out: SkyVertexOutput;
+    out.position = vec4<f32>(positions[vertex_index], 0.0, 1.0);
+    return out;
+}
+
+@fragment
+fn fs_sky(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
+    let viewport = globals.sky_params.xy;
+    let ndc = vec2<f32>(pixel.x / viewport.x * 2.0 - 1.0, 1.0 - pixel.y / viewport.y * 2.0);
+    let world = globals.inv_view_proj * vec4<f32>(ndc, 0.5, 1.0);
+    let ray = normalize(world.xyz / world.w - globals.camera_pos_far.xyz);
+    let sun = normalize(globals.sun.xyz);
+    let daylight = globals.sky_params.w;
+    let night = 1.0 - daylight;
+    let vertical = smoothstep(-0.08, 0.72, ray.y);
+
+    let day_horizon = vec3<f32>(0.34, 0.62, 0.88);
+    let day_zenith = vec3<f32>(0.035, 0.20, 0.62);
+    let night_horizon = vec3<f32>(0.012, 0.020, 0.060);
+    let night_zenith = vec3<f32>(0.002, 0.006, 0.028);
+    let horizon = mix(night_horizon, day_horizon, daylight);
+    let zenith = mix(night_zenith, day_zenith, daylight);
+    var color = mix(horizon, zenith, vertical);
+
+    let twilight = 1.0 - smoothstep(0.06, 0.48, abs(sun.y));
+    let sunset_band = twilight * (1.0 - smoothstep(0.08, 0.52, ray.y)) * 0.65;
+    color = mix(color, vec3<f32>(0.95, 0.30, 0.10), sunset_band);
+
+    let sun_dot = dot(ray, sun);
+    let sun_disc = smoothstep(cos(0.012), cos(0.008), sun_dot) * smoothstep(-0.12, 0.02, sun.y);
+    let sun_halo = pow(max(sun_dot, 0.0), 48.0) * daylight * 0.22;
+    color += vec3<f32>(1.0, 0.48, 0.20) * sun_halo;
+    color = mix(color, vec3<f32>(1.0, 0.86, 0.60), sun_disc * daylight);
+
+    let moon_dot = dot(ray, -sun);
+    let moon_disc = smoothstep(cos(0.014), cos(0.009), moon_dot) * night;
+    let moon_halo = pow(max(moon_dot, 0.0), 36.0) * night * 0.12;
+    color += vec3<f32>(0.38, 0.50, 0.85) * moon_halo;
+    color = mix(color, vec3<f32>(0.72, 0.82, 1.0), moon_disc);
+
+    if ray.y > -0.02 {
+        let star_uv = ray.xz / max(ray.y, 0.08) * 180.0;
+        let star_cell = floor(star_uv);
+        let star_local = fract(star_uv);
+        let seed = hash21(star_cell);
+        let center = vec2<f32>(
+            hash21(star_cell + vec2<f32>(19.1, 7.7)),
+            hash21(star_cell + vec2<f32>(3.4, 41.3)),
+        );
+        let star_shape = 1.0 - smoothstep(0.025, 0.13, distance(star_local, center));
+        let star = star_shape * step(0.992, seed);
+        let twinkle = 0.78 + 0.22 * sin(globals.sky_params.z * 1.7 + seed * 6.28318);
+        color += vec3<f32>(0.64, 0.76, 1.0) * star * twinkle * night;
+    }
+
+    if ray.y > -0.04 {
+        let cloud_uv = ray.xz / max(ray.y + 0.24, 0.16) * 1.25
+            + vec2<f32>(globals.sky_params.z * 0.008, globals.sky_params.z * 0.002);
+        let broad = value_noise(cloud_uv * 2.2);
+        let detail = value_noise(cloud_uv * 4.7 + vec2<f32>(13.7, 5.2));
+        let cloud_shape = smoothstep(0.48, 0.74, broad * 0.74 + detail * 0.26);
+        let cloud_alpha = cloud_shape * smoothstep(-0.04, 0.18, ray.y) * 0.68;
+        let cloud_day = vec3<f32>(0.92, 0.94, 0.98);
+        let cloud_night = vec3<f32>(0.045, 0.060, 0.12);
+        var cloud_color = mix(cloud_night, cloud_day, daylight);
+        cloud_color = mix(cloud_color, vec3<f32>(1.0, 0.40, 0.20), twilight * 0.38);
+        color = mix(color, cloud_color, cloud_alpha);
+    }
+
+    return vec4<f32>(color, 1.0);
 }
 
 // ---------------- 模式 0：最终画面 ----------------
 @fragment
 fn fs_textured(in: VertexOutput) -> @location(0) vec4<f32> {
     let texel = textureSample(block_textures, block_sampler, in.uv, in.layer);
+    if texel.a < 0.5 {
+        discard;
+    }
     let dist = distance(globals.camera_pos_far.xyz, in.world_pos);
 
     // 粗 LOD 没有 AO。近处缝隙压暗，远处平滑过渡到无遮挡。
     let occlusion = (1.0 - in.ao * in.ao) * (1.0 - smoothstep(100.0, 210.0, dist));
-    let light = in.sky_light * (1.0 - 0.78 * occlusion)
-              + in.sun_light * (1.0 - 0.62 * occlusion) * sun_visibility(in.world_pos, in.normal);
+    let visibility = sun_visibility(in.world_pos, in.normal);
+    let ambient_shadow = mix(0.58, 1.0, visibility);
+    let light = in.sky_light * (1.0 - 0.78 * occlusion) * ambient_shadow
+              + in.sun_light * (1.0 - 0.62 * occlusion) * visibility;
     let lit_color = texel.rgb * light;
 
     // 在同一线性色彩空间中混合雾色和天空清屏色。

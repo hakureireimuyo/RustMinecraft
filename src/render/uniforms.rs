@@ -6,7 +6,7 @@
 //! - `vec4<f32>`   → align 16, size 16
 //! - `mat4x4<f32>` → 4 个 `vec4`，align 16, size 64
 //!
-//! 相机、天空颜色与太阳投影共用每帧 uniform，总大小为 **176 字节**。
+//! 相机、天空、昼夜与太阳投影共用每帧 uniform，总大小为 **256 字节**。
 
 use bytemuck::{Pod, Zeroable};
 
@@ -22,6 +22,10 @@ pub struct Globals {
     pub light_view_proj: [[f32; 4]; 4],
     /// xyz = 朝向太阳的单位向量，w = 是否启用阴影。
     pub sun: [f32; 4],
+    /// 天空像素重建用的逆视图投影矩阵。
+    pub inv_view_proj: [[f32; 4]; 4],
+    /// viewport 宽高、天空动画时间、日照强度。
+    pub sky_params: [f32; 4],
 }
 
 impl Globals {

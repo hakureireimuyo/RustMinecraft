@@ -184,7 +184,10 @@ fn nearest_ready_cluster(
                 if d2 as f32 > max_d2 {
                     continue;
                 }
-                let cp = ClusterPos { x: center.x + dx, z: center.z + dz };
+                let cp = ClusterPos {
+                    x: center.x + dx,
+                    z: center.z + dz,
+                };
                 if is_ready(cp) {
                     return Some(cp);
                 }
@@ -205,7 +208,10 @@ mod tests {
         let outside = ClusterPos { x: 2, z: 2 };
         assert_eq!(nearest_ready_cluster(center, 8.0, |_| false), None);
         assert_eq!(nearest_ready_cluster(center, 8.0, |cp| cp == outside), None);
-        assert_eq!(nearest_ready_cluster(center, 8.0, |cp| cp == ready || cp == outside), Some(ready));
+        assert_eq!(
+            nearest_ready_cluster(center, 8.0, |cp| cp == ready || cp == outside),
+            Some(ready)
+        );
     }
 }
 
@@ -257,8 +263,8 @@ struct PartialCluster {
 impl PartialCluster {
     fn new(step: i32) -> Self {
         Self {
-            vertices: Vec::new(),
-            indices: Vec::new(),
+            vertices: Vec::with_capacity(16 * 1024),
+            indices: Vec::with_capacity(24 * 1024),
             min: Vec3::splat(f32::MAX),
             max: Vec3::splat(f32::MIN),
             meshed: [false; (CLUSTER_CHUNKS * CLUSTER_CHUNKS) as usize],
@@ -273,11 +279,13 @@ impl PartialCluster {
 }
 
 pub struct Renderer {
+    start_time: Instant,
     pipelines: ChunkPipelines,
     mode: RenderMode,
     greedy: bool,
     clusters: HashMap<ClusterPos, Option<ClusterMesh>>,
     partial: HashMap<ClusterPos, PartialCluster>,
+    stale_clusters: Vec<ClusterPos>,
     /// LOD 档位变化后「退休」的旧几何。新几何烘培完成前继续画它，
     /// 否则那片区域会空白几帧（切换时的闪烁）。
     retired: HashMap<ClusterPos, ClusterMesh>,
@@ -331,16 +339,24 @@ impl Renderer {
 
         let (width, height) = gpu.size();
         let depth_view = create_depth_view(&gpu.device, width, height);
-        let shadow_view = gpu.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("sun-shadow-map"),
-            size: wgpu::Extent3d { width: shadow::SIZE, height: shadow::SIZE, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: DEPTH_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        }).create_view(&wgpu::TextureViewDescriptor::default());
+        let shadow_view = gpu
+            .device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("sun-shadow-map"),
+                size: wgpu::Extent3d {
+                    width: shadow::SIZE,
+                    height: shadow::SIZE,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: DEPTH_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&wgpu::TextureViewDescriptor::default());
         let shadow_sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("sun-shadow-comparison-sampler"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -352,18 +368,26 @@ impl Renderer {
             label: Some("shadow-map-bind-group"),
             layout: &pipelines.shadow_layout,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&shadow_view) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&shadow_sampler) },
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&shadow_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&shadow_sampler),
+                },
             ],
         });
         let hud = Hud::new(&gpu.device, &gpu.queue, gpu.config.format);
 
         Self {
+            start_time: Instant::now(),
             pipelines,
             mode: RenderMode::Textured,
             greedy: std::env::var("MC_NO_GREEDY").is_err(),
             clusters: HashMap::new(),
             partial: HashMap::new(),
+            stale_clusters: Vec::with_capacity(64),
             retired: HashMap::new(),
             globals_buffer,
             globals_bind_group,
@@ -441,10 +465,9 @@ impl Renderer {
         // 重建时不能直接丢——一个聚簇要 16 个区块、每帧只烘 4 个，
         // 中间至少 4 帧那片地形是空的。所以先把旧几何放进 `retired`，
         // 新几何上传时再丢掉。
-        let stale: Vec<ClusterPos> = self
-            .clusters
-            .iter()
-            .filter_map(|(cp, v)| {
+        self.stale_clusters.clear();
+        self.stale_clusters
+            .extend(self.clusters.iter().filter_map(|(cp, v)| {
                 if !in_range(cp) {
                     return Some(*cp);
                 }
@@ -462,9 +485,8 @@ impl Renderer {
                     }
                     _ => None,
                 }
-            })
-            .collect();
-        for cp in stale {
+            }));
+        for cp in self.stale_clusters.drain(..) {
             if let Some(Some(m)) = self.clusters.remove(&cp) {
                 if in_range(&cp) {
                     self.retired.insert(cp, m);
@@ -480,8 +502,7 @@ impl Renderer {
         }
         self.partial.retain(|cp, p| {
             in_range(cp)
-                && p.step
-                    == lod_step(detail_radius, load_radius, Some(p.step), chunk_dist(cp))
+                && p.step == lod_step(detail_radius, load_radius, Some(p.step), chunk_dist(cp))
         });
 
         for i in 0..MESH_BUDGET_CHUNKS {
@@ -492,9 +513,10 @@ impl Renderer {
                 if self.clusters.contains_key(&cp) {
                     return false;
                 }
-                let idx = self.partial.get(&cp).map_or(Some(0), |p| {
-                    p.meshed.iter().position(|done| !done)
-                });
+                let idx = self
+                    .partial
+                    .get(&cp)
+                    .map_or(Some(0), |p| p.meshed.iter().position(|done| !done));
                 idx.is_some_and(|idx| {
                     let pos = cp.chunk_at(idx);
                     world.slot(pos).is_some() && world.has_neighbors(pos)
@@ -503,17 +525,9 @@ impl Renderer {
                 break;
             };
 
-            if !self.partial.contains_key(&cp) {
-                self.partial.insert(
-                    cp,
-                    PartialCluster::new(lod_step(
-                        detail_radius,
-                        load_radius,
-                        None,
-                        chunk_dist(&cp),
-                    )),
-                );
-            }
+            self.partial.entry(cp).or_insert_with(|| {
+                PartialCluster::new(lod_step(detail_radius, load_radius, None, chunk_dist(&cp)))
+            });
 
             let idx = {
                 let p = &self.partial[&cp];
@@ -538,6 +552,8 @@ impl Renderer {
                 if !data.is_empty() {
                     let base = p.vertices.len() as u32;
                     let index_start = p.indices.len() as u32;
+                    p.vertices.reserve(data.vertices.len());
+                    p.indices.reserve(data.indices.len());
                     p.vertices.extend_from_slice(&data.vertices);
                     p.indices.extend(data.indices.iter().map(|i| i + base));
                     p.quads += data.quads;
@@ -592,8 +608,7 @@ impl Renderer {
         }
 
         let label = format!("cluster-{}-{}", cp.x, cp.z);
-        let mesh =
-            GpuMesh::from_vertices_indices(&gpu.device, &label, &p.vertices, &p.indices);
+        let mesh = GpuMesh::from_vertices_indices(&gpu.device, &label, &p.vertices, &p.indices);
 
         // 每簇一个原点 uniform（16 字节）
         let origin = cp.origin();
@@ -652,7 +667,12 @@ impl Renderer {
         pass.set_pipeline(&self.pipelines.shadow_pipeline);
         pass.set_bind_group(0, &self.globals_bind_group, &[]);
         pass.set_bind_group(1, &self.atlas_bind_group, &[]);
-        for cluster in self.clusters.values().flatten().chain(self.retired.values()) {
+        for cluster in self
+            .clusters
+            .values()
+            .flatten()
+            .chain(self.retired.values())
+        {
             // 投影物可能在相机视锥之外，只按太阳视锥剔除。
             if light_frustum.intersects_aabb(cluster.min, cluster.max) {
                 pass.set_bind_group(2, &cluster.bind_group, &[]);
@@ -663,20 +683,32 @@ impl Renderer {
 
     pub fn render(&mut self, gpu: &mut GpuContext, camera: &Camera, overlay: Option<&str>) {
         let view_proj = camera.view_proj(gpu.aspect_ratio());
-        let sun = shadow::sun_direction();
-        let shadows = self.shadows_enabled && self.mode == RenderMode::Textured;
-        let light_view_proj = if shadows { shadow::light_matrix(camera.position, sun) } else { Mat4::IDENTITY };
+        let time_seconds = self.start_time.elapsed().as_secs_f32();
+        let sun = shadow::sun_direction(time_seconds);
+        let daylight = shadow::daylight(sun.y);
+        let shadows = self.shadows_enabled && self.mode == RenderMode::Textured && daylight > 0.02;
+        let shadow_sun = shadow::sun_direction((time_seconds * 2.0).floor() * 0.5);
+        let light_view_proj = if shadows {
+            shadow::light_matrix(camera.position, shadow_sun)
+        } else {
+            Mat4::IDENTITY
+        };
+        let twilight = 1.0 - (sun.y.abs() / 0.48).clamp(0.0, 1.0);
+        let horizon = Vec3::new(0.012, 0.020, 0.060)
+            .lerp(Vec3::new(0.34, 0.62, 0.88), daylight)
+            .lerp(
+                Vec3::new(0.95, 0.30, 0.10),
+                twilight * 4.0 * daylight * (1.0 - daylight),
+            );
+        let (width, height) = gpu.size();
         let globals = Globals {
             view_proj: view_proj.to_cols_array_2d(),
             camera_pos_far: camera.position.extend(camera.zfar).to_array(),
-            sky_color: [
-                gpu.clear_color.r as f32,
-                gpu.clear_color.g as f32,
-                gpu.clear_color.b as f32,
-                gpu.clear_color.a as f32,
-            ],
+            sky_color: horizon.extend(1.0).to_array(),
             light_view_proj: light_view_proj.to_cols_array_2d(),
             sun: sun.extend(if shadows { 1.0 } else { 0.0 }).to_array(),
+            inv_view_proj: view_proj.inverse().to_cols_array_2d(),
+            sky_params: [width as f32, height as f32, time_seconds, daylight],
         };
         gpu.queue
             .write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&globals));
@@ -706,11 +738,11 @@ impl Renderer {
 
         let frustum = Frustum::from_view_proj(view_proj);
 
-        let mut encoder =
-            gpu.device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("frame-encoder"),
-                });
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("frame-encoder"),
+            });
 
         let mut drawn = 0usize;
         let mut culled = 0usize;
@@ -724,13 +756,35 @@ impl Renderer {
 
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("main-pass"),
+                label: Some("sky-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(gpu.clear_color),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.pipelines.sky_pipeline);
+            pass.set_bind_group(0, &self.globals_bind_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("main-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
                         store: wgpu::StoreOp::Store,
                     },
                 })],

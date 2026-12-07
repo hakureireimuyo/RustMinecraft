@@ -26,6 +26,7 @@ pub struct ChunkPipelines {
     /// group 2：每个聚簇的原点 uniform
     pub cluster_layout: wgpu::BindGroupLayout,
     pub shadow_layout: wgpu::BindGroupLayout,
+    pub sky_pipeline: wgpu::RenderPipeline,
     pub shadow_pipeline: wgpu::RenderPipeline,
     /// 下标 = `RenderMode as usize`
     pipelines: Vec<wgpu::RenderPipeline>,
@@ -166,7 +167,47 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
                 },
             }),
             multisample: Default::default(),
-            fragment: None,
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_shadow"),
+                compilation_options: Default::default(),
+                targets: &[],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+
+    let sky_layout = gpu
+        .device
+        .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("sky-pipeline-layout"),
+            bind_group_layouts: &[Some(&globals_layout)],
+            immediate_size: 0,
+        });
+    let sky_pipeline = gpu
+        .device
+        .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("dynamic-sky-pipeline"),
+            layout: Some(&sky_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_sky"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_sky"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: gpu.config.format,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
             multiview_mask: None,
             cache: None,
         });
@@ -266,6 +307,7 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
         atlas_layout,
         cluster_layout,
         shadow_layout,
+        sky_pipeline,
         shadow_pipeline,
         pipelines,
     }

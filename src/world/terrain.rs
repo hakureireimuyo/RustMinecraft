@@ -3,6 +3,7 @@
 
 use std::sync::OnceLock;
 
+use crate::world::block::{self, BlockId};
 use crate::world::chunk::Chunk;
 use crate::world::coords::{CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z, ChunkPos};
 use crate::world::noise::Perlin;
@@ -15,10 +16,13 @@ const CAVE_FLOOR: usize = 6;
 const CAVE_BAND: f32 = 0.17;
 const ISLAND_GAP: usize = 14;
 const ISLAND_DETAIL: f32 = 8.0;
+const TREE_GRID: i32 = 9;
+const TREE_MARGIN: i32 = 6;
 
 static PERSISTENCE: OnceLock<f32> = OnceLock::new();
 
 pub(super) struct Terrain {
+    seed: u32,
     noise: Perlin,
     persistence: f32,
 }
@@ -34,6 +38,7 @@ impl Terrain {
                 .clamp(0.1, 0.9)
         });
         Self {
+            seed,
             noise: Perlin::new(seed),
             persistence,
         }
@@ -53,6 +58,7 @@ impl Terrain {
     pub(super) fn generate_surface(&self, pos: ChunkPos) -> SurfaceChunk {
         let (ox, oz) = pos.origin();
         let mut field = DensityGrid::new(&self.noise, ox, oz);
+        let trees = self.trees_for_chunk(ox, oz);
         let mut surface = SurfaceChunk::new();
         let mut spans = Vec::new();
         for z in 0..CHUNK_SIZE_Z {
@@ -76,21 +82,177 @@ impl Terrain {
                         &mut spans,
                     );
                 }
+                self.append_tree_spans(&trees, ox + x as i32, oz + z as i32, &mut spans);
+                normalize_spans(&mut spans);
                 surface.push_column(&spans);
             }
         }
         surface
     }
+
+    fn trees_for_chunk(&self, ox: i32, oz: i32) -> Vec<Tree> {
+        let min_x = (ox - TREE_MARGIN).div_euclid(TREE_GRID);
+        let max_x = (ox + CHUNK_SIZE_X as i32 - 1 + TREE_MARGIN).div_euclid(TREE_GRID);
+        let min_z = (oz - TREE_MARGIN).div_euclid(TREE_GRID);
+        let max_z = (oz + CHUNK_SIZE_Z as i32 - 1 + TREE_MARGIN).div_euclid(TREE_GRID);
+        let mut trees = Vec::new();
+
+        for grid_z in min_z..=max_z {
+            for grid_x in min_x..=max_x {
+                let hash = tree_hash(self.seed, grid_x, grid_z);
+                if hash % 100 >= 48 {
+                    continue;
+                }
+
+                let x = grid_x * TREE_GRID + ((hash >> 8) % 5) as i32 - 2;
+                let z = grid_z * TREE_GRID + ((hash >> 16) % 5) as i32 - 2;
+                let wx = x as f32;
+                let wz = z as f32;
+                let biome = self.noise.get(wx * 0.006 + 113.0, wz * 0.006 - 75.0);
+                if biome < -0.25 {
+                    continue;
+                }
+
+                let height = self.ground_height(wx, wz);
+                let trunk_height = 4 + ((hash >> 24) % 3) as usize;
+                if height < 12 || height + trunk_height + 2 >= CHUNK_SIZE_Y {
+                    continue;
+                }
+
+                let nearby = [
+                    self.ground_height(wx - 2.0, wz - 2.0),
+                    self.ground_height(wx + 2.0, wz - 2.0),
+                    self.ground_height(wx - 2.0, wz + 2.0),
+                    self.ground_height(wx + 2.0, wz + 2.0),
+                ];
+                let lowest = nearby.iter().copied().chain([height]).min().unwrap();
+                let highest = nearby.iter().copied().chain([height]).max().unwrap();
+                if highest - lowest > 6 || !self.is_solid_surface(x, z, height) {
+                    continue;
+                }
+
+                let island_mask = self.noise.get(wx * 0.011 + 53.2, wz * 0.011 - 27.6);
+                if island_mask > 0.18 {
+                    continue;
+                }
+
+                trees.push(Tree {
+                    x,
+                    z,
+                    base_y: height,
+                    trunk_height,
+                });
+            }
+        }
+        trees
+    }
+
+    fn is_solid_surface(&self, x: i32, z: i32, height: usize) -> bool {
+        let origin_x = x.div_euclid(CHUNK_SIZE_X as i32) * CHUNK_SIZE_X as i32;
+        let origin_z = z.div_euclid(CHUNK_SIZE_Z as i32) * CHUNK_SIZE_Z as i32;
+        let mut field = DensityGrid::new(&self.noise, origin_x, origin_z);
+        let local_x = x.rem_euclid(CHUNK_SIZE_X as i32) as usize;
+        let local_z = z.rem_euclid(CHUNK_SIZE_Z as i32) as usize;
+        let y = height - 1;
+        let lower_level = y / GRID;
+        let lower = field.sample(local_x, local_z, lower_level);
+        let upper = field.sample(local_x, local_z, lower_level + 1);
+        let y0 = lower_level * GRID;
+        let t = (y - y0) as f32 / GRID as f32;
+        !(0..2).all(|i| mix(lower[i], upper[i], t).abs() < CAVE_BAND)
+    }
+
+    fn append_tree_spans(&self, trees: &[Tree], x: i32, z: i32, spans: &mut Vec<SolidSpan>) {
+        for tree in trees {
+            let dx = x - tree.x;
+            let dz = z - tree.z;
+            if dx == 0 && dz == 0 {
+                push_material_span(
+                    spans,
+                    tree.base_y,
+                    tree.base_y + tree.trunk_height,
+                    block::JUNGLE_LOG,
+                    false,
+                );
+            }
+
+            let crown = tree.base_y + tree.trunk_height - 1;
+            for (dy, radius) in [(-2i32, 1i32), (-1, 2), (0, 1), (1, 0)] {
+                if dx.abs() > radius
+                    || dz.abs() > radius
+                    || (radius == 2 && dx.abs() + dz.abs() > 3)
+                    || (dx == 0 && dz == 0)
+                {
+                    continue;
+                }
+                let y = crown as i32 + dy;
+                if y >= tree.base_y as i32
+                    && !spans
+                        .iter()
+                        .any(|span| span.start as i32 <= y && y < span.end as i32)
+                {
+                    push_material_span(spans, y as usize, y as usize + 1, block::OAK_LEAVES, false);
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Tree {
+    x: i32,
+    z: i32,
+    base_y: usize,
+    trunk_height: usize,
+}
+
+fn tree_hash(seed: u32, x: i32, z: i32) -> u32 {
+    let mut hash =
+        seed ^ (x as u32).wrapping_mul(0x9E37_79B9) ^ (z as u32).wrapping_mul(0x85EB_CA6B);
+    hash ^= hash >> 16;
+    hash = hash.wrapping_mul(0x7FEB_352D);
+    hash ^= hash >> 15;
+    hash = hash.wrapping_mul(0x846C_A68B);
+    hash ^ (hash >> 16)
 }
 
 fn push_span(spans: &mut Vec<SolidSpan>, start: usize, end: usize, grassy: bool) {
+    push_material_span(spans, start, end, block::STONE, grassy);
+}
+
+fn push_material_span(
+    spans: &mut Vec<SolidSpan>,
+    start: usize,
+    end: usize,
+    base: BlockId,
+    grassy: bool,
+) {
     if start < end {
         spans.push(SolidSpan {
             start: start as u16,
             end: end as u16,
+            base,
             grassy,
         });
     }
+}
+
+fn normalize_spans(spans: &mut Vec<SolidSpan>) {
+    spans.sort_unstable_by_key(|span| (span.start, span.end, span.base, span.grassy));
+    let mut write = 0;
+    for read in 0..spans.len() {
+        let span = spans[read];
+        if write > 0 {
+            let last = &mut spans[write - 1];
+            if span.start <= last.end && span.base == last.base && span.grassy == last.grassy {
+                last.end = last.end.max(span.end);
+                continue;
+            }
+        }
+        spans[write] = span;
+        write += 1;
+    }
+    spans.truncate(write);
 }
 
 fn ground_spans(
@@ -237,12 +399,16 @@ mod tests {
     #[test]
     fn terrain_generates_caves_entrances_and_detached_islands() {
         let terrain = Terrain {
+            seed: 20261205,
             noise: Perlin::new(20261205),
             persistence: 0.5,
         };
         let mut caves = 0;
         let mut entrance_columns = 0;
         let mut islands = 0;
+        let mut tree_logs = 0;
+        let mut tree_leaves = 0;
+        let mut verified_tree_determinism = false;
         for cz in -5..=5 {
             for cx in -5..=5 {
                 let pos = ChunkPos::new(cx, cz);
@@ -254,7 +420,18 @@ mod tests {
                             terrain.ground_height((ox + x as i32) as f32, (oz + z as i32) as f32);
                         let spans = surface.column(x, z);
                         assert_eq!(spans[0].start, 0);
-                        assert!(spans.windows(2).all(|pair| pair[0].end < pair[1].start));
+                        assert!(
+                            spans.windows(2).all(|pair| pair[0].end <= pair[1].start),
+                            "overlapping spans at chunk {pos:?}, column ({x}, {z}): {spans:?}"
+                        );
+                        tree_logs += spans
+                            .iter()
+                            .filter(|span| span.base == block::JUNGLE_LOG)
+                            .count();
+                        tree_leaves += spans
+                            .iter()
+                            .filter(|span| span.base == block::OAK_LEAVES)
+                            .count();
                         caves += spans
                             .windows(2)
                             .filter(|pair| {
@@ -273,11 +450,33 @@ mod tests {
                             .count();
                     }
                 }
+                if !verified_tree_determinism
+                    && (0..CHUNK_SIZE_Z).any(|z| {
+                        (0..CHUNK_SIZE_X).any(|x| {
+                            surface.column(x, z).iter().any(|span| {
+                                matches!(span.base, block::JUNGLE_LOG | block::OAK_LEAVES)
+                            })
+                        })
+                    })
+                {
+                    let repeated = terrain.generate_surface(pos);
+                    for z in 0..CHUNK_SIZE_Z {
+                        for x in 0..CHUNK_SIZE_X {
+                            assert_eq!(surface.column(x, z), repeated.column(x, z));
+                        }
+                    }
+                    verified_tree_determinism = true;
+                }
             }
         }
         assert!(
-            caves > 100 && entrance_columns > 100 && islands > 100,
-            "caves={caves}, entrances={entrance_columns}, islands={islands}"
+            caves > 100
+                && entrance_columns > 100
+                && islands > 100
+                && tree_logs > 10
+                && tree_leaves > 100
+                && verified_tree_determinism,
+            "caves={caves}, entrances={entrance_columns}, islands={islands}, logs={tree_logs}, leaves={tree_leaves}"
         );
     }
 

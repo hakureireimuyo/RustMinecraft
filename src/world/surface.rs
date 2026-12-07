@@ -10,6 +10,7 @@ use crate::world::coords::{CHUNK_SIZE_X, CHUNK_SIZE_Z};
 pub(super) struct SolidSpan {
     pub start: u16,
     pub end: u16,
+    pub base: BlockId,
     pub grassy: bool,
 }
 
@@ -20,7 +21,7 @@ impl SolidSpan {
         } else if self.grassy && y + 4 >= self.end {
             block::DIRT
         } else {
-            block::STONE
+            self.base
         }
     }
 }

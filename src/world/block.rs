@@ -6,13 +6,12 @@
 //! - 属性表可以像数据一样被后续系统读取（光照、碰撞、掉落物），
 //!   而 `match` 会把知识散落在各处。
 //!
-//! # 纹理层索引
+//! # 材质编号
 //!
-//! 每个方块记录 **6 个面的纹理层**，顺序固定为 `+X, -X, +Y, -Y, +Z, -Z`。
-//! 「层」对应纹理数组（texture_2d_array）的第几个 layer，
-//! 也就是 `assets/textures/` 里第几张图。这样草的顶面和侧面能用不同的图。
+//! 每个方块记录 **6 个面的材质编号**，顺序固定为 `+X, -X, +Y, -Y, +Z, -Z`。
+//! 材质编号由资源清单映射到具体贴图；外置资源包可以覆盖贴图路径而不改方块定义。
 //!
-//! **换素材后如果编号不一致，只改这里即可。**
+//! 材质编号必须与 `assets/textures/materials.json` 及资源包清单中的键一致。
 
 pub type BlockId = u16;
 
@@ -20,16 +19,21 @@ pub const AIR: BlockId = 0;
 pub const STONE: BlockId = 1;
 pub const DIRT: BlockId = 2;
 pub const GRASS: BlockId = 3;
+pub const JUNGLE_LOG: BlockId = 4;
+pub const OAK_LEAVES: BlockId = 5;
 
-/// 纹理数组的层编号（对应 `texture::source::PART_FILES` 的顺序）
-pub const LAYER_STONE: u16 = 0;
-pub const LAYER_DIRT: u16 = 1;
-pub const LAYER_GRASS_TOP: u16 = 2;
-pub const LAYER_GRASS_SIDE: u16 = 3;
+pub const MATERIAL_STONE: u8 = 0;
+pub const MATERIAL_DIRT: u8 = 1;
+pub const MATERIAL_GRASS_TOP: u8 = 2;
+pub const MATERIAL_GRASS_SIDE: u8 = 3;
+pub const MATERIAL_JUNGLE_LOG: u8 = 4;
+pub const MATERIAL_JUNGLE_LOG_TOP: u8 = 5;
+pub const MATERIAL_OAK_LEAVES: u8 = 6;
+pub const MATERIAL_GLASS: u8 = 7;
 
 /// 六个面的顺序：+X, -X, +Y, -Y, +Z, -Z
-const fn uniform_layers(layer: u16) -> [u16; 6] {
-    [layer; 6]
+const fn uniform_materials(material: u8) -> [u8; 6] {
+    [material; 6]
 }
 
 /// 草方块顶面的颜色。
@@ -43,59 +47,71 @@ pub struct BlockInfo {
     pub name: &'static str,
     /// 邻居是它时，当前面是否被完全遮挡
     pub is_opaque: bool,
-    /// 六个面的纹理层索引
-    pub layers: [u16; 6],
+    /// 六个面的稳定材质编号，由资源清单解析为纹理数组层。
+    pub materials: [u8; 6],
     /// 六个面的颜色乘数（白色 = 不改变贴图）
     pub tints: [[u8; 3]; 6],
 }
 
-static INFO: [BlockInfo; 4] = [
+static INFO: [BlockInfo; 6] = [
     BlockInfo {
         name: "air",
         is_opaque: false,
-        layers: uniform_layers(0),
+        materials: uniform_materials(MATERIAL_STONE),
         tints: [WHITE; 6],
     },
     BlockInfo {
         name: "stone",
         is_opaque: true,
-        layers: uniform_layers(LAYER_STONE),
+        materials: uniform_materials(MATERIAL_STONE),
         tints: [WHITE; 6],
     },
     BlockInfo {
         name: "dirt",
         is_opaque: true,
-        layers: uniform_layers(LAYER_DIRT),
+        materials: uniform_materials(MATERIAL_DIRT),
         tints: [WHITE; 6],
     },
     BlockInfo {
         name: "grass",
         is_opaque: true,
         //           +X                    -X                    +Y（顶）              -Y（底）        +Z                    -Z
-        layers: [
-            LAYER_GRASS_SIDE,
-            LAYER_GRASS_SIDE,
-            LAYER_GRASS_TOP,
-            LAYER_DIRT,
-            LAYER_GRASS_SIDE,
-            LAYER_GRASS_SIDE,
+        materials: [
+            MATERIAL_GRASS_SIDE,
+            MATERIAL_GRASS_SIDE,
+            MATERIAL_GRASS_TOP,
+            MATERIAL_DIRT,
+            MATERIAL_GRASS_SIDE,
+            MATERIAL_GRASS_SIDE,
         ],
         // 只有顶面染成草绿：灰度的 grass_top × 这个颜色 = 有颜色的草
         // 侧面贴图里已经画好了绿色草边，不需要再乘
-        tints: [
-            WHITE,
-            WHITE,
-            GRASS_GREEN,
-            WHITE,
-            WHITE,
-            WHITE,
+        tints: [WHITE, WHITE, GRASS_GREEN, WHITE, WHITE, WHITE],
+    },
+    BlockInfo {
+        name: "jungle_log",
+        is_opaque: true,
+        materials: [
+            MATERIAL_JUNGLE_LOG,
+            MATERIAL_JUNGLE_LOG,
+            MATERIAL_JUNGLE_LOG_TOP,
+            MATERIAL_JUNGLE_LOG_TOP,
+            MATERIAL_JUNGLE_LOG,
+            MATERIAL_JUNGLE_LOG,
         ],
+        tints: [WHITE; 6],
+    },
+    BlockInfo {
+        name: "oak_leaves",
+        is_opaque: true,
+        materials: uniform_materials(MATERIAL_OAK_LEAVES),
+        tints: [WHITE; 6],
     },
 ];
 
 /// 查表。未知 ID 一律按石头处理，避免越界 panic。
 pub fn info(id: BlockId) -> &'static BlockInfo {
-    &INFO[(id as usize).min(INFO.len() - 1)]
+    INFO.get(id as usize).unwrap_or(&INFO[STONE as usize])
 }
 
 pub fn is_air(id: BlockId) -> bool {

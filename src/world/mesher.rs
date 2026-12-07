@@ -82,7 +82,7 @@ struct QuadKey {
 impl QuadKey {
     fn new(id: BlockId, face: usize) -> Self {
         Self {
-            layer: block::info(id).layers[face] as u8,
+            layer: block::info(id).materials[face],
             ao: [4; 4],
         }
     }
@@ -98,8 +98,8 @@ impl MeshBuilder {
     fn new(base: [i32; 3], greedy: bool) -> Self {
         Self {
             data: MeshData {
-                vertices: Vec::new(),
-                indices: Vec::new(),
+                vertices: Vec::with_capacity(1024),
+                indices: Vec::with_capacity(1536),
                 quads: 0,
                 faces: 0,
                 holes: 0,
@@ -185,38 +185,86 @@ pub fn build_mesh(
     }
 
     let (ox, oz) = pos.origin();
+    const X_EDGE_COLUMNS: usize = 2 * (CHUNK_SIZE_Z + 2);
+    const COLUMN_CACHE_LEN: usize = X_EDGE_COLUMNS + 2 * CHUNK_SIZE_X;
+    let mut column_cache = [&[][..]; COLUMN_CACHE_LEN];
+    for z in -1..=CHUNK_SIZE_Z as i32 {
+        let edge = (z + 1) as usize * 2;
+        column_cache[edge] = world.column(ox - 1, oz + z);
+        column_cache[edge + 1] = world.column(ox + CHUNK_SIZE_X as i32, oz + z);
+    }
+    for x in 0..CHUNK_SIZE_X {
+        let edge = X_EDGE_COLUMNS + x * 2;
+        column_cache[edge] = world.column(ox + x as i32, oz - 1);
+        column_cache[edge + 1] = world.column(ox + x as i32, oz + CHUNK_SIZE_Z as i32);
+    }
+    let column = |x: i32, z: i32| {
+        debug_assert!((-1..=CHUNK_SIZE_X as i32).contains(&x));
+        debug_assert!((-1..=CHUNK_SIZE_Z as i32).contains(&z));
+        if x < 0 {
+            column_cache[(z + 1) as usize * 2]
+        } else if x >= CHUNK_SIZE_X as i32 {
+            column_cache[(z + 1) as usize * 2 + 1]
+        } else if z < 0 {
+            column_cache[X_EDGE_COLUMNS + x as usize * 2]
+        } else {
+            column_cache[X_EDGE_COLUMNS + x as usize * 2 + 1]
+        }
+    };
     let mut mesh = MeshBuilder::new([ox - origin[0], -origin[1], oz - origin[2]], greedy);
     let step = step.max(1) as usize;
     if step == 1
         && let Some(chunk) = world.chunk(pos)
     {
+        let mut neighbor_slots = [None; 9];
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                let index = (dz + 1) as usize * 3 + (dx + 1) as usize;
+                neighbor_slots[index] = world.slot(ChunkPos::new(pos.x + dx, pos.z + dz));
+            }
+        }
         let opaque = |[x, y, z]: [i32; 3]| {
             if !(0..CHUNK_SIZE_Y as i32).contains(&y) {
                 return false;
             }
-            let id =
-                if (0..CHUNK_SIZE_X as i32).contains(&x) && (0..CHUNK_SIZE_Z as i32).contains(&z) {
-                    chunk.get(x as usize, y as usize, z as usize)
-                } else {
-                    world.block_at(ox + x, y, oz + z)
-                };
+            if (0..CHUNK_SIZE_X as i32).contains(&x)
+                && (0..CHUNK_SIZE_Z as i32).contains(&z)
+            {
+                return block::info(chunk.get(x as usize, y as usize, z as usize)).is_opaque;
+            }
+            let dx = if x < 0 {
+                -1
+            } else if x >= CHUNK_SIZE_X as i32 {
+                1
+            } else {
+                0
+            };
+            let dz = if z < 0 {
+                -1
+            } else if z >= CHUNK_SIZE_Z as i32 {
+                1
+            } else {
+                0
+            };
+            let index = ((dz + 1) * 3 + dx + 1) as usize;
+            let id = neighbor_slots[index].map_or(block::AIR, |slot| {
+                slot.get(
+                    x.rem_euclid(CHUNK_SIZE_X as i32) as usize,
+                    y as usize,
+                    z.rem_euclid(CHUNK_SIZE_Z as i32) as usize,
+                )
+            });
             block::info(id).is_opaque
         };
         mesh_spans(
             &mut mesh,
             slot.surface(),
             step,
-            |x, z| world.column(ox + x, oz + z),
+            column,
             Some(&opaque),
         );
     } else {
-        mesh_spans(
-            &mut mesh,
-            slot.surface(),
-            step,
-            |x, z| world.column(ox + x, oz + z),
-            None,
-        );
+        mesh_spans(&mut mesh, slot.surface(), step, column, None);
     }
     Some(mesh.data)
 }
@@ -335,23 +383,34 @@ fn coarse_columns(surface: &SurfaceChunk, step: usize) -> CoarseColumns {
                     pending.extend_from_slice(surface.column(x, z));
                 }
             }
-            pending.sort_unstable_by_key(|span| span.start);
+            pending.sort_unstable_by_key(|span| (span.start, span.end, span.base, span.grassy));
             let mut write = 0;
             for read in 0..pending.len() {
                 let span = pending[read];
-                match pending[..write].last_mut() {
-                    Some(last) if span.start <= last.end => {
-                        if span.end > last.end {
-                            last.end = span.end;
-                            last.grassy = span.grassy;
-                        } else if span.end == last.end {
-                            last.grassy |= span.grassy;
-                        }
-                    }
-                    _ => {
+                let last = pending[..write].last().copied();
+                match last {
+                    None => {
                         pending[write] = span;
                         write += 1;
                     }
+                    Some(last)
+                        if span.start <= last.end
+                            && span.base == last.base
+                            && span.grassy == last.grassy =>
+                    {
+                        pending[write - 1].end = last.end.max(span.end);
+                    }
+                    Some(last) if span.start > last.end => {
+                        pending[write] = span;
+                        write += 1;
+                    }
+                    Some(last) if span.end > last.end => {
+                        let mut remainder = span;
+                        remainder.start = last.end;
+                        pending[write] = remainder;
+                        write += 1;
+                    }
+                    Some(_) => {}
                 }
             }
             pending.truncate(write);
@@ -506,6 +565,8 @@ fn exposed_spans(
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+    use std::hint::black_box;
+    use std::time::{Duration, Instant};
 
     fn make_surface(mut column: impl FnMut(usize, usize) -> Vec<SolidSpan>) -> SurfaceChunk {
         let mut surface = SurfaceChunk::new();
@@ -521,8 +582,80 @@ mod tests {
         SolidSpan {
             start,
             end,
+            base: block::STONE,
             grassy: false,
         }
+    }
+
+    #[test]
+    fn fixed_mesher_workload_benchmark() {
+        const WARMUP: usize = 10;
+        const BATCHES: usize = 7;
+        const ITERATIONS: usize = 40;
+
+        let pos = ChunkPos::new(-2, 3);
+        let mut world = World::new(20261205);
+        world.stream(
+            pos,
+            1,
+            8,
+            9,
+            0,
+            Instant::now() + Duration::from_secs(30),
+        );
+        assert!(world.has_neighbors(pos));
+
+        let expected = {
+            let mesh = build_mesh(&world, pos, true, [0; 3], 1).unwrap();
+            (
+                mesh.faces,
+                mesh.quads,
+                mesh.holes,
+                mesh.vertices.len(),
+                mesh.indices.len(),
+            )
+        };
+        assert_eq!(expected, (1936, 1351, 0, 5404, 8106));
+        for _ in 0..WARMUP {
+            let mesh = build_mesh(&world, pos, true, [0; 3], 1).unwrap();
+            assert_eq!(
+                (
+                    mesh.faces,
+                    mesh.quads,
+                    mesh.holes,
+                    mesh.vertices.len(),
+                    mesh.indices.len(),
+                ),
+                expected
+            );
+            black_box(mesh);
+        }
+
+        let mut batch_us = Vec::with_capacity(BATCHES);
+        for _ in 0..BATCHES {
+            let start = Instant::now();
+            for _ in 0..ITERATIONS {
+                let mesh = build_mesh(&world, pos, true, [0; 3], 1).unwrap();
+                assert_eq!(
+                    (
+                        mesh.faces,
+                        mesh.quads,
+                        mesh.holes,
+                        mesh.vertices.len(),
+                        mesh.indices.len(),
+                    ),
+                    expected
+                );
+                black_box(mesh);
+            }
+            batch_us.push(start.elapsed().as_secs_f64() * 1_000_000.0 / ITERATIONS as f64);
+        }
+        batch_us.sort_by(f64::total_cmp);
+        eprintln!(
+            "fixed mesher: median {:.1} us/build, geometry {:?}",
+            batch_us[BATCHES / 2],
+            expected
+        );
     }
 
     #[test]
@@ -534,6 +667,7 @@ mod tests {
                 SolidSpan {
                     start: 8,
                     end: roof,
+                    base: block::STONE,
                     grassy: true,
                 },
             ];
