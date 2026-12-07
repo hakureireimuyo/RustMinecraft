@@ -704,50 +704,107 @@ mod tests {
         let mut targets = Vec::new();
         for z in -2..=2 {
             for x in -2..=2 {
-                let points = world.occlusion_points(ChunkPos::new(x, z));
+                let pos = ChunkPos::new(x, z);
+                let points = world.occlusion_points(pos);
                 if !points.is_empty() {
-                    targets.push(points);
+                    let mesh = mesher::build_mesh(&world, pos, true, [0; 3], 1).unwrap();
+                    targets.push((pos, points, mesh.indices.len() / 3));
                 }
             }
         }
         let from = [-8.0, 96.0, -8.0];
-        let visible: Vec<_> = targets
+        let camera_xz = glam::Vec2::new(from[0], from[2]);
+        let occluded: Vec<_> = targets
             .iter()
-            .map(|points| points.iter().any(|point| !world.ray_occluded(from, *point)))
+            .map(|(pos, points, _)| {
+                let center = glam::Vec2::new(
+                    pos.x as f32 * CHUNK_SIZE_X as f32 + CHUNK_SIZE_X as f32 * 0.5,
+                    pos.z as f32 * CHUNK_SIZE_Z as f32 + CHUNK_SIZE_Z as f32 * 0.5,
+                );
+                camera_xz.distance(center) > 32.0
+                    && points.iter().all(|point| world.ray_occluded(from, *point))
+            })
             .collect();
         assert!(!targets.is_empty());
-        let occluded_count = visible.iter().filter(|visible| !**visible).count();
+        let occluded_count = occluded.iter().filter(|occluded| **occluded).count();
         assert!(occluded_count > 0);
-        assert!(occluded_count < visible.len());
+        assert!(occluded_count < targets.len());
+        let total_triangles: usize = targets.iter().map(|(_, _, triangles)| triangles).sum();
+        let culled_triangles: usize = targets
+            .iter()
+            .zip(&occluded)
+            .filter_map(|((_, _, triangles), occluded)| occluded.then_some(*triangles))
+            .sum();
+        assert!(total_triangles > 0);
 
         for _ in 0..WARMUP {
-            for (points, expected) in targets.iter().zip(&visible) {
-                let result = points.iter().any(|point| !world.ray_occluded(from, *point));
-                assert_eq!(result, *expected);
-                black_box(result);
+            let mut triangles = 0usize;
+            for ((pos, points, chunk_triangles), expected) in targets.iter().zip(&occluded) {
+                let center = glam::Vec2::new(
+                    pos.x as f32 * CHUNK_SIZE_X as f32 + CHUNK_SIZE_X as f32 * 0.5,
+                    pos.z as f32 * CHUNK_SIZE_Z as f32 + CHUNK_SIZE_Z as f32 * 0.5,
+                );
+                let hidden = camera_xz.distance(center) > 32.0
+                    && points.iter().all(|point| world.ray_occluded(from, *point));
+                assert_eq!(hidden, *expected);
+                if !hidden {
+                    triangles += *chunk_triangles;
+                }
             }
+            black_box(triangles);
         }
 
-        let mut batch_us = Vec::with_capacity(BATCHES);
+        let mut baseline_batch_us = Vec::with_capacity(BATCHES);
+        let mut occlusion_batch_us = Vec::with_capacity(BATCHES);
         for _ in 0..BATCHES {
             let start = Instant::now();
             for _ in 0..ITERATIONS {
-                for (points, expected) in targets.iter().zip(&visible) {
-                    let result = points.iter().any(|point| !world.ray_occluded(from, *point));
-                    assert_eq!(result, *expected);
-                    black_box(result);
-                }
+                let triangles: usize = targets
+                    .iter()
+                    .map(|(_, _, chunk_triangles)| *chunk_triangles)
+                    .sum();
+                black_box(triangles);
             }
-            batch_us.push(
+            baseline_batch_us.push(
+                start.elapsed().as_secs_f64() * 1_000_000.0 / (ITERATIONS * targets.len()) as f64,
+            );
+
+            let start = Instant::now();
+            for _ in 0..ITERATIONS {
+                let mut triangles = 0usize;
+                for ((pos, points, chunk_triangles), expected) in
+                    targets.iter().zip(&occluded)
+                {
+                    let center = glam::Vec2::new(
+                        pos.x as f32 * CHUNK_SIZE_X as f32 + CHUNK_SIZE_X as f32 * 0.5,
+                        pos.z as f32 * CHUNK_SIZE_Z as f32 + CHUNK_SIZE_Z as f32 * 0.5,
+                    );
+                    let hidden = camera_xz.distance(center) > 32.0
+                        && points.iter().all(|point| world.ray_occluded(from, *point));
+                    debug_assert_eq!(hidden, *expected);
+                    if !hidden {
+                        triangles += *chunk_triangles;
+                    }
+                }
+                black_box(triangles);
+            }
+            occlusion_batch_us.push(
                 start.elapsed().as_secs_f64() * 1_000_000.0 / (ITERATIONS * targets.len()) as f64,
             );
         }
-        batch_us.sort_by(f64::total_cmp);
+        baseline_batch_us.sort_by(f64::total_cmp);
+        occlusion_batch_us.sort_by(f64::total_cmp);
         eprintln!(
-            "fixed occlusion: median {:.1} us/chunk, {} target chunks, {} occluded",
-            batch_us[BATCHES / 2],
+            "fixed occlusion CPU comparison: no-cull bookkeeping {:.3} us/chunk, \
+             LOS classification {:.2} us/chunk; \
+             culled {}/{} chunks, {} of {} triangles ({:.1}%)",
+            baseline_batch_us[BATCHES / 2],
+            occlusion_batch_us[BATCHES / 2],
+            occluded_count,
             targets.len(),
-            occluded_count
+            culled_triangles,
+            total_triangles,
+            culled_triangles as f64 * 100.0 / total_triangles as f64
         );
     }
 }
