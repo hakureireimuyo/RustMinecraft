@@ -61,6 +61,8 @@ pub struct App {
     /// 世界数据（目前只用于生成和 mesher；第 9 步做碰撞时会真正被使用）
     world: World,
     camera: Camera,
+    free_camera: Option<Camera>,
+    free_view: bool,
     input: InputState,
     /// 光标是否被抓住（抓住时才处理鼠标位移）
     grabbed: bool,
@@ -88,6 +90,8 @@ impl App {
             renderer: None,
             world: World::new(WORLD_SEED),
             camera: Camera::default(),
+            free_camera: None,
+            free_view: false,
             input: InputState::default(),
             grabbed: false,
             last_frame: Instant::now(),
@@ -156,7 +160,9 @@ impl ApplicationHandler for App {
             renderer.set_mode(mode);
         }
 
-        log::info!("操作：左键点击窗口抓鼠标 | WASD 移动 | Space 上升 | Shift 下降 | Ctrl 加速 | Esc 释放鼠标");
+        log::info!(
+            "操作：左键点击窗口抓鼠标 | WASD 移动 | Space 上升 | Shift 下降 | Ctrl 加速 | F4 自由视角（无剔除） | Esc 释放鼠标"
+        );
 
         self.window = Some(window);
         self.gpu = Some(gpu);
@@ -246,6 +252,20 @@ impl ApplicationHandler for App {
                 if self.input.just_pressed(KeyCode::F3) {
                     self.show_debug = !self.show_debug;
                 }
+                if self.input.just_pressed(KeyCode::F4) {
+                    if self.free_camera.is_none() {
+                        self.free_camera = Some(self.camera.clone());
+                    }
+                    self.free_view = !self.free_view;
+                    log::info!(
+                        "自由视角 {}",
+                        if self.free_view {
+                            "已启用：绕过面剔除"
+                        } else {
+                            "已关闭"
+                        }
+                    );
+                }
                 if self.input.just_pressed(KeyCode::Minus) {
                     self.view_radius = (self.view_radius - 2).max(MIN_VIEW_RADIUS);
                 }
@@ -279,25 +299,44 @@ impl ApplicationHandler for App {
 
                 // ---- 3. 视角 ----
                 let (dx, dy) = self.input.mouse_delta;
-                if self.grabbed && (dx != 0.0 || dy != 0.0) {
-                    self.camera.apply_look_delta(dx, dy, MOUSE_SENSITIVITY);
-                }
-
                 // ---- 4. 移动 ----
                 let speed = if self.input.is_held(KeyCode::ControlLeft) {
                     FLY_SPEED * 3.0
                 } else {
                     FLY_SPEED
                 };
-                self.camera.fly(self.input.movement_axes(), speed, dt);
+                let axes = self.input.movement_axes();
+                if self.free_view {
+                    let camera = self
+                        .free_camera
+                        .as_mut()
+                        .expect("free camera is initialized");
+                    if self.grabbed && (dx != 0.0 || dy != 0.0) {
+                        camera.apply_look_delta(dx, dy, MOUSE_SENSITIVITY);
+                    }
+                    camera.fly(axes, speed, dt);
+                } else {
+                    if self.grabbed && (dx != 0.0 || dy != 0.0) {
+                        self.camera.apply_look_delta(dx, dy, MOUSE_SENSITIVITY);
+                    }
+                    self.camera.fly(axes, speed, dt);
+                }
 
                 // ---- 5. 流式加载 ----
                 // 每帧只花固定预算，所以移动时不会卡；队列由 `World` 内部维护，
                 // 相机移动超过 QUEUE_SLACK 个区块才会重建。
-                let cam_chunk = chunk_of(&self.camera);
+                let camera = if self.free_view {
+                    self.free_camera
+                        .as_ref()
+                        .expect("free camera is initialized")
+                } else {
+                    &self.camera
+                };
+                let cam_chunk = chunk_of(camera);
+                let stream_chunk = chunk_of(&self.camera);
                 let stream_start = Instant::now();
                 self.world.stream(
-                    cam_chunk,
+                    stream_chunk,
                     self.view_radius,
                     self.load_radius,
                     BUDGET_FULL,
@@ -326,7 +365,7 @@ impl ApplicationHandler for App {
                         .unwrap_or_default();
                     self.overlay = build_overlay(
                         self.fps,
-                        &self.camera,
+                        camera,
                         cam_chunk,
                         &self.world,
                         stats,
@@ -334,6 +373,7 @@ impl ApplicationHandler for App {
                         self.load_radius,
                         vsync,
                         &mode_text,
+                        self.free_view,
                     );
                 }
                 let overlay = if self.show_debug {
@@ -342,15 +382,20 @@ impl ApplicationHandler for App {
                     None
                 };
 
-                let camera = &self.camera;
                 let world = &self.world;
                 let (mut mesh_ms, mut render_ms) = (0.0, 0.0);
                 if let (Some(gpu), Some(renderer)) = (&mut self.gpu, &mut self.renderer) {
                     let mesh_start = Instant::now();
-                    renderer.update(gpu, world, cam_chunk, self.view_radius, self.load_radius);
+                    renderer.update(
+                        gpu,
+                        world,
+                        stream_chunk,
+                        self.view_radius,
+                        self.load_radius,
+                    );
                     mesh_ms = mesh_start.elapsed().as_secs_f32() * 1000.0;
                     let render_start = Instant::now();
-                    renderer.render(gpu, camera, world, overlay);
+                    renderer.render(gpu, camera, world, overlay, self.free_view);
                     render_ms = render_start.elapsed().as_secs_f32() * 1000.0;
                 }
 
@@ -429,6 +474,7 @@ fn build_overlay(
     load_radius: i32,
     vsync: bool,
     mode: &str,
+    free_view: bool,
 ) -> String {
     let p = camera.position;
     let frame_ms = if fps > 0.0 { 1000.0 / fps } else { 0.0 };
@@ -436,6 +482,7 @@ fn build_overlay(
     format!(
         "FPS {:.0} ({:.1} MS)  VSYNC {}\n\
          MODE {}\n\
+         VIEW {}\n\
          XYZ {:.1} / {:.1} / {:.1}\n\
          CHUNK {} / {}\n\
          YAW {:.0} PITCH {:.0}\n\
@@ -443,11 +490,16 @@ fn build_overlay(
          CHUNKS {} (FULL {} / SURF {}) {:.0} MB\n\
          PENDING {}  CLUSTERS {}  DRAWN {}  CULLED {}  OCCLUDED {}\n\
          TRIS {}\n\
-         M MODE   SHIFT M BACK   MINUS/EQUAL DETAIL   BRACKETS LOD   V VSYNC",
+         M MODE   SHIFT M BACK   MINUS/EQUAL DETAIL   BRACKETS LOD   V VSYNC   F4 FREE VIEW",
         fps,
         frame_ms,
         if vsync { "ON" } else { "OFF" },
         mode,
+        if free_view {
+            "FREE / NO CULL"
+        } else {
+            "NORMAL"
+        },
         p.x,
         p.y,
         p.z,

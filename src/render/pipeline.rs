@@ -1,8 +1,9 @@
-//! 管线创建：**每种调试模式一条 RenderPipeline**。
+//! 管线创建：每种调试模式一条常规管线，并提供双面自由视角变体。
 //!
 //! 它们共用同一个顶点着色器和顶点布局，只换：
 //! - 片元入口（`fs_textured` / `fs_ao` / ...）
 //! - 光栅化状态（线框模式用 `PolygonMode::Line` + 关闭背面剔除）
+//! - 自由视角关闭背面剔除，其余着色逻辑保持一致
 //!
 //! 做成多条管线而不是在 shader 里 `if mode == 1`，有两个好处：
 //! 1. 没有分支开销，且驱动能针对每种模式单独优化
@@ -30,11 +31,17 @@ pub struct ChunkPipelines {
     pub shadow_pipeline: wgpu::RenderPipeline,
     /// 下标 = `RenderMode as usize`
     pipelines: Vec<wgpu::RenderPipeline>,
+    /// 自由视角用的双面渲染管线。
+    unculled_pipelines: Vec<wgpu::RenderPipeline>,
 }
 
 impl ChunkPipelines {
     pub fn get(&self, mode: RenderMode) -> &wgpu::RenderPipeline {
         &self.pipelines[mode as usize]
+    }
+
+    pub fn get_unculled(&self, mode: RenderMode) -> &wgpu::RenderPipeline {
+        &self.unculled_pipelines[mode as usize]
     }
 }
 
@@ -226,81 +233,34 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
         });
 
     let mut pipelines = Vec::with_capacity(RenderMode::ALL.len());
+    let mut unculled_pipelines = Vec::with_capacity(RenderMode::ALL.len());
     for mode in RenderMode::ALL {
         // 线框需要设备支持；不支持时自动退回填充模式
         let wireframe = mode.is_wireframe() && gpu.supports_wireframe;
         if mode.is_wireframe() && !gpu.supports_wireframe {
             log::warn!("设备不支持 POLYGON_MODE_LINE，线框模式将退化为填充模式");
         }
-
-        let pipeline = gpu
-            .device
-            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(mode.name()),
-                layout: Some(&layout),
-
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    // 所有模式共用同一个顶点着色器
-                    entry_point: Some("vs_main"),
-                    compilation_options: Default::default(),
-                    buffers: &[Some(Vertex::layout())],
-                },
-
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    strip_index_format: None,
-                    front_face: wgpu::FrontFace::Ccw,
-                    // 线框模式不剔除背面，否则会看到「半空中的线」
-                    cull_mode: if wireframe {
-                        None
-                    } else {
-                        Some(wgpu::Face::Back)
-                    },
-                    unclipped_depth: false,
-                    polygon_mode: if wireframe {
-                        wgpu::PolygonMode::Line
-                    } else {
-                        wgpu::PolygonMode::Fill
-                    },
-                    conservative: false,
-                },
-
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH_FORMAT,
-                    depth_write_enabled: Some(true),
-                    // 线框用 LessEqual：共边的两个三角形深度完全相同，
-                    // 用 Less 会因为浮点误差把一部分边线裁掉，看起来像「断线」
-                    depth_compare: Some(if wireframe {
-                        wgpu::CompareFunction::LessEqual
-                    } else {
-                        wgpu::CompareFunction::Less
-                    }),
-                    stencil: wgpu::StencilState::default(),
-                    bias: wgpu::DepthBiasState::default(),
-                }),
-
-                multisample: wgpu::MultisampleState::default(),
-
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(mode.entry_point()),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: gpu.config.format,
-                        blend: Some(wgpu::BlendState::REPLACE),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-
-                multiview_mask: None,
-                cache: None,
-            });
-
-        pipelines.push(pipeline);
+        pipelines.push(create_mode_pipeline(
+            &gpu.device,
+            &shader,
+            &layout,
+            gpu.config.format,
+            mode,
+            wireframe,
+            true,
+        ));
+        unculled_pipelines.push(create_mode_pipeline(
+            &gpu.device,
+            &shader,
+            &layout,
+            gpu.config.format,
+            mode,
+            wireframe,
+            false,
+        ));
     }
 
-    log::info!("已创建 {} 条调试渲染管线", pipelines.len());
+    log::info!("已创建 {} 条常规与自由视角渲染管线", pipelines.len());
 
     ChunkPipelines {
         globals_layout,
@@ -310,5 +270,73 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
         sky_pipeline,
         shadow_pipeline,
         pipelines,
+        unculled_pipelines,
     }
+}
+
+fn create_mode_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    format: wgpu::TextureFormat,
+    mode: RenderMode,
+    wireframe: bool,
+    cull_backfaces: bool,
+) -> wgpu::RenderPipeline {
+    let pipeline_label = if cull_backfaces {
+        mode.name()
+    } else {
+        "free-view-double-sided"
+    };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(pipeline_label),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[Some(Vertex::layout())],
+        },
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            strip_index_format: None,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: if wireframe || !cull_backfaces {
+                None
+            } else {
+                Some(wgpu::Face::Back)
+            },
+            unclipped_depth: false,
+            polygon_mode: if wireframe {
+                wgpu::PolygonMode::Line
+            } else {
+                wgpu::PolygonMode::Fill
+            },
+            conservative: false,
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(if wireframe {
+                wgpu::CompareFunction::LessEqual
+            } else {
+                wgpu::CompareFunction::Less
+            }),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(mode.entry_point()),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::REPLACE),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
 }

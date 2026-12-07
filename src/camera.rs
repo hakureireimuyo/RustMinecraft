@@ -19,6 +19,7 @@
 
 use glam::{Mat4, Vec3};
 
+#[derive(Clone)]
 pub struct Camera {
     pub position: Vec3,
     /// 绕 Y 轴旋转，弧度。0 表示朝 -Z 看

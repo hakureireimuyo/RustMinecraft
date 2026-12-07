@@ -693,6 +693,7 @@ impl Renderer {
         camera: &Camera,
         world: &World,
         overlay: Option<&str>,
+        no_culling: bool,
     ) {
         let view_proj = camera.view_proj(gpu.aspect_ratio());
         let time_seconds = self.start_time.elapsed().as_secs_f32();
@@ -816,13 +817,18 @@ impl Renderer {
                 multiview_mask: None,
             });
 
-            pass.set_pipeline(self.pipelines.get(self.mode));
+            let pipeline = if no_culling {
+                self.pipelines.get_unculled(self.mode)
+            } else {
+                self.pipelines.get(self.mode)
+            };
+            pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &self.globals_bind_group, &[]);
             pass.set_bind_group(1, &self.atlas_bind_group, &[]);
             pass.set_bind_group(3, &self.shadow_bind_group, &[]);
 
             for cluster in self.clusters.values().flatten() {
-                if !frustum.intersects_aabb(cluster.min, cluster.max) {
+                if !no_culling && !frustum.intersects_aabb(cluster.min, cluster.max) {
                     culled += 1;
                     continue;
                 }
@@ -841,10 +847,11 @@ impl Renderer {
                 let mut runs = 0usize;
 
                 for c in &cluster.chunks {
-                    let in_frustum = frustum.intersects_aabb(c.min, c.max);
+                    let in_frustum = no_culling || frustum.intersects_aabb(c.min, c.max);
                     let center = (c.min + c.max) * 0.5;
                     let center_xz = Vec2::new(center.x, center.z);
-                    let occluded = in_frustum
+                    let occluded = !no_culling
+                        && in_frustum
                         && self.occlusion_enabled
                         && camera_xz.distance(center_xz) > 32.0
                         && !c.occlusion_points.is_empty()
@@ -879,7 +886,7 @@ impl Renderer {
             // 过渡期的旧几何（新 LOD 还没烘完）。
             // 同一位置不会同时存在新旧两份，所以只会填住本来会空掉的那一帧区块。
             for cluster in self.retired.values() {
-                if frustum.intersects_aabb(cluster.min, cluster.max) {
+                if no_culling || frustum.intersects_aabb(cluster.min, cluster.max) {
                     pass.set_bind_group(2, &cluster.bind_group, &[]);
                     cluster.mesh.draw(&mut pass);
                 }
