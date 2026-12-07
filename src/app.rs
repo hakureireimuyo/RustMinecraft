@@ -266,34 +266,36 @@ impl ApplicationHandler for App {
                         }
                     );
                 }
-                if self.input.just_pressed(KeyCode::Minus) {
-                    self.view_radius = (self.view_radius - 2).max(MIN_VIEW_RADIUS);
+                if !self.free_view {
+                    if self.input.just_pressed(KeyCode::Minus) {
+                        self.view_radius = (self.view_radius - 2).max(MIN_VIEW_RADIUS);
+                    }
+                    if self.input.just_pressed(KeyCode::Equal) {
+                        self.view_radius = (self.view_radius + 2).min(MAX_VIEW_RADIUS);
+                    }
+                    // 最远 LOD 加载半径
+                    if self.input.just_pressed(KeyCode::BracketLeft) {
+                        self.load_radius = (self.load_radius - 8).max(MIN_LOAD_RADIUS);
+                    }
+                    if self.input.just_pressed(KeyCode::BracketRight) {
+                        self.load_radius = (self.load_radius + 8).min(MAX_LOAD_RADIUS);
+                    }
+                    // LOD 必须铺得比全细节范围远，否则两者相等时没有过渡区
+                    self.load_radius = self.load_radius.max(self.view_radius + 8);
+                    if self.input.just_pressed(KeyCode::KeyM) {
+                        let back = self.input.is_held(KeyCode::ShiftLeft);
+                        if let Some(renderer) = &mut self.renderer {
+                            if back {
+                                renderer.prev_mode();
+                            } else {
+                                renderer.cycle_mode();
+                            }
+                        }
+                    }
                 }
-                if self.input.just_pressed(KeyCode::Equal) {
-                    self.view_radius = (self.view_radius + 2).min(MAX_VIEW_RADIUS);
-                }
-                // 最远 LOD 加载半径
-                if self.input.just_pressed(KeyCode::BracketLeft) {
-                    self.load_radius = (self.load_radius - 8).max(MIN_LOAD_RADIUS);
-                }
-                if self.input.just_pressed(KeyCode::BracketRight) {
-                    self.load_radius = (self.load_radius + 8).min(MAX_LOAD_RADIUS);
-                }
-                // LOD 必须铺得比全细节范围远，否则两者相等时没有过渡区
-                self.load_radius = self.load_radius.max(self.view_radius + 8);
                 if self.input.just_pressed(KeyCode::KeyV) {
                     if let Some(gpu) = &mut self.gpu {
                         gpu.toggle_vsync();
-                    }
-                }
-                if self.input.just_pressed(KeyCode::KeyM) {
-                    let back = self.input.is_held(KeyCode::ShiftLeft);
-                    if let Some(renderer) = &mut self.renderer {
-                        if back {
-                            renderer.prev_mode();
-                        } else {
-                            renderer.cycle_mode();
-                        }
                     }
                 }
 
@@ -400,7 +402,7 @@ impl ApplicationHandler for App {
                     }
                     mesh_ms = mesh_start.elapsed().as_secs_f32() * 1000.0;
                     let render_start = Instant::now();
-                    renderer.render(gpu, camera, &self.camera, world, overlay);
+                    renderer.render(gpu, camera, &self.camera, world, overlay, self.free_view);
                     render_ms = render_start.elapsed().as_secs_f32() * 1000.0;
                 }
 

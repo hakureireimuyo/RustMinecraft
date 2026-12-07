@@ -10,6 +10,7 @@
 struct Globals {
     view_proj: mat4x4<f32>,
     camera_pos_far: vec4<f32>,
+    snapshot_face_camera: vec4<f32>,
     sky_color: vec4<f32>,
     light_view_proj: mat4x4<f32>,
     sun: vec4<f32>,
@@ -91,8 +92,14 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     let local = vec3<f32>(f32(in.local_pos.x), f32(in.local_pos.y), f32(in.local_pos.z));
     let world = local + cluster.origin.xyz;
 
-    out.clip_position = globals.view_proj * vec4<f32>(world, 1.0);
     let normal = face_normal(face);
+    out.clip_position = globals.view_proj * vec4<f32>(world, 1.0);
+    if globals.snapshot_face_camera.w > 0.5
+        && dot(normal, globals.snapshot_face_camera.xyz - world) <= 0.0
+    {
+        // Keep the source camera's backface result frozen while the observer moves.
+        out.clip_position = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    }
     out.normal = normal;
     out.uv = face_uv(face, world);
     out.ao = f32(ao_level) * 0.25;

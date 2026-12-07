@@ -6,7 +6,7 @@
 //! - `vec4<f32>`   → align 16, size 16
 //! - `mat4x4<f32>` → 4 个 `vec4`，align 16, size 64
 //!
-//! 相机、天空、昼夜与太阳投影共用每帧 uniform，总大小为 **256 字节**。
+//! 相机、天空、昼夜与太阳投影共用每帧 uniform。
 
 use bytemuck::{Pod, Zeroable};
 
@@ -17,6 +17,8 @@ pub struct Globals {
     pub view_proj: [[f32; 4]; 4],
     /// xyz = 相机世界坐标，w = 远裁剪距离。
     pub camera_pos_far: [f32; 4],
+    /// xyz = 快照源相机位置，w = 是否固定该相机的背面判定。
+    pub snapshot_face_camera: [f32; 4],
     /// 线性空间的清屏色，供地形雾效使用。
     pub sky_color: [f32; 4],
     pub light_view_proj: [[f32; 4]; 4],

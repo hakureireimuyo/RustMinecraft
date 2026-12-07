@@ -283,6 +283,7 @@ impl PartialCluster {
 
 pub struct Renderer {
     start_time: Instant,
+    snapshot_time: Option<f32>,
     pipelines: ChunkPipelines,
     mode: RenderMode,
     greedy: bool,
@@ -386,6 +387,7 @@ impl Renderer {
 
         Self {
             start_time: Instant::now(),
+            snapshot_time: None,
             pipelines,
             mode: RenderMode::Textured,
             greedy: std::env::var("MC_NO_GREEDY").is_err(),
@@ -694,16 +696,23 @@ impl Renderer {
         culling_camera: &Camera,
         world: &World,
         overlay: Option<&str>,
+        snapshot_view: bool,
     ) {
         let view_proj = camera.view_proj(gpu.aspect_ratio());
         let culling_view_proj = culling_camera.view_proj(gpu.aspect_ratio());
-        let time_seconds = self.start_time.elapsed().as_secs_f32();
+        let elapsed = self.start_time.elapsed().as_secs_f32();
+        let time_seconds = if snapshot_view {
+            *self.snapshot_time.get_or_insert(elapsed)
+        } else {
+            self.snapshot_time = None;
+            elapsed
+        };
         let sun = shadow::sun_direction(time_seconds);
         let daylight = shadow::daylight(sun.y);
         let shadows = self.shadows_enabled && self.mode == RenderMode::Textured && daylight > 0.02;
         let shadow_sun = shadow::sun_direction((time_seconds * 2.0).floor() * 0.5);
         let light_view_proj = if shadows {
-            shadow::light_matrix(camera.position, shadow_sun)
+            shadow::light_matrix(culling_camera.position, shadow_sun)
         } else {
             Mat4::IDENTITY
         };
@@ -715,9 +724,15 @@ impl Renderer {
                 twilight * 4.0 * daylight * (1.0 - daylight),
             );
         let (width, height) = gpu.size();
+        let snapshot_backface_culling =
+            snapshot_view && self.pipelines.culls_backfaces(self.mode);
         let globals = Globals {
             view_proj: view_proj.to_cols_array_2d(),
             camera_pos_far: camera.position.extend(camera.zfar).to_array(),
+            snapshot_face_camera: culling_camera
+                .position
+                .extend(if snapshot_backface_culling { 1.0 } else { 0.0 })
+                .to_array(),
             sky_color: horizon.extend(1.0).to_array(),
             light_view_proj: light_view_proj.to_cols_array_2d(),
             sun: sun.extend(if shadows { 1.0 } else { 0.0 }).to_array(),
@@ -818,7 +833,12 @@ impl Renderer {
                 multiview_mask: None,
             });
 
-            pass.set_pipeline(self.pipelines.get(self.mode));
+            let pipeline = if snapshot_view {
+                self.pipelines.get_snapshot(self.mode)
+            } else {
+                self.pipelines.get(self.mode)
+            };
+            pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &self.globals_bind_group, &[]);
             pass.set_bind_group(1, &self.atlas_bind_group, &[]);
             pass.set_bind_group(3, &self.shadow_bind_group, &[]);

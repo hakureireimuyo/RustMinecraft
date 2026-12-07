@@ -30,11 +30,21 @@ pub struct ChunkPipelines {
     pub shadow_pipeline: wgpu::RenderPipeline,
     /// 下标 = `RenderMode as usize`
     pipelines: Vec<wgpu::RenderPipeline>,
+    snapshot_pipelines: Vec<wgpu::RenderPipeline>,
+    culls_backfaces: Vec<bool>,
 }
 
 impl ChunkPipelines {
     pub fn get(&self, mode: RenderMode) -> &wgpu::RenderPipeline {
         &self.pipelines[mode as usize]
+    }
+
+    pub fn get_snapshot(&self, mode: RenderMode) -> &wgpu::RenderPipeline {
+        &self.snapshot_pipelines[mode as usize]
+    }
+
+    pub fn culls_backfaces(&self, mode: RenderMode) -> bool {
+        self.culls_backfaces[mode as usize]
     }
 }
 
@@ -226,6 +236,8 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
         });
 
     let mut pipelines = Vec::with_capacity(RenderMode::ALL.len());
+    let mut snapshot_pipelines = Vec::with_capacity(RenderMode::ALL.len());
+    let mut culls_backfaces = Vec::with_capacity(RenderMode::ALL.len());
     for mode in RenderMode::ALL {
         // 线框需要设备支持；不支持时自动退回填充模式
         let wireframe = mode.is_wireframe() && gpu.supports_wireframe;
@@ -239,10 +251,21 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
             gpu.config.format,
             mode,
             wireframe,
+            !wireframe,
         ));
+        snapshot_pipelines.push(create_mode_pipeline(
+            &gpu.device,
+            &shader,
+            &layout,
+            gpu.config.format,
+            mode,
+            wireframe,
+            false,
+        ));
+        culls_backfaces.push(!wireframe);
     }
 
-    log::info!("已创建 {} 条调试渲染管线", pipelines.len());
+    log::info!("已创建 {} 条常规与快照视角渲染管线", pipelines.len());
 
     ChunkPipelines {
         globals_layout,
@@ -252,6 +275,8 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
         sky_pipeline,
         shadow_pipeline,
         pipelines,
+        snapshot_pipelines,
+        culls_backfaces,
     }
 }
 
@@ -262,6 +287,7 @@ fn create_mode_pipeline(
     format: wgpu::TextureFormat,
     mode: RenderMode,
     wireframe: bool,
+    cull_backfaces: bool,
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(mode.name()),
@@ -276,7 +302,7 @@ fn create_mode_pipeline(
             topology: wgpu::PrimitiveTopology::TriangleList,
             strip_index_format: None,
             front_face: wgpu::FrontFace::Ccw,
-            cull_mode: if wireframe {
+            cull_mode: if wireframe || !cull_backfaces {
                 None
             } else {
                 Some(wgpu::Face::Back)
