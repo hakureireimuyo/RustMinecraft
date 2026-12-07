@@ -400,14 +400,7 @@ impl ApplicationHandler for App {
                     }
                     mesh_ms = mesh_start.elapsed().as_secs_f32() * 1000.0;
                     let render_start = Instant::now();
-                    renderer.render(
-                        gpu,
-                        camera,
-                        &self.camera,
-                        world,
-                        overlay,
-                        self.free_view,
-                    );
+                    renderer.render(gpu, camera, &self.camera, world, overlay);
                     render_ms = render_start.elapsed().as_secs_f32() * 1000.0;
                 }
 

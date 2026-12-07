@@ -694,7 +694,6 @@ impl Renderer {
         culling_camera: &Camera,
         world: &World,
         overlay: Option<&str>,
-        double_sided: bool,
     ) {
         let view_proj = camera.view_proj(gpu.aspect_ratio());
         let culling_view_proj = culling_camera.view_proj(gpu.aspect_ratio());
@@ -819,12 +818,7 @@ impl Renderer {
                 multiview_mask: None,
             });
 
-            let pipeline = if double_sided {
-                self.pipelines.get_unculled(self.mode)
-            } else {
-                self.pipelines.get(self.mode)
-            };
-            pass.set_pipeline(pipeline);
+            pass.set_pipeline(self.pipelines.get(self.mode));
             pass.set_bind_group(0, &self.globals_bind_group, &[]);
             pass.set_bind_group(1, &self.atlas_bind_group, &[]);
             pass.set_bind_group(3, &self.shadow_bind_group, &[]);

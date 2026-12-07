@@ -1,9 +1,8 @@
-//! 管线创建：每种调试模式一条常规管线，并提供双面自由视角变体。
+//! 管线创建：每种调试模式一条渲染管线。
 //!
 //! 它们共用同一个顶点着色器和顶点布局，只换：
 //! - 片元入口（`fs_textured` / `fs_ao` / ...）
 //! - 光栅化状态（线框模式用 `PolygonMode::Line` + 关闭背面剔除）
-//! - 自由视角关闭背面剔除，其余着色逻辑保持一致
 //!
 //! 做成多条管线而不是在 shader 里 `if mode == 1`，有两个好处：
 //! 1. 没有分支开销，且驱动能针对每种模式单独优化
@@ -31,17 +30,11 @@ pub struct ChunkPipelines {
     pub shadow_pipeline: wgpu::RenderPipeline,
     /// 下标 = `RenderMode as usize`
     pipelines: Vec<wgpu::RenderPipeline>,
-    /// 自由视角用的双面渲染管线。
-    unculled_pipelines: Vec<wgpu::RenderPipeline>,
 }
 
 impl ChunkPipelines {
     pub fn get(&self, mode: RenderMode) -> &wgpu::RenderPipeline {
         &self.pipelines[mode as usize]
-    }
-
-    pub fn get_unculled(&self, mode: RenderMode) -> &wgpu::RenderPipeline {
-        &self.unculled_pipelines[mode as usize]
     }
 }
 
@@ -233,7 +226,6 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
         });
 
     let mut pipelines = Vec::with_capacity(RenderMode::ALL.len());
-    let mut unculled_pipelines = Vec::with_capacity(RenderMode::ALL.len());
     for mode in RenderMode::ALL {
         // 线框需要设备支持；不支持时自动退回填充模式
         let wireframe = mode.is_wireframe() && gpu.supports_wireframe;
@@ -247,20 +239,10 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
             gpu.config.format,
             mode,
             wireframe,
-            true,
-        ));
-        unculled_pipelines.push(create_mode_pipeline(
-            &gpu.device,
-            &shader,
-            &layout,
-            gpu.config.format,
-            mode,
-            wireframe,
-            false,
         ));
     }
 
-    log::info!("已创建 {} 条常规与自由视角渲染管线", pipelines.len());
+    log::info!("已创建 {} 条调试渲染管线", pipelines.len());
 
     ChunkPipelines {
         globals_layout,
@@ -270,7 +252,6 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
         sky_pipeline,
         shadow_pipeline,
         pipelines,
-        unculled_pipelines,
     }
 }
 
@@ -281,15 +262,9 @@ fn create_mode_pipeline(
     format: wgpu::TextureFormat,
     mode: RenderMode,
     wireframe: bool,
-    cull_backfaces: bool,
 ) -> wgpu::RenderPipeline {
-    let pipeline_label = if cull_backfaces {
-        mode.name()
-    } else {
-        "free-view-double-sided"
-    };
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some(pipeline_label),
+        label: Some(mode.name()),
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module: shader,
@@ -301,7 +276,7 @@ fn create_mode_pipeline(
             topology: wgpu::PrimitiveTopology::TriangleList,
             strip_index_format: None,
             front_face: wgpu::FrontFace::Ccw,
-            cull_mode: if wireframe || !cull_backfaces {
+            cull_mode: if wireframe {
                 None
             } else {
                 Some(wgpu::Face::Back)
