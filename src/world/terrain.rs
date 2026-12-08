@@ -1,4 +1,4 @@
-//! 地表由平原、高原、山脊和谷线共同塑形；3D 密度另行生成洞穴与空岛。
+//! 地表由平原、高原、山脊和谷线共同塑形；稀疏洞室按地貌筛选，空岛单独选址。
 //! 默认近远景共用精确区间；生成 LOD 实验以稀疏列保留地面与空岛主体。
 
 use std::sync::OnceLock;
@@ -10,13 +10,12 @@ use crate::world::noise::Perlin;
 use crate::world::surface::{ColumnStep, SolidSpan, SurfaceChunk};
 
 mod landforms;
+mod features;
 
 const GRID: usize = 4;
 pub const WORLD_SEED: u32 = 20261208;
 const GRID_X: usize = CHUNK_SIZE_X / GRID + 1;
 const GRID_Z: usize = CHUNK_SIZE_Z / GRID + 1;
-const CAVE_FLOOR: usize = 6;
-const CAVE_BAND: f32 = 0.17;
 const ISLAND_GAP: usize = 14;
 const ISLAND_DETAIL: f32 = 8.0;
 const TREE_GRID: i32 = 9;
@@ -57,7 +56,12 @@ impl Terrain {
     }
 
     fn ground_height(&self, x: f32, z: f32) -> usize {
-        (landforms::height(&self.noise, self.persistence, x, z).round() as usize).clamp(1, CHUNK_SIZE_Y - 1)
+        self.relief(x, z).0
+    }
+
+    fn relief(&self, x: f32, z: f32) -> (usize, bool) {
+        let r = landforms::sample(&self.noise, self.persistence, x, z);
+        ((r.height.round() as usize).clamp(1, CHUNK_SIZE_Y - 1), r.caves_allowed)
     }
 
     pub(super) fn generate_chunk(&self, pos: ChunkPos) -> Chunk {
@@ -111,13 +115,7 @@ impl Terrain {
     }
 
     fn island_envelope(&self, wx: f32, wz: f32) -> Option<(f32, f32)> {
-        let mask = self.noise.get(wx * 0.011 + 53.2, wz * 0.011 - 27.6);
-        (mask > 0.18).then(|| {
-            (
-                356.0 + 48.0 * self.noise.get(wx * 0.004 - 16.5, wz * 0.004 + 7.1),
-                ((mask - 0.23) * 57.0).min(23.0),
-            )
-        })
+        features::island(self.seed, wx, wz)
     }
 
     pub(super) fn generate_surface(&self, pos: ChunkPos) -> SurfaceChunk {
@@ -132,9 +130,14 @@ impl Terrain {
         for z in 0..CHUNK_SIZE_Z {
             for x in 0..CHUNK_SIZE_X {
                 let (wx, wz) = ((ox + x as i32) as f32, (oz + z as i32) as f32);
-                let height = self.ground_height(wx, wz);
+                let (height, caves_allowed) = self.relief(wx, wz);
                 spans.clear();
-                ground_spans(&mut field, x, z, height, &mut spans);
+                if let Some(gap) = features::cave(self.seed, wx, wz, height, caves_allowed) {
+                    push_span(&mut spans, 0, gap.start, false);
+                    push_span(&mut spans, gap.end, height, true);
+                } else {
+                    push_span(&mut spans, 0, height, true);
+                }
 
                 if let Some((center, thickness)) = self.island_envelope(wx, wz) {
                     island_spans(
@@ -164,7 +167,7 @@ impl Terrain {
 
         for grid_z in min_z..=max_z {
             for grid_x in min_x..=max_x {
-                let hash = tree_hash(self.seed, grid_x, grid_z);
+                let hash = cell_hash(self.seed, grid_x, grid_z);
                 if hash % 100 >= 48 {
                     continue;
                 }
@@ -178,7 +181,7 @@ impl Terrain {
                     continue;
                 }
 
-                let height = self.ground_height(wx, wz);
+                let (height, caves_allowed) = self.relief(wx, wz);
                 let trunk_height = 4 + ((hash >> 24) % 3) as usize;
                 if height < 12 || height + trunk_height + 2 >= CHUNK_SIZE_Y {
                     continue;
@@ -192,12 +195,11 @@ impl Terrain {
                 ];
                 let lowest = nearby.iter().copied().chain([height]).min().unwrap();
                 let highest = nearby.iter().copied().chain([height]).max().unwrap();
-                if highest - lowest > 6 || !self.is_solid_surface(x, z, height) {
+                if highest - lowest > 6 || features::cave(self.seed, wx, wz, height, caves_allowed).is_some_and(|gap| gap.end == height) {
                     continue;
                 }
 
-                let island_mask = self.noise.get(wx * 0.011 + 53.2, wz * 0.011 - 27.6);
-                if island_mask > 0.18 {
+                if self.island_envelope(wx, wz).is_some() {
                     continue;
                 }
 
@@ -210,21 +212,6 @@ impl Terrain {
             }
         }
         trees
-    }
-
-    fn is_solid_surface(&self, x: i32, z: i32, height: usize) -> bool {
-        let origin_x = x.div_euclid(CHUNK_SIZE_X as i32) * CHUNK_SIZE_X as i32;
-        let origin_z = z.div_euclid(CHUNK_SIZE_Z as i32) * CHUNK_SIZE_Z as i32;
-        let mut field = DensityGrid::new(&self.noise, origin_x, origin_z);
-        let local_x = x.rem_euclid(CHUNK_SIZE_X as i32) as usize;
-        let local_z = z.rem_euclid(CHUNK_SIZE_Z as i32) as usize;
-        let y = height - 1;
-        let lower_level = y / GRID;
-        let lower = field.sample(local_x, local_z, lower_level);
-        let upper = field.sample(local_x, local_z, lower_level + 1);
-        let y0 = lower_level * GRID;
-        let t = (y - y0) as f32 / GRID as f32;
-        !(0..2).all(|i| mix(lower[i], upper[i], t).abs() < CAVE_BAND)
     }
 
     fn append_tree_spans(&self, trees: &[Tree], x: i32, z: i32, spans: &mut Vec<SolidSpan>) {
@@ -302,7 +289,7 @@ fn occlusion_test_surface(pos: ChunkPos) -> SurfaceChunk {
     surface
 }
 
-fn tree_hash(seed: u32, x: i32, z: i32) -> u32 {
+fn cell_hash(seed: u32, x: i32, z: i32) -> u32 {
     let mut hash =
         seed ^ (x as u32).wrapping_mul(0x9E37_79B9) ^ (z as u32).wrapping_mul(0x85EB_CA6B);
     hash ^= hash >> 16;
@@ -349,37 +336,6 @@ fn normalize_spans(spans: &mut Vec<SolidSpan>) {
         write += 1;
     }
     spans.truncate(write);
-}
-
-fn ground_spans(
-    field: &mut DensityGrid<'_>,
-    x: usize,
-    z: usize,
-    height: usize,
-    spans: &mut Vec<SolidSpan>,
-) {
-    let mut start = Some(0);
-    field.segments(x, z, CAVE_FLOOR, height, |ys, a, b, y0| {
-        // 两条零等值带相交得到管状空洞；整段不可能入带时不逐层采样。
-        if (0..2).any(|i| a[i].min(b[i]) >= CAVE_BAND || a[i].max(b[i]) <= -CAVE_BAND) {
-            start.get_or_insert(ys.start);
-            return;
-        }
-        for y in ys {
-            let t = (y - y0) as f32 / GRID as f32;
-            let cave = (0..2).all(|i| mix(a[i], b[i], t).abs() < CAVE_BAND);
-            if cave {
-                if let Some(lo) = start.take() {
-                    push_span(spans, lo, y, false);
-                }
-            } else {
-                start.get_or_insert(y);
-            }
-        }
-    });
-    if let Some(lo) = start {
-        push_span(spans, lo, height, true);
-    }
 }
 
 fn island_spans(
@@ -501,9 +457,15 @@ mod tests {
             noise: Perlin::new(20261205),
             persistence: 0.5,
         };
-        let positions: Vec<_> = (-8..=8)
+        let mut positions: Vec<_> = (-8..=8)
             .flat_map(|z| (-8..=8).map(move |x| ChunkPos::new(x * 23, z * 23)))
             .collect();
+        // Include an actual island and its edges; uniform sampling can now miss every island.
+        let island = (-4096..4096).step_by(16).find_map(|z| {
+            (-4096..4096).step_by(16).find(|&x| terrain.island_envelope(x as f32, z as f32).is_some())
+                .map(|x| ChunkPos::from_block(x, z))
+        }).unwrap();
+        for dz in -3..=3 { for dx in -3..=3 { positions.push(ChunkPos::new(island.x + dx, island.z + dz)); } }
         let measure = |step| {
             let start = std::time::Instant::now();
             for &pos in &positions {
@@ -568,30 +530,22 @@ mod tests {
     }
 
     #[test]
-    fn terrain_generates_caves_entrances_and_detached_islands() {
+    fn natural_columns_are_ordered_and_trees_are_reproducible() {
         let terrain = Terrain {
             kind: MapKind::Natural,
             seed: WORLD_SEED,
             noise: Perlin::new(WORLD_SEED),
             persistence: 0.5,
         };
-        let mut caves = 0;
-        let mut entrance_columns = 0;
-        let mut islands = 0;
         let mut tree_logs = 0;
         let mut tree_leaves = 0;
         let mut verified_tree_determinism = false;
-        let mut highest = 0;
         for cz in -5..=5 {
             for cx in -5..=5 {
                 let pos = ChunkPos::new(cx, cz);
-                let (ox, oz) = pos.origin();
                 let surface = terrain.generate_surface(pos);
-                highest = highest.max(surface.max_y());
                 for z in 0..CHUNK_SIZE_Z {
                     for x in 0..CHUNK_SIZE_X {
-                        let height =
-                            terrain.ground_height((ox + x as i32) as f32, (oz + z as i32) as f32);
                         let spans = surface.column(x, z);
                         assert_eq!(spans[0].start, 0);
                         assert!(
@@ -605,22 +559,6 @@ mod tests {
                         tree_leaves += spans
                             .iter()
                             .filter(|span| span.base == block::OAK_LEAVES)
-                            .count();
-                        caves += spans
-                            .windows(2)
-                            .filter(|pair| {
-                                (pair[1].start as usize) < height
-                                    && pair[1].start - pair[0].end >= 4
-                            })
-                            .count();
-                        entrance_columns +=
-                            usize::from(surface.get(x, height - 1, z) == block::AIR);
-                        islands += spans
-                            .iter()
-                            .filter(|span| {
-                                span.start as usize >= height + ISLAND_GAP
-                                    && span.end - span.start >= 4
-                            })
                             .count();
                     }
                 }
@@ -643,16 +581,62 @@ mod tests {
                 }
             }
         }
-        assert!((320..=512).contains(&highest), "highest generated surface: {highest}");
-        assert!(
-            caves > 100
-                && entrance_columns > 100
-                && islands > 100
-                && tree_logs > 10
-                && tree_leaves > 100
-                && verified_tree_determinism,
-            "caves={caves}, entrances={entrance_columns}, islands={islands}, logs={tree_logs}, leaves={tree_leaves}"
-        );
+        assert!(tree_logs > 10 && tree_leaves > 100 && verified_tree_determinism);
+    }
+
+    #[test]
+    fn sparse_caves_have_deep_roofs_and_rare_connected_openings() {
+        let terrain = Terrain::new(42, MapKind::Natural);
+        let mut caves = 0;
+        let mut entrances = 0;
+        let mut connected = false;
+        let mut checked_protected = 0;
+        let mut samples = 0;
+        let mut islands = 0;
+        for z in (-2048..2048).step_by(4) {
+            for x in (-2048..2048).step_by(4) {
+                let (wx, wz) = (x as f32, z as f32);
+                samples += 1;
+                islands += usize::from(terrain.island_envelope(wx, wz).is_some());
+                if features::cave(42, wx, wz, 160, true).is_none() { continue; }
+                let (h, allowed) = terrain.relief(wx, wz);
+                if !allowed {
+                    if checked_protected < 32 {
+                        let s = terrain.generate_surface(ChunkPos::from_block(x, z));
+                        assert!((0..h).all(|y| s.get(ChunkPos::local_x(x), y, ChunkPos::local_z(z)) != block::AIR));
+                        checked_protected += 1;
+                    }
+                    continue;
+                }
+                let gap = features::cave(42, wx, wz, h, true).unwrap();
+                caves += 1;
+                if gap.end < h {
+                    assert!(h - gap.end >= 30);
+                    continue;
+                }
+                entrances += 1;
+                if connected { continue; }
+                let pos = ChunkPos::from_block(x, z);
+                let surface = terrain.generate_surface(pos);
+                let column = |y| surface.get(ChunkPos::local_x(x), y, ChunkPos::local_z(z));
+                assert!((gap.start..h).all(|y| column(y) == block::AIR));
+                // Follow the shaft sideways into a column with an intact roof.
+                for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    let y = gap.start + 6;
+                    for i in 1..=6 {
+                        let (px, pz) = (x + dx*i, z + dz*i);
+                        let s = terrain.generate_surface(ChunkPos::from_block(px, pz));
+                        let at = |y| s.get(ChunkPos::local_x(px), y, ChunkPos::local_z(pz));
+                        if at(y) != block::AIR { break; }
+                        if at(y+20) != block::AIR { connected = true; break; }
+                    }
+                }
+            }
+        }
+        assert!(connected && entrances > 0 && entrances * 50 < caves);
+        assert_eq!(checked_protected, 32);
+        assert!(caves * 50 < samples);
+        assert!(islands > 0 && islands * 500 < samples);
     }
 
     #[test]

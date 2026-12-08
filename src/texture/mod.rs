@@ -3,7 +3,7 @@
 //! # 分层
 //!
 //! ```text
-//! source.rs  : 磁盘 → Vec<RgbaImage>       （纯 CPU：读图、缩放、占位）
+//! source.rs  : 磁盘 → Vec<RgbaImage>       （纯 CPU：读图、缩放、纯色回退）
 //! mipmap.rs  : 单张图 → mip 链            （纯 CPU：盒式滤波逐级减半）
 //! gpu.rs     : Vec<RgbaImage> → 纹理数组   （wgpu：上传、采样器、视图）
 //! mod.rs     : 组装 + 文档

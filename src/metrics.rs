@@ -7,6 +7,7 @@
 //! 用 `MC_STAGE=<标签>` 给整次运行打标，方便把「未开 Hi-Z」「开 Hi-Z」
 //! 这类对照实验写在同一个目录里再按 stage 列筛选。
 
+use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -64,7 +65,7 @@ pub struct Row {
 }
 
 #[derive(Default, Clone, Copy)]
-struct Acc {
+pub(crate) struct Acc {
     frames: u32,
     frame_sum: f64,
     frame_max: f32,
@@ -87,8 +88,46 @@ struct Acc {
 }
 
 impl Acc {
-    fn reset(&mut self) {
-        *self = Self::default();
+    fn fps(&self) -> f32 {
+        if self.frame_sum > 0.0 {
+            (1000.0 * self.frames as f64 / self.frame_sum) as f32
+        } else {
+            0.0
+        }
+    }
+
+    fn gpu_ms(&self, i: usize) -> Option<f32> {
+        (self.gpu_count[i] > 0).then(|| (self.gpu_sum[i] / self.gpu_count[i] as f64) as f32)
+    }
+
+    fn gpu_total(&self) -> Option<f32> {
+        (0..SPANS)
+            .filter_map(|i| self.gpu_ms(i))
+            .reduce(|a, b| a + b)
+    }
+}
+
+pub struct TrendPoint {
+    pub at: Instant,
+    pub fps: f32,
+    pub gpu_ms: Option<f32>,
+    pub chunks: u32,
+    pub memory_mb: f32,
+}
+
+pub struct Trends {
+    pub points: VecDeque<TrendPoint>,
+    last: Instant,
+    acc: Acc,
+}
+
+impl Default for Trends {
+    fn default() -> Self {
+        Self {
+            points: VecDeque::new(),
+            last: Instant::now(),
+            acc: Acc::default(),
+        }
     }
 }
 
@@ -97,12 +136,9 @@ pub struct Metrics {
     path: PathBuf,
     stage: String,
     start: Instant,
-    last: Instant,
-    acc: Acc,
     rows: u64,
 }
 
-/// 相对启动时刻累加；`true` 表示已经跨过一秒，该写一行了。
 impl Metrics {
     /// 在 `dir` 下新建一份 CSV。目录不存在时自动创建。
     pub fn create(dir: &Path, cpu: &str, gpu: &str) -> io::Result<Self> {
@@ -124,8 +160,6 @@ impl Metrics {
             path,
             stage,
             start: Instant::now(),
-            last: Instant::now(),
-            acc: Acc::default(),
             rows: 0,
         })
     }
@@ -144,8 +178,12 @@ gpu_shadow_ms,gpu_sky_ms,gpu_main_ms,gpu_hiz_ms,gpu_hud_ms,gpu_total_ms";
     pub fn stage(&self) -> &str {
         &self.stage
     }
+}
 
-    pub fn accumulate(&mut self, f: Frame) -> bool {
+impl Trends {
+    pub const SECONDS: u64 = 120;
+
+    pub fn record(&mut self, now: Instant, f: Frame, chunks: u32, memory_mb: f32) -> Option<Acc> {
         let a = &mut self.acc;
         a.frames += 1;
         a.frame_sum += f.frame_ms as f64;
@@ -171,12 +209,32 @@ gpu_shadow_ms,gpu_sky_ms,gpu_main_ms,gpu_hiz_ms,gpu_hud_ms,gpu_total_ms";
                 a.gpu_count[i] += 1;
             }
         }
-        Instant::now() - self.last >= std::time::Duration::from_secs(1)
+        if (now - self.last).as_secs() == 0 {
+            return None;
+        }
+        self.last = now;
+        let acc = std::mem::take(a);
+        while self
+            .points
+            .front()
+            .is_some_and(|p| (now - p.at).as_secs() >= Self::SECONDS)
+        {
+            self.points.pop_front();
+        }
+        self.points.push_back(TrendPoint {
+            at: now,
+            fps: acc.fps(),
+            gpu_ms: acc.gpu_total(),
+            chunks,
+            memory_mb,
+        });
+        Some(acc)
     }
+}
 
+impl Metrics {
     /// 把累计的一秒写成一行；帧数为 0 时（例如最小化）不写空行。
-    pub fn write_row(&mut self, row: Row) -> io::Result<()> {
-        let a = self.acc;
+    pub fn write_row(&mut self, a: Acc, row: Row) -> io::Result<()> {
         if a.frames == 0 {
             return Ok(());
         }
@@ -197,7 +255,7 @@ gpu_shadow_ms,gpu_sky_ms,gpu_main_ms,gpu_hiz_ms,gpu_hud_ms,gpu_total_ms";
             u8::from(row.generation_lod).to_string(),
             row.detail.to_string(),
             row.distance.to_string(),
-            format!("{:.1}", if frame_ms > 0.0 { 1000.0 / frame_ms } else { 0.0 }),
+            format!("{:.1}", a.fps()),
             a.frames.to_string(),
             format!("{frame_ms:.2}"),
             format!("{:.2}", a.frame_max),
@@ -235,33 +293,20 @@ gpu_shadow_ms,gpu_sky_ms,gpu_main_ms,gpu_hiz_ms,gpu_hud_ms,gpu_total_ms";
             row.lod.clone(),
         ];
         let mut fields = fields.to_vec();
-        let mut gpu_total = 0.0f32;
         for i in 0..SPANS {
-            let ms = if a.gpu_count[i] > 0 {
-                (a.gpu_sum[i] / a.gpu_count[i] as f64) as f32
-            } else {
-                -1.0
-            };
-            if ms >= 0.0 {
-                gpu_total += ms;
-            }
-            fields.push(if ms >= 0.0 {
-                format!("{ms:.2}")
-            } else {
-                String::from("-1")
-            });
+            fields.push(
+                a.gpu_ms(i)
+                    .map_or_else(|| "-1".into(), |ms| format!("{ms:.2}")),
+            );
         }
-        fields.push(if gpu_total > 0.0 {
-            format!("{gpu_total:.2}")
-        } else {
-            String::from("-1")
-        });
+        fields.push(
+            a.gpu_total()
+                .map_or_else(|| "-1".into(), |ms| format!("{ms:.2}")),
+        );
         debug_assert_eq!(fields.len(), Self::HEADER.split(',').count());
         writeln!(self.writer, "{}", fields.join(","))?;
         self.writer.flush()?;
         self.rows += 1;
-        self.acc.reset();
-        self.last = Instant::now();
         Ok(())
     }
 
@@ -323,34 +368,46 @@ mod tests {
             gpu: [0.5, 0.1, 3.0, 0.05, 0.2],
             ..Default::default()
         };
-        assert!(!metrics.accumulate(frame));
-        metrics.accumulate(frame);
-        metrics.last = Instant::now() - std::time::Duration::from_secs(2);
-        assert!(metrics.accumulate(frame));
+        let mut trends = Trends::default();
+        let start = trends.last;
+        assert!(trends.record(start, frame, 500, 128.5).is_none());
+        assert!(trends.record(start, frame, 500, 128.5).is_none());
+        let acc = trends
+            .record(start + std::time::Duration::from_secs(1), frame, 500, 128.5)
+            .unwrap();
+        let point = trends.points.back().unwrap();
+        assert_eq!(
+            (point.fps, point.chunks, point.memory_mb),
+            (50.0, 500, 128.5)
+        );
+        assert!((point.gpu_ms.unwrap() - 3.85).abs() < 0.0001);
         metrics
-            .write_row(Row {
-                quads: 10,
-                faces: 20,
-                holes: 0,
-                vertices: 40,
-                indices: 60,
-                lod: "1x3".into(),
-                clusters: 3,
-                mode: "TEXTURED",
-                hiz: true,
-                shadows: true,
-                vsync: false,
-                generation_lod: false,
-                detail: 16,
-                distance: 96,
-                loaded: 500,
-                full: 300,
-                surface: 200,
-                pending: 7,
-                memory_mb: 128.5,
-                pos: [1.0, 2.0, 3.0],
-                chunk: [0, 0],
-            })
+            .write_row(
+                acc,
+                Row {
+                    quads: 10,
+                    faces: 20,
+                    holes: 0,
+                    vertices: 40,
+                    indices: 60,
+                    lod: "1x3".into(),
+                    clusters: 3,
+                    mode: "TEXTURED",
+                    hiz: true,
+                    shadows: true,
+                    vsync: false,
+                    generation_lod: false,
+                    detail: 16,
+                    distance: 96,
+                    loaded: 500,
+                    full: 300,
+                    surface: 200,
+                    pending: 7,
+                    memory_mb: 128.5,
+                    pos: [1.0, 2.0, 3.0],
+                    chunk: [0, 0],
+                },
+            )
             .unwrap();
         let csv = fs::read_to_string(metrics.path()).unwrap();
         let rows: Vec<_> = csv.lines().filter(|l| !l.starts_with('#')).collect();
@@ -361,8 +418,38 @@ mod tests {
         // 3 帧 × 20 ms → FPS 50
         assert_eq!((cols[10], cols[11]), ("50.0", "3"));
         // 追加的 GPU 列：五个 pass + 合计
-        assert_eq!(&cols[cols.len() - 6..], &["0.50", "0.10", "3.00", "0.05", "0.20", "3.85"]);
+        assert_eq!(
+            &cols[cols.len() - 6..],
+            &["0.50", "0.10", "3.00", "0.05", "0.20", "3.85"]
+        );
         metrics.writer.flush().unwrap();
         fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn history_expires_and_missing_gpu_is_not_a_zero_measurement() {
+        let mut trends = Trends::default();
+        let start = trends.last;
+        for second in 1..=Trends::SECONDS + 1 {
+            let f = Frame {
+                gpu: [-1.0; SPANS],
+                ..Default::default()
+            };
+            trends.record(start + std::time::Duration::from_secs(second), f, 2, 1.0);
+        }
+        assert_eq!(trends.points.len(), Trends::SECONDS as usize);
+        assert!(trends.points.iter().all(|p| p.gpu_ms.is_none()));
+        let late = start + std::time::Duration::from_secs(300);
+        trends.record(
+            late,
+            Frame {
+                gpu: [0.0; SPANS],
+                ..Default::default()
+            },
+            0,
+            0.0,
+        );
+        assert_eq!(trends.points.len(), 1);
+        assert_eq!(trends.points[0].gpu_ms, Some(0.0));
     }
 }

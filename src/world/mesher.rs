@@ -646,7 +646,7 @@ mod tests {
                 mesh.indices.len(),
             )
         };
-        assert_eq!(expected, (5049, 3349, 0, 13396, 20094));
+        assert_eq!(expected, (617, 244, 0, 976, 1464));
         for _ in 0..WARMUP {
             let mesh = build_mesh(&world, pos, true, [0; 3], 1).unwrap();
             assert_eq!(

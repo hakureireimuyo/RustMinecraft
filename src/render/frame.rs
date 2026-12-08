@@ -55,6 +55,7 @@ impl Renderer {
         gpu: &mut GpuContext,
         camera: &Camera,
         overlay: Option<&str>,
+        trends: Option<&crate::metrics::Trends>,
         menu: Option<(&Settings, bool, Option<Action>)>,
         // 自由视角：冻结上一次正常视角的剔除结果与光照，只换渲染相机。
         frozen_view: Option<&Camera>,
@@ -64,7 +65,8 @@ impl Renderer {
         // 冻结模式下沿用冻结相机的视锥与 Hi-Z，才能看到「正常视角实际提交了什么」。
         let culling_camera = frozen_view.unwrap_or(camera);
         let culling_view_proj = culling_camera.view_proj(gpu.aspect_ratio());
-        let elapsed = self.start_time.elapsed().as_secs_f32();
+        // Time zero is daylight with an oblique sun, so terrain relief stays visible in previews.
+        let elapsed = self.day_cycle_start.map_or(0.0, |start| start.elapsed().as_secs_f32());
         let time_seconds = if snapshot_view {
             *self.snapshot_time.get_or_insert(elapsed)
         } else {
@@ -316,7 +318,7 @@ impl Renderer {
                 .capture(&mut encoder, culling_view_proj, camera, writes, candidates);
         }
 
-        if menu.is_some() || overlay.is_some() {
+        if menu.is_some() || trends.is_some() || overlay.is_some() {
             let (w, h) = gpu.size();
             self.hud.begin((w as f32, h as f32));
             if let Some((settings, natural, hover)) = menu {
@@ -334,6 +336,8 @@ impl Renderer {
                     let ink = if disabled { [0.6,0.6,0.6,1.0] } else { [1.0;4] };
                     self.hud.text(x+(width-8.0*label.len() as f32)*s/2.0, top+4.0*s, s, ink, &label);
                 }
+            } else if let Some(trends) = trends {
+                self.hud.trends(trends, w, h);
             } else if let Some(text) = overlay {
             let lines: Vec<&str> = text.lines().collect();
 

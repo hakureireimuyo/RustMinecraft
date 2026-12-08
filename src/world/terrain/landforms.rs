@@ -7,7 +7,12 @@ fn smooth(lo: f32, hi: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-pub(super) fn height(noise: &Perlin, persistence: f32, x: f32, z: f32) -> f32 {
+pub(super) struct Relief {
+    pub height: f32,
+    pub caves_allowed: bool,
+}
+
+pub(super) fn sample(noise: &Perlin, persistence: f32, x: f32, z: f32) -> Relief {
     let region = noise.get(x / 450.0 + 21.3, z / 450.0 - 13.7);
     let plateau = smooth(-0.12, 0.26, region);
     let detail = noise.fbm(x / 110.0, z / 110.0, 3, 2.0, persistence);
@@ -33,7 +38,11 @@ pub(super) fn height(noise: &Perlin, persistence: f32, x: f32, z: f32) -> f32 {
     );
     let floor = 76.0 + 50.0 * plateau + 4.0 * detail;
     let incision = 38.0 * plateau * (1.0 - smooth(0.015, 0.18, valley_distance));
-    floor + wall * (uncut - floor) - incision
+    Relief {
+        height: floor + wall * (uncut - floor) - incision,
+        // Only plateau interiors and incised valley floors, never the mountain belt or open plains.
+        caves_allowed: range < 0.1 && (plateau > 0.85 || wall < 0.22),
+    }
 }
 
 #[cfg(test)]
@@ -43,7 +52,7 @@ mod tests {
     #[test]
     fn landscape_contains_flat_uplands_lowlands_peaks_and_cut_valleys() {
         let noise = Perlin::new(42);
-        let h = |x, z| height(&noise, 0.5, x, z);
+        let h = |x, z| sample(&noise, 0.5, x, z).height;
         let mut found = [false; 5];
         for z in (-1024..1024).step_by(8) {
             for x in (-1024..1024).step_by(8) {

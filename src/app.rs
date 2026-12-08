@@ -78,6 +78,8 @@ pub struct App {
     /// 每秒一行的性能日志（`--metrics` 启动时才创建）
     metrics: Option<crate::metrics::Metrics>,
     metrics_enabled: bool,
+    trends: crate::metrics::Trends,
+    show_trends: bool,
     /// F3 面板开关
     show_debug: bool,
     /// 平滑后的 FPS
@@ -137,6 +139,8 @@ impl App {
             gpu_name: String::new(),
             metrics: None,
             metrics_enabled,
+            trends: Default::default(),
+            show_trends: metrics_enabled,
             natural: kind != MapKind::OcclusionTest,
             menu_open: false,
             cursor: None,
@@ -238,7 +242,7 @@ impl ApplicationHandler for App {
 
         let gpu = GpuContext::new(window.clone(), self.settings.vsync);
         self.gpu_name = gpu.adapter_info.name.to_ascii_uppercase();
-        let mut renderer = Renderer::new(&gpu, tiles, &self.settings);
+        let mut renderer = Renderer::new(&gpu, tiles, &self.settings, self.preview.is_none());
         if let Some(p) = self.preview {
             let start = Instant::now();
             renderer.bake_preview(&gpu, &self.world, p.size, self.camera.position);
@@ -380,6 +384,9 @@ impl ApplicationHandler for App {
                 if self.input.just_pressed(KeyCode::F3) {
                     self.show_debug = !self.show_debug;
                 }
+                if self.input.just_pressed(KeyCode::F6) {
+                    self.show_trends = !self.show_trends;
+                }
                 let preview = self.movement.is_none();
                 if self.input.just_pressed(KeyCode::KeyR)
                     && let (Some(p), Some(gpu), Some(renderer)) = (self.preview, &self.gpu, &mut self.renderer)
@@ -497,7 +504,7 @@ impl ApplicationHandler for App {
                 // ---- 6. 渲染 ----
                 let stats = self.renderer.as_ref().map(|r| r.stats).unwrap_or_default();
                 let vsync = self.gpu.as_ref().map(|g| g.vsync_enabled()).unwrap_or(true);
-                if self.show_debug && !self.menu_open {
+                if self.show_debug && !self.show_trends && !self.menu_open {
                     let mode_text = self
                         .renderer
                         .as_ref()
@@ -531,7 +538,7 @@ impl ApplicationHandler for App {
                         format!("TERRAIN PREVIEW  |  SEED {}  |  SIZE {}  |  GEN STEP {}  |  AUTO MESH LOD\nWASD / ARROWS MOVE   HOLD FOR SPEED   SPACE / SHIFT UP / DOWN\nR RANDOM SEED   CLICK LOOK   ESC RELEASE   HOME RESET   F3 HIDE", self.seed, p.size.blocks(), p.generation as usize)
                     };
                 }
-                let overlay = if self.show_debug && !self.menu_open {
+                let overlay = if self.show_debug && !self.show_trends && !self.menu_open {
                     Some(self.overlay.as_str())
                 } else {
                     None
@@ -563,6 +570,7 @@ impl ApplicationHandler for App {
                         gpu,
                         camera,
                         overlay,
+                        self.show_trends.then_some(&self.trends),
                         menu,
                         self.free_view.then_some(&self.camera),
                     );
@@ -588,8 +596,11 @@ impl ApplicationHandler for App {
                     occluded_cells: self.renderer.as_ref().map_or(0, |r| r.stats.occluded_cells) as u32,
                     in_view_cells: self.renderer.as_ref().map_or(0, |r| r.stats.in_view_cells) as u32,
                 };
-                let due = self.metrics.as_mut().is_some_and(|m| m.accumulate(sample));
-                if due {
+                let chunks = self.world.loaded_count() as u32;
+                let memory_mb = self.world.memory_bytes() as f32 / (1024.0 * 1024.0);
+                if let Some(window) = self.trends.record(now, sample, chunks, memory_mb)
+                    && let Some(m) = &mut self.metrics
+                {
                     // 几何总量每秒只统计一次，避免每帧遍历所有聚簇。
                     let stats = self.renderer.as_ref().map(|r| r.stats).unwrap_or_default();
                     let totals = self.renderer.as_ref().map(Renderer::geometry_totals).unwrap_or_default();
@@ -608,17 +619,15 @@ impl ApplicationHandler for App {
                         generation_lod: self.preview.map_or(self.settings.generation_lod, |p| p.generation as usize > 1),
                         detail: self.settings.detail,
                         distance: self.settings.distance,
-                        loaded: self.world.loaded_count() as u32,
+                        loaded: chunks,
                         full: self.world.full_count() as u32,
                         surface: self.world.surface_count() as u32,
                         pending: self.world.pending_count() as u32,
-                        memory_mb: self.world.memory_bytes() as f32 / (1024.0 * 1024.0),
+                        memory_mb,
                         pos: camera.position.to_array(),
                         chunk: [cam_chunk.x, cam_chunk.z],
                     };
-                    if let Some(m) = &mut self.metrics
-                        && let Err(e) = m.write_row(row)
-                    {
+                    if let Err(e) = m.write_row(window, row) {
                         log::warn!("写入性能日志失败: {e}");
                     }
                 }

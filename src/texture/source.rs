@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
 use image::{RgbaImage, imageops};
+use crate::world::block;
 
 const BUILTIN_ROOT: &str = "assets/textures";
 const BUILTIN_MAP: &str = include_str!("../../assets/textures/materials.json");
@@ -58,7 +59,7 @@ pub fn load_tiles() -> Vec<RgbaImage> {
             match load_image(root, path) {
                 Ok(image) => Some(image),
                 Err(err) => {
-                    log::warn!("材质 {id} 的外置贴图加载失败：{err}；尝试内置贴图");
+                    log::warn!("材质 {id} 的外置贴图 {path} 加载失败：{err}；尝试本地贴图");
                     None
                 }
             }
@@ -68,15 +69,16 @@ pub fn load_tiles() -> Vec<RgbaImage> {
                 .get(&id)
                 .and_then(|path| match load_image(builtin_root, path) {
                     Ok(image) => Some(image),
+                    Err(image::ImageError::IoError(err)) if err.kind() == std::io::ErrorKind::NotFound => None,
                     Err(err) => {
-                        log::error!("材质 {id} 的内置贴图加载失败：{err}");
+                        log::warn!("材质 {id} 的本地贴图 {path} 加载失败：{err}");
                         None
                     }
                 })
         });
         tiles.push(image.unwrap_or_else(|| {
-            log::warn!("材质 {id} 没有可用贴图，使用占位贴图");
-            placeholder(id)
+            log::debug!("材质 {id} 没有可用贴图，使用内置纯色");
+            solid_tile(id)
         }));
     }
 
@@ -124,11 +126,9 @@ fn parse_map(contents: &str) -> Result<MaterialMap, String> {
     Ok(materials)
 }
 
-fn load_image(root: &Path, relative_path: &str) -> Result<RgbaImage, String> {
+fn load_image(root: &Path, relative_path: &str) -> image::ImageResult<RgbaImage> {
     let path = root.join(relative_path);
-    let image = image::open(&path)
-        .map_err(|err| format!("{}：{err}", path.display()))?
-        .to_rgba8();
+    let image = image::open(path)?.to_rgba8();
     Ok(imageops::resize(
         &image,
         TARGET_TILE_SIZE,
@@ -137,21 +137,37 @@ fn load_image(root: &Path, relative_path: &str) -> Result<RgbaImage, String> {
     ))
 }
 
-fn placeholder(id: u8) -> RgbaImage {
-    let colors = [[255, 0, 255, 255], [40, 20, 40, 255]];
-    let mut image = RgbaImage::new(TARGET_TILE_SIZE, TARGET_TILE_SIZE);
-    for y in 0..TARGET_TILE_SIZE {
-        for x in 0..TARGET_TILE_SIZE {
-            let checker = ((x / 8) + (y / 8) + u32::from(id)) % 2;
-            image.put_pixel(x, y, image::Rgba(colors[checker as usize]));
-        }
-    }
-    image
+fn solid_tile(id: u8) -> RgbaImage {
+    let [r, g, b] = match id {
+        block::MATERIAL_STONE => [131, 135, 140],
+        block::MATERIAL_DIRT => [128, 85, 58],
+        block::MATERIAL_GRASS_TOP => [131, 175, 82],
+        block::MATERIAL_GRASS_SIDE => [126, 139, 75],
+        block::MATERIAL_JUNGLE_LOG => [102, 75, 51],
+        block::MATERIAL_JUNGLE_LOG_TOP => [180, 145, 96],
+        block::MATERIAL_OAK_LEAVES => [70, 123, 66],
+        block::MATERIAL_GLASS => [174, 213, 225],
+        _ => [160, 160, 160],
+    };
+    RgbaImage::from_pixel(TARGET_TILE_SIZE, TARGET_TILE_SIZE, image::Rgba([r, g, b, 255]))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn all_preset_materials_have_distinct_uniform_fallbacks() {
+        let mut colors = std::collections::BTreeSet::new();
+        for id in parse_map(BUILTIN_MAP).unwrap().into_keys() {
+            let tile = solid_tile(id);
+            assert_eq!(tile.dimensions(), (TARGET_TILE_SIZE, TARGET_TILE_SIZE));
+            let color = tile.get_pixel(0, 0);
+            assert!(tile.pixels().all(|pixel| pixel == color));
+            assert_ne!(color, solid_tile(255).get_pixel(0, 0));
+            assert!(colors.insert(color.0));
+        }
+    }
 
     #[test]
     fn external_map_overrides_only_matching_material_ids() {

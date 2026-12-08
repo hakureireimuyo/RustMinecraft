@@ -24,6 +24,8 @@
 
 use wgpu::util::DeviceExt;
 
+mod trends;
+
 const CELL: u32 = 8;
 const COLS: u32 = 16;
 const ROWS: u32 = 8;

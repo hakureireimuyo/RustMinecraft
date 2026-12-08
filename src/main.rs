@@ -44,7 +44,8 @@ const HELP: &str = "用法：
   R 换随机种子，Home 回到低空起点，F3 显示或隐藏当前种子和操作提示。
 
 性能日志：
-  --metrics        每秒写入一行到 metrics/run-<时间戳>.csv。GPU 计时不可用时写 -1。
+  F6               在游戏或预览窗口切换最近 120 秒的 FPS、GPU 毫秒、区块数、地形内存曲线。
+  --metrics        启动时显示曲线，并每秒写入一行到 metrics/run-<时间戳>.csv。GPU 计时不可用时写 -1。
   MC_STAGE 设置运行标签，MC_METRICS_DIR 更改输出目录。
 
 示例：

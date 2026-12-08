@@ -107,7 +107,7 @@ impl GeometryTotals {
 }
 
 pub struct Renderer {
-    start_time: Instant,
+    day_cycle_start: Option<Instant>,
     snapshot_time: Option<f32>,
     pipelines: ChunkPipelines,
     mode: RenderMode,
@@ -138,7 +138,7 @@ pub struct Renderer {
 }
 
 impl Renderer {
-    pub fn new(gpu: &GpuContext, tiles: Vec<image::RgbaImage>, settings: &Settings) -> Self {
+    pub fn new(gpu: &GpuContext, tiles: Vec<image::RgbaImage>, settings: &Settings, cycle_daylight: bool) -> Self {
         let pipelines = pipeline::create_chunk_pipelines(gpu);
         let textures = BlockTextures::load(&gpu.device, &gpu.queue, tiles);
 
@@ -218,7 +218,7 @@ impl Renderer {
         let hud = Hud::new(&gpu.device, &gpu.queue, gpu.config.format);
 
         Self {
-            start_time: Instant::now(),
+            day_cycle_start: cycle_daylight.then(Instant::now),
             snapshot_time: None,
             pipelines,
             mode: settings.mode,
