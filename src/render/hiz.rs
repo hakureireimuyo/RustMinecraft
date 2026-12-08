@@ -154,6 +154,7 @@ impl HiZ {
         encoder: &mut wgpu::CommandEncoder,
         vp: Mat4,
         camera: &Camera,
+        timestamp_writes: Option<wgpu::ComputePassTimestampWrites<'_>>,
         candidates: Vec<(Id, Vec3, Vec3)>,
     ) {
         let (w, h) = self.size;
@@ -161,7 +162,10 @@ impl HiZ {
         let eye = camera.position;
         let (tw, th) = (w.div_ceil(TILE), h.div_ceil(TILE));
         {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("hiz-reduce-pass"),
+                timestamp_writes,
+            });
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.bindings, &[]);
             pass.dispatch_workgroups(tw.div_ceil(8), th.div_ceil(8), 1);
@@ -527,6 +531,7 @@ mod tests {
             &mut encoder,
             projection,
             &camera,
+            None,
             vec![
                 (
                     [[-8, -8, -80], [8, 8, -64]],

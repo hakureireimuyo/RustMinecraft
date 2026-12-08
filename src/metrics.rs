@@ -12,6 +12,8 @@ use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use crate::render::timing::SPANS;
+
 /// 每帧都要累加的廉价计数
 #[derive(Default, Clone, Copy)]
 pub struct Frame {
@@ -23,6 +25,8 @@ pub struct Frame {
     pub render_ms: f32,
     pub cull_ms: f32,
     pub hiz_ms: f32,
+    /// 各 pass 的 GPU 耗时（毫秒，-1 = 驱动不支持或该 pass 本帧未运行）
+    pub gpu: [f32; SPANS],
     pub triangles: u32,
     pub drawn_vertices: u32,
     pub draws: u32,
@@ -78,6 +82,8 @@ struct Acc {
     occluded: f64,
     in_view: f64,
     hiz: f32,
+    gpu_sum: [f64; SPANS],
+    gpu_count: [u32; SPANS],
 }
 
 impl Acc {
@@ -128,7 +134,8 @@ impl Metrics {
 fps,frames,frame_ms,frame_max_ms,stream_ms,mesh_ms,render_ms,cull_ms,hiz_ms,\
 clusters,drawn,culled,occluded_cells,in_view_cells,triangles,draws,quads,faces,holes,\
 chunks,full,surface,pending,memory_mb,x,y,z,chunk_x,chunk_z,\
-mesh_build_ms,upload_ms,verts_built,indices_built,verts_drawn,tris_built,lod_steps";
+mesh_build_ms,upload_ms,verts_built,indices_built,verts_drawn,tris_built,lod_steps,\
+gpu_shadow_ms,gpu_sky_ms,gpu_main_ms,gpu_hiz_ms,gpu_hud_ms,gpu_total_ms";
 
     pub fn path(&self) -> &Path {
         &self.path
@@ -157,6 +164,13 @@ mesh_build_ms,upload_ms,verts_built,indices_built,verts_drawn,tris_built,lod_ste
         a.occluded += f.occluded_cells as f64;
         a.in_view += f.in_view_cells as f64;
         a.hiz = f.hiz_ms;
+        for (i, &ms) in f.gpu.iter().enumerate() {
+            // 负值表示该帧没测到（pass 未运行或驱动不支持），计入平均值会失真。
+            if ms >= 0.0 {
+                a.gpu_sum[i] += ms as f64;
+                a.gpu_count[i] += 1;
+            }
+        }
         Instant::now() - self.last >= std::time::Duration::from_secs(1)
     }
 
@@ -220,6 +234,28 @@ mesh_build_ms,upload_ms,verts_built,indices_built,verts_drawn,tris_built,lod_ste
             (row.quads * 2).to_string(),
             row.lod.clone(),
         ];
+        let mut fields = fields.to_vec();
+        let mut gpu_total = 0.0f32;
+        for i in 0..SPANS {
+            let ms = if a.gpu_count[i] > 0 {
+                (a.gpu_sum[i] / a.gpu_count[i] as f64) as f32
+            } else {
+                -1.0
+            };
+            if ms >= 0.0 {
+                gpu_total += ms;
+            }
+            fields.push(if ms >= 0.0 {
+                format!("{ms:.2}")
+            } else {
+                String::from("-1")
+            });
+        }
+        fields.push(if gpu_total > 0.0 {
+            format!("{gpu_total:.2}")
+        } else {
+            String::from("-1")
+        });
         debug_assert_eq!(fields.len(), Self::HEADER.split(',').count());
         writeln!(self.writer, "{}", fields.join(","))?;
         self.writer.flush()?;
@@ -284,6 +320,7 @@ mod tests {
             render_ms: 4.0,
             cull_ms: 1.0,
             triangles: 1000,
+            gpu: [0.5, 0.1, 3.0, 0.05, 0.2],
             ..Default::default()
         };
         assert!(!metrics.accumulate(frame));
@@ -323,6 +360,8 @@ mod tests {
         assert_eq!((cols[3], cols[4], cols[6]), ("TEXTURED", "1", "0"));
         // 3 帧 × 20 ms → FPS 50
         assert_eq!((cols[10], cols[11]), ("50.0", "3"));
+        // 追加的 GPU 列：五个 pass + 合计
+        assert_eq!(&cols[cols.len() - 6..], &["0.50", "0.10", "3.00", "0.05", "0.20", "3.85"]);
         metrics.writer.flush().unwrap();
         fs::remove_dir_all(dir).ok();
     }

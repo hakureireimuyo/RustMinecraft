@@ -35,6 +35,8 @@ pub struct GpuContext {
     pub clear_color: wgpu::Color,
     /// 设备是否支持线框渲染（`PolygonMode::Line`）
     pub supports_wireframe: bool,
+    /// 是否启用通过时间戳测量各 pass 的 GPU 耗时
+    pub timestamps: bool,
 }
 
 impl GpuContext {
@@ -85,11 +87,18 @@ impl GpuContext {
         let supports_wireframe = adapter
             .features()
             .contains(wgpu::Features::POLYGON_MODE_LINE);
-        let required_features = if supports_wireframe {
-            wgpu::Features::POLYGON_MODE_LINE
-        } else {
-            wgpu::Features::empty()
-        };
+        // 逐 pass 的 GPU 计时需要时间戳查询；缺任一项就退化为不采集。
+        let timestamps = adapter.features().contains(
+            wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES,
+        );
+        let mut required_features = wgpu::Features::empty();
+        if supports_wireframe {
+            required_features |= wgpu::Features::POLYGON_MODE_LINE;
+        }
+        if timestamps {
+            required_features |=
+                wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES;
+        }
 
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
@@ -142,6 +151,7 @@ impl GpuContext {
                 a: 1.0,
             },
             supports_wireframe,
+            timestamps,
         }
     }
 

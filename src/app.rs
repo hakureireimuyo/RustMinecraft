@@ -523,6 +523,7 @@ impl ApplicationHandler for App {
                     render_ms,
                     cull_ms: self.renderer.as_ref().map_or(0.0, |r| r.stats.cull_ms),
                     hiz_ms: self.renderer.as_ref().map_or(0.0, |r| r.stats.hiz_ms),
+                    gpu: self.renderer.as_ref().map_or([-1.0; crate::render::timing::SPANS], |r| r.stats.gpu_ms),
                     triangles: self.renderer.as_ref().map_or(0, |r| r.stats.triangles) as u32,
                     drawn_vertices: self.renderer.as_ref().map_or(0, |r| r.stats.drawn_vertices) as u32,
                     draws: self.renderer.as_ref().map_or(0, |r| r.stats.draws) as u32,
@@ -575,7 +576,7 @@ impl ApplicationHandler for App {
                     let t = renderer.geometry_totals();
                     let (quads, faces, holes) = (t.quads, t.faces, t.holes);
                     log::info!(
-                        "FPS {:.0} ({:.2} MS) | 生成/网格/上传/提交 {:.2}/{:.2}/{:.2}/{:.2} MS | 剔除 {:.2} MS HIZ {:.2} MS | 聚簇 {} 画 {} (draw {}) 剔 {} | 遮挡单元 {}/{} | 三角形 {} (顶点 {}) | 顶点 {} / 四边形 {} / 单位面 {} (均值 {:.2}) | 细节 {} / LOD {} | 区块 {}(面 {}) {:.0}MB | 缺面 {}",
+                        "FPS {:.0} ({:.2} MS) | 生成/网格/上传/提交 {:.2}/{:.2}/{:.2}/{:.2} MS | 剔除 {:.2} MS HIZ {:.2} MS | GPU 阴/天/主/HIZ/HUD {:.2}/{:.2}/{:.2}/{:.2}/{:.2} MS | 聚簇 {} 画 {} (draw {}) 剔 {} | 遮挡单元 {}/{} | 三角形 {} (顶点 {}) | 顶点 {} / 四边形 {} / 单位面 {} (均值 {:.2}) | 细节 {} / LOD {} | 区块 {}(面 {}) {:.0}MB | 缺面 {}",
                         self.fps,
                         if self.fps > 0.0 { 1000.0 / self.fps } else { 0.0 },
                         stream_ms,
@@ -584,6 +585,11 @@ impl ApplicationHandler for App {
                         render_ms,
                         s.cull_ms,
                         s.hiz_ms,
+                        s.gpu_ms[0],
+                        s.gpu_ms[1],
+                        s.gpu_ms[2],
+                        s.gpu_ms[3],
+                        s.gpu_ms[4],
                         s.clusters,
                         s.drawn,
                         s.draws,
@@ -656,10 +662,19 @@ fn build_overlay(
     let p = camera.position;
     let frame_ms = if fps > 0.0 { 1000.0 / fps } else { 0.0 };
 
+    // 驱动不支持时间戳时显示 N/A，而不是误导性的 0。
+    let gpu_ms = |i: usize| -> String {
+        match stats.gpu_ms.get(i).copied().unwrap_or(-1.0) {
+            ms if ms >= 0.0 => format!("{ms:.2}"),
+            _ => "N/A".into(),
+        }
+    };
+
     format!(
         "FPS {:.0} ({:.1} MS)  VSYNC {}\n\
          CPU {cpu}\n\
          GPU {gpu}\n\
+         GPU SHADOW {} SKY {} MAIN {} HIZ {} HUD {} MS\n\
          MODE {}\n\
          VIEW {}   SPACE JUMP / DEPLOY   DOUBLE SPACE FLY   A/D ROLL   RMB BOOST\n\
          XYZ {:.1} / {:.1} / {:.1}\n\
@@ -674,6 +689,11 @@ fn build_overlay(
         fps,
         frame_ms,
         if vsync { "ON" } else { "OFF" },
+        gpu_ms(0),
+        gpu_ms(1),
+        gpu_ms(2),
+        gpu_ms(3),
+        gpu_ms(4),
         mode,
         if free_view {
             "FREE / SNAPSHOT"

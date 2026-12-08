@@ -44,6 +44,7 @@ pub mod mesh;
 pub mod modes;
 pub mod pipeline;
 mod shadow;
+pub mod timing;
 pub mod uniforms;
 
 /// 一个聚簇 = 4×4 个区块
@@ -148,6 +149,8 @@ pub struct RenderStats {
     pub upload_ms: f32,
     /// 实际提交的顶点数（= 三角形数 × 2）
     pub drawn_vertices: usize,
+    /// 各 pass 的 GPU 耗时（毫秒，-1 = 未测量）
+    pub gpu_ms: [f32; timing::SPANS],
     pub triangles: usize,
     /// 实际提交的 draw_indexed 次数（按区块分段后可能多于 drawn）
     pub draws: usize,
@@ -441,6 +444,7 @@ pub struct Renderer {
     shadow_bind_group: wgpu::BindGroup,
     shadow_matrix: Option<Mat4>,
     shadows_enabled: bool,
+    timers: Option<timing::Timers>,
     hiz: Option<hiz::HiZ>,
     hud: Hud,
     pub stats: RenderStats,
@@ -547,6 +551,7 @@ impl Renderer {
             shadow_bind_group,
             shadow_matrix: None,
             shadows_enabled: settings.shadows,
+            timers: timing::Timers::new(&gpu.device, &gpu.queue, gpu.timestamps),
             hiz,
             hud,
             stats: RenderStats::default(),
@@ -820,7 +825,12 @@ impl Renderer {
         );
     }
 
-    fn draw_shadow_map(&self, encoder: &mut wgpu::CommandEncoder, matrix: Mat4) {
+    fn draw_shadow_map(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        matrix: Mat4,
+        timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
+    ) {
         let light_frustum = Frustum::from_view_proj(matrix);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("sun-shadow-pass"),
@@ -833,6 +843,7 @@ impl Renderer {
                 }),
                 stencil_ops: None,
             }),
+            timestamp_writes,
             ..Default::default()
         });
         pass.set_pipeline(&self.pipelines.shadow_pipeline);
@@ -968,8 +979,14 @@ impl Renderer {
         };
         let mut candidates = Vec::new();
 
+        // 只有上一帧的时间戳已经读回来，才录制新的一帧，避免覆盖暂存缓冲。
+        let timers = self.timers.as_ref();
+        let record_gpu = timers.is_some_and(timing::Timers::idle);
+        let mut stamp_mask = 0u16;
+
         if shadows && self.shadow_matrix != Some(light_view_proj) {
-            self.draw_shadow_map(&mut encoder, light_view_proj);
+            let writes = render_stamp(timers, record_gpu, &mut stamp_mask, timing::Span::Shadow);
+            self.draw_shadow_map(&mut encoder, light_view_proj, writes);
             self.shadow_matrix = Some(light_view_proj);
         }
 
@@ -986,7 +1003,12 @@ impl Renderer {
                     },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: render_stamp(
+                    timers,
+                    record_gpu,
+                    &mut stamp_mask,
+                    timing::Span::Sky,
+                ),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -1015,7 +1037,12 @@ impl Renderer {
                     }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: None,
+                timestamp_writes: render_stamp(
+                    timers,
+                    record_gpu,
+                    &mut stamp_mask,
+                    timing::Span::Main,
+                ),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -1089,12 +1116,17 @@ impl Renderer {
             mesh_build_ms: self.mesh_build_ms,
             upload_ms: self.upload_ms,
             drawn_vertices: triangles * 2,
+            gpu_ms: self.timers.as_ref().map_or([-1.0; timing::SPANS], timing::Timers::last),
             triangles,
             draws,
         };
 
         if capture {
-            self.hiz.as_mut().unwrap().capture(&mut encoder, culling_view_proj, camera, candidates);
+            let writes = compute_stamp(timers, record_gpu, &mut stamp_mask, timing::Span::Hiz);
+            self.hiz
+                .as_mut()
+                .unwrap()
+                .capture(&mut encoder, culling_view_proj, camera, writes, candidates);
         }
 
         if menu.is_some() || overlay.is_some() {
@@ -1150,16 +1182,54 @@ impl Renderer {
                     },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: render_stamp(
+                    timers,
+                    record_gpu,
+                    &mut stamp_mask,
+                    timing::Span::Hud,
+                ),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
             self.hud.draw(&mut pass);
         }
 
+        if let Some(t) = &mut self.timers {
+            t.resolve(&mut encoder, stamp_mask);
+        }
         gpu.queue.submit(std::iter::once(encoder.finish()));
         gpu.queue.present(frame);
+        if let Some(t) = &mut self.timers {
+            t.poll();
+        }
     }
+}
+
+/// 为某个 render pass 申请一对时间戳查询；`record` 为假时不占用查询槽。
+fn render_stamp<'a>(
+    timers: Option<&'a timing::Timers>,
+    record: bool,
+    mask: &mut u16,
+    span: timing::Span,
+) -> Option<wgpu::RenderPassTimestampWrites<'a>> {
+    if !record {
+        return None;
+    }
+    *mask |= span.bit();
+    timers.map(|t| t.render_writes(span))
+}
+
+fn compute_stamp<'a>(
+    timers: Option<&'a timing::Timers>,
+    record: bool,
+    mask: &mut u16,
+    span: timing::Span,
+) -> Option<wgpu::ComputePassTimestampWrites<'a>> {
+    if !record {
+        return None;
+    }
+    *mask |= span.bit();
+    timers.map(|t| t.compute_writes(span))
 }
 
 fn create_depth_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu::TextureView {
