@@ -2,7 +2,7 @@ use std::time::Instant;
 
 #[test]
 fn finite_preview_is_complete_and_its_outer_faces_can_be_meshed() {
-    let p = crate::preview::Preview { size: crate::preview::Size::Small, generation: ColumnStep::Four, ..Default::default() };
+    let p = crate::preview::Preview::default();
     let world = World::preview(0, MapKind::OcclusionTest, p);
     let half = p.size.half_chunks();
     assert_eq!(world.surface_count(), (2 * half).pow(2) as usize);

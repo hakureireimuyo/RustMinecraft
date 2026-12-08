@@ -73,7 +73,7 @@ mod tests {
     #[test]
     fn overview_coarsens_and_descent_restores_detail() {
         let cp = ClusterPos { x: -1, z: 0 };
-        let far = distance(cp, Size::Large.camera().position);
+        let far = distance(cp, Size::parse("8x").unwrap().camera().position);
         let coarse = lod_step(8, 128, None, far);
         assert!(coarse > 1);
         let close = distance(cp, Vec3::new(-24.0, 200.0, 24.0));

@@ -24,9 +24,31 @@ mod world;
 
 use world::terrain::MapKind;
 
-const USAGE: &str = "用法: minecraft [--map natural|generation-lod|occlusion-test] [--metrics]\n  natural         自然地形\n  generation-lod  远景用 8/4/2 列宽的网格保留山体和空岛，近景恢复完整细节\n  occlusion-test  遮挡测试场：带窗石墙、露顶塔列和开阔通道\n  --metrics       启用性能日志：每秒一行写入 metrics/run-<时间戳>.csv\nEsc 打开设置，点击选项即时应用，Esc 返回游戏。设置保存在启动目录的 settings.json。\n启动时显式地图参数和 MC_* 环境变量优先于保存值。F3 显示硬件型号与性能统计。\n日志用 MC_STAGE=<标签> 标记本次运行，MC_METRICS_DIR=<目录> 改变输出位置。\n日志末尾的 gpu_*_ms 列是各 pass 的 GPU 耗时（时间戳查询），驱动不支持时写 -1。";
+const HELP: &str = "用法：
+  minecraft help | --help | -h        显示详细帮助并退出，不打开窗口
+  minecraft [--map <地图>] [--metrics]
+  minecraft --preview [--size <倍数>x] [--map <地图>] [--generation-step <步长>] [--seed <整数>] [--metrics]
 
-const PREVIEW_HELP: &str = "  --preview       固定范围，无玩家；渲染 LOD 随观察距离变化。\n  --preview-size small|medium|large  边长 256/1024/2048 方块，默认 medium\n  --generation-step 1|2|4|8  全图生成采样步长，默认 4；1 保留洞穴与树木\n  左键抓取鼠标，Esc 释放；WASD 移动、Space/左 Shift 升降、左 Ctrl 加速、Home 恢复全景、F3 隐藏提示。";
+地图与游戏：
+  natural          自然地形
+  generation-lod   远景以稀疏列生成地表和空岛，近景恢复完整细节
+  occlusion-test   固定遮挡测试场：带窗石墙、露顶塔列和开阔通道
+  Esc 打开设置或返回游戏，F3 显示调试面板。设置保存在启动目录的 settings.json。
+
+地形预览（无玩家，固定边界，渲染 LOD 随观察距离变化）：
+  --size <倍数>x                      边长按正整数倍放大，默认 1x（256 方块）；10x 为 2560 方块
+  --generation-step 1|2|4|8           全图采样步长，默认 4；1 保留洞穴和树木
+  --seed <0..4294967295>              复现指定种子，省略则随机
+  左键抓取鼠标，Esc 释放；WASD 移动，Space/左 Shift 升降，左 Ctrl 加速。
+  R 换随机种子，Home 回到全景，F3 显示或隐藏当前种子和操作提示。
+
+性能日志：
+  --metrics        每秒写入一行到 metrics/run-<时间戳>.csv。GPU 计时不可用时写 -1。
+  MC_STAGE 设置运行标签，MC_METRICS_DIR 更改输出目录。
+
+示例：
+  minecraft --preview --size 10x --seed 42 --generation-step 4
+  minecraft --map occlusion-test --metrics";
 
 /// 启动参数。`--help` 单独处理。
 #[derive(Default, Debug, PartialEq, Eq)]
@@ -45,7 +67,7 @@ fn parse_args(args: &[std::ffi::OsString]) -> Result<Option<Startup>, String> {
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         match arg.to_str() {
-            Some("--help" | "-h") => return Ok(None),
+            Some("help" | "--help" | "-h") => return Ok(None),
             Some("--metrics") => startup.metrics = true,
             Some("--preview") => preview_requested = true,
             Some("--seed") => {
@@ -53,14 +75,10 @@ fn parse_args(args: &[std::ffi::OsString]) -> Result<Option<Startup>, String> {
                 profile.seed = Some(iter.next().and_then(|s| s.to_str()).and_then(|s| s.parse::<u32>().ok())
                     .ok_or("--seed 需要 0 到 4294967295 的整数")?);
             }
-            Some("--preview-size") => {
+            Some("--size") => {
                 preview_options = true;
-                profile.size = match iter.next().and_then(|s| s.to_str()) {
-                    Some("small") => preview::Size::Small,
-                    Some("medium") => preview::Size::Medium,
-                    Some("large") => preview::Size::Large,
-                    _ => return Err("--preview-size 需要 small、medium 或 large".into()),
-                };
+                let expr = iter.next().and_then(|s| s.to_str()).ok_or("缺少预览尺寸，例如 --size 10x")?;
+                profile.size = preview::Size::parse(expr)?;
             }
             Some("--generation-step") => {
                 use world::surface::ColumnStep::*;
@@ -94,11 +112,11 @@ fn main() {
     let startup = match parse_args(&args) {
         Ok(Some(startup)) => startup,
         Ok(None) => {
-            println!("{USAGE}\n{PREVIEW_HELP}\n{SEED_HELP}");
+            println!("{HELP}");
             return;
         }
         Err(e) => {
-            eprintln!("{e}\n{USAGE}\n{PREVIEW_HELP}\n{SEED_HELP}");
+            eprintln!("{e}\n{HELP}");
             std::process::exit(2);
         }
     };
@@ -112,8 +130,6 @@ fn main() {
         .run_app(&mut app::App::new(startup.map, startup.metrics, startup.preview))
         .expect("事件循环异常退出");
 }
-
-const SEED_HELP: &str = "  --seed <整数>   复现预览种子；省略则随机。预览中按 R 换一个随机种子，F3 面板显示当前种子。";
 
 #[cfg(test)]
 mod tests {
@@ -129,9 +145,7 @@ mod tests {
         assert!(parse(&[]).unwrap().unwrap().preview.is_none());
         let startup = parse(&["--map", "occlusion-test", "--preview"]).unwrap().unwrap();
         assert_eq!(startup.preview, Some(preview::Preview::default()));
-        let p = parse(&["--preview-size", "large", "--preview", "--generation-step", "8"]).unwrap().unwrap().preview.unwrap();
-        assert_eq!((p.size.blocks(), p.generation as usize), (2048, 8));
-        assert!(parse(&["--preview-size", "large"]).is_err());
+        assert_eq!(startup.preview.unwrap().size.blocks(), 256);
         assert!(parse(&["--preview", "--generation-step", "3"]).is_err());
         assert_eq!(startup.map, Some(MapKind::OcclusionTest));
     }
@@ -149,10 +163,23 @@ mod tests {
     }
 
     #[test]
+    fn size_flag_accepts_positive_edge_multipliers_in_preview() {
+        let p = parse(&["--preview", "--size", "10x"]).unwrap().unwrap().preview.unwrap();
+        assert_eq!(p.size.blocks(), 2560);
+        assert!(parse(&["--size", "10x"]).is_err());
+        assert!(parse(&["--preview", "--size"]).is_err());
+        assert!(parse(&["--preview", "size*10"]).is_err());
+        assert!(parse(&["--preview", "--preview-size", "10x"]).is_err());
+        for invalid in ["0x", "10", "1.5x", "4294967295x", "size*10"] {
+            assert!(parse(&["--preview", "--size", invalid]).is_err());
+        }
+    }
+
+    #[test]
     fn every_preview_size_accepts_every_generation_step() {
-        for (name, width) in [("small", 256), ("medium", 1024), ("large", 2048)] {
+        for (expr, width) in [("1x", 256), ("3x", 768), ("10x", 2560)] {
             for step in [1, 2, 4, 8] {
-                let startup = parse(&["--preview-size", name, "--generation-step", &step.to_string(), "--preview"]).unwrap().unwrap();
+                let startup = parse(&["--size", expr, "--generation-step", &step.to_string(), "--preview"]).unwrap().unwrap();
                 let profile = startup.preview.unwrap();
                 assert_eq!((profile.size.blocks(), profile.generation as i32), (width, step));
             }
@@ -172,7 +199,9 @@ mod tests {
 
     #[test]
     fn help_and_bad_arguments_are_reported() {
-        assert_eq!(parse(&["--help"]).unwrap(), None);
+        for alias in ["help", "--help", "-h"] {
+            assert_eq!(parse(&[alias]).unwrap(), None);
+        }
         assert!(parse(&["--map"]).is_err());
         assert!(parse(&["--map", "moon"]).is_err());
         assert!(parse(&["--metrics=1"]).is_err());
