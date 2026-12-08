@@ -19,7 +19,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            hiz: false,
+            hiz: true,
             shadows: true,
             vsync: true,
             generation_lod: false,
