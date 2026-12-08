@@ -1,5 +1,29 @@
 use std::time::Instant;
 
+#[test]
+fn finite_preview_is_complete_and_its_outer_faces_can_be_meshed() {
+    let p = crate::preview::Preview { size: crate::preview::Size::Small, generation: ColumnStep::Four, ..Default::default() };
+    let world = World::preview(0, MapKind::OcclusionTest, p);
+    let half = p.size.half_chunks();
+    assert_eq!(world.surface_count(), (2 * half).pow(2) as usize);
+    assert_eq!(world.pending_count(), 0);
+    for z in -half..half {
+        for x in -half..half {
+            let pos = ChunkPos::new(x, z);
+            let slot = world.slot(pos).unwrap();
+            assert_eq!(slot.surface().step, p.generation);
+            let exact = world.terrain.generate_surface(pos);
+            assert_eq!(slot.surface().column(0, 0), exact.column(2, 2));
+        }
+    }
+    let corner = ChunkPos::new(-half, -half);
+    let (x, z) = corner.origin();
+    assert!(world.slot(ChunkPos::new(-half - 1, -half)).is_none());
+    assert!(mesher::build_mesh(&world, corner, true, [x, 0, z], 1).is_none());
+    let mesh = mesher::build_loaded_mesh(&world, corner, true, [x, 0, z], 1).unwrap();
+    assert!(!mesh.is_empty());
+}
+
 use super::*;
 use crate::world::coords::{CHUNK_SIZE_X, CHUNK_SIZE_Z};
 

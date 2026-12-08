@@ -204,11 +204,17 @@ pub fn build_mesh(
     origin: [i32; 3],
     step: i32,
 ) -> Option<MeshData> {
-    let slot = world.slot(pos)?;
     if !world.has_neighbors(pos) {
         return None;
     }
+    build_loaded_mesh(world, pos, greedy, origin, step)
+}
 
+/// In a complete finite world, missing neighbors are exterior air, not pending chunks.
+pub(crate) fn build_loaded_mesh(
+    world: &World, pos: ChunkPos, greedy: bool, origin: [i32; 3], step: i32,
+) -> Option<MeshData> {
+    let slot = world.slot(pos)?;
     let (ox, oz) = pos.origin();
     const X_EDGE_COLUMNS: usize = 2 * (CHUNK_SIZE_Z + 2);
     const COLUMN_CACHE_LEN: usize = X_EDGE_COLUMNS + 2 * CHUNK_SIZE_X;
@@ -640,7 +646,7 @@ mod tests {
                 mesh.indices.len(),
             )
         };
-        assert_eq!(expected, (4124, 2754, 0, 11016, 16524));
+        assert_eq!(expected, (5049, 3349, 0, 13396, 20094));
         for _ in 0..WARMUP {
             let mesh = build_mesh(&world, pos, true, [0; 3], 1).unwrap();
             assert_eq!(

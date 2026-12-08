@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+getrandom = "0.4.3"
 bytemuck = { version = "1.25.2", features = ["derive"] }
 env_logger = "0.11.12"
 glam = { version = "0.34.3", features = ["bytemuck"] }

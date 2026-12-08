@@ -13,6 +13,8 @@ use crate::world::mesher;
 
 use super::{GeometryTotals, Renderer, hiz};
 
+mod preview;
+
 /// 一个聚簇 = 4×4 个区块
 const CLUSTER_CHUNKS: i32 = 4;
 const CLUSTER_WIDTH: usize = CLUSTER_CHUNKS as usize * CHUNK_SIZE_X;
@@ -215,6 +217,25 @@ pub(super) struct PartialCluster {
 }
 
 impl PartialCluster {
+    fn append_mesh(&mut self, idx: usize, data: mesher::MeshData) {
+        if !data.is_empty() {
+            let base = self.vertices.len() as u32;
+            self.vertices.extend_from_slice(&data.vertices);
+            self.quads += data.quads;
+            self.faces += data.faces;
+            self.holes += data.holes;
+            let mut indices = data.indices.as_slice();
+            for (layer, count) in data.section_counts.into_iter().enumerate() {
+                if count == 0 { continue; }
+                let (section, rest) = indices.split_at(count as usize);
+                self.append_section(idx, layer, base, section);
+                indices = rest;
+            }
+        }
+        self.meshed[idx] = true;
+        self.left -= 1;
+    }
+
     fn new(step: i32) -> Self {
         let edge = cull_edge(step);
         Self {
@@ -399,25 +420,7 @@ impl Renderer {
             let complete = {
                 let p = self.partial.get_mut(&cp).unwrap();
 
-                if !data.is_empty() {
-                    let base = p.vertices.len() as u32;
-                    p.vertices.reserve(data.vertices.len());
-                    p.vertices.extend_from_slice(&data.vertices);
-                    p.quads += data.quads;
-                    p.faces += data.faces;
-                    p.holes += data.holes;
-
-                    let mut indices = data.indices.as_slice();
-                    for (layer, index_count) in data.section_counts.into_iter().enumerate() {
-                        if index_count == 0 { continue; }
-                        let (section, rest) = indices.split_at(index_count as usize);
-                        indices = rest;
-                        p.append_section(idx, layer, base, section);
-                    }
-                }
-
-                p.meshed[idx] = true;
-                p.left -= 1;
+                p.append_mesh(idx, data);
                 p.left == 0
             };
 

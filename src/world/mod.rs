@@ -120,6 +120,21 @@ pub struct World {
 }
 
 impl World {
+    pub fn preview(seed: u32, kind: MapKind, profile: crate::preview::Preview) -> Self {
+        let mut world = Self::with_map(seed, kind);
+        let half = profile.size.half_chunks();
+        for z in -half..half {
+            for x in -half..half {
+                let pos = ChunkPos::new(x, z);
+                let chunk = world.terrain.generate_far_surface(pos, profile.generation);
+                world.memory_bytes += chunk.byte_size();
+                world.chunks.insert(pos, ChunkSlot::Surface(Box::new(chunk)));
+                world.surface_count += 1;
+            }
+        }
+        world
+    }
+
     pub fn new(seed: u32) -> Self {
         Self::with_map(seed, MapKind::Natural)
     }

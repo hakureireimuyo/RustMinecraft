@@ -950,6 +950,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "env_logger",
+ "getrandom",
  "glam",
  "image",
  "log",

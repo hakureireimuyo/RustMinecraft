@@ -1,4 +1,4 @@
-//! 地面保留 2D fBm 高度；3D 密度在地下挖出洞穴，在高空形成独立的实心区间。
+//! 地表由平原、高原、山脊和谷线共同塑形；3D 密度另行生成洞穴与空岛。
 //! 默认近远景共用精确区间；生成 LOD 实验以稀疏列保留地面与空岛主体。
 
 use std::sync::OnceLock;
@@ -8,6 +8,8 @@ use crate::world::chunk::Chunk;
 use crate::world::coords::{CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z, ChunkPos};
 use crate::world::noise::Perlin;
 use crate::world::surface::{ColumnStep, SolidSpan, SurfaceChunk};
+
+mod landforms;
 
 const GRID: usize = 4;
 pub const WORLD_SEED: u32 = 20261208;
@@ -55,10 +57,7 @@ impl Terrain {
     }
 
     fn ground_height(&self, x: f32, z: f32) -> usize {
-        let base = self
-            .noise
-            .fbm(x * 0.0025, z * 0.0025, 5, 2.0, self.persistence);
-        ((170.0 + base * 280.0).round() as usize).clamp(1, CHUNK_SIZE_Y - 1)
+        (landforms::height(&self.noise, self.persistence, x, z).round() as usize).clamp(1, CHUNK_SIZE_Y - 1)
     }
 
     pub(super) fn generate_chunk(&self, pos: ChunkPos) -> Chunk {
@@ -82,6 +81,15 @@ impl Terrain {
         let (ox, oz) = pos.origin();
         let mut surface = SurfaceChunk::at_step(step);
         let step = step as usize;
+        if self.kind == MapKind::OcclusionTest {
+            let exact = occlusion_test_surface(pos);
+            for z in (0..CHUNK_SIZE_Z).step_by(step) {
+                for x in (0..CHUNK_SIZE_X).step_by(step) {
+                    surface.push_column(exact.column(x + step / 2, z + step / 2));
+                }
+            }
+            return surface;
+        }
         let mut spans = Vec::with_capacity(2);
         for z in (0..CHUNK_SIZE_Z).step_by(step) {
             for x in (0..CHUNK_SIZE_X).step_by(step) {

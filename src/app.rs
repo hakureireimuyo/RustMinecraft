@@ -57,7 +57,10 @@ pub struct App {
     renderer: Option<Renderer>,
     world: World,
     camera: Camera,
-    movement: Movement,
+    movement: Option<Movement>,
+    preview: Option<crate::preview::Preview>,
+    seed: u32,
+    map_kind: MapKind,
     free_camera: Option<Camera>,
     free_view: bool,
     input: InputState,
@@ -85,7 +88,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(requested: Option<MapKind>, metrics_enabled: bool) -> Self {
+    pub fn new(requested: Option<MapKind>, metrics_enabled: bool, preview: Option<crate::preview::Preview>) -> Self {
         let mut settings = Settings::load(SETTINGS_FILE.as_ref()).unwrap_or_else(|e| {
             log::warn!("读取设置失败，将使用默认值: {e}");
             Settings::default()
@@ -106,18 +109,22 @@ impl App {
         let cpu = system.cpus().first().map(|c| c.brand().trim()).filter(|s| !s.is_empty()).unwrap_or_else(|| {
             log::warn!("CPU 型号不可用"); "UNKNOWN"
         }).to_ascii_uppercase();
-        log::info!("地图: {kind:?} | 种子: {WORLD_SEED} | Hi-Z: {}", settings.hiz);
+        let seed = preview.map_or(WORLD_SEED, |p| p.seed.unwrap_or_else(|| getrandom::u32().expect("无法获取随机地图种子")));
+        log::info!("地图: {kind:?} | 种子: {seed} | Hi-Z: {}", settings.hiz);
         Self {
             window: None,
             gpu: None,
             renderer: None,
-            world: World::with_map(WORLD_SEED, kind),
-            camera: match kind {
+            seed,
+            map_kind: kind,
+            world: if let Some(p) = preview { World::preview(seed, kind, p) } else { World::with_map(seed, kind) },
+            camera: if let Some(p) = preview { p.size.camera() } else { match kind {
                 MapKind::Natural | MapKind::GenerationLod => Camera::default(),
                 MapKind::OcclusionTest => Camera::new(glam::Vec3::new(8.0, 40.0, 56.0), 0.0, 0.0),
-            },
+            } },
             free_camera: None,
-            movement: Movement::Free,
+            preview,
+            movement: preview.is_none().then_some(Movement::Free),
             free_view: false,
             input: InputState::default(),
             grabbed: false,
@@ -160,7 +167,7 @@ impl App {
     fn toggle_menu(&mut self) {
         self.menu_open = !self.menu_open;
         self.input = InputState::default();
-        self.movement.clear_taps();
+        if let Some(player) = &mut self.movement { player.clear_taps(); }
         self.set_grab(!self.menu_open);
     }
 
@@ -204,7 +211,7 @@ impl App {
 
 impl Default for App {
     fn default() -> Self {
-        Self::new(None, false)
+        Self::new(None, false, None)
     }
 }
 
@@ -217,7 +224,7 @@ impl ApplicationHandler for App {
         log::info!("素材加载耗时 {:?}", t_tex.elapsed());
 
         let attributes = Window::default_attributes()
-            .with_title("Minecraft (Rust)")
+            .with_title(if self.movement.is_none() { "Minecraft - Terrain Preview" } else { "Minecraft (Rust)" })
             .with_inner_size(LogicalSize::new(1280.0, 720.0));
 
         let window = Arc::new(
@@ -228,7 +235,12 @@ impl ApplicationHandler for App {
 
         let gpu = GpuContext::new(window.clone(), self.settings.vsync);
         self.gpu_name = gpu.adapter_info.name.to_ascii_uppercase();
-        let renderer = Renderer::new(&gpu, tiles, &self.settings);
+        let mut renderer = Renderer::new(&gpu, tiles, &self.settings);
+        if let Some(p) = self.preview {
+            let start = Instant::now();
+            renderer.bake_preview(&gpu, &self.world, p.size, self.camera.position);
+            log::info!("预览就绪：{} 个区块，网格烘焙耗时 {:?}", self.world.loaded_count(), start.elapsed());
+        }
 
         // 每秒一行的性能日志；需要显式 --metrics 启动，用 MC_STAGE 给整次运行打标签。
         if self.metrics_enabled {
@@ -246,9 +258,9 @@ impl ApplicationHandler for App {
             }
         }
 
-        log::info!(
+        if self.movement.is_some() { log::info!(
             "操作：左键抓鼠标 | 行走：Space 跳跃，双击 Space 自由飞行 | 下落或自由飞行时单击 Space 展翼 | 鞘翅：A/D 滚转，右键助推，G 收翼 | F4 快照视角 | Esc 设置 / 返回游戏"
-        );
+        ); }
 
         self.window = Some(window);
         self.gpu = Some(gpu);
@@ -293,14 +305,17 @@ impl ApplicationHandler for App {
 
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.physical_key == PhysicalKey::Code(KeyCode::Escape) {
-                    if event.state.is_pressed() && !event.repeat { self.toggle_menu(); }
+                    if event.state.is_pressed() && !event.repeat {
+                        if self.movement.is_some() { self.toggle_menu(); } else { self.set_grab(false); }
+                    }
                     return;
                 }
                 if self.menu_open { return; }
                 if !self.free_view && !event.repeat && event.state.is_pressed()
                     && event.physical_key == PhysicalKey::Code(KeyCode::Space)
+                    && let Some(player) = &mut self.movement
                 {
-                    self.movement.tap_space(&mut self.camera, Instant::now());
+                    player.tap_space(&mut self.camera, Instant::now());
                 }
                 self.input
                     .on_key(event.physical_key, event.state == ElementState::Pressed);
@@ -324,11 +339,13 @@ impl ApplicationHandler for App {
                 state: ElementState::Pressed,
                 button: MouseButton::Right,
                 ..
-            } if self.grabbed && !self.free_view => self.movement.boost(),
+            } if self.grabbed && !self.free_view => {
+                if let Some(player) = &mut self.movement { player.boost(); }
+            }
 
             // 失焦：清空按键状态，否则「按住 W 切窗口」回来会一直往前走
             WindowEvent::Focused(false) => {
-                self.movement.clear_taps();
+                if let Some(player) = &mut self.movement { player.clear_taps(); }
                 self.input.clear_keys();
                 if self.grabbed {
                     self.set_grab(false);
@@ -356,8 +373,23 @@ impl ApplicationHandler for App {
                 if self.input.just_pressed(KeyCode::F3) {
                     self.show_debug = !self.show_debug;
                 }
-                if self.input.just_pressed(KeyCode::F4) {
-                    self.movement.clear_taps();
+                let preview = self.movement.is_none();
+                if self.input.just_pressed(KeyCode::KeyR)
+                    && let (Some(p), Some(gpu), Some(renderer)) = (self.preview, &self.gpu, &mut self.renderer)
+                {
+                    match getrandom::u32() {
+                        Ok(seed) => {
+                            self.seed = if seed == self.seed { seed.wrapping_add(1) } else { seed };
+                            self.world = World::preview(self.seed, self.map_kind, p);
+                            self.camera = p.size.camera();
+                            renderer.bake_preview(gpu, &self.world, p.size, self.camera.position);
+                            log::info!("新预览种子: {}", self.seed);
+                        }
+                        Err(e) => log::error!("无法获取新种子，保留当前地图: {e}"),
+                    }
+                }
+                if self.input.just_pressed(KeyCode::F4) && let Some(player) = &mut self.movement {
+                    player.clear_taps();
                     if self.free_camera.is_none() {
                         let mut observer = self.camera.clone();
                         observer.level_view();
@@ -376,7 +408,7 @@ impl ApplicationHandler for App {
                         }
                     );
                 }
-                if !self.free_view {
+                if !preview && !self.free_view {
                     for (key, action, dir) in [(KeyCode::Minus, Action::Detail, -1), (KeyCode::Equal, Action::Detail, 1),
                         (KeyCode::BracketLeft, Action::Distance, -1), (KeyCode::BracketRight, Action::Distance, 1)] {
                         if self.input.just_pressed(key) { self.activate(action, dir); }
@@ -386,7 +418,7 @@ impl ApplicationHandler for App {
                         self.activate(Action::Mode, if back { -1 } else { 1 });
                     }
                 }
-                if self.input.just_pressed(KeyCode::KeyV) {
+                if !preview && self.input.just_pressed(KeyCode::KeyV) {
                     self.activate(Action::Vsync, 1);
                 }
 
@@ -412,11 +444,14 @@ impl ApplicationHandler for App {
                     if self.grabbed && (dx != 0.0 || dy != 0.0) {
                         self.camera.apply_look_delta(dx, dy, MOUSE_SENSITIVITY);
                     }
-                    if self.input.just_pressed(KeyCode::KeyG) {
-                        self.movement.toggle_glide(&mut self.camera);
-                    }
-                    self.movement.advance(&mut self.camera, axes, speed,
+                    if let Some(player) = &mut self.movement {
+                        if self.input.just_pressed(KeyCode::KeyG) { player.toggle_glide(&mut self.camera); }
+                        player.advance(&mut self.camera, axes, speed,
                         self.input.just_pressed(KeyCode::Space), dt, &self.world);
+                    } else if let Some(p) = self.preview {
+                        if self.input.just_pressed(KeyCode::Home) { self.camera = p.size.camera(); }
+                        else { self.camera.fly(axes, speed * (p.size.blocks() as f32 / 32.0), dt); }
+                    }
                 }
 
                 // ---- 5. 流式加载 ----
@@ -433,7 +468,7 @@ impl ApplicationHandler for App {
                 let stream_chunk = chunk_of(&self.camera);
                 let stream_start = Instant::now();
                 // 自由视角检查激活时的世界与 LOD 快照，不再加载或重建几何。
-                if !self.free_view {
+                if !preview && !self.free_view {
                     self.world.stream(
                         stream_chunk,
                         self.settings.detail,
@@ -463,7 +498,7 @@ impl ApplicationHandler for App {
                             )
                         })
                         .unwrap_or_default();
-                    self.overlay = build_overlay(
+                    self.overlay = if let Some(player) = &self.movement { build_overlay(
                         self.fps,
                         camera,
                         cam_chunk,
@@ -474,10 +509,13 @@ impl ApplicationHandler for App {
                         vsync,
                         &mode_text,
                         self.free_view,
-                        self.movement.label(),
+                        player.label(),
                         &self.cpu,
                         &self.gpu_name,
-                    );
+                    ) } else {
+                        let p = self.preview.expect("observer has a preview profile");
+                        format!("TERRAIN PREVIEW  |  SEED {}  |  SIZE {}  |  GEN STEP {}  |  AUTO MESH LOD\nWASD MOVE   SPACE / SHIFT UP / DOWN   CTRL FAST\nR RANDOM SEED   CLICK LOOK   ESC RELEASE   HOME OVERVIEW   F3 HIDE", self.seed, p.size.blocks(), p.generation as usize)
+                    };
                 }
                 let overlay = if self.show_debug && !self.menu_open {
                     Some(self.overlay.as_str())
@@ -492,7 +530,9 @@ impl ApplicationHandler for App {
                 let (mut mesh_build_ms, mut upload_ms) = (0.0, 0.0);
                 if let (Some(gpu), Some(renderer)) = (&mut self.gpu, &mut self.renderer) {
                     let mesh_start = Instant::now();
-                    if !self.free_view {
+                    if preview {
+                        renderer.update_preview(gpu, world, camera.position);
+                    } else if !self.free_view {
                         renderer.update(
                             gpu,
                             world,
@@ -551,7 +591,7 @@ impl ApplicationHandler for App {
                         hiz: self.settings.hiz,
                         shadows: self.settings.shadows,
                         vsync: self.settings.vsync,
-                        generation_lod: self.settings.generation_lod,
+                        generation_lod: self.preview.map_or(self.settings.generation_lod, |p| p.generation as usize > 1),
                         detail: self.settings.detail,
                         distance: self.settings.distance,
                         loaded: self.world.loaded_count() as u32,

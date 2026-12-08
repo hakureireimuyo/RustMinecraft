@@ -27,7 +27,7 @@ impl SolidSpan {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum ColumnStep {
+pub(crate) enum ColumnStep {
     Exact = 1,
     Two = 2,
     Four = 4,
