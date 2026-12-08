@@ -14,7 +14,7 @@
 //! | `QuadArea`  | 按四边形面积着色，合并得越大越暖 |
 //! | `ChunkColor`| 每个区块一个随机色，看区块边界与剔除效果 |
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 #[repr(usize)]
 pub enum RenderMode {
     Textured = 0,

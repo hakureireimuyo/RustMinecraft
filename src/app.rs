@@ -18,7 +18,7 @@
 //! - G 切换鞘翅，鼠标按机身朝向转向，A/D 滚转使升力侧倾，右键沿机头助推
 //! - 鞘翅触地或撞墙时收翼，恢复直立行走；在空中撞墙后会下落
 //! - 滑翔时点右键助推；落地后 Space 跳跃，下落时单击 Space 展翼，双击 Space 转自由飞行
-//! - Esc → 释放鼠标
+//! - Esc → 打开设置并释放鼠标；再次按 Esc 或点击返回按钮继续游戏
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -35,24 +35,16 @@ use crate::gpu::GpuContext;
 use crate::input::InputState;
 use crate::player::Movement;
 use crate::render::{Renderer, RenderStats};
+use crate::settings::{Action, MenuLayout, Settings};
 use crate::world::World;
 use crate::world::coords::ChunkPos;
-use crate::world::terrain::MapKind;
+use crate::world::terrain::{MapKind, WORLD_SEED};
 
 /// 鼠标灵敏度：弧度 / 像素。0.0022 接近 MC 默认手感。
 const MOUSE_SENSITIVITY: f32 = 0.0022;
 /// 飞行速度：单位 / 秒
 const FLY_SPEED: f32 = 8.0;
-/// 世界种子：决定地形形状（同种子 = 同地形）
-const WORLD_SEED: u32 = 20261205;
-/// 全细节半径（区块数）：这个范围以内是 step=1 的完整区块
-const DEFAULT_VIEW_RADIUS: i32 = 16;
-const MIN_VIEW_RADIUS: i32 = 2;
-const MAX_VIEW_RADIUS: i32 = 32;
-/// 最远加载半径（区块数）：LOD 一直铺到这里
-const DEFAULT_LOAD_RADIUS: i32 = 96;
-const MIN_LOAD_RADIUS: i32 = 16;
-const MAX_LOAD_RADIUS: i32 = 192;
+const SETTINGS_FILE: &str = "settings.json";
 /// 每帧最多生成多少个区块（完整 / 仅表面）。
 /// 表面生成包含共享 3D 密度采样；已加载的表面区块升级时复用实心区间。
 const BUDGET_FULL: usize = 2;
@@ -73,10 +65,12 @@ pub struct App {
     grabbed: bool,
     /// 上一帧时间，用来算 dt
     last_frame: Instant,
-    /// 全细节半径（区块），运行时可用 - / = 调整
-    view_radius: i32,
-    /// 最远加载半径（区块），运行时可用 [ / ] 调整
-    load_radius: i32,
+    settings: Settings,
+    menu_open: bool,
+    cursor: Option<(f64, f64)>,
+    natural: bool,
+    cpu: String,
+    gpu_name: String,
     /// F3 面板开关
     show_debug: bool,
     /// 平滑后的 FPS
@@ -88,15 +82,35 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(kind: MapKind) -> Self {
-        log::info!("地图: {kind:?} | Hi-Z: {}", std::env::var_os("MC_OCCLUSION").is_some());
+    pub fn new(requested: Option<MapKind>) -> Self {
+        let mut settings = Settings::load(SETTINGS_FILE.as_ref()).unwrap_or_else(|e| {
+            log::warn!("读取设置失败，将使用默认值: {e}");
+            Settings::default()
+        });
+        settings.hiz |= std::env::var_os("MC_OCCLUSION").is_some();
+        settings.shadows &= std::env::var_os("MC_NO_SHADOWS").is_none();
+        settings.vsync &= std::env::var_os("MC_NO_VSYNC").is_none();
+        settings.detail = env_i32("MC_VIEW_RADIUS", settings.detail, 2, 32);
+        settings.distance = env_i32("MC_LOAD_RADIUS", settings.distance, 16, 192);
+        settings.normalize();
+        if let Ok(v) = std::env::var("MC_MODE") && let Ok(i) = v.parse() && let Some(mode) = crate::render::modes::RenderMode::from_index(i) {
+            settings.mode = mode;
+        }
+        let kind = requested.unwrap_or(if settings.generation_lod { MapKind::GenerationLod } else { MapKind::Natural });
+        if kind != MapKind::OcclusionTest { settings.generation_lod = kind == MapKind::GenerationLod; }
+        let mut system = sysinfo::System::new();
+        system.refresh_cpu_specifics(sysinfo::CpuRefreshKind::nothing());
+        let cpu = system.cpus().first().map(|c| c.brand().trim()).filter(|s| !s.is_empty()).unwrap_or_else(|| {
+            log::warn!("CPU 型号不可用"); "UNKNOWN"
+        }).to_ascii_uppercase();
+        log::info!("地图: {kind:?} | 种子: {WORLD_SEED} | Hi-Z: {}", settings.hiz);
         Self {
             window: None,
             gpu: None,
             renderer: None,
             world: World::with_map(WORLD_SEED, kind),
             camera: match kind {
-                MapKind::Natural => Camera::default(),
+                MapKind::Natural | MapKind::GenerationLod => Camera::default(),
                 MapKind::OcclusionTest => Camera::new(glam::Vec3::new(8.0, 40.0, 56.0), 0.0, 0.0),
             },
             free_camera: None,
@@ -105,8 +119,7 @@ impl App {
             input: InputState::default(),
             grabbed: false,
             last_frame: Instant::now(),
-            view_radius: env_i32("MC_VIEW_RADIUS", DEFAULT_VIEW_RADIUS, MIN_VIEW_RADIUS, MAX_VIEW_RADIUS),
-            load_radius: env_i32("MC_LOAD_RADIUS", DEFAULT_LOAD_RADIUS, MIN_LOAD_RADIUS, MAX_LOAD_RADIUS),
+            settings, cpu, gpu_name: String::new(), natural: kind != MapKind::OcclusionTest, menu_open: false, cursor: None,
             show_debug: true,
             fps: 0.0,
             overlay: String::new(),
@@ -133,11 +146,48 @@ impl App {
 
         self.grabbed = grab;
     }
+
+    fn toggle_menu(&mut self) {
+        self.menu_open = !self.menu_open;
+        self.input = InputState::default();
+        self.movement.clear_taps();
+        self.set_grab(!self.menu_open);
+    }
+
+    fn hovered(&self) -> Option<(Action, i32)> {
+        MenuLayout::new(self.gpu.as_ref()?.size()).hit(self.cursor?)
+    }
+
+    fn activate(&mut self, action: Action, direction: i32) {
+        let s = &mut self.settings;
+        let old = *s;
+        match action {
+            Action::Hiz => s.hiz = !s.hiz,
+            Action::Shadows => s.shadows = !s.shadows,
+            Action::Vsync => s.vsync = !s.vsync,
+            Action::Detail => s.detail += direction * 2,
+            Action::Distance => s.distance += direction * 8,
+            Action::Mode => s.mode = if direction > 0 { s.mode.next() } else { s.mode.prev() },
+            Action::Generation if self.natural => {
+                s.generation_lod = !s.generation_lod;
+                self.world.set_generation_lod(s.generation_lod);
+            }
+            Action::Generation => return,
+            Action::Resume => { self.toggle_menu(); return; }
+        }
+        s.normalize();
+        if old == *s { return; }
+        if let (Some(gpu), Some(renderer)) = (&mut self.gpu, &mut self.renderer) {
+            if gpu.vsync_enabled() != s.vsync { gpu.toggle_vsync(); }
+            renderer.apply_settings(gpu, s);
+        }
+        if let Err(e) = s.save(SETTINGS_FILE.as_ref()) { log::error!("保存设置失败: {e}"); }
+    }
 }
 
 impl Default for App {
     fn default() -> Self {
-        Self::new(MapKind::Natural)
+        Self::new(None)
     }
 }
 
@@ -159,19 +209,12 @@ impl ApplicationHandler for App {
                 .expect("创建窗口失败"),
         );
 
-        let gpu = GpuContext::new(window.clone());
-
-        let mut renderer = Renderer::new(&gpu, tiles);
-        // 允许用 `MC_MODE=0..6` 指定初始渲染模式（方便截图/对比）
-        if let Ok(v) = std::env::var("MC_MODE")
-            && let Ok(i) = v.parse::<usize>()
-            && let Some(mode) = crate::render::modes::RenderMode::from_index(i)
-        {
-            renderer.set_mode(mode);
-        }
+        let gpu = GpuContext::new(window.clone(), self.settings.vsync);
+        self.gpu_name = gpu.adapter_info.name.to_ascii_uppercase();
+        let renderer = Renderer::new(&gpu, tiles, &self.settings);
 
         log::info!(
-            "操作：左键抓鼠标 | 行走：Space 跳跃，双击 Space 自由飞行 | 下落或自由飞行时单击 Space 展翼 | 鞘翅：A/D 滚转，右键助推，G 收翼 | F4 快照视角 | Esc 释放鼠标"
+            "操作：左键抓鼠标 | 行走：Space 跳跃，双击 Space 自由飞行 | 下落或自由飞行时单击 Space 展翼 | 鞘翅：A/D 滚转，右键助推，G 收翼 | F4 快照视角 | Esc 设置 / 返回游戏"
         );
 
         self.window = Some(window);
@@ -216,16 +259,15 @@ impl ApplicationHandler for App {
             }
 
             WindowEvent::KeyboardInput { event, .. } => {
+                if event.physical_key == PhysicalKey::Code(KeyCode::Escape) {
+                    if event.state.is_pressed() && !event.repeat { self.toggle_menu(); }
+                    return;
+                }
+                if self.menu_open { return; }
                 if !self.free_view && !event.repeat && event.state.is_pressed()
                     && event.physical_key == PhysicalKey::Code(KeyCode::Space)
                 {
                     self.movement.tap_space(&mut self.camera, Instant::now());
-                }
-                // Esc：释放鼠标。放在 on_key 之前，避免这个键被逻辑层消费
-                if event.state.is_pressed()
-                    && event.physical_key == PhysicalKey::Code(KeyCode::Escape)
-                {
-                    self.set_grab(false);
                 }
                 self.input
                     .on_key(event.physical_key, event.state == ElementState::Pressed);
@@ -236,7 +278,14 @@ impl ApplicationHandler for App {
                 state: ElementState::Pressed,
                 button: MouseButton::Left,
                 ..
-            } => self.set_grab(true),
+            } => {
+                if self.menu_open {
+                    if let Some((action, dir)) = self.hovered() { self.activate(action, dir); }
+                } else { self.set_grab(true); }
+            }
+
+            WindowEvent::CursorMoved { position, .. } => self.cursor = Some((position.x, position.y)),
+            WindowEvent::CursorLeft { .. } => self.cursor = None,
 
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
@@ -282,46 +331,30 @@ impl ApplicationHandler for App {
                         self.free_camera = Some(observer);
                     }
                     self.free_view = !self.free_view;
+                    if self.free_view && let Some(renderer) = &mut self.renderer {
+                        renderer.begin_frozen();
+                    }
                     log::info!(
                         "自由视角 {}",
                         if self.free_view {
-                            "已启用：冻结当前世界与网格"
+                            "已启用：冻结当前世界、网格与剔除结果"
                         } else {
                             "已关闭"
                         }
                     );
                 }
                 if !self.free_view {
-                    if self.input.just_pressed(KeyCode::Minus) {
-                        self.view_radius = (self.view_radius - 2).max(MIN_VIEW_RADIUS);
+                    for (key, action, dir) in [(KeyCode::Minus, Action::Detail, -1), (KeyCode::Equal, Action::Detail, 1),
+                        (KeyCode::BracketLeft, Action::Distance, -1), (KeyCode::BracketRight, Action::Distance, 1)] {
+                        if self.input.just_pressed(key) { self.activate(action, dir); }
                     }
-                    if self.input.just_pressed(KeyCode::Equal) {
-                        self.view_radius = (self.view_radius + 2).min(MAX_VIEW_RADIUS);
-                    }
-                    // 最远 LOD 加载半径
-                    if self.input.just_pressed(KeyCode::BracketLeft) {
-                        self.load_radius = (self.load_radius - 8).max(MIN_LOAD_RADIUS);
-                    }
-                    if self.input.just_pressed(KeyCode::BracketRight) {
-                        self.load_radius = (self.load_radius + 8).min(MAX_LOAD_RADIUS);
-                    }
-                    // LOD 必须铺得比全细节范围远，否则两者相等时没有过渡区
-                    self.load_radius = self.load_radius.max(self.view_radius + 8);
                     if self.input.just_pressed(KeyCode::KeyM) {
                         let back = self.input.is_held(KeyCode::ShiftLeft);
-                        if let Some(renderer) = &mut self.renderer {
-                            if back {
-                                renderer.prev_mode();
-                            } else {
-                                renderer.cycle_mode();
-                            }
-                        }
+                        self.activate(Action::Mode, if back { -1 } else { 1 });
                     }
                 }
                 if self.input.just_pressed(KeyCode::KeyV) {
-                    if let Some(gpu) = &mut self.gpu {
-                        gpu.toggle_vsync();
-                    }
+                    self.activate(Action::Vsync, 1);
                 }
 
                 // ---- 3. 视角 ----
@@ -333,7 +366,7 @@ impl ApplicationHandler for App {
                     FLY_SPEED
                 };
                 let axes = self.input.movement_axes();
-                let velocity = if self.free_view {
+                if !self.menu_open && self.free_view {
                     let camera = self
                         .free_camera
                         .as_mut()
@@ -342,8 +375,7 @@ impl ApplicationHandler for App {
                         camera.apply_look_delta(dx, dy, MOUSE_SENSITIVITY);
                     }
                     camera.fly(axes, speed, dt);
-                    glam::Vec3::ZERO
-                } else {
+                } else if !self.menu_open {
                     if self.grabbed && (dx != 0.0 || dy != 0.0) {
                         self.camera.apply_look_delta(dx, dy, MOUSE_SENSITIVITY);
                     }
@@ -351,8 +383,8 @@ impl ApplicationHandler for App {
                         self.movement.toggle_glide(&mut self.camera);
                     }
                     self.movement.advance(&mut self.camera, axes, speed,
-                        self.input.just_pressed(KeyCode::Space), dt, &self.world)
-                };
+                        self.input.just_pressed(KeyCode::Space), dt, &self.world);
+                }
 
                 // ---- 5. 流式加载 ----
                 // 每帧只花固定预算，所以移动时不会卡；队列由 `World` 内部维护，
@@ -371,8 +403,8 @@ impl ApplicationHandler for App {
                 if !self.free_view {
                     self.world.stream(
                         stream_chunk,
-                        self.view_radius,
-                        self.load_radius,
+                        self.settings.detail,
+                        self.settings.distance,
                         BUDGET_FULL,
                         BUDGET_SURFACE,
                         stream_start + STREAM_TIME_BUDGET,
@@ -383,7 +415,7 @@ impl ApplicationHandler for App {
                 // ---- 6. 渲染 ----
                 let stats = self.renderer.as_ref().map(|r| r.stats).unwrap_or_default();
                 let vsync = self.gpu.as_ref().map(|g| g.vsync_enabled()).unwrap_or(true);
-                if self.show_debug {
+                if self.show_debug && !self.menu_open {
                     let mode_text = self
                         .renderer
                         .as_ref()
@@ -404,21 +436,25 @@ impl ApplicationHandler for App {
                         cam_chunk,
                         &self.world,
                         stats,
-                        self.view_radius,
-                        self.load_radius,
+                        self.settings.detail,
+                        self.settings.distance,
                         vsync,
                         &mode_text,
                         self.free_view,
                         self.movement.label(),
+                        &self.cpu,
+                        &self.gpu_name,
                     );
                 }
-                let overlay = if self.show_debug {
+                let overlay = if self.show_debug && !self.menu_open {
                     Some(self.overlay.as_str())
                 } else {
                     None
                 };
 
                 let world = &self.world;
+                let hover = self.hovered().map(|(action, _)| action);
+                let menu = self.menu_open.then_some((&self.settings, self.natural, hover));
                 let (mut mesh_ms, mut render_ms) = (0.0, 0.0);
                 if let (Some(gpu), Some(renderer)) = (&mut self.gpu, &mut self.renderer) {
                     let mesh_start = Instant::now();
@@ -427,13 +463,19 @@ impl ApplicationHandler for App {
                             gpu,
                             world,
                             stream_chunk,
-                            self.view_radius,
-                            self.load_radius,
+                            self.settings.detail,
+                            self.settings.distance,
                         );
                     }
                     mesh_ms = mesh_start.elapsed().as_secs_f32() * 1000.0;
                     let render_start = Instant::now();
-                    renderer.render(gpu, camera, &self.camera, velocity, overlay, self.free_view);
+                    renderer.render(
+                        gpu,
+                        camera,
+                        overlay,
+                        menu,
+                        self.free_view.then_some(&self.camera),
+                    );
                     render_ms = render_start.elapsed().as_secs_f32() * 1000.0;
                 }
 
@@ -445,23 +487,26 @@ impl ApplicationHandler for App {
                     let s = renderer.stats;
                     let (quads, faces, _, holes) = renderer.geometry_totals();
                     log::info!(
-                        "FPS {:.0} ({:.2} MS) | 生成/网格/提交 {:.2}/{:.2}/{:.2} MS | 聚簇 {} 画 {} (draw {}) 剔 {} | 遮挡子区块 {} | 三角形 {} | 四边形 {} / 单位面 {} (均值 {:.2}) | 细节 {} / LOD {} | 区块 {}(面 {}) {:.0}MB | 缺面 {}",
+                        "FPS {:.0} ({:.2} MS) | 生成/网格/提交 {:.2}/{:.2}/{:.2} MS | 剔除 {:.2} MS HIZ {:.2} MS | 聚簇 {} 画 {} (draw {}) 剔 {} | 遮挡单元 {}/{} | 三角形 {} | 四边形 {} / 单位面 {} (均值 {:.2}) | 细节 {} / LOD {} | 区块 {}(面 {}) {:.0}MB | 缺面 {}",
                         self.fps,
                         if self.fps > 0.0 { 1000.0 / self.fps } else { 0.0 },
                         stream_ms,
                         mesh_ms,
                         render_ms,
+                        s.cull_ms,
+                        s.hiz_ms,
                         s.clusters,
                         s.drawn,
                         s.draws,
                         s.culled,
-                        s.occluded_sections,
+                        s.occluded_cells,
+                        s.in_view_cells,
                         s.triangles,
                         quads,
                         faces,
                         if quads > 0 { faces as f64 / quads as f64 } else { 0.0 },
-                        self.view_radius,
-                        self.load_radius,
+                        self.settings.detail,
+                        self.settings.distance,
                         self.world.loaded_count(),
                         self.world.surface_count(),
                         self.world.memory_bytes() as f64 / (1024.0 * 1024.0),
@@ -514,12 +559,16 @@ fn build_overlay(
     mode: &str,
     free_view: bool,
     movement: &str,
+    cpu: &str,
+    gpu: &str,
 ) -> String {
     let p = camera.position;
     let frame_ms = if fps > 0.0 { 1000.0 / fps } else { 0.0 };
 
     format!(
         "FPS {:.0} ({:.1} MS)  VSYNC {}\n\
+         CPU {cpu}\n\
+         GPU {gpu}\n\
          MODE {}\n\
          VIEW {}   SPACE JUMP / DEPLOY   DOUBLE SPACE FLY   A/D ROLL   RMB BOOST\n\
          XYZ {:.1} / {:.1} / {:.1}\n\
@@ -527,9 +576,10 @@ fn build_overlay(
          YAW {:.0} PITCH {:.0}\n\
          DETAIL {}  LOD {}\n\
          CHUNKS {} (FULL {} / SURF {}) {:.0} MB\n\
-         PENDING {}  CLUSTERS {}  DRAWN {}  CULLED {}  OCCLUDED SECTIONS {}\n\
+         PENDING {}  CLUSTERS {}  DRAWN {}  CULLED {}\n\
+         OCCLUDED CELLS {} / {} IN VIEW   CULL {:.2} MS   HIZ {:.2} MS\n\
          TRIS {}\n\
-         M MODE   SHIFT M BACK   MINUS/EQUAL DETAIL   BRACKETS LOD   V VSYNC   F4 FREE VIEW",
+         ESC SETTINGS   M MODE   V VSYNC   F4 FREE VIEW",
         fps,
         frame_ms,
         if vsync { "ON" } else { "OFF" },
@@ -556,7 +606,10 @@ fn build_overlay(
         stats.clusters,
         stats.drawn,
         stats.culled,
-        stats.occluded_sections,
+        stats.occluded_cells,
+        stats.in_view_cells,
+        stats.cull_ms,
+        stats.hiz_ms,
         stats.triangles,
     )
 }

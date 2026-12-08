@@ -1,5 +1,5 @@
 //! 逐列保存有序、不相交的实心区间；区间之间是洞穴或空岛下方的空气。
-//! 近景从这些区间填充方块，远景直接合并区间，不扫描 256 层体素。
+//! 近景从这些区间填充方块，远景直接合并区间，不扫描整列体素。
 
 use std::mem::size_of;
 
@@ -26,28 +26,42 @@ impl SolidSpan {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum ColumnStep {
+    Exact = 1,
+    Two = 2,
+    Four = 4,
+    Eight = 8,
+}
+
 pub struct SurfaceChunk {
-    offsets: Vec<u16>,
+    pub(super) step: ColumnStep,
+    offsets: Vec<u32>,
     spans: Vec<SolidSpan>,
     max_y: usize,
 }
 
 impl SurfaceChunk {
     pub(super) fn new() -> Self {
-        let columns = CHUNK_SIZE_X * CHUNK_SIZE_Z;
+        Self::at_step(ColumnStep::Exact)
+    }
+
+    pub(super) fn at_step(step: ColumnStep) -> Self {
+        let columns = (CHUNK_SIZE_X / step as usize) * (CHUNK_SIZE_Z / step as usize);
         let mut offsets = Vec::with_capacity(columns + 1);
         offsets.push(0);
         Self {
+            step,
             offsets,
             spans: Vec::with_capacity(columns),
             max_y: 0,
         }
     }
 
-    /// 按 z、x 的顺序追加列；最多 256 × 128 个区间，偏移可用 u16 保存。
+    /// 按 z、x 的顺序追加列；整区块的累计区间数可能超过 65535。
     pub(super) fn push_column(&mut self, spans: &[SolidSpan]) {
         self.spans.extend_from_slice(spans);
-        self.offsets.push(self.spans.len() as u16);
+        self.offsets.push(self.spans.len() as u32);
         if let Some(top) = spans.last() {
             self.max_y = self.max_y.max(top.end as usize);
         }
@@ -55,7 +69,8 @@ impl SurfaceChunk {
 
     #[inline]
     pub(super) fn column(&self, x: usize, z: usize) -> &[SolidSpan] {
-        let i = z * CHUNK_SIZE_X + x;
+        let step = self.step as usize;
+        let i = (z / step) * (CHUNK_SIZE_X / step) + x / step;
         &self.spans[self.offsets[i] as usize..self.offsets[i + 1] as usize]
     }
 
@@ -71,6 +86,22 @@ impl SurfaceChunk {
     }
 
     pub fn byte_size(&self) -> usize {
-        self.offsets.capacity() * size_of::<u16>() + self.spans.capacity() * size_of::<SolidSpan>()
+        self.offsets.capacity() * size_of::<u32>() + self.spans.capacity() * size_of::<SolidSpan>()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alternating_layers_do_not_wrap_the_last_column_offset() {
+        let spans: Vec<_> = (1..512).step_by(2).map(|y| SolidSpan {
+            start: y, end: y + 1, base: block::STONE, grassy: false,
+        }).collect();
+        let mut surface = SurfaceChunk::new();
+        for _ in 0..CHUNK_SIZE_X * CHUNK_SIZE_Z { surface.push_column(&spans); }
+        assert_eq!(surface.column(15, 15), spans);
+        assert_eq!(surface.get(15, 511, 15), block::STONE);
     }
 }

@@ -640,7 +640,7 @@ mod tests {
                 mesh.indices.len(),
             )
         };
-        assert_eq!(expected, (1936, 1357, 0, 5428, 8142));
+        assert_eq!(expected, (4124, 2754, 0, 11016, 16524));
         for _ in 0..WARMUP {
             let mesh = build_mesh(&world, pos, true, [0; 3], 1).unwrap();
             assert_eq!(
@@ -737,13 +737,14 @@ mod tests {
 
     #[test]
     fn section_indices_cover_each_outer_face_without_crossing_layers() {
-        let surface = make_surface(|_, _| vec![span(0, 32), span(48, 64)]);
+        let surface = make_surface(|_, _| vec![span(0, 32), span(496, 512)]);
         for step in [1, 4, 16] {
             let mut mesh = MeshBuilder::new([0; 3], true);
             mesh_spans(&mut mesh, &surface, step, |_, _| &[], None);
             let mesh = mesh.finish();
             assert_eq!(mesh.faces, 4 * 16 * 48 + 4 * 16 * 16);
-            assert_eq!(&mesh.section_counts[..4], &[30, 30, 0, 36]);
+            assert_eq!(&mesh.section_counts[..2], &[30, 30]);
+            assert_eq!(mesh.section_counts[31], 36);
             let mut indices = mesh.indices.as_slice();
             for (layer, count) in mesh.section_counts.into_iter().enumerate() {
                 let (section, rest) = indices.split_at(count as usize);

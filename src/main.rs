@@ -16,25 +16,27 @@ mod gpu;
 mod input;
 mod player;
 mod render;
+mod settings;
 mod texture;
 mod world;
 
 use world::terrain::MapKind;
 
-const USAGE: &str = "用法: minecraft [--map natural|occlusion-test]\n  natural         默认自然地形\n  occlusion-test  遮挡测试场：带窗石墙、露顶塔列和开阔通道\n设置 MC_OCCLUSION=1 启用 Hi-Z；移除该环境变量可对照测试。";
+const USAGE: &str = "用法: minecraft [--map natural|generation-lod|occlusion-test]\n  natural         自然地形\n  generation-lod  远景用 8/4/2 列宽的网格保留山体和空岛，近景恢复完整细节\n  occlusion-test  遮挡测试场：带窗石墙、露顶塔列和开阔通道\nEsc 打开设置，点击选项即时应用，Esc 返回游戏。设置保存在启动目录的 settings.json。\n启动时显式地图参数和 MC_* 环境变量优先于保存值。F3 显示硬件型号与性能统计。";
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let kind = match args.as_slice() {
-        [] => MapKind::Natural,
+        [] => None,
         [flag] if flag == "--help" || flag == "-h" => {
             println!("{USAGE}");
             return;
         }
-        [flag, value] if flag == "--map" && value == "natural" => MapKind::Natural,
-        [flag, value] if flag == "--map" && value == "occlusion-test" => MapKind::OcclusionTest,
+        [flag, value] if flag == "--map" && value == "natural" => Some(MapKind::Natural),
+        [flag, value] if flag == "--map" && value == "generation-lod" => Some(MapKind::GenerationLod),
+        [flag, value] if flag == "--map" && value == "occlusion-test" => Some(MapKind::OcclusionTest),
         _ => {
             eprintln!("无效的启动参数: {args:?}\n{USAGE}");
             std::process::exit(2);

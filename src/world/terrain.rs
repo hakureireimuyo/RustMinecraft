@@ -1,5 +1,5 @@
 //! 地面保留 2D fBm 高度；3D 密度在地下挖出洞穴，在高空形成独立的实心区间。
-//! 近景与远景从同一组区间生成，改变 LOD 不会重新定义哪里是空气。
+//! 默认近远景共用精确区间；生成 LOD 实验以稀疏列保留地面与空岛主体。
 
 use std::sync::OnceLock;
 
@@ -7,9 +7,10 @@ use crate::world::block::{self, BlockId};
 use crate::world::chunk::Chunk;
 use crate::world::coords::{CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z, ChunkPos};
 use crate::world::noise::Perlin;
-use crate::world::surface::{SolidSpan, SurfaceChunk};
+use crate::world::surface::{ColumnStep, SolidSpan, SurfaceChunk};
 
 const GRID: usize = 4;
+pub const WORLD_SEED: u32 = 20261208;
 const GRID_X: usize = CHUNK_SIZE_X / GRID + 1;
 const GRID_Z: usize = CHUNK_SIZE_Z / GRID + 1;
 const CAVE_FLOOR: usize = 6;
@@ -24,6 +25,7 @@ static PERSISTENCE: OnceLock<f32> = OnceLock::new();
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MapKind {
     Natural,
+    GenerationLod,
     OcclusionTest,
 }
 
@@ -56,11 +58,58 @@ impl Terrain {
         let base = self
             .noise
             .fbm(x * 0.0025, z * 0.0025, 5, 2.0, self.persistence);
-        ((85.0 + base * 140.0).round() as usize).clamp(1, CHUNK_SIZE_Y - 1)
+        ((170.0 + base * 280.0).round() as usize).clamp(1, CHUNK_SIZE_Y - 1)
     }
 
     pub(super) fn generate_chunk(&self, pos: ChunkPos) -> Chunk {
         Chunk::from_surface(self.generate_surface(pos))
+    }
+
+    pub(super) fn approximate_far(&self) -> bool {
+        self.kind == MapKind::GenerationLod
+    }
+
+    pub(super) fn set_generation_lod(&mut self, enabled: bool) {
+        if self.kind != MapKind::OcclusionTest {
+            self.kind = if enabled { MapKind::GenerationLod } else { MapKind::Natural };
+        }
+    }
+
+    pub(super) fn generate_far_surface(&self, pos: ChunkPos, step: ColumnStep) -> SurfaceChunk {
+        if step == ColumnStep::Exact {
+            return self.generate_surface(pos);
+        }
+        let (ox, oz) = pos.origin();
+        let mut surface = SurfaceChunk::at_step(step);
+        let step = step as usize;
+        let mut spans = Vec::with_capacity(2);
+        for z in (0..CHUNK_SIZE_Z).step_by(step) {
+            for x in (0..CHUNK_SIZE_X).step_by(step) {
+                let wx = (ox + x as i32) as f32 + (step - 1) as f32 * 0.5;
+                let wz = (oz + z as i32) as f32 + (step - 1) as f32 * 0.5;
+                let height = self.ground_height(wx, wz);
+                spans.clear();
+                push_span(&mut spans, 0, height, true);
+                if let Some((center, thickness)) = self.island_envelope(wx, wz) {
+                    let lo =
+                        ((center - thickness / 0.72).floor() as usize + 1).max(height + ISLAND_GAP);
+                    let hi = ((center + thickness / 1.5).ceil() as usize).min(CHUNK_SIZE_Y);
+                    push_span(&mut spans, lo, hi, true);
+                }
+                surface.push_column(&spans);
+            }
+        }
+        surface
+    }
+
+    fn island_envelope(&self, wx: f32, wz: f32) -> Option<(f32, f32)> {
+        let mask = self.noise.get(wx * 0.011 + 53.2, wz * 0.011 - 27.6);
+        (mask > 0.18).then(|| {
+            (
+                356.0 + 48.0 * self.noise.get(wx * 0.004 - 16.5, wz * 0.004 + 7.1),
+                ((mask - 0.23) * 57.0).min(23.0),
+            )
+        })
     }
 
     pub(super) fn generate_surface(&self, pos: ChunkPos) -> SurfaceChunk {
@@ -79,10 +128,7 @@ impl Terrain {
                 spans.clear();
                 ground_spans(&mut field, x, z, height, &mut spans);
 
-                let mask = self.noise.get(wx * 0.011 + 53.2, wz * 0.011 - 27.6);
-                if mask > 0.18 {
-                    let center = 178.0 + 24.0 * self.noise.get(wx * 0.004 - 16.5, wz * 0.004 + 7.1);
-                    let thickness = ((mask - 0.23) * 57.0).min(23.0);
+                if let Some((center, thickness)) = self.island_envelope(wx, wz) {
                     island_spans(
                         &mut field,
                         x,
@@ -439,11 +485,86 @@ mod tests {
     use crate::world::block;
 
     #[test]
+    #[ignore = "release-mode CPU generation experiment"]
+    fn generation_lod_benchmark() {
+        let terrain = Terrain {
+            kind: MapKind::GenerationLod,
+            seed: 20261205,
+            noise: Perlin::new(20261205),
+            persistence: 0.5,
+        };
+        let positions: Vec<_> = (-8..=8)
+            .flat_map(|z| (-8..=8).map(move |x| ChunkPos::new(x * 23, z * 23)))
+            .collect();
+        let measure = |step| {
+            let start = std::time::Instant::now();
+            for &pos in &positions {
+                std::hint::black_box(terrain.generate_far_surface(pos, step));
+            }
+            start.elapsed().as_secs_f64() * 1000.0
+        };
+        let steps = [
+            ColumnStep::Exact,
+            ColumnStep::Two,
+            ColumnStep::Four,
+            ColumnStep::Eight,
+        ];
+        let mut times = [[0.0; 5]; 4];
+        for round in 0..5 {
+            for i in 0..4 {
+                let level = (i + round) % 4;
+                times[level][round] = measure(steps[level]);
+            }
+        }
+        for row in &mut times {
+            row.sort_by(f64::total_cmp);
+        }
+        println!("{} chunks, exact {:.2} ms", positions.len(), times[0][2]);
+        for level in 1..4 {
+            let step = steps[level];
+            let (mut total, mut worst) = (0, 0);
+            let (mut island_union, mut island_intersection) = (0, 0);
+            for &pos in &positions {
+                let far = terrain.generate_far_surface(pos, step);
+                let exact = terrain.generate_surface(pos);
+                let (ox, oz) = pos.origin();
+                for z in 0..CHUNK_SIZE_Z {
+                    for x in 0..CHUNK_SIZE_X {
+                        let h =
+                            terrain.ground_height((ox + x as i32) as f32, (oz + z as i32) as f32);
+                        let error = h.abs_diff(far.column(x, z)[0].end as usize);
+                        let has_island = |surface: &SurfaceChunk| {
+                            surface.column(x, z).iter().any(|s| {
+                                s.base == block::STONE && s.start as usize >= h + ISLAND_GAP
+                            })
+                        };
+                        let (a, b) = (has_island(&exact), far.column(x, z).len() == 2);
+                        island_union += usize::from(a || b);
+                        island_intersection += usize::from(a && b);
+                        total += error;
+                        worst = worst.max(error);
+                    }
+                }
+            }
+            let mae = total as f64 / (positions.len() * CHUNK_SIZE_X * CHUNK_SIZE_Z) as f64;
+            let speedup = times[0][2] / times[level][2];
+            let island_iou = island_intersection as f64 / island_union as f64;
+            println!(
+                "step {step:?}: {:.2} ms, {speedup:.1}x; ground MAE {mae:.2}, max {worst} blocks; island footprint IoU {island_iou:.3}",
+                times[level][2]
+            );
+            assert!(island_iou > 0.70);
+            assert!(mae < 3.0 && worst <= 24);
+            assert!(speedup > 2.0);
+        }
+    }
+
+    #[test]
     fn terrain_generates_caves_entrances_and_detached_islands() {
         let terrain = Terrain {
             kind: MapKind::Natural,
-            seed: 20261205,
-            noise: Perlin::new(20261205),
+            seed: WORLD_SEED,
+            noise: Perlin::new(WORLD_SEED),
             persistence: 0.5,
         };
         let mut caves = 0;
@@ -452,11 +573,13 @@ mod tests {
         let mut tree_logs = 0;
         let mut tree_leaves = 0;
         let mut verified_tree_determinism = false;
+        let mut highest = 0;
         for cz in -5..=5 {
             for cx in -5..=5 {
                 let pos = ChunkPos::new(cx, cz);
                 let (ox, oz) = pos.origin();
                 let surface = terrain.generate_surface(pos);
+                highest = highest.max(surface.max_y());
                 for z in 0..CHUNK_SIZE_Z {
                     for x in 0..CHUNK_SIZE_X {
                         let height =
@@ -512,6 +635,7 @@ mod tests {
                 }
             }
         }
+        assert!((320..=512).contains(&highest), "highest generated surface: {highest}");
         assert!(
             caves > 100
                 && entrance_columns > 100

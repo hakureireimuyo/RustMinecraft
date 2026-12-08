@@ -33,7 +33,8 @@ use crate::render::pipeline::{ChunkPipelines, DEPTH_FORMAT};
 use crate::render::uniforms::Globals;
 use crate::texture::BlockTextures;
 use crate::world::World;
-use crate::world::coords::{CHUNK_SIZE_X, CHUNK_SIZE_Z, ChunkPos};
+use crate::world::coords::{CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z, ChunkPos};
+use crate::settings::{Action, MenuLayout, Settings};
 use crate::world::mesher;
 
 pub mod frustum;
@@ -47,6 +48,14 @@ pub mod uniforms;
 
 /// 一个聚簇 = 4×4 个区块
 const CLUSTER_CHUNKS: i32 = 4;
+const CLUSTER_WIDTH: usize = CLUSTER_CHUNKS as usize * CHUNK_SIZE_X;
+const CLUSTER_DEPTH: usize = CLUSTER_CHUNKS as usize * CHUNK_SIZE_Z;
+
+/// Follow the mesh LOD so distant regions need fewer depth queries, but cap the
+/// box at 64 blocks: coarser cells also keep more hidden geometry on screen.
+fn cull_edge(step: i32) -> usize {
+    16 * step.clamp(1, 4) as usize
+}
 /// 每帧最多烘焙多少个区块的网格
 const MESH_BUDGET_CHUNKS: usize = 4;
 const MESH_TIME_BUDGET: Duration = Duration::from_millis(3);
@@ -126,8 +135,13 @@ pub struct RenderStats {
     /// 实际绘制的聚簇数
     pub drawn: usize,
     pub culled: usize,
-    /// 被深度金字塔遮挡的 16³ 子区块数
-    pub occluded_sections: usize,
+    /// 视锥内和被 Hi-Z 遮挡的非空剔除单元数
+    pub in_view_cells: usize,
+    pub occluded_cells: usize,
+    /// 本帧逐簇 / 逐单元剔除的 CPU 时间
+    pub cull_ms: f32,
+    /// 最近一次 Hi-Z 深度判定耗时（后台线程）
+    pub hiz_ms: f32,
     pub triangles: usize,
     /// 实际提交的 draw_indexed 次数（按区块分段后可能多于 drawn）
     pub draws: usize,
@@ -205,6 +219,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cave_section_bounds_exclude_empty_space_and_other_sections() {
+        let vertices = [[0, 0, 0], [20, 39, 35], [24, 39, 35], [20, 39, 37]]
+            .map(|p| Vertex::new(p, 2, 4, 0, 4));
+        assert_eq!(section_bounds(&vertices, &[1, 2, 3], [-64, 0, 128]),
+            [[-44, 39, 163], [-40, 39, 165]]);
+    }
+
+    #[test]
     fn cluster_selection_skips_unloaded_and_out_of_range_chunks() {
         let center = ClusterPos { x: 0, z: 0 };
         let ready = ClusterPos { x: 0, z: -2 };
@@ -215,6 +237,46 @@ mod tests {
             nearest_ready_cluster(center, 8.0, |cp| cp == ready || cp == outside),
             Some(ready)
         );
+    }
+
+    #[test]
+    fn lod_cells_cover_all_geometry_and_coarsen_with_distance() {
+        use std::collections::HashSet;
+        // Four clusters; the culling box grows 16 -> 32 -> 64 blocks and then stops.
+        for (step, expected) in [(1, 2048), (2, 256), (4, 32), (16, 32)] {
+            let mut ids = HashSet::new();
+            for cx in -2..0 {
+                for cz in -2..0 {
+                    let origin = ClusterPos { x: cx, z: cz }.origin();
+                    let mut p = PartialCluster::new(step);
+                    for chunk in 0..16 {
+                        for layer in 0..32 {
+                            let (x, y, z) = ((chunk % 4 * 16) as u16, (layer * 16) as u16, (chunk / 4 * 16) as u16);
+                            let base = p.vertices.len() as u32;
+                            p.vertices.extend([[x,y,z], [x+16,y+16,z], [x,y,z+16]].map(|pos| Vertex::new(pos, 2, 4, 0, 4)));
+                            p.append_section(chunk, layer, base, &[0,1,2]);
+                        }
+                    }
+                    let (mut indices, cells) = p.pack_cells(origin);
+                    let mut cursor = 0;
+                    for cell in cells {
+                        ids.insert(cell.id);
+                        assert_eq!(cell.index_start as usize, cursor);
+                        for &idx in &indices[cursor..cursor + cell.index_count as usize] {
+                            let v = p.vertices[idx as usize].pos;
+                            for axis in 0..3 {
+                                assert!((cell.id[0][axis]..=cell.id[1][axis]).contains(&(origin[axis] + i32::from(v[axis]))));
+                            }
+                        }
+                        cursor += cell.index_count as usize;
+                    }
+                    assert_eq!(cursor, indices.len());
+                    indices.sort_unstable();
+                    assert!(indices.into_iter().eq(0..p.vertices.len() as u32));
+                }
+            }
+            assert_eq!(ids.len(), expected);
+        }
     }
 }
 
@@ -232,19 +294,32 @@ struct ClusterMesh {
     sections: Vec<SectionDraw>,
 }
 
-/// 一个非空 16³ 子区块对应一段连续索引，可与相邻可见段合并提交。
+/// 一个非空剔除单元在本簇占一段连续索引，可与相邻可见段合并提交。
 struct SectionDraw {
     index_start: u32,
     index_count: u32,
     min: Vec3,
     max: Vec3,
-    id: [i32; 3],
+    id: hiz::Id,
+}
+
+fn section_bounds(vertices: &[Vertex], indices: &[u32], origin: [i32; 3]) -> hiz::Id {
+    debug_assert!(!indices.is_empty());
+    let (mut lo, mut hi) = ([u16::MAX; 3], [0u16; 3]);
+    for &i in indices {
+        let p = vertices[i as usize].pos;
+        for axis in 0..3 {
+            lo[axis] = lo[axis].min(p[axis]);
+            hi[axis] = hi[axis].max(p[axis]);
+        }
+    }
+    [lo, hi].map(|p| std::array::from_fn(|i| origin[i] + i32::from(p[i])))
 }
 
 /// 正在拼装的聚簇
 struct PartialCluster {
     vertices: Vec<Vertex>,
-    indices: Vec<u32>,
+    cell_indices: Vec<Vec<u32>>,
     min: Vec3,
     max: Vec3,
     meshed: [bool; (CLUSTER_CHUNKS * CLUSTER_CHUNKS) as usize],
@@ -254,14 +329,14 @@ struct PartialCluster {
     /// 本次拼装使用的 LOD 步长
     step: i32,
     holes: u32,
-    sections: Vec<SectionDraw>,
 }
 
 impl PartialCluster {
     fn new(step: i32) -> Self {
+        let edge = cull_edge(step);
         Self {
             vertices: Vec::with_capacity(16 * 1024),
-            indices: Vec::with_capacity(24 * 1024),
+            cell_indices: vec![Vec::new(); CLUSTER_WIDTH.div_ceil(edge) * CLUSTER_DEPTH.div_ceil(edge) * CHUNK_SIZE_Y.div_ceil(edge)],
             min: Vec3::splat(f32::MAX),
             max: Vec3::splat(f32::MIN),
             meshed: [false; (CLUSTER_CHUNKS * CLUSTER_CHUNKS) as usize],
@@ -270,8 +345,32 @@ impl PartialCluster {
             faces: 0,
             step,
             holes: 0,
-            sections: Vec::new(),
         }
+    }
+
+    fn append_section(&mut self, chunk_idx: usize, layer: usize, base: u32, indices: &[u32]) {
+        // Use the owning voxel section, not vertex positions: boundary faces may lie
+        // exactly on the next cell's plane. Chunk indices are local even at negative origins.
+        let edge = cull_edge(self.step);
+        let x = chunk_idx % CLUSTER_CHUNKS as usize * CHUNK_SIZE_X / edge;
+        let z = chunk_idx / CLUSTER_CHUNKS as usize * CHUNK_SIZE_Z / edge;
+        let y = layer * mesher::SECTION_HEIGHT / edge;
+        let cell = (y * CLUSTER_DEPTH.div_ceil(edge) + z) * CLUSTER_WIDTH.div_ceil(edge) + x;
+        self.cell_indices[cell].extend(indices.iter().map(|i| i + base));
+    }
+
+    fn pack_cells(&mut self, origin: [i32; 3]) -> (Vec<u32>, Vec<SectionDraw>) {
+        let mut indices = Vec::with_capacity(self.cell_indices.iter().map(Vec::len).sum());
+        let mut sections = Vec::new();
+        for mut cell in self.cell_indices.drain(..).filter(|v| !v.is_empty()) {
+            let id = section_bounds(&self.vertices, &cell, origin);
+            let [min, max] = id.map(|p| Vec3::from_array(p.map(|v| v as f32)));
+            self.min = self.min.min(min);
+            self.max = self.max.max(max);
+            sections.push(SectionDraw { index_start: indices.len() as u32, index_count: cell.len() as u32, min, max, id });
+            indices.append(&mut cell);
+        }
+        (indices, sections)
     }
 }
 
@@ -284,6 +383,8 @@ pub struct Renderer {
     clusters: HashMap<ClusterPos, Option<ClusterMesh>>,
     partial: HashMap<ClusterPos, PartialCluster>,
     stale_clusters: Vec<ClusterPos>,
+    /// 进入冻结视角后还要补采几次 Hi-Z，之后完全停止更新
+    frozen_captures: u8,
     /// LOD 档位变化后「退休」的旧几何。新几何烘培完成前继续画它，
     /// 否则那片区域会空白几帧（切换时的闪烁）。
     retired: HashMap<ClusterPos, ClusterMesh>,
@@ -301,7 +402,7 @@ pub struct Renderer {
 }
 
 impl Renderer {
-    pub fn new(gpu: &GpuContext, tiles: Vec<image::RgbaImage>) -> Self {
+    pub fn new(gpu: &GpuContext, tiles: Vec<image::RgbaImage>, settings: &Settings) -> Self {
         let pipelines = pipeline::create_chunk_pipelines(gpu);
         let textures = BlockTextures::load(&gpu.device, &gpu.queue, tiles);
 
@@ -338,7 +439,7 @@ impl Renderer {
 
         let (width, height) = gpu.size();
         let depth_view = create_depth_view(&gpu.device, width, height);
-        let hiz = std::env::var_os("MC_OCCLUSION").map(|_| hiz::HiZ::new(&gpu.device, &depth_view, (width, height)));
+        let hiz = settings.hiz.then(|| hiz::HiZ::new(&gpu.device, &depth_view, (width, height)));
         let shadow_view = gpu
             .device
             .create_texture(&wgpu::TextureDescriptor {
@@ -384,11 +485,12 @@ impl Renderer {
             start_time: Instant::now(),
             snapshot_time: None,
             pipelines,
-            mode: RenderMode::Textured,
+            mode: settings.mode,
             greedy: std::env::var("MC_NO_GREEDY").is_err(),
             clusters: HashMap::new(),
             partial: HashMap::new(),
             stale_clusters: Vec::with_capacity(64),
+            frozen_captures: 0,
             retired: HashMap::new(),
             globals_buffer,
             globals_bind_group,
@@ -397,7 +499,7 @@ impl Renderer {
             shadow_view,
             shadow_bind_group,
             shadow_matrix: None,
-            shadows_enabled: std::env::var_os("MC_NO_SHADOWS").is_none(),
+            shadows_enabled: settings.shadows,
             hiz,
             hud,
             stats: RenderStats::default(),
@@ -415,6 +517,21 @@ impl Renderer {
     pub fn cycle_mode(&mut self) -> RenderMode {
         self.mode = self.mode.next();
         self.mode
+    }
+
+    pub fn apply_settings(&mut self, gpu: &GpuContext, settings: &Settings) {
+        if self.hiz.is_some() != settings.hiz {
+            self.hiz = settings
+                .hiz
+                .then(|| hiz::HiZ::new(&gpu.device, &self.depth_view, gpu.size()));
+        }
+        self.shadows_enabled = settings.shadows;
+        self.mode = settings.mode;
+    }
+
+    /// 进入 F4 冻结视角：允许补采一次 Hi-Z，把当前可见集合定下来。
+    pub fn begin_frozen(&mut self) {
+        self.frozen_captures = 3;
     }
 
     pub fn prev_mode(&mut self) -> RenderMode {
@@ -471,6 +588,16 @@ impl Renderer {
         // 中间至少 4 帧那片地形是空的。所以先把旧几何放进 `retired`，
         // 新几何上传时再丢掉。
         self.stale_clusters.clear();
+        // A refined column can change boundary faces and AO in neighboring clusters.
+        for pos in world.refined_this_frame() {
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    let cp = ClusterPos::from_chunk(ChunkPos::new(pos.x + dx, pos.z + dz));
+                    self.partial.remove(&cp);
+                    self.stale_clusters.push(cp);
+                }
+            }
+        }
         self.stale_clusters
             .extend(self.clusters.iter().filter_map(|(cp, v)| {
                 if !in_range(cp) {
@@ -556,25 +683,18 @@ impl Renderer {
 
                 if !data.is_empty() {
                     let base = p.vertices.len() as u32;
-                    let mut index_start = p.indices.len() as u32;
                     p.vertices.reserve(data.vertices.len());
-                    p.indices.reserve(data.indices.len());
                     p.vertices.extend_from_slice(&data.vertices);
-                    p.indices.extend(data.indices.iter().map(|i| i + base));
                     p.quads += data.quads;
                     p.faces += data.faces;
                     p.holes += data.holes;
 
-                    let (ox, oz) = pos.origin();
+                    let mut indices = data.indices.as_slice();
                     for (layer, index_count) in data.section_counts.into_iter().enumerate() {
                         if index_count == 0 { continue; }
-                        let id = [ox, (layer * mesher::SECTION_HEIGHT) as i32, oz];
-                        let min = Vec3::from_array(id.map(|v| v as f32));
-                        let max = min + Vec3::new(CHUNK_SIZE_X as f32, mesher::SECTION_HEIGHT as f32, CHUNK_SIZE_Z as f32);
-                        p.min = p.min.min(min);
-                        p.max = p.max.max(max);
-                        p.sections.push(SectionDraw { index_start, index_count, min, max, id });
-                        index_start += index_count;
+                        let (section, rest) = indices.split_at(index_count as usize);
+                        indices = rest;
+                        p.append_section(idx, layer, base, section);
                     }
                 }
 
@@ -590,19 +710,20 @@ impl Renderer {
         }
     }
 
-    fn upload_cluster(&mut self, gpu: &GpuContext, cp: ClusterPos, p: PartialCluster) {
+    fn upload_cluster(&mut self, gpu: &GpuContext, cp: ClusterPos, mut p: PartialCluster) {
         // 新几何就绪，旧 LOD 的过渡几何可以退场了。
         let replaced = self.retired.remove(&cp).is_some();
-        if replaced || !p.indices.is_empty() {
+        if replaced || !p.vertices.is_empty() {
             self.shadow_matrix = None;
         }
-        if p.indices.is_empty() {
+        if p.vertices.is_empty() {
             self.clusters.insert(cp, None);
             return;
         }
 
         let label = format!("cluster-{}-{}", cp.x, cp.z);
-        let mesh = GpuMesh::from_vertices_indices(&gpu.device, &label, &p.vertices, &p.indices);
+        let (indices, sections) = p.pack_cells(cp.origin());
+        let mesh = GpuMesh::from_vertices_indices(&gpu.device, &label, &p.vertices, &indices);
 
         // 每簇一个原点 uniform（16 字节）
         let origin = cp.origin();
@@ -638,7 +759,7 @@ impl Renderer {
                 faces: p.faces,
                 step: p.step,
                 holes: p.holes,
-                sections: p.sections,
+                sections,
             }),
         );
     }
@@ -679,12 +800,15 @@ impl Renderer {
         &mut self,
         gpu: &mut GpuContext,
         camera: &Camera,
-        culling_camera: &Camera,
-        velocity: Vec3,
         overlay: Option<&str>,
-        snapshot_view: bool,
+        menu: Option<(&Settings, bool, Option<Action>)>,
+        // 自由视角：冻结上一次正常视角的剔除结果与光照，只换渲染相机。
+        frozen_view: Option<&Camera>,
     ) {
         let view_proj = camera.view_proj(gpu.aspect_ratio());
+        let snapshot_view = frozen_view.is_some();
+        // 冻结模式下沿用冻结相机的视锥与 Hi-Z，才能看到「正常视角实际提交了什么」。
+        let culling_camera = frozen_view.unwrap_or(camera);
         let culling_view_proj = culling_camera.view_proj(gpu.aspect_ratio());
         let elapsed = self.start_time.elapsed().as_secs_f32();
         let time_seconds = if snapshot_view {
@@ -761,11 +885,31 @@ impl Renderer {
 
         let mut drawn = 0usize;
         let mut culled = 0usize;
-        let mut occluded_sections = 0usize;
+        let mut occluded_cells = 0usize;
+        let mut in_view_cells = 0usize;
+        let cull_ms: f32;
         let mut triangles = 0usize;
         let mut draws = 0usize;
-        let capture = self.hiz.as_mut().is_some_and(|h| h.prepare(Instant::now())) && !snapshot_view;
+        // 冻结模式下不再持续采样，也不按相机位移作废缓存：画的就是冻结那一刻的可见集合。
+        // 进入冻结时补采一次，确保看到的是当前画面而不是最多 0.5 秒前的旧结果。
+        let ready = self.hiz.as_mut().is_some_and(|h| h.prepare(Instant::now()));
+        let capture = if snapshot_view {
+            let force =
+                self.frozen_captures > 0 && self.hiz.as_ref().is_some_and(hiz::HiZ::idle);
+            if force {
+                self.frozen_captures -= 1;
+            }
+            force
+        } else {
+            ready
+        };
         let hidden = self.hiz.as_ref().map(hiz::HiZ::hidden);
+        let hiz_ms = self.hiz.as_ref().map_or(0.0, hiz::HiZ::last_ms);
+        let displacement = if snapshot_view {
+            0.0
+        } else {
+            hidden.map_or(0.0, |s| s.displacement_squared(culling_camera.position))
+        };
         let mut candidates = Vec::new();
 
         if shadows && self.shadow_matrix != Some(light_view_proj) {
@@ -830,6 +974,7 @@ impl Renderer {
             pass.set_bind_group(1, &self.atlas_bind_group, &[]);
             pass.set_bind_group(3, &self.shadow_bind_group, &[]);
 
+            let cull_start = Instant::now();
             for cluster in self.clusters.values().flatten().chain(self.retired.values()) {
                 if !culling_frustum.intersects_aabb(cluster.min, cluster.max) {
                     culled += 1;
@@ -846,12 +991,13 @@ impl Renderer {
 
                 for c in &cluster.sections {
                     let in_frustum = culling_frustum.intersects_aabb(c.min, c.max);
-                    if capture && in_frustum { candidates.push((c.id, c.min, c.max)); }
-                    let occluded = in_frustum && hidden.is_some_and(|ids| ids.contains(&c.id));
-
-                    if occluded {
-                        occluded_sections += 1;
+                    in_view_cells += usize::from(in_frustum);
+                    if capture && in_frustum {
+                        candidates.push((c.id, c.min, c.max));
                     }
+                    let occluded = in_frustum
+                        && hidden.is_some_and(|s| s.hides(&c.id, displacement));
+                    occluded_cells += usize::from(occluded);
                     if in_frustum && !occluded {
                         if run_start.is_none() {
                             run_start = Some(c.index_start);
@@ -872,6 +1018,7 @@ impl Renderer {
                 draws += runs;
                 drawn += usize::from(runs > 0);
             }
+            cull_ms = cull_start.elapsed().as_secs_f32() * 1000.0;
 
         }
 
@@ -879,18 +1026,37 @@ impl Renderer {
             clusters: self.clusters.len() + self.retired.len(),
             drawn,
             culled,
-            occluded_sections,
+            occluded_cells,
+            in_view_cells,
+            cull_ms,
+            hiz_ms,
             triangles,
             draws,
         };
 
         if capture {
-            let motion = hiz::Prediction::new(culling_view_proj, velocity, (width, height), culling_camera);
-            self.hiz.as_mut().unwrap().capture(&mut encoder, culling_view_proj, motion, candidates);
+            self.hiz.as_mut().unwrap().capture(&mut encoder, culling_view_proj, camera, candidates);
         }
 
-        if let Some(text) = overlay {
+        if menu.is_some() || overlay.is_some() {
             let (w, h) = gpu.size();
+            self.hud.begin((w as f32, h as f32));
+            if let Some((settings, natural, hover)) = menu {
+                let MenuLayout {x, y, scale: s} = MenuLayout::new((w,h));
+                let width = MenuLayout::WIDTH;
+                self.hud.rect(0.0, 0.0, w as f32, h as f32, [0.0,0.0,0.0,0.5]);
+                self.hud.rect(x, y, width*s, MenuLayout::HEIGHT*s, [0.06,0.07,0.09,0.95]);
+                self.hud.text(x+(width-64.0)*s/2.0, y+5.0*s, s, [1.0;4], "SETTINGS");
+                for (i, action) in Action::ROWS.into_iter().enumerate() {
+                    let top = y+(MenuLayout::HEADER+i as f32*MenuLayout::ROW)*s;
+                    let disabled = action == Action::Generation && !natural;
+                    let color = if !disabled && Some(action) == hover { [0.23,0.36,0.46,1.0] } else { [0.16,0.18,0.2,1.0] };
+                    self.hud.rect(x+4.0*s, top, (width-8.0)*s, (MenuLayout::ROW-2.0)*s, color);
+                    let label = action.label(settings, natural);
+                    let ink = if disabled { [0.6,0.6,0.6,1.0] } else { [1.0;4] };
+                    self.hud.text(x+(width-8.0*label.len() as f32)*s/2.0, top+4.0*s, s, ink, &label);
+                }
+            } else if let Some(text) = overlay {
             let lines: Vec<&str> = text.lines().collect();
 
             let scale = 2.0f32;
@@ -900,7 +1066,6 @@ impl Renderer {
             let box_w = max_chars as f32 * 8.0 * scale + pad * 2.0;
             let box_h = lines.len() as f32 * line_h + pad * 2.0;
 
-            self.hud.begin((w as f32, h as f32));
             self.hud.rect(8.0, 8.0, box_w, box_h, [0.0, 0.0, 0.0, 0.55]);
             for (i, line) in lines.iter().enumerate() {
                 self.hud.text(
@@ -910,6 +1075,7 @@ impl Renderer {
                     [1.0, 1.0, 1.0, 1.0],
                     line,
                 );
+            }
             }
             self.hud.finish(&gpu.queue);
 

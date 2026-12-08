@@ -23,7 +23,7 @@ use winit::window::Window;
 pub mod buffer;
 
 pub struct GpuContext {
-    /// 适配器信息（GPU 名字、后端、驱动版本），只用来打日志。
+    /// 实际渲染适配器，供日志和 F3 面板显示。
     pub adapter_info: wgpu::AdapterInfo,
     /// 窗口画面。`'static` 是因为窗口被 `Arc` 持有，生命周期足够长。
     pub surface: wgpu::Surface<'static>,
@@ -38,12 +38,12 @@ pub struct GpuContext {
 }
 
 impl GpuContext {
-    pub fn new(window: Arc<Window>) -> Self {
+    pub fn new(window: Arc<Window>, vsync: bool) -> Self {
         // wgpu 的初始化接口全是 async；桌面端没有运行时，用 pollster 直接阻塞跑完。
-        pollster::block_on(Self::new_async(window))
+        pollster::block_on(Self::new_async(window, vsync))
     }
 
-    async fn new_async(window: Arc<Window>) -> Self {
+    async fn new_async(window: Arc<Window>, vsync: bool) -> Self {
         // ---- 1. Instance：进入后端 ----
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::all(),
@@ -109,7 +109,7 @@ impl GpuContext {
 
         // 垂直同步：把提交节奏锁到显示器刷新率（不撕裂，但会限帧）。
         // 想测性能上限时：设环境变量 `MC_NO_VSYNC=1`，或运行时按 V 键切换。
-        config.present_mode = if std::env::var("MC_NO_VSYNC").is_ok() {
+        config.present_mode = if !vsync {
             wgpu::PresentMode::AutoNoVsync
         } else {
             wgpu::PresentMode::AutoVsync

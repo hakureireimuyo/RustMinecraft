@@ -1,3 +1,5 @@
 /target
+/settings.json
+/settings.*.tmp
 .VSCodeCounter/
 assets/textures/*.png

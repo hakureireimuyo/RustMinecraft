@@ -3,7 +3,7 @@
 //! 子模块分工：
 //! - `coords`  : 世界坐标 / 区块坐标 / 局部坐标的换算（坐标系是第一大坑）
 //! - `block`   : 方块 ID 与属性表（贴图层、颜色乘数）
-//! - `chunk`   : 16×256×16 的方块数组
+//! - `chunk`   : 16×512×16 的方块数组
 //! - `terrain` : 地形生成（纯函数，同种子 = 同地形）
 //! - `mesher`  : 区块 → 顶点/索引（面剔除 + 贪心合并 + AO）
 //!
@@ -36,7 +36,7 @@ use std::time::Instant;
 use block::BlockId;
 use chunk::Chunk;
 use coords::{CHUNK_SIZE_Y, ChunkPos};
-use surface::{SolidSpan, SurfaceChunk};
+use surface::{ColumnStep, SolidSpan, SurfaceChunk};
 use terrain::{MapKind, Terrain};
 
 /// 相机移动超过这么多区块才重建待办队列
@@ -53,12 +53,18 @@ const FULL_MARGIN: i32 = 4;
 
 /// 区块的两种精度。
 ///
-/// - `Full`    ：完整 16×256×16 方块数组（128 KB），供全细节 mesh 与方块编辑
+/// - `Full`    ：完整 16×512×16 方块数组（256 KiB），供全细节 mesh 与方块编辑
 /// - `Surface` ：逐列实心区间（大小随洞穴与空岛数量变化），远景 LOD 用
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ChunkKind {
     Full,
     Surface,
+}
+
+#[derive(Clone, Copy)]
+enum GenerationTarget {
+    Full,
+    Surface(ColumnStep),
 }
 
 pub enum ChunkSlot {
@@ -108,9 +114,10 @@ impl ChunkSlot {
 pub struct World {
     chunks: HashMap<ChunkPos, ChunkSlot>,
     terrain: Terrain,
+    refined: Vec<ChunkPos>,
     memory_bytes: usize,
-    /// 待生成的区块，已按「由近到远」排好；`true` = 需要全细节
-    queue: Vec<(ChunkPos, bool)>,
+    /// 待生成的区块及目标精度，按由近到远排列。
+    queue: Vec<(ChunkPos, GenerationTarget)>,
     cursor: usize,
     queue_center: Option<ChunkPos>,
     queue_detail: i32,
@@ -130,6 +137,7 @@ impl World {
         Self {
             chunks: HashMap::new(),
             terrain: Terrain::new(seed, kind),
+            refined: Vec::new(),
             memory_bytes: 0,
             queue: Vec::new(),
             cursor: 0,
@@ -160,6 +168,15 @@ impl World {
 
     pub fn loaded_count(&self) -> usize {
         self.chunks.len()
+    }
+
+    pub fn set_generation_lod(&mut self, enabled: bool) {
+        self.terrain.set_generation_lod(enabled);
+        self.queue_center = None;
+    }
+
+    pub fn refined_this_frame(&self) -> &[ChunkPos] {
+        &self.refined
     }
 
     pub fn full_count(&self) -> usize {
@@ -364,6 +381,7 @@ impl World {
         budget_surface: usize,
         deadline: Instant,
     ) {
+        self.refined.clear();
         let stale = match self.queue_center {
             Some(c) => {
                 (c.x - center.x).abs() > QUEUE_SLACK || (c.z - center.z).abs() > QUEUE_SLACK
@@ -382,11 +400,12 @@ impl World {
         let mut made_surface = 0usize;
 
         while self.cursor < self.queue.len() {
-            let (pos, want_full) = self.queue[self.cursor];
+            let (pos, target) = self.queue[self.cursor];
             let satisfied = match self.chunks.get(&pos) {
                 Some(ChunkSlot::Full(_)) => true,
                 // 只有 Surface 不够 —— 需要升级成全细节
-                Some(ChunkSlot::Surface(_)) => !want_full,
+                Some(ChunkSlot::Surface(s)) => matches!(target, GenerationTarget::Surface(step) if
+                    s.step == step || (s.step != ColumnStep::Exact && (s.step as usize) < step as usize)),
                 None => false,
             };
             if satisfied {
@@ -397,22 +416,25 @@ impl World {
                 break;
             }
 
-            if want_full {
+            if let GenerationTarget::Surface(step) = target {
+                if made_surface >= budget_surface {
+                    break;
+                }
+                let chunk = self.terrain.generate_far_surface(pos, step);
+                self.memory_bytes += chunk.byte_size();
+                if let Some(old) = self.chunks.insert(pos, ChunkSlot::Surface(Box::new(chunk))) {
+                    self.refined.push(pos);
+                    self.memory_bytes -= old.byte_size();
+                } else {
+                    self.surface_count += 1;
+                }
+                made_surface += 1;
+            } else {
                 if made_full >= budget_full {
                     break;
                 }
                 self.make_full(pos);
                 made_full += 1;
-            } else {
-                if made_surface >= budget_surface {
-                    break;
-                }
-                let chunk = self.terrain.generate_surface(pos);
-                let bytes = chunk.byte_size();
-                self.chunks.insert(pos, ChunkSlot::Surface(Box::new(chunk)));
-                self.memory_bytes += bytes;
-                self.surface_count += 1;
-                made_surface += 1;
             }
             self.cursor += 1;
         }
@@ -457,7 +479,12 @@ impl World {
             Some(ChunkSlot::Surface(surface)) => {
                 self.surface_count -= 1;
                 self.memory_bytes = self.memory_bytes.saturating_sub(surface.byte_size());
-                Chunk::from_surface(*surface)
+                if surface.step != ColumnStep::Exact {
+                    self.refined.push(pos);
+                    self.terrain.generate_chunk(pos)
+                } else {
+                    Chunk::from_surface(*surface)
+                }
             }
             None => self.terrain.generate_chunk(pos),
             Some(ChunkSlot::Full(_)) => unreachable!("full chunk is already loaded"),
@@ -478,6 +505,9 @@ impl World {
         let detail = detail_radius + FULL_MARGIN;
         let outer2 = (outer as i64) * (outer as i64);
         let detail2 = (detail as i64) * (detail as i64);
+        let far_band = i64::from((outer - detail).max(0));
+        let medium2 = (i64::from(detail) + far_band / 3).pow(2);
+        let coarse2 = (i64::from(detail) + 2 * far_band / 3).pow(2);
         let side = (2 * outer + 1) as usize;
         let mut queue = Vec::with_capacity(side * side);
 
@@ -490,8 +520,20 @@ impl World {
                         continue;
                     }
                     let pos = ChunkPos::new(center.x + dx, center.z + dz);
-                    let want_full = d2 <= detail2;
-                    queue.push((pos, want_full));
+                    let target = if d2 <= detail2 {
+                        GenerationTarget::Full
+                    } else {
+                        GenerationTarget::Surface(if !self.terrain.approximate_far() {
+                            ColumnStep::Exact
+                        } else if d2 <= medium2 {
+                            ColumnStep::Two
+                        } else if d2 <= coarse2 {
+                            ColumnStep::Four
+                        } else {
+                            ColumnStep::Eight
+                        })
+                    };
+                    queue.push((pos, target));
                 }
             }
         }
@@ -592,6 +634,49 @@ mod tests {
         assert!(world.has_neighbors(center));
         assert_eq!(world.full_count(), 10);
         assert!(world.pending_count() > 100_000);
+    }
+
+    #[test]
+    fn generation_setting_replaces_distant_data_without_moving_the_camera() {
+        let center = ChunkPos::new(0, 0);
+        let far = ChunkPos::new(6, 0);
+        let mut world = World::new(20261205);
+        for (setting, expected) in [(false, ColumnStep::Exact), (true, ColumnStep::Four), (false, ColumnStep::Exact)] {
+            world.set_generation_lod(setting);
+            world.stream(center, 0, 6, 200, 200, Instant::now() + std::time::Duration::from_secs(30));
+            let Some(ChunkSlot::Surface(s)) = world.slot(far) else { panic!("missing far chunk"); };
+            assert_eq!(s.step, expected);
+            assert!(world.chunk(center).is_some());
+        }
+    }
+
+    #[test]
+    fn generation_lod_stream_refines_to_the_original_world() {
+        let seed = 20261205;
+        let pos = ChunkPos::new(-22, 0);
+        let mut world = World::with_map(seed, MapKind::GenerationLod);
+        let exact = Terrain::new(seed, MapKind::Natural).generate_chunk(pos);
+        let deadline = || Instant::now() + std::time::Duration::from_secs(30);
+        for (cx, step) in [(0, ColumnStep::Eight), (-6, ColumnStep::Four), (-12, ColumnStep::Two)] {
+            world.stream(ChunkPos::new(cx, 0), 0, 24, 200, 3000, deadline());
+            let Some(ChunkSlot::Surface(far)) = world.slot(pos) else {
+                panic!("missing distant surface");
+            };
+            assert_eq!(far.step, step);
+            assert!((0..CHUNK_SIZE_Z).any(|z| {
+                (0..CHUNK_SIZE_X).any(|x| far.column(x, z) != exact.surface().column(x, z))
+            }));
+        }
+        world.stream(pos, 0, 24, 1, 0, deadline());
+        assert!(world.refined_this_frame().contains(&pos));
+        let near = world.chunk(pos).unwrap();
+        for z in 0..CHUNK_SIZE_Z {
+            for x in 0..CHUNK_SIZE_X {
+                for y in 0..CHUNK_SIZE_Y {
+                    assert_eq!(near.get(x, y, z), exact.get(x, y, z));
+                }
+            }
+        }
     }
 
     #[test]
