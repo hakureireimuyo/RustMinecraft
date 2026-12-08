@@ -71,8 +71,9 @@ pub struct App {
     natural: bool,
     cpu: String,
     gpu_name: String,
-    /// 每秒一行的性能日志（`MC_NO_METRICS=1` 可关闭）
+    /// 每秒一行的性能日志（`--metrics` 启动时才创建）
     metrics: Option<crate::metrics::Metrics>,
+    metrics_enabled: bool,
     /// F3 面板开关
     show_debug: bool,
     /// 平滑后的 FPS
@@ -84,7 +85,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(requested: Option<MapKind>) -> Self {
+    pub fn new(requested: Option<MapKind>, metrics_enabled: bool) -> Self {
         let mut settings = Settings::load(SETTINGS_FILE.as_ref()).unwrap_or_else(|e| {
             log::warn!("读取设置失败，将使用默认值: {e}");
             Settings::default()
@@ -125,6 +126,7 @@ impl App {
             cpu,
             gpu_name: String::new(),
             metrics: None,
+            metrics_enabled,
             natural: kind != MapKind::OcclusionTest,
             menu_open: false,
             cursor: None,
@@ -202,7 +204,7 @@ impl App {
 
 impl Default for App {
     fn default() -> Self {
-        Self::new(None)
+        Self::new(None, false)
     }
 }
 
@@ -228,8 +230,8 @@ impl ApplicationHandler for App {
         self.gpu_name = gpu.adapter_info.name.to_ascii_uppercase();
         let renderer = Renderer::new(&gpu, tiles, &self.settings);
 
-        // 每秒一行的性能日志；用 MC_STAGE 给整次运行打标签。
-        if std::env::var_os("MC_NO_METRICS").is_none() {
+        // 每秒一行的性能日志；需要显式 --metrics 启动，用 MC_STAGE 给整次运行打标签。
+        if self.metrics_enabled {
             let dir = std::env::var("MC_METRICS_DIR").unwrap_or_else(|_| "metrics".into());
             match crate::metrics::Metrics::create(dir.as_ref(), &self.cpu, &self.gpu_name) {
                 Ok(m) => {
