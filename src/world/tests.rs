@@ -1,0 +1,321 @@
+use std::time::Instant;
+
+use super::*;
+use crate::world::coords::{CHUNK_SIZE_X, CHUNK_SIZE_Z};
+
+#[test]
+fn occlusion_map_has_hidden_and_visible_targets_from_spawn() {
+    let mut world = World::with_map(0, MapKind::OcclusionTest);
+    for z in -2..=3 {
+        for x in 0..=2 {
+            let pos = ChunkPos::new(x, z);
+            let surface = world.terrain.generate_surface(pos);
+            world.chunks.insert(pos, ChunkSlot::Surface(Box::new(surface)));
+        }
+    }
+    let eye = [8.0, 40.0, 56.0];
+    // Probe the front faces of the towers, not points buried inside them.
+    for (x, y, hidden) in [(8, 40, true), (8, 84, false), (46, 40, false)] {
+        assert_ne!(world.block_at(x, y, -17), block::AIR);
+        assert_eq!(world.ray_occluded(eye, glam::Vec3::new(x as f32, y as f32, -16.0)), hidden);
+    }
+}
+
+#[test]
+fn initial_stream_loads_nearby_chunks_within_the_frame_budget() {
+    let mut world = World::new(20261205);
+    let center = ChunkPos::new(-1, 0);
+    let deadline = Instant::now() + std::time::Duration::from_secs(10);
+
+    world.stream(center, 16, 192, 2, 12, Instant::now());
+    assert_eq!(world.loaded_count(), 0);
+    world.stream(center, 16, 192, 2, 12, deadline);
+    assert!(world.chunk(center).is_some());
+    assert_eq!((world.loaded_count(), world.full_count()), (2, 2));
+
+    for _ in 0..4 {
+        world.stream(center, 16, 192, 2, 12, deadline);
+    }
+    assert!(world.has_neighbors(center));
+    assert_eq!(world.full_count(), 10);
+    assert!(world.pending_count() > 100_000);
+}
+
+#[test]
+fn generation_setting_replaces_distant_data_without_moving_the_camera() {
+    let center = ChunkPos::new(0, 0);
+    let far = ChunkPos::new(6, 0);
+    let mut world = World::new(20261205);
+    for (setting, expected) in [(false, ColumnStep::Exact), (true, ColumnStep::Four), (false, ColumnStep::Exact)] {
+        world.set_generation_lod(setting);
+        world.stream(center, 0, 6, 200, 200, Instant::now() + std::time::Duration::from_secs(30));
+        let Some(ChunkSlot::Surface(s)) = world.slot(far) else { panic!("missing far chunk"); };
+        assert_eq!(s.step, expected);
+        assert!(world.chunk(center).is_some());
+    }
+}
+
+#[test]
+fn generation_lod_stream_refines_to_the_original_world() {
+    let seed = 20261205;
+    let pos = ChunkPos::new(-22, 0);
+    let mut world = World::with_map(seed, MapKind::GenerationLod);
+    let exact = Terrain::new(seed, MapKind::Natural).generate_chunk(pos);
+    let deadline = || Instant::now() + std::time::Duration::from_secs(30);
+    for (cx, step) in [(0, ColumnStep::Eight), (-6, ColumnStep::Four), (-12, ColumnStep::Two)] {
+        world.stream(ChunkPos::new(cx, 0), 0, 24, 200, 3000, deadline());
+        let Some(ChunkSlot::Surface(far)) = world.slot(pos) else {
+            panic!("missing distant surface");
+        };
+        assert_eq!(far.step, step);
+        assert!((0..CHUNK_SIZE_Z).any(|z| {
+            (0..CHUNK_SIZE_X).any(|x| far.column(x, z) != exact.surface().column(x, z))
+        }));
+    }
+    world.stream(pos, 0, 24, 1, 0, deadline());
+    assert!(world.refined_this_frame().contains(&pos));
+    let near = world.chunk(pos).unwrap();
+    for z in 0..CHUNK_SIZE_Z {
+        for x in 0..CHUNK_SIZE_X {
+            for y in 0..CHUNK_SIZE_Y {
+                assert_eq!(near.get(x, y, z), exact.get(x, y, z));
+            }
+        }
+    }
+}
+
+#[test]
+fn upgrading_a_surface_keeps_its_spans_and_occupancy() {
+    let pos = ChunkPos::new(-2, 1);
+    let (x, z) = pos.origin();
+    let mut world = World::new(20261205);
+    let surface = world.terrain.generate_surface(pos);
+    let spans = surface.column(0, 0).to_vec();
+    world.chunks.insert(pos, ChunkSlot::Surface(Box::new(surface)));
+    world.surface_count = 1;
+    let before: Vec<_> = (0..CHUNK_SIZE_Y as i32).map(|y| world.block_at(x, y, z)).collect();
+
+    world.make_full(pos);
+
+    assert_eq!((world.full_count(), world.surface_count()), (1, 0));
+    assert_eq!(world.column(x, z), spans);
+    for (y, id) in before.into_iter().enumerate() {
+        assert_eq!(world.block_at(x, y as i32, z), id);
+    }
+}
+
+fn world_with_wall(
+    pos: ChunkPos,
+    block_id: BlockId,
+    opening_z: Option<i32>,
+) -> World {
+    let mut world = World::new(0);
+    let mut surface = SurfaceChunk::new();
+    for z in 0..CHUNK_SIZE_Z as i32 {
+        for x in 0..CHUNK_SIZE_X as i32 {
+            if x == 6 && opening_z != Some(z) {
+                surface.push_column(&[SolidSpan {
+                    start: 0,
+                    end: CHUNK_SIZE_Y as u16,
+                    base: block_id,
+                    grassy: false,
+                }]);
+            } else {
+                surface.push_column(&[]);
+            }
+        }
+    }
+    world
+        .chunks
+        .insert(pos, ChunkSlot::Surface(Box::new(surface)));
+    world
+}
+
+#[test]
+fn line_of_sight_detects_solid_walls_but_respects_openings() {
+    let from = [2.5, 10.0, 8.5];
+    let to = glam::Vec3::new(13.5, 10.0, 8.5);
+
+    let pos = ChunkPos::new(0, 0);
+    assert!(world_with_wall(pos, block::STONE, None).ray_occluded(from, to));
+    assert!(!world_with_wall(pos, block::STONE, Some(8)).ray_occluded(from, to));
+}
+
+#[test]
+fn cutout_foliage_does_not_count_as_a_solid_sight_blocker() {
+    let world = world_with_wall(ChunkPos::new(0, 0), block::OAK_LEAVES, None);
+
+    assert!(!world.ray_occluded([2.5, 10.0, 8.5], glam::Vec3::new(13.5, 10.0, 8.5)));
+}
+
+#[test]
+fn unloaded_columns_are_treated_as_open() {
+    let world = World::new(0);
+
+    assert!(!world.ray_occluded([-2.5, 10.0, 8.5], glam::Vec3::new(13.5, 10.0, 8.5)));
+}
+
+#[test]
+fn line_of_sight_works_across_negative_chunk_coordinates() {
+    let world = world_with_wall(ChunkPos::new(-1, 0), block::STONE, None);
+
+    assert!(world.ray_occluded(
+        [-14.5, 10.0, 8.5],
+        glam::Vec3::new(-1.5, 10.0, 8.5)
+    ));
+}
+
+#[test]
+fn occlusion_samples_include_cave_floor_and_ceiling_surfaces() {
+    let mut world = World::new(0);
+    let mut surface = SurfaceChunk::new();
+    let spans = [
+        SolidSpan {
+            start: 0,
+            end: 5,
+            base: block::STONE,
+            grassy: false,
+        },
+        SolidSpan {
+            start: 10,
+            end: 20,
+            base: block::STONE,
+            grassy: false,
+        },
+    ];
+    for _ in 0..CHUNK_SIZE_X * CHUNK_SIZE_Z {
+        surface.push_column(&spans);
+    }
+    world
+        .chunks
+        .insert(ChunkPos::new(0, 0), ChunkSlot::Surface(Box::new(surface)));
+
+    let samples = world.occlusion_points(ChunkPos::new(0, 0));
+    assert!(samples.iter().any(|point| (point.y - 4.98).abs() < 0.001));
+    assert!(samples.iter().any(|point| (point.y - 10.02).abs() < 0.001));
+}
+
+#[test]
+fn fixed_occlusion_workload_benchmark() {
+    use std::hint::black_box;
+
+    const WARMUP: usize = 10;
+    const BATCHES: usize = 7;
+    const ITERATIONS: usize = 50;
+
+    let mut world = World::new(20261205);
+    for z in -3..=3 {
+        for x in -3..=3 {
+            let pos = ChunkPos::new(x, z);
+            let surface = world.terrain.generate_surface(pos);
+            world
+                .chunks
+                .insert(pos, ChunkSlot::Surface(Box::new(surface)));
+        }
+    }
+    let mut targets = Vec::new();
+    for z in -2..=2 {
+        for x in -2..=2 {
+            let pos = ChunkPos::new(x, z);
+            let points = world.occlusion_points(pos);
+            if !points.is_empty() {
+                let mesh = mesher::build_mesh(&world, pos, true, [0; 3], 1).unwrap();
+                targets.push((pos, points, mesh.indices.len() / 3));
+            }
+        }
+    }
+    let from = [-8.0, 96.0, -8.0];
+    let camera_xz = glam::Vec2::new(from[0], from[2]);
+    let occluded: Vec<_> = targets
+        .iter()
+        .map(|(pos, points, _)| {
+            let center = glam::Vec2::new(
+                pos.x as f32 * CHUNK_SIZE_X as f32 + CHUNK_SIZE_X as f32 * 0.5,
+                pos.z as f32 * CHUNK_SIZE_Z as f32 + CHUNK_SIZE_Z as f32 * 0.5,
+            );
+            camera_xz.distance(center) > 32.0
+                && points.iter().all(|point| world.ray_occluded(from, *point))
+        })
+        .collect();
+    assert!(!targets.is_empty());
+    let occluded_count = occluded.iter().filter(|occluded| **occluded).count();
+    assert!(occluded_count > 0);
+    assert!(occluded_count < targets.len());
+    let total_triangles: usize = targets.iter().map(|(_, _, triangles)| triangles).sum();
+    let culled_triangles: usize = targets
+        .iter()
+        .zip(&occluded)
+        .filter_map(|((_, _, triangles), occluded)| occluded.then_some(*triangles))
+        .sum();
+    assert!(total_triangles > 0);
+
+    for _ in 0..WARMUP {
+        let mut triangles = 0usize;
+        for ((pos, points, chunk_triangles), expected) in targets.iter().zip(&occluded) {
+            let center = glam::Vec2::new(
+                pos.x as f32 * CHUNK_SIZE_X as f32 + CHUNK_SIZE_X as f32 * 0.5,
+                pos.z as f32 * CHUNK_SIZE_Z as f32 + CHUNK_SIZE_Z as f32 * 0.5,
+            );
+            let hidden = camera_xz.distance(center) > 32.0
+                && points.iter().all(|point| world.ray_occluded(from, *point));
+            assert_eq!(hidden, *expected);
+            if !hidden {
+                triangles += *chunk_triangles;
+            }
+        }
+        black_box(triangles);
+    }
+
+    let mut baseline_batch_us = Vec::with_capacity(BATCHES);
+    let mut occlusion_batch_us = Vec::with_capacity(BATCHES);
+    for _ in 0..BATCHES {
+        let start = Instant::now();
+        for _ in 0..ITERATIONS {
+            let triangles: usize = targets
+                .iter()
+                .map(|(_, _, chunk_triangles)| *chunk_triangles)
+                .sum();
+            black_box(triangles);
+        }
+        baseline_batch_us.push(
+            start.elapsed().as_secs_f64() * 1_000_000.0 / (ITERATIONS * targets.len()) as f64,
+        );
+
+        let start = Instant::now();
+        for _ in 0..ITERATIONS {
+            let mut triangles = 0usize;
+            for ((pos, points, chunk_triangles), expected) in
+                targets.iter().zip(&occluded)
+            {
+                let center = glam::Vec2::new(
+                    pos.x as f32 * CHUNK_SIZE_X as f32 + CHUNK_SIZE_X as f32 * 0.5,
+                    pos.z as f32 * CHUNK_SIZE_Z as f32 + CHUNK_SIZE_Z as f32 * 0.5,
+                );
+                let hidden = camera_xz.distance(center) > 32.0
+                    && points.iter().all(|point| world.ray_occluded(from, *point));
+                debug_assert_eq!(hidden, *expected);
+                if !hidden {
+                    triangles += *chunk_triangles;
+                }
+            }
+            black_box(triangles);
+        }
+        occlusion_batch_us.push(
+            start.elapsed().as_secs_f64() * 1_000_000.0 / (ITERATIONS * targets.len()) as f64,
+        );
+    }
+    baseline_batch_us.sort_by(f64::total_cmp);
+    occlusion_batch_us.sort_by(f64::total_cmp);
+    eprintln!(
+        "fixed occlusion CPU comparison: no-cull bookkeeping {:.3} us/chunk, \
+         LOS classification {:.2} us/chunk; \
+         culled {}/{} chunks, {} of {} triangles ({:.1}%)",
+        baseline_batch_us[BATCHES / 2],
+        occlusion_batch_us[BATCHES / 2],
+        occluded_count,
+        targets.len(),
+        culled_triangles,
+        total_triangles,
+        culled_triangles as f64 * 100.0 / total_triangles as f64
+    );
+}
