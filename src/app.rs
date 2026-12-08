@@ -59,6 +59,7 @@ pub struct App {
     camera: Camera,
     movement: Option<Movement>,
     preview: Option<crate::preview::Preview>,
+    preview_flight: crate::preview::Flight,
     seed: u32,
     map_kind: MapKind,
     free_camera: Option<Camera>,
@@ -111,17 +112,19 @@ impl App {
         }).to_ascii_uppercase();
         let seed = preview.map_or(WORLD_SEED, |p| p.seed.unwrap_or_else(|| getrandom::u32().expect("无法获取随机地图种子")));
         log::info!("地图: {kind:?} | 种子: {seed} | Hi-Z: {}", settings.hiz);
+        let world = if let Some(p) = preview { World::preview(seed, kind, p) } else { World::with_map(seed, kind) };
         Self {
             window: None,
             gpu: None,
             renderer: None,
             seed,
             map_kind: kind,
-            world: if let Some(p) = preview { World::preview(seed, kind, p) } else { World::with_map(seed, kind) },
-            camera: if let Some(p) = preview { p.size.camera() } else { match kind {
+            camera: if let Some(p) = preview { p.size.camera(&world) } else { match kind {
                 MapKind::Natural | MapKind::GenerationLod => Camera::default(),
                 MapKind::OcclusionTest => Camera::new(glam::Vec3::new(8.0, 40.0, 56.0), 0.0, 0.0),
             } },
+            world,
+            preview_flight: Default::default(),
             free_camera: None,
             preview,
             movement: preview.is_none().then_some(Movement::Free),
@@ -319,6 +322,9 @@ impl ApplicationHandler for App {
                 }
                 self.input
                     .on_key(event.physical_key, event.state == ElementState::Pressed);
+                if self.preview.is_some() && self.input.preview_axes() == glam::Vec3::ZERO {
+                    self.preview_flight.reset();
+                }
             }
 
             // 左键点击 → 抓住光标，进入「视角控制」模式
@@ -347,6 +353,7 @@ impl ApplicationHandler for App {
             WindowEvent::Focused(false) => {
                 if let Some(player) = &mut self.movement { player.clear_taps(); }
                 self.input.clear_keys();
+                self.preview_flight.reset();
                 if self.grabbed {
                     self.set_grab(false);
                 }
@@ -381,7 +388,8 @@ impl ApplicationHandler for App {
                         Ok(seed) => {
                             self.seed = if seed == self.seed { seed.wrapping_add(1) } else { seed };
                             self.world = World::preview(self.seed, self.map_kind, p);
-                            self.camera = p.size.camera();
+                            self.camera = p.size.camera(&self.world);
+                            self.preview_flight.reset();
                             renderer.bake_preview(gpu, &self.world, p.size, self.camera.position);
                             log::info!("新预览种子: {}", self.seed);
                         }
@@ -449,8 +457,14 @@ impl ApplicationHandler for App {
                         player.advance(&mut self.camera, axes, speed,
                         self.input.just_pressed(KeyCode::Space), dt, &self.world);
                     } else if let Some(p) = self.preview {
-                        if self.input.just_pressed(KeyCode::Home) { self.camera = p.size.camera(); }
-                        else { self.camera.fly(axes, speed * (p.size.blocks() as f32 / 32.0), dt); }
+                        if self.input.just_pressed(KeyCode::Home) {
+                            self.camera = p.size.camera(&self.world);
+                            self.preview_flight.reset();
+                        } else {
+                            let axes = self.input.preview_axes();
+                            let speed = self.preview_flight.speed(axes != glam::Vec3::ZERO, FLY_SPEED, dt);
+                            self.camera.fly(axes, speed, dt);
+                        }
                     }
                 }
 
@@ -514,7 +528,7 @@ impl ApplicationHandler for App {
                         &self.gpu_name,
                     ) } else {
                         let p = self.preview.expect("observer has a preview profile");
-                        format!("TERRAIN PREVIEW  |  SEED {}  |  SIZE {}  |  GEN STEP {}  |  AUTO MESH LOD\nWASD MOVE   SPACE / SHIFT UP / DOWN   CTRL FAST\nR RANDOM SEED   CLICK LOOK   ESC RELEASE   HOME OVERVIEW   F3 HIDE", self.seed, p.size.blocks(), p.generation as usize)
+                        format!("TERRAIN PREVIEW  |  SEED {}  |  SIZE {}  |  GEN STEP {}  |  AUTO MESH LOD\nWASD / ARROWS MOVE   HOLD FOR SPEED   SPACE / SHIFT UP / DOWN\nR RANDOM SEED   CLICK LOOK   ESC RELEASE   HOME RESET   F3 HIDE", self.seed, p.size.blocks(), p.generation as usize)
                     };
                 }
                 let overlay = if self.show_debug && !self.menu_open {

@@ -4,6 +4,10 @@ use std::time::Instant;
 fn finite_preview_is_complete_and_its_outer_faces_can_be_meshed() {
     let p = crate::preview::Preview::default();
     let world = World::preview(0, MapKind::OcclusionTest, p);
+    let start = p.size.camera(&world);
+    assert_eq!(start.position, crate::preview::Size::parse("10x").unwrap().camera(&world).position);
+    let local_top = world.slot(ChunkPos::from_block(start.position.x as i32, start.position.z as i32)).unwrap().max_y();
+    assert!((1.0..=32.0).contains(&(start.position.y - local_top as f32)));
     let half = p.size.half_chunks();
     assert_eq!(world.surface_count(), (2 * half).pow(2) as usize);
     assert_eq!(world.pending_count(), 0);

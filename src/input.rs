@@ -77,6 +77,7 @@ impl InputState {
         if self.is_held(KeyCode::KeyW) {
             forward += 1.0;
         }
+
         if self.is_held(KeyCode::KeyS) {
             forward -= 1.0;
         }
@@ -94,6 +95,18 @@ impl InputState {
         }
 
         Vec3::new(right, up, forward)
+    }
+
+    pub fn preview_axes(&self) -> Vec3 {
+        let held = |a, b| (self.is_held(a) || self.is_held(b)) as i32;
+        Vec3::new(
+            (held(KeyCode::KeyD, KeyCode::ArrowRight) - held(KeyCode::KeyA, KeyCode::ArrowLeft))
+                as f32,
+            self.is_held(KeyCode::Space) as i32 as f32
+                - self.is_held(KeyCode::ShiftLeft) as i32 as f32,
+            (held(KeyCode::KeyW, KeyCode::ArrowUp) - held(KeyCode::KeyS, KeyCode::ArrowDown))
+                as f32,
+        )
     }
 
     /// 失焦时调用：否则「按住 W 切走窗口」会导致回来时角色自己一直往前走。
