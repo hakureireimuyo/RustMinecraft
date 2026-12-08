@@ -18,10 +18,13 @@ pub struct Frame {
     pub frame_ms: f32,
     pub stream_ms: f32,
     pub mesh_ms: f32,
+    pub mesh_build_ms: f32,
+    pub upload_ms: f32,
     pub render_ms: f32,
     pub cull_ms: f32,
     pub hiz_ms: f32,
     pub triangles: u32,
+    pub drawn_vertices: u32,
     pub draws: u32,
     pub drawn: u32,
     pub culled: u32,
@@ -35,6 +38,10 @@ pub struct Row {
     pub quads: u64,
     pub faces: u64,
     pub holes: u64,
+    pub vertices: u64,
+    pub indices: u64,
+    /// 各 LOD 步长下的聚簇数，如 `1x12 2x8`
+    pub lod: String,
     pub clusters: u32,
     pub mode: &'static str,
     pub hiz: bool,
@@ -61,6 +68,9 @@ struct Acc {
     mesh: f64,
     render: f64,
     cull: f64,
+    mesh_build: f64,
+    upload: f64,
+    drawn_vertices: f64,
     triangles: f64,
     draws: f64,
     drawn: f64,
@@ -117,7 +127,8 @@ impl Metrics {
     const HEADER: &'static str = "time,elapsed_s,stage,mode,hiz,shadows,vsync,gen_lod,detail,distance,\
 fps,frames,frame_ms,frame_max_ms,stream_ms,mesh_ms,render_ms,cull_ms,hiz_ms,\
 clusters,drawn,culled,occluded_cells,in_view_cells,triangles,draws,quads,faces,holes,\
-chunks,full,surface,pending,memory_mb,x,y,z,chunk_x,chunk_z";
+chunks,full,surface,pending,memory_mb,x,y,z,chunk_x,chunk_z,\
+mesh_build_ms,upload_ms,verts_built,indices_built,verts_drawn,tris_built,lod_steps";
 
     pub fn path(&self) -> &Path {
         &self.path
@@ -136,6 +147,9 @@ chunks,full,surface,pending,memory_mb,x,y,z,chunk_x,chunk_z";
         a.mesh += f.mesh_ms as f64;
         a.render += f.render_ms as f64;
         a.cull += f.cull_ms as f64;
+        a.mesh_build += f.mesh_build_ms as f64;
+        a.upload += f.upload_ms as f64;
+        a.drawn_vertices += f.drawn_vertices as f64;
         a.triangles += f.triangles as f64;
         a.draws += f.draws as f64;
         a.drawn += f.drawn as f64;
@@ -198,6 +212,13 @@ chunks,full,surface,pending,memory_mb,x,y,z,chunk_x,chunk_z";
             format!("{:.1}", row.pos[2]),
             row.chunk[0].to_string(),
             row.chunk[1].to_string(),
+            format!("{:.2}", a.mesh_build / n),
+            format!("{:.2}", a.upload / n),
+            row.vertices.to_string(),
+            row.indices.to_string(),
+            format!("{:.0}", a.drawn_vertices / n),
+            (row.quads * 2).to_string(),
+            row.lod.clone(),
         ];
         debug_assert_eq!(fields.len(), Self::HEADER.split(',').count());
         writeln!(self.writer, "{}", fields.join(","))?;
@@ -274,6 +295,9 @@ mod tests {
                 quads: 10,
                 faces: 20,
                 holes: 0,
+                vertices: 40,
+                indices: 60,
+                lod: "1x3".into(),
                 clusters: 3,
                 mode: "TEXTURED",
                 hiz: true,

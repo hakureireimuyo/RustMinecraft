@@ -142,6 +142,12 @@ pub struct RenderStats {
     pub cull_ms: f32,
     /// 最近一次 Hi-Z 深度判定耗时（后台线程）
     pub hiz_ms: f32,
+    /// 本帧贪心合并 + AO 的网格构建时间
+    pub mesh_build_ms: f32,
+    /// 本帧创建 GPU 缓冲区并上传的时间
+    pub upload_ms: f32,
+    /// 实际提交的顶点数（= 三角形数 × 2）
+    pub drawn_vertices: usize,
     pub triangles: usize,
     /// 实际提交的 draw_indexed 次数（按区块分段后可能多于 drawn）
     pub draws: usize,
@@ -374,6 +380,42 @@ impl PartialCluster {
     }
 }
 
+/// 已烘焙几何的统计。`faces` 是贪心合并前的单位面数，`quads` 是合并后的四边形数，
+/// 两者之比就是合并收益；顶点/索引由四边形数推出。
+#[derive(Default, Clone, Copy, Debug)]
+pub struct GeometryTotals {
+    pub quads: u64,
+    pub faces: u64,
+    pub holes: u64,
+    pub vertices: u64,
+    pub indices: u64,
+    pub clusters: usize,
+    /// 每个 LOD 步长各有多少个聚簇（下标 = step，0 未用）
+    pub by_step: [u32; 17],
+}
+
+impl GeometryTotals {
+    fn step_count(&mut self, step: i32) {
+        if let Some(n) = self.by_step.get_mut(step.clamp(0, 16) as usize) {
+            *n += 1;
+        }
+    }
+
+    /// 形如 `1x12 2x8 4x4`，可直接写进一格 CSV。
+    pub fn lod_summary(&self) -> String {
+        let mut out = String::new();
+        for (step, &count) in self.by_step.iter().enumerate().skip(1) {
+            if count > 0 {
+                if !out.is_empty() {
+                    out.push(' ');
+                }
+                out.push_str(&format!("{step}x{count}"));
+            }
+        }
+        out
+    }
+}
+
 pub struct Renderer {
     start_time: Instant,
     snapshot_time: Option<f32>,
@@ -383,6 +425,9 @@ pub struct Renderer {
     clusters: HashMap<ClusterPos, Option<ClusterMesh>>,
     partial: HashMap<ClusterPos, PartialCluster>,
     stale_clusters: Vec<ClusterPos>,
+    /// 本帧网格构建 / 上传耗时（在 `update` 里重置并累加）
+    mesh_build_ms: f32,
+    upload_ms: f32,
     /// 进入冻结视角后还要补采几次 Hi-Z，之后完全停止更新
     frozen_captures: u8,
     /// LOD 档位变化后「退休」的旧几何。新几何烘培完成前继续画它，
@@ -490,6 +535,8 @@ impl Renderer {
             clusters: HashMap::new(),
             partial: HashMap::new(),
             stale_clusters: Vec::with_capacity(64),
+            mesh_build_ms: 0.0,
+            upload_ms: 0.0,
             frozen_captures: 0,
             retired: HashMap::new(),
             globals_buffer,
@@ -548,16 +595,19 @@ impl Renderer {
     }
 
     /// 已烘焙几何的合并统计：(四边形数, 单位面数, 聚簇数, 空洞数)
-    pub fn geometry_totals(&self) -> (u64, u64, usize, u64) {
-        let mut quads = 0u64;
-        let mut faces = 0u64;
-        let mut holes = 0u64;
+    pub fn geometry_totals(&self) -> GeometryTotals {
+        let mut t = GeometryTotals::default();
         for cluster in self.clusters.values().flatten() {
-            quads += cluster.quads as u64;
-            faces += cluster.faces as u64;
-            holes += cluster.holes as u64;
+            t.quads += cluster.quads as u64;
+            t.faces += cluster.faces as u64;
+            t.holes += cluster.holes as u64;
+            t.step_count(cluster.step);
         }
-        (quads, faces, self.clusters.len(), holes)
+        // 贪心合并后每个四边形固定 4 顶点 / 6 索引。
+        t.vertices = t.quads * 4;
+        t.indices = t.quads * 6;
+        t.clusters = self.clusters.len();
+        t
     }
 
     /// 每帧调用：卸载远处聚簇，按预算烘焙区块，凑满一个聚簇就上传。
@@ -573,6 +623,8 @@ impl Renderer {
         load_radius: i32,
     ) {
         let deadline = Instant::now() + MESH_TIME_BUDGET;
+        self.mesh_build_ms = 0.0;
+        self.upload_ms = 0.0;
         let center = ClusterPos::from_chunk(camera_chunk);
         // 聚簇距离 → 区块距离（欧氏）
         let chunk_dist = |cp: &ClusterPos| cluster_distance(*cp, center);
@@ -673,10 +725,12 @@ impl Renderer {
             let origin = cp.origin();
             let step = self.partial[&cp].step;
 
+            let build_start = Instant::now();
             let Some(data) = mesher::build_mesh(world, pos, self.greedy, origin, step) else {
                 log::warn!("已就绪区块 {:?} 未能生成网格", pos);
                 break;
             };
+            self.mesh_build_ms += build_start.elapsed().as_secs_f32() * 1000.0;
 
             let complete = {
                 let p = self.partial.get_mut(&cp).unwrap();
@@ -705,7 +759,9 @@ impl Renderer {
 
             if complete {
                 let p = self.partial.remove(&cp).unwrap();
+                let upload_start = Instant::now();
                 self.upload_cluster(gpu, cp, p);
+                self.upload_ms += upload_start.elapsed().as_secs_f32() * 1000.0;
             }
         }
     }
@@ -1030,6 +1086,9 @@ impl Renderer {
             in_view_cells,
             cull_ms,
             hiz_ms,
+            mesh_build_ms: self.mesh_build_ms,
+            upload_ms: self.upload_ms,
+            drawn_vertices: triangles * 2,
             triangles,
             draws,
         };

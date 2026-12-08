@@ -487,6 +487,7 @@ impl ApplicationHandler for App {
                 let hover = self.hovered().map(|(action, _)| action);
                 let menu = self.menu_open.then_some((&self.settings, self.natural, hover));
                 let (mut mesh_ms, mut render_ms) = (0.0, 0.0);
+                let (mut mesh_build_ms, mut upload_ms) = (0.0, 0.0);
                 if let (Some(gpu), Some(renderer)) = (&mut self.gpu, &mut self.renderer) {
                     let mesh_start = Instant::now();
                     if !self.free_view {
@@ -499,6 +500,8 @@ impl ApplicationHandler for App {
                         );
                     }
                     mesh_ms = mesh_start.elapsed().as_secs_f32() * 1000.0;
+                    mesh_build_ms = renderer.stats.mesh_build_ms;
+                    upload_ms = renderer.stats.upload_ms;
                     let render_start = Instant::now();
                     renderer.render(
                         gpu,
@@ -515,10 +518,13 @@ impl ApplicationHandler for App {
                     frame_ms: frame_time * 1000.0,
                     stream_ms,
                     mesh_ms,
+                    mesh_build_ms,
+                    upload_ms,
                     render_ms,
                     cull_ms: self.renderer.as_ref().map_or(0.0, |r| r.stats.cull_ms),
                     hiz_ms: self.renderer.as_ref().map_or(0.0, |r| r.stats.hiz_ms),
                     triangles: self.renderer.as_ref().map_or(0, |r| r.stats.triangles) as u32,
+                    drawn_vertices: self.renderer.as_ref().map_or(0, |r| r.stats.drawn_vertices) as u32,
                     draws: self.renderer.as_ref().map_or(0, |r| r.stats.draws) as u32,
                     drawn: self.renderer.as_ref().map_or(0, |r| r.stats.drawn) as u32,
                     culled: self.renderer.as_ref().map_or(0, |r| r.stats.culled) as u32,
@@ -529,12 +535,14 @@ impl ApplicationHandler for App {
                 if due {
                     // 几何总量每秒只统计一次，避免每帧遍历所有聚簇。
                     let stats = self.renderer.as_ref().map(|r| r.stats).unwrap_or_default();
-                    let (quads, faces, _, holes) =
-                        self.renderer.as_ref().map_or((0, 0, 0, 0), Renderer::geometry_totals);
+                    let totals = self.renderer.as_ref().map(Renderer::geometry_totals).unwrap_or_default();
                     let row = crate::metrics::Row {
-                        quads,
-                        faces,
-                        holes,
+                        quads: totals.quads,
+                        faces: totals.faces,
+                        holes: totals.holes,
+                        vertices: totals.vertices,
+                        indices: totals.indices,
+                        lod: totals.lod_summary(),
                         clusters: stats.clusters as u32,
                         mode: self.settings.mode.name(),
                         hiz: self.settings.hiz,
@@ -564,13 +572,15 @@ impl ApplicationHandler for App {
                     && let Some(renderer) = &self.renderer
                 {
                     let s = renderer.stats;
-                    let (quads, faces, _, holes) = renderer.geometry_totals();
+                    let t = renderer.geometry_totals();
+                    let (quads, faces, holes) = (t.quads, t.faces, t.holes);
                     log::info!(
-                        "FPS {:.0} ({:.2} MS) | 生成/网格/提交 {:.2}/{:.2}/{:.2} MS | 剔除 {:.2} MS HIZ {:.2} MS | 聚簇 {} 画 {} (draw {}) 剔 {} | 遮挡单元 {}/{} | 三角形 {} | 四边形 {} / 单位面 {} (均值 {:.2}) | 细节 {} / LOD {} | 区块 {}(面 {}) {:.0}MB | 缺面 {}",
+                        "FPS {:.0} ({:.2} MS) | 生成/网格/上传/提交 {:.2}/{:.2}/{:.2}/{:.2} MS | 剔除 {:.2} MS HIZ {:.2} MS | 聚簇 {} 画 {} (draw {}) 剔 {} | 遮挡单元 {}/{} | 三角形 {} (顶点 {}) | 顶点 {} / 四边形 {} / 单位面 {} (均值 {:.2}) | 细节 {} / LOD {} | 区块 {}(面 {}) {:.0}MB | 缺面 {}",
                         self.fps,
                         if self.fps > 0.0 { 1000.0 / self.fps } else { 0.0 },
                         stream_ms,
                         mesh_ms,
+                        s.upload_ms,
                         render_ms,
                         s.cull_ms,
                         s.hiz_ms,
@@ -581,6 +591,8 @@ impl ApplicationHandler for App {
                         s.occluded_cells,
                         s.in_view_cells,
                         s.triangles,
+                        s.drawn_vertices,
+                        t.vertices,
                         quads,
                         faces,
                         if quads > 0 { faces as f64 / quads as f64 } else { 0.0 },
