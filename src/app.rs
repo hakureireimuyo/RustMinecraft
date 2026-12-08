@@ -71,6 +71,8 @@ pub struct App {
     natural: bool,
     cpu: String,
     gpu_name: String,
+    /// 每秒一行的性能日志（`MC_NO_METRICS=1` 可关闭）
+    metrics: Option<crate::metrics::Metrics>,
     /// F3 面板开关
     show_debug: bool,
     /// 平滑后的 FPS
@@ -119,7 +121,13 @@ impl App {
             input: InputState::default(),
             grabbed: false,
             last_frame: Instant::now(),
-            settings, cpu, gpu_name: String::new(), natural: kind != MapKind::OcclusionTest, menu_open: false, cursor: None,
+            settings,
+            cpu,
+            gpu_name: String::new(),
+            metrics: None,
+            natural: kind != MapKind::OcclusionTest,
+            menu_open: false,
+            cursor: None,
             show_debug: true,
             fps: 0.0,
             overlay: String::new(),
@@ -181,7 +189,14 @@ impl App {
             if gpu.vsync_enabled() != s.vsync { gpu.toggle_vsync(); }
             renderer.apply_settings(gpu, s);
         }
-        if let Err(e) = s.save(SETTINGS_FILE.as_ref()) { log::error!("保存设置失败: {e}"); }
+        if let Err(e) = s.save(SETTINGS_FILE.as_ref()) {
+            log::error!("保存设置失败: {e}");
+        }
+        // 与 CSV 里的开关列对应，便于在控制台日志里对齐「什么时候换了配置」。
+        log::info!(
+            "设置变更: hi-z={} shadows={} vsync={} gen_lod={} detail={} distance={} mode={}",
+            s.hiz, s.shadows, s.vsync, s.generation_lod, s.detail, s.distance, s.mode.name()
+        );
     }
 }
 
@@ -212,6 +227,22 @@ impl ApplicationHandler for App {
         let gpu = GpuContext::new(window.clone(), self.settings.vsync);
         self.gpu_name = gpu.adapter_info.name.to_ascii_uppercase();
         let renderer = Renderer::new(&gpu, tiles, &self.settings);
+
+        // 每秒一行的性能日志；用 MC_STAGE 给整次运行打标签。
+        if std::env::var_os("MC_NO_METRICS").is_none() {
+            let dir = std::env::var("MC_METRICS_DIR").unwrap_or_else(|_| "metrics".into());
+            match crate::metrics::Metrics::create(dir.as_ref(), &self.cpu, &self.gpu_name) {
+                Ok(m) => {
+                    log::info!(
+                        "性能日志: {} (stage={})",
+                        m.path().display(),
+                        if m.stage().is_empty() { "-" } else { m.stage() }
+                    );
+                    self.metrics = Some(m);
+                }
+                Err(e) => log::warn!("无法创建性能日志: {e}"),
+            }
+        }
 
         log::info!(
             "操作：左键抓鼠标 | 行走：Space 跳跃，双击 Space 自由飞行 | 下落或自由飞行时单击 Space 展翼 | 鞘翅：A/D 滚转，右键助推，G 收翼 | F4 快照视角 | Esc 设置 / 返回游戏"
@@ -479,7 +510,55 @@ impl ApplicationHandler for App {
                     render_ms = render_start.elapsed().as_secs_f32() * 1000.0;
                 }
 
-                // ---- 7. 周期性性能日志 ----
+                // ---- 7. 每秒性能样本 ----
+                let sample = crate::metrics::Frame {
+                    frame_ms: frame_time * 1000.0,
+                    stream_ms,
+                    mesh_ms,
+                    render_ms,
+                    cull_ms: self.renderer.as_ref().map_or(0.0, |r| r.stats.cull_ms),
+                    hiz_ms: self.renderer.as_ref().map_or(0.0, |r| r.stats.hiz_ms),
+                    triangles: self.renderer.as_ref().map_or(0, |r| r.stats.triangles) as u32,
+                    draws: self.renderer.as_ref().map_or(0, |r| r.stats.draws) as u32,
+                    drawn: self.renderer.as_ref().map_or(0, |r| r.stats.drawn) as u32,
+                    culled: self.renderer.as_ref().map_or(0, |r| r.stats.culled) as u32,
+                    occluded_cells: self.renderer.as_ref().map_or(0, |r| r.stats.occluded_cells) as u32,
+                    in_view_cells: self.renderer.as_ref().map_or(0, |r| r.stats.in_view_cells) as u32,
+                };
+                let due = self.metrics.as_mut().is_some_and(|m| m.accumulate(sample));
+                if due {
+                    // 几何总量每秒只统计一次，避免每帧遍历所有聚簇。
+                    let stats = self.renderer.as_ref().map(|r| r.stats).unwrap_or_default();
+                    let (quads, faces, _, holes) =
+                        self.renderer.as_ref().map_or((0, 0, 0, 0), Renderer::geometry_totals);
+                    let row = crate::metrics::Row {
+                        quads,
+                        faces,
+                        holes,
+                        clusters: stats.clusters as u32,
+                        mode: self.settings.mode.name(),
+                        hiz: self.settings.hiz,
+                        shadows: self.settings.shadows,
+                        vsync: self.settings.vsync,
+                        generation_lod: self.settings.generation_lod,
+                        detail: self.settings.detail,
+                        distance: self.settings.distance,
+                        loaded: self.world.loaded_count() as u32,
+                        full: self.world.full_count() as u32,
+                        surface: self.world.surface_count() as u32,
+                        pending: self.world.pending_count() as u32,
+                        memory_mb: self.world.memory_bytes() as f32 / (1024.0 * 1024.0),
+                        pos: camera.position.to_array(),
+                        chunk: [cam_chunk.x, cam_chunk.z],
+                    };
+                    if let Some(m) = &mut self.metrics
+                        && let Err(e) = m.write_row(row)
+                    {
+                        log::warn!("写入性能日志失败: {e}");
+                    }
+                }
+
+                // ---- 8. 周期性性能日志 ----
                 self.frame_counter += 1;
                 if self.frame_counter % 120 == 0
                     && let Some(renderer) = &self.renderer

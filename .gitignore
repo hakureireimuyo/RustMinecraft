@@ -1,5 +1,6 @@
 /target
 /settings.json
 /settings.*.tmp
+/metrics/
 .VSCodeCounter/
 assets/textures/*.png
