@@ -70,6 +70,27 @@ fn initial_stream_loads_nearby_chunks_within_the_frame_budget() {
 }
 
 #[test]
+fn parallel_preview_matches_single_thread_generation() {
+    let preview = |threads| {
+        rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap().install(|| {
+            World::preview(42, MapKind::Natural, crate::preview::Preview::default())
+        })
+    };
+    let serial = preview(1);
+    let parallel = preview(4);
+    assert_eq!(parallel.loaded_count(), serial.loaded_count());
+    assert_eq!(parallel.memory_bytes(), serial.memory_bytes());
+    for (pos, slot) in serial.chunks() {
+        let other = parallel.slot(*pos).unwrap();
+        for z in 0..CHUNK_SIZE_Z {
+            for x in 0..CHUNK_SIZE_X {
+                assert_eq!(other.surface().column(x, z), slot.surface().column(x, z));
+            }
+        }
+    }
+}
+
+#[test]
 fn generation_setting_replaces_distant_data_without_moving_the_camera() {
     let center = ChunkPos::new(0, 0);
     let far = ChunkPos::new(6, 0);
@@ -143,7 +164,7 @@ fn upgrading_a_surface_keeps_its_spans_and_occupancy() {
     world.surface_count = 1;
     let before: Vec<_> = (0..CHUNK_SIZE_Y as i32).map(|y| world.block_at(x, y, z)).collect();
 
-    world.make_full(pos);
+    world.generate_batch([(pos, GenerationTarget::Full)]);
 
     assert_eq!((world.full_count(), world.surface_count()), (1, 0));
     assert_eq!(world.column(x, z), spans);

@@ -1,3 +1,4 @@
+use rayon::prelude::*;
 use std::time::Instant;
 
 use crate::lod::{LodLayout, chunk_cluster_distance};
@@ -6,6 +7,10 @@ use super::{Chunk, ChunkKind, ChunkPos, ChunkSlot, ColumnStep, GenerationTarget,
 
 /// 相机移动超过这么多区块才重建待办队列
 const QUEUE_SLACK: i32 = 4;
+
+fn batch_width() -> usize {
+    rayon::current_num_threads().min(12)
+}
 
 /// 全细节精度要多铺出去的区块数。
 ///
@@ -23,7 +28,7 @@ impl World {
     /// - `detail_radius` 到 `load_radius` 之间生成 **表面** 区块
     ///
     /// 启动和移动都使用相同的逐帧预算，优先处理相机附近的区块。
-    /// 在区块之间检查截止时间，不打断单个区块的生成。
+    /// 在并行小批次之间检查截止时间，不打断已开始的区块生成。
     pub fn stream(
         &mut self,
         center: ChunkPos,
@@ -35,9 +40,7 @@ impl World {
     ) {
         self.refined.clear();
         let stale = match self.queue_center {
-            Some(c) => {
-                (c.x - center.x).abs() > QUEUE_SLACK || (c.z - center.z).abs() > QUEUE_SLACK
-            }
+            Some(c) => (c.x - center.x).abs() > QUEUE_SLACK || (c.z - center.z).abs() > QUEUE_SLACK,
             None => true,
         } || self.queue_detail != detail_radius
             || self.queue_load != load_radius;
@@ -51,6 +54,8 @@ impl World {
         let mut made_full = 0usize;
         let mut made_surface = 0usize;
 
+        let width = batch_width();
+        let mut batch = Vec::new();
         while self.cursor < self.queue.len() {
             let (pos, target) = self.queue[self.cursor];
             let satisfied = match self.chunks.get(&pos) {
@@ -68,28 +73,24 @@ impl World {
                 break;
             }
 
-            if let GenerationTarget::Surface(step) = target {
+            if let GenerationTarget::Surface(_) = target {
                 if made_surface >= budget_surface {
                     break;
-                }
-                let chunk = self.terrain.generate_far_surface(pos, step);
-                self.memory_bytes += chunk.byte_size();
-                if let Some(old) = self.chunks.insert(pos, ChunkSlot::Surface(Box::new(chunk))) {
-                    self.refined.push(pos);
-                    self.memory_bytes -= old.byte_size();
-                } else {
-                    self.surface_count += 1;
                 }
                 made_surface += 1;
             } else {
                 if made_full >= budget_full {
                     break;
                 }
-                self.make_full(pos);
                 made_full += 1;
             }
+            batch.push((pos, target));
             self.cursor += 1;
+            if batch.len() == width {
+                self.generate_batch(batch.drain(..));
+            }
         }
+        self.generate_batch(batch);
 
         // 相机还未移动到重建队列的阈值时，用剩余预算补齐新进入近景的区块。
         let remaining = budget_full - made_full;
@@ -102,11 +103,19 @@ impl World {
     /// 把全细节区里精度不够的区块升级成完整区块。
     ///
     /// 预算用不完就下一帧接着补（把 `full_center` 清空让它重新扫）。
-    fn upgrade_full_region(&mut self, center: ChunkPos, radius: i32, budget: usize, deadline: Instant) {
+    fn upgrade_full_region(
+        &mut self,
+        center: ChunkPos,
+        radius: i32,
+        budget: usize,
+        deadline: Instant,
+    ) {
         let r2 = (radius as i64) * (radius as i64);
         let mut made = 0usize;
 
-        for dz in -radius..=radius {
+        let width = batch_width();
+        let mut batch = Vec::with_capacity(width);
+        'region: for dz in -radius..=radius {
             for dx in -radius..=radius {
                 if (dx as i64) * (dx as i64) + (dz as i64) * (dz as i64) > r2 {
                     continue;
@@ -118,33 +127,70 @@ impl World {
                 if made >= budget || Instant::now() >= deadline {
                     // 这一帧的额度用完了，下一帧从头再扫（已 Full 的会直接跳过）
                     self.full_center = None;
-                    return;
+                    break 'region;
                 }
-                self.make_full(pos);
+                batch.push((pos, GenerationTarget::Full));
+                if batch.len() == width {
+                    self.generate_batch(batch.drain(..));
+                }
                 made += 1;
             }
         }
+        self.generate_batch(batch);
     }
 
-    pub(super) fn make_full(&mut self, pos: ChunkPos) {
-        let chunk = match self.chunks.remove(&pos) {
-            Some(ChunkSlot::Surface(surface)) => {
-                self.surface_count -= 1;
-                self.memory_bytes = self.memory_bytes.saturating_sub(surface.byte_size());
-                if surface.step != ColumnStep::Exact {
-                    self.refined.push(pos);
-                    self.terrain.generate_chunk(pos)
-                } else {
-                    Chunk::from_surface(*surface)
-                }
+    pub(super) fn generate_batch(
+        &mut self,
+        batch: impl IntoIterator<Item = (ChunkPos, GenerationTarget)>,
+    ) {
+        let jobs: Vec<_> = batch
+            .into_iter()
+            .map(|(pos, target)| {
+                let exact = match self.chunks.remove(&pos) {
+                    Some(ChunkSlot::Surface(surface)) => {
+                        self.surface_count -= 1;
+                        self.memory_bytes = self.memory_bytes.saturating_sub(surface.byte_size());
+                        if matches!(target, GenerationTarget::Full)
+                            && surface.step == ColumnStep::Exact
+                        {
+                            Some(surface)
+                        } else {
+                            self.refined.push(pos);
+                            None
+                        }
+                    }
+                    None => None,
+                    Some(ChunkSlot::Full(_)) => unreachable!("full chunk is already loaded"),
+                };
+                (pos, target, exact)
+            })
+            .collect();
+        if jobs.is_empty() {
+            return;
+        }
+        let generated: Vec<_> = jobs
+            .into_par_iter()
+            .map(|(pos, target, exact)| {
+                let slot = match target {
+                    GenerationTarget::Full => ChunkSlot::Full(Box::new(match exact {
+                        Some(surface) => Chunk::from_surface(*surface),
+                        None => self.terrain.generate_chunk(pos),
+                    })),
+                    GenerationTarget::Surface(step) => {
+                        ChunkSlot::Surface(Box::new(self.terrain.generate_far_surface(pos, step)))
+                    }
+                };
+                (pos, slot)
+            })
+            .collect();
+        for (pos, slot) in generated {
+            self.memory_bytes += slot.byte_size();
+            match slot.kind() {
+                ChunkKind::Full => self.full_count += 1,
+                ChunkKind::Surface => self.surface_count += 1,
             }
-            None => self.terrain.generate_chunk(pos),
-            Some(ChunkSlot::Full(_)) => unreachable!("full chunk is already loaded"),
-        };
-        let bytes = chunk.byte_size();
-        self.chunks.insert(pos, ChunkSlot::Full(Box::new(chunk)));
-        self.memory_bytes += bytes;
-        self.full_count += 1;
+            self.chunks.insert(pos, slot);
+        }
     }
 
     /// 重建待办队列：按同心环从内到外排列，近的优先
@@ -177,7 +223,8 @@ impl World {
                         GenerationTarget::Surface(if !self.terrain.approximate_far() {
                             ColumnStep::Exact
                         } else {
-                            let distance = chunk_cluster_distance((center.x, center.z), (pos.x, pos.z));
+                            let distance =
+                                chunk_cluster_distance((center.x, center.z), (pos.x, pos.z));
                             match layout.generation_step(distance) {
                                 1 => ColumnStep::Exact,
                                 2 => ColumnStep::Two,
