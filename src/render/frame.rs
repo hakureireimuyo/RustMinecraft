@@ -92,6 +92,12 @@ impl Renderer {
         let (width, height) = gpu.size();
         let snapshot_backface_culling =
             snapshot_view && self.pipelines.culls_backfaces(self.mode);
+        // 预览保留原来的「按远裁剪面取比例」的雾；游戏内雾由 LOD 分层决定。
+        let (fog_start, fog_end) = if self.preview {
+            (camera.zfar * 0.12, camera.zfar * 0.88)
+        } else {
+            self.layout.fog_blocks()
+        };
         let globals = Globals {
             view_proj: view_proj.to_cols_array_2d(),
             camera_pos_far: camera.position.extend(camera.zfar).to_array(),
@@ -104,6 +110,7 @@ impl Renderer {
             sun: sun.extend(if shadows { 1.0 } else { 0.0 }).to_array(),
             inv_view_proj: view_proj.inverse().to_cols_array_2d(),
             sky_params: [width as f32, height as f32, time_seconds, daylight],
+            fog: [fog_start, fog_end, 0.0, 0.0],
         };
         gpu.queue
             .write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&globals));

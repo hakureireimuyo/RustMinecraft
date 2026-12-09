@@ -1,5 +1,7 @@
 use std::time::Instant;
 
+use crate::lod::{LodLayout, chunk_cluster_distance};
+
 use super::{Chunk, ChunkKind, ChunkPos, ChunkSlot, ColumnStep, GenerationTarget, World};
 
 /// 相机移动超过这么多区块才重建待办队列
@@ -155,9 +157,8 @@ impl World {
         let detail = detail_radius + FULL_MARGIN;
         let outer2 = (outer as i64) * (outer as i64);
         let detail2 = (detail as i64) * (detail as i64);
-        let far_band = i64::from((outer - detail).max(0));
-        let medium2 = (i64::from(detail) + far_band / 3).pow(2);
-        let coarse2 = (i64::from(detail) + 2 * far_band / 3).pow(2);
+        // 远景生成精度直接取渲染同一簇的步长：网格永远不会比底层列数据更细。
+        let layout = LodLayout::new(detail_radius, load_radius);
         let side = (2 * outer + 1) as usize;
         let mut queue = Vec::with_capacity(side * side);
 
@@ -175,12 +176,14 @@ impl World {
                     } else {
                         GenerationTarget::Surface(if !self.terrain.approximate_far() {
                             ColumnStep::Exact
-                        } else if d2 <= medium2 {
-                            ColumnStep::Two
-                        } else if d2 <= coarse2 {
-                            ColumnStep::Four
                         } else {
-                            ColumnStep::Eight
+                            let distance = chunk_cluster_distance((center.x, center.z), (pos.x, pos.z));
+                            match layout.generation_step(distance) {
+                                1 => ColumnStep::Exact,
+                                2 => ColumnStep::Two,
+                                4 => ColumnStep::Four,
+                                _ => ColumnStep::Eight,
+                            }
                         })
                     };
                     queue.push((pos, target));

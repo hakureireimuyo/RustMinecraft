@@ -23,6 +23,7 @@ use std::time::Instant;
 use glam::Mat4;
 
 use crate::gpu::GpuContext;
+use crate::lod::LodLayout;
 use crate::render::hud::Hud;
 use crate::render::modes::RenderMode;
 use crate::render::pipeline::{ChunkPipelines, DEPTH_FORMAT};
@@ -112,6 +113,9 @@ pub struct Renderer {
     pipelines: ChunkPipelines,
     mode: RenderMode,
     greedy: bool,
+    /// 地形预览使用固定分层，行为与游戏内设置无关。
+    preview: bool,
+    layout: LodLayout,
     clusters: HashMap<ClusterPos, Option<ClusterMesh>>,
     partial: HashMap<ClusterPos, PartialCluster>,
     stale_clusters: Vec<ClusterPos>,
@@ -223,6 +227,12 @@ impl Renderer {
             pipelines,
             mode: settings.mode,
             greedy: std::env::var("MC_NO_GREEDY").is_err(),
+            preview: !cycle_daylight,
+            layout: if cycle_daylight {
+                LodLayout::new(settings.detail, settings.distance)
+            } else {
+                LodLayout::new(8, 128)
+            },
             clusters: HashMap::new(),
             partial: HashMap::new(),
             stale_clusters: Vec::with_capacity(64),
@@ -264,8 +274,23 @@ impl Renderer {
                 .hiz
                 .then(|| hiz::HiZ::new(&gpu.device, &self.depth_view, gpu.size()));
         }
+        if !self.preview {
+            let layout = LodLayout::new(settings.detail, settings.distance);
+            if layout != self.layout {
+                self.layout = layout;
+                // Hi-Z 用远裁剪面把深度还原成距离；视距变了，旧快照的容差不再成立。
+                if self.hiz.is_some() {
+                    self.hiz = Some(hiz::HiZ::new(&gpu.device, &self.depth_view, gpu.size()));
+                }
+            }
+        }
         self.shadows_enabled = settings.shadows;
         self.mode = settings.mode;
+    }
+
+    /// 当前生效的 LOD 分层（调试面板与相机远裁剪面共用）。
+    pub fn layout(&self) -> &LodLayout {
+        &self.layout
     }
 
     /// 进入 F4 冻结视角：允许补采一次 Hi-Z，把当前可见集合定下来。

@@ -90,8 +90,8 @@ fn generation_lod_stream_refines_to_the_original_world() {
     let mut world = World::with_map(seed, MapKind::GenerationLod);
     let exact = Terrain::new(seed, MapKind::Natural).generate_chunk(pos);
     let deadline = || Instant::now() + std::time::Duration::from_secs(30);
-    for (cx, step) in [(0, ColumnStep::Eight), (-6, ColumnStep::Four), (-12, ColumnStep::Two)] {
-        world.stream(ChunkPos::new(cx, 0), 0, 24, 200, 3000, deadline());
+    for (cx, step) in [(0, ColumnStep::Eight), (-6, ColumnStep::Four), (-13, ColumnStep::Two)] {
+        world.stream(ChunkPos::new(cx, 0), 4, 24, 200, 3000, deadline());
         let Some(ChunkSlot::Surface(far)) = world.slot(pos) else {
             panic!("missing distant surface");
         };
@@ -100,7 +100,7 @@ fn generation_lod_stream_refines_to_the_original_world() {
             (0..CHUNK_SIZE_X).any(|x| far.column(x, z) != exact.surface().column(x, z))
         }));
     }
-    world.stream(pos, 0, 24, 1, 0, deadline());
+    world.stream(pos, 4, 24, 1, 0, deadline());
     assert!(world.refined_this_frame().contains(&pos));
     let near = world.chunk(pos).unwrap();
     for z in 0..CHUNK_SIZE_Z {
@@ -110,6 +110,26 @@ fn generation_lod_stream_refines_to_the_original_world() {
             }
         }
     }
+}
+
+#[test]
+fn surface_steps_follow_the_render_layout_at_any_load_radius() {
+    let center = ChunkPos::new(0, 0);
+    let detail = 8;
+    let load = 40;
+    let layout = crate::lod::LodLayout::new(detail, load);
+    let mut world = World::with_map(20261205, MapKind::GenerationLod);
+    world.stream(center, detail, load, 500, 200_000, Instant::now() + std::time::Duration::from_secs(30));
+    for pos in [ChunkPos::new(13, 0), ChunkPos::new(20, 0), ChunkPos::new(36, 0)] {
+        let Some(ChunkSlot::Surface(surface)) = world.slot(pos) else {
+            panic!("missing surface chunk {pos:?}");
+        };
+        let ring = crate::lod::chunk_cluster_distance((center.x, center.z), (pos.x, pos.z));
+        assert_eq!(surface.step as i32, layout.generation_step(ring), "chunk {pos:?}");
+    }
+    assert_eq!(layout.generation_step(12.0), 2);
+    assert_eq!(layout.generation_step(20.0), 4);
+    assert_eq!(layout.generation_step(36.0), 8);
 }
 
 #[test]

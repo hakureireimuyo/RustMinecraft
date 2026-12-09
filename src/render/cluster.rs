@@ -6,6 +6,7 @@ use wgpu::util::DeviceExt;
 
 use crate::gpu::GpuContext;
 use crate::gpu::buffer::Vertex;
+use crate::lod::{CLUSTER_CHUNKS, LodLayout, cluster_ring_distance};
 use crate::render::mesh::GpuMesh;
 use crate::world::World;
 use crate::world::coords::{CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z, ChunkPos};
@@ -15,8 +16,6 @@ use super::{GeometryTotals, Renderer, hiz};
 
 mod preview;
 
-/// 一个聚簇 = 4×4 个区块
-const CLUSTER_CHUNKS: i32 = 4;
 const CLUSTER_WIDTH: usize = CLUSTER_CHUNKS as usize * CHUNK_SIZE_X;
 const CLUSTER_DEPTH: usize = CLUSTER_CHUNKS as usize * CHUNK_SIZE_Z;
 
@@ -28,68 +27,6 @@ fn cull_edge(step: i32) -> usize {
 /// 每帧最多烘焙多少个区块的网格
 const MESH_BUDGET_CHUNKS: usize = 4;
 const MESH_TIME_BUDGET: Duration = Duration::from_millis(3);
-
-/// 切换滞回（单位：区块距离，浮点）。
-/// 没有滞回的话，相机在分界线附近微动一下就会反复重建，
-/// 画面会在两种 LOD 之间不停地「变脸」。
-const LOD_HYST: f32 = 8.0;
-
-/// 距离（区块）→ LOD 步长。
-///
-/// 多级分层：从全细节半径开始，**距离每翻一倍，步长翻一倍**，
-/// 一直铺到最远加载半径。层数和分界线都随两个视距自动变化，不再写死 1/2/4。
-///
-/// 例：detail = 16，load = 96
-/// ```text
-/// d ≤ 16  →  step 1
-/// d ≤ 32  →  step 2
-/// d ≤ 64  →  step 4
-/// d ≤ 96  →  step 8
-/// ```
-fn lod_step_raw(detail: i32, load: i32, distance: f32) -> i32 {
-    let mut step = 1;
-    let mut r = detail.max(1) as f32;
-    let load = load as f32;
-    while distance > r && r < load {
-        step = (step * 2).min(16);
-        r *= 2.0;
-    }
-    step
-}
-
-/// `current` = 该聚簇当前已用的步长。只要距离还在「宽化后的当前档位区间」里就保持不变。
-fn lod_step(detail: i32, load: i32, current: Option<i32>, distance: f32) -> i32 {
-    let raw = lod_step_raw(detail, load, distance);
-    let Some(c) = current else {
-        return raw;
-    };
-    if c == raw {
-        return c;
-    }
-    // 当前档位的覆盖区间：[detail * c / 2, detail * c]，两边各外扩 HYST
-    let hi = detail.max(1) as f32 * c as f32;
-    let lo = hi * 0.5;
-    if distance <= hi + LOD_HYST && distance + LOD_HYST > lo {
-        c
-    } else {
-        raw
-    }
-}
-
-/// 聚簇中心到中心的**欧氏距离**（区块单位，浮点）。
-///
-/// 之前用切比雪夫距离（方形判定），于是方形的四角比正方向远 1.41 倍：
-/// 转头朝对角方向时「视距」会突然变长，那片地形就凭空多出/少掉一片，
-/// 看起来就是装卸判定在转角处抽风。
-///
-/// 这里必须用浮点而不能截断成整数：LOD 档位是按距离比较的，
-/// 一旦量化到 1 区块的步进，相机微动就会让同一聚簇在档位边界来回翻越，
-/// 表现为远处地形持续轻微抖动。
-fn cluster_distance(a: ClusterPos, b: ClusterPos) -> f32 {
-    let dx = ((a.x - b.x) * CLUSTER_CHUNKS) as f32;
-    let dz = ((a.z - b.z) * CLUSTER_CHUNKS) as f32;
-    (dx * dx + dz * dz).sqrt()
-}
 
 /// 每簇原点 uniform（group 2）
 #[repr(C)]
@@ -311,13 +248,15 @@ impl Renderer {
         self.mesh_build_ms = 0.0;
         self.upload_ms = 0.0;
         let center = ClusterPos::from_chunk(camera_chunk);
+        let layout = LodLayout::new(detail_radius, load_radius);
         // 聚簇距离 → 区块距离（欧氏）
-        let chunk_dist = |cp: &ClusterPos| cluster_distance(*cp, center);
+        let chunk_dist =
+            |cp: &ClusterPos| cluster_ring_distance((cp.x, cp.z), (center.x, center.z));
 
         // 聚簇边长 4 区块，中心到最远角约 2.83 区块；
         // 再给世界多加载的一圈邻居留出余量，所以最后收一圈。
         let keep_dist = (load_radius - 3).max(CLUSTER_CHUNKS) as f32;
-        let in_range = |cp: &ClusterPos| cluster_distance(*cp, center) <= keep_dist;
+        let in_range = |cp: &ClusterPos| chunk_dist(cp) <= keep_dist;
 
         // 卸载远处；相机移动导致 LOD 步长变化的聚簇也要重建。
         //
@@ -342,13 +281,7 @@ impl Renderer {
                 }
                 match v {
                     Some(m)
-                        if m.step
-                            != lod_step(
-                                detail_radius,
-                                load_radius,
-                                Some(m.step),
-                                chunk_dist(cp),
-                            ) =>
+                        if m.step != layout.step_hysteretic(Some(m.step), chunk_dist(cp)) =>
                     {
                         Some(*cp)
                     }
@@ -370,8 +303,7 @@ impl Renderer {
             self.shadow_matrix = None;
         }
         self.partial.retain(|cp, p| {
-            in_range(cp)
-                && p.step == lod_step(detail_radius, load_radius, Some(p.step), chunk_dist(cp))
+            in_range(cp) && p.step == layout.step_hysteretic(Some(p.step), chunk_dist(cp))
         });
 
         for i in 0..MESH_BUDGET_CHUNKS {
@@ -395,7 +327,7 @@ impl Renderer {
             };
 
             self.partial.entry(cp).or_insert_with(|| {
-                PartialCluster::new(lod_step(detail_radius, load_radius, None, chunk_dist(&cp)))
+                PartialCluster::new(layout.step_hysteretic(None, chunk_dist(&cp)))
             });
 
             let idx = {

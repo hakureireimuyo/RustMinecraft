@@ -16,6 +16,7 @@ struct Globals {
     sun: vec4<f32>,
     inv_view_proj: mat4x4<f32>,
     sky_params: vec4<f32>,
+    fog: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;
@@ -295,7 +296,8 @@ fn fs_textured(in: VertexOutput) -> @location(0) vec4<f32> {
     let lit_color = texel.rgb * light;
 
     // 在同一线性色彩空间中混合雾色和天空清屏色。
-    let fog = smoothstep(0.12, 0.88, dist / globals.camera_pos_far.w);
+    // 雾的起止由渲染距离决定，和 LOD 最外层一起收尾，避免远裁剪面出现硬边。
+    let fog = smoothstep(globals.fog.x, globals.fog.y, dist);
     return vec4<f32>(mix(lit_color, globals.sky_color.rgb, fog * fog), 1.0);
 }
 

@@ -478,6 +478,14 @@ impl ApplicationHandler for App {
                 // ---- 5. 流式加载 ----
                 // 每帧只花固定预算，所以移动时不会卡；队列由 `World` 内部维护，
                 // 相机移动超过 QUEUE_SLACK 个区块才会重建。
+                // 远裁剪面由同一份 LOD 分层推导：渲染距离拉远时，地形不会先被裁掉。
+                let layout = crate::lod::LodLayout::new(self.settings.detail, self.settings.distance);
+                if !preview {
+                    self.camera.zfar = layout.zfar_blocks();
+                    if let Some(free) = &mut self.free_camera {
+                        free.zfar = layout.zfar_blocks();
+                    }
+                }
                 let camera = if self.free_view {
                     self.free_camera
                         .as_ref()
@@ -525,8 +533,7 @@ impl ApplicationHandler for App {
                         cam_chunk,
                         &self.world,
                         stats,
-                        self.settings.detail,
-                        self.settings.distance,
+                        &layout,
                         vsync,
                         &mode_text,
                         self.free_view,
@@ -715,8 +722,7 @@ fn build_overlay(
     cam_chunk: ChunkPos,
     world: &World,
     stats: RenderStats,
-    view_radius: i32,
-    load_radius: i32,
+    layout: &crate::lod::LodLayout,
     vsync: bool,
     mode: &str,
     free_view: bool,
@@ -745,7 +751,8 @@ fn build_overlay(
          XYZ {:.1} / {:.1} / {:.1}\n\
          CHUNK {} / {}\n\
          YAW {:.0} PITCH {:.0}\n\
-         DETAIL {}  LOD {}\n\
+         DETAIL {}  LOAD {} CH  ZFAR {:.0}\n\
+         LOD {}  FOG {:.0}-{:.0} M\n\
          CHUNKS {} (FULL {} / SURF {}) {:.0} MB\n\
          PENDING {}  CLUSTERS {}  DRAWN {}  CULLED {}\n\
          OCCLUDED CELLS {} / {} IN VIEW   CULL {:.2} MS   HIZ {:.2} MS\n\
@@ -772,8 +779,12 @@ fn build_overlay(
         cam_chunk.z,
         camera.yaw.to_degrees(),
         camera.pitch.to_degrees(),
-        view_radius,
-        load_radius,
+        layout.detail(),
+        layout.distance(),
+        layout.zfar_blocks(),
+        layout.summary(),
+        layout.fog_blocks().0,
+        layout.fog_blocks().1,
         world.loaded_count(),
         world.full_count(),
         world.surface_count(),

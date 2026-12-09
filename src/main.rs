@@ -14,6 +14,7 @@ mod app;
 mod camera;
 mod gpu;
 mod input;
+mod lod;
 mod metrics;
 mod player;
 mod preview;

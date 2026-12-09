@@ -28,6 +28,8 @@ pub struct Globals {
     pub inv_view_proj: [[f32; 4]; 4],
     /// viewport 宽高、天空动画时间、日照强度。
     pub sky_params: [f32; 4],
+    /// x = 雾起点、y = 雾终点（方块）。由 LOD 分层推导，而不是远裁剪面。
+    pub fog: [f32; 4],
 }
 
 impl Globals {

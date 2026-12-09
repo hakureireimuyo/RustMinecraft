@@ -1,8 +1,14 @@
-use super::{ClusterPos, PartialCluster, Renderer, CLUSTER_CHUNKS, CLUSTER_WIDTH, lod_step};
+use super::{ClusterPos, PartialCluster, Renderer, CLUSTER_CHUNKS, CLUSTER_WIDTH};
 use crate::gpu::GpuContext;
+use crate::lod::LodLayout;
 use crate::preview::Size;
 use crate::world::{World, coords::{CHUNK_SIZE_X, CHUNK_SIZE_Y}, mesher};
 use glam::Vec3;
+
+/// 预览固定使用同一套分层，与游戏里的设置无关。
+fn preview_layout() -> LodLayout {
+    LodLayout::new(8, 128)
+}
 
 fn distance(cp: ClusterPos, eye: Vec3) -> f32 {
     let [x, _, z] = cp.origin();
@@ -30,6 +36,7 @@ impl Renderer {
                 self.hiz = Some(crate::render::hiz::HiZ::new(&gpu.device, &self.depth_view, gpu.size()));
             }
         }
+        let layout = preview_layout();
         let half = size.half_chunks() / CLUSTER_CHUNKS;
         let side = 2 * half;
         let greedy = self.greedy;
@@ -38,10 +45,11 @@ impl Renderer {
             let (tx, rx) = std::sync::mpsc::sync_channel(workers as usize);
             for worker in 0..workers {
                 let tx = tx.clone();
+                let layout = layout.clone();
                 scope.spawn(move || {
                     for i in (worker..side * side).step_by(workers as usize) {
                         let cp = ClusterPos { x: i % side - half, z: i / side - half };
-                        let step = lod_step(8, 128, None, distance(cp, eye));
+                        let step = layout.step_at(distance(cp, eye));
                         tx.send((cp, bake(world, cp, greedy, step))).expect("preview upload receiver");
                     }
                 });
@@ -52,10 +60,11 @@ impl Renderer {
     }
 
     pub fn update_preview(&mut self, gpu: &GpuContext, world: &World, eye: Vec3) {
+        let layout = preview_layout();
         let next = self.clusters.iter().filter_map(|(&cp, mesh)| {
             let current = mesh.as_ref()?.step;
             let d = distance(cp, eye);
-            let step = lod_step(8, 128, Some(current), d);
+            let step = layout.step_hysteretic(Some(current), d);
             (current != step).then_some((cp, step, d))
         }).min_by(|a, b| a.2.total_cmp(&b.2));
         // Keep the previous mesh drawable until its replacement is complete.
@@ -73,10 +82,11 @@ mod tests {
     #[test]
     fn overview_coarsens_and_descent_restores_detail() {
         let cp = ClusterPos { x: -1, z: 0 };
+        let layout = preview_layout();
         let far = distance(cp, Vec3::new(0.0, 2400.0, 1400.0));
-        let coarse = lod_step(8, 128, None, far);
+        let coarse = layout.step_at(far);
         assert!(coarse > 1);
         let close = distance(cp, Vec3::new(-24.0, 200.0, 24.0));
-        assert_eq!(lod_step(8, 128, Some(coarse), close), 1);
+        assert_eq!(layout.step_hysteretic(Some(coarse), close), 1);
     }
 }
