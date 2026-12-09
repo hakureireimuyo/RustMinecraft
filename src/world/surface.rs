@@ -74,6 +74,23 @@ impl SurfaceChunk {
         &self.spans[self.offsets[i] as usize..self.offsets[i + 1] as usize]
     }
 
+    /// 遍历实际的采样列（步长 > 1 时每列代表 `step × step` 个方块）。
+    ///
+    /// 返回 `(局部 x, 局部 z, 列宽, 该列的实心区间)`，坐标都是区块内起点。
+    pub(super) fn sampled_columns(
+        &self,
+    ) -> impl Iterator<Item = (usize, usize, usize, &[SolidSpan])> + '_ {
+        let width = self.step as usize;
+        let columns = CHUNK_SIZE_X / width;
+        (0..columns).flat_map(move |z| {
+            (0..columns).map(move |x| {
+                let i = z * columns + x;
+                let spans = &self.spans[self.offsets[i] as usize..self.offsets[i + 1] as usize];
+                (x * width, z * width, width, spans)
+            })
+        })
+    }
+
     pub fn get(&self, x: usize, y: usize, z: usize) -> BlockId {
         self.column(x, z)
             .iter()

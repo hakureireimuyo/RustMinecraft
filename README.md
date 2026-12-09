@@ -79,6 +79,33 @@ F3 面板会显示当前分层（如 `1<16 2<32 4<64 8<96`）和雾的起止米�
 - **记录**：默认只在内存中保留曲线。加 `--metrics` 会直接显示图表，并将同一批每秒样本写入 `metrics/`；隐藏图表不影响记录。可用 `MC_METRICS_DIR` 更改输出目录。游戏设置保存在启动目录的 `settings.json`。
 - **源码入口**：[地貌高度](src/world/terrain/landforms.rs)、[洞穴、空岛与植被](src/world/terrain.rs)、[区块网格](src/world/mesher.rs)、[预览渲染 LOD](src/render/cluster/preview.rs)。
 
+## 用 Rerun 快速验证地形生成
+
+改动生成算法后，不必先跑窗口：用可选的 `rerun` feature 把整张预览地图导出成三维网格、洞穴点云和俯视高度图，直接在 [Rerun](https://rerun.io) 里对比改前改后的种子、尺寸与采样步长。
+
+```powershell
+# 首次安装查看器（或从 https://github.com/rerun-io/rerun/releases 下载）
+cargo install rerun-cli --locked
+
+# 生成后自动启动查看器（需要 rerun 命令在 PATH 中）
+cargo run --release --features rerun -- --preview --size 4x --seed 42 --rerun
+
+# 只写文件，稍后手动打开；算法改动前后各存一份，便于并排对比
+cargo run --release --features rerun -- --preview --size 4x --seed 42 --rerun-save before.rrd
+rerun before.rrd
+```
+
+导出内容：
+
+| 实体 | 内容 |
+| --- | --- |
+| `terrain/surface` | 按列采样的地表网格，逐顶点按方块着色；相邻列有高差时补断面 |
+| `terrain/caves` | 洞穴与空岛暴露的天花板/地板点云（步长 1 才能看到） |
+| `terrain/heightmap` | 俯视高度图，颜色 = 地表材质，亮度 = 相对高度 |
+| `terrain/summary` | 种子、耗时、区块数、内存、顶点/三角形数 |
+
+`--rerun-step` 控制导出网格的采样步长，默认跟随 `--generation-step`：可视化不会比生成数据更细（更小的值会被抬到生成步长），更大的值会向上取 2 的幂。生成时没采样的列不会在可视化里补出来，所以对比细节请固定步长 1。导出是无窗口的纯 CPU 流程，不依赖显卡；种子省略时会随机生成并打印出来。
+
 ```powershell
 cargo test --locked
 # 单独测量不同生成步长的耗时和地表高度误差

@@ -31,6 +31,8 @@ pub mod mesher;
 pub mod noise;
 mod occlusion;
 mod streaming;
+#[cfg(feature = "rerun")]
+pub(crate) mod viz;
 pub mod surface;
 pub mod terrain;
 

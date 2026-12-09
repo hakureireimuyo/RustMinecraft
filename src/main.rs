@@ -25,6 +25,8 @@ mod world;
 
 use world::terrain::MapKind;
 
+use std::path::PathBuf;
+
 const HELP: &str = "用法：
   minecraft help | --help | -h        显示详细帮助并退出，不打开窗口
   minecraft [--map <地图>] [--metrics]
@@ -40,6 +42,9 @@ const HELP: &str = "用法：
   --size <倍数>x                      边长按正整数倍放大，默认 1x（256 方块）；10x 为 2560 方块
   --generation-step 1|2|4|8           全图采样步长，默认 4；1 保留洞穴和树木
   --seed <0..4294967295>              复现指定种子，省略则随机
+  --rerun                             生成后启动 Rerun Viewer（需 --features rerun 构建，并已安装 rerun 命令）
+  --rerun-save <文件>                 生成后写入 .rrd，稍后用 rerun <文件> 打开
+  --rerun-step <1..16>                导出网格的采样步长；不小于 --generation-step，自动取 2 的幂
   左键抓取鼠标，Esc 释放；WASD 或方向键移动，Space/左 Shift 升降。
   持续移动 3 秒从游戏基础飞行速度加速到 10 倍；松开停下，再次移动从 1 倍起步。
   R 换随机种子，Home 回到低空起点，F3 显示或隐藏当前种子和操作提示。
@@ -51,7 +56,8 @@ const HELP: &str = "用法：
 
 示例：
   minecraft --preview --size 10x --seed 42 --generation-step 4
-  minecraft --map occlusion-test --metrics";
+  minecraft --map occlusion-test --metrics
+  cargo run --release --features rerun -- --preview --size 4x --seed 42 --rerun";
 
 /// 启动参数。`--help` 单独处理。
 #[derive(Default, Debug, PartialEq, Eq)]
@@ -60,6 +66,18 @@ struct Startup {
     map: Option<MapKind>,
     /// 是否写每秒一行的性能日志（默认关闭，需显式 `--metrics`）
     metrics: bool,
+    /// 导出到 Rerun 的方式；`None` 表示不导出。需要 `--features rerun` 构建。
+    rerun: Option<RerunOutput>,
+    /// Rerun 网格采样步长；默认跟随 `--generation-step`。
+    rerun_step: Option<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum RerunOutput {
+    /// 启动 Rerun Viewer 并推送。
+    Spawn,
+    /// 只写 `.rrd` 文件。
+    Save(PathBuf),
 }
 
 fn parse_args(args: &[std::ffi::OsString]) -> Result<Option<Startup>, String> {
@@ -100,12 +118,77 @@ fn parse_args(args: &[std::ffi::OsString]) -> Result<Option<Startup>, String> {
                     _ => return Err(format!("未知地图: {value:?}")),
                 });
             }
+            Some("--rerun") => {
+                preview_options = true;
+                if startup.rerun.is_some() {
+                    return Err("--rerun 与 --rerun-save 只能二选一".into());
+                }
+                startup.rerun = Some(RerunOutput::Spawn);
+            }
+            Some("--rerun-save") => {
+                preview_options = true;
+                let path = iter
+                    .next()
+                    .ok_or("--rerun-save 需要输出文件名，例如 --rerun-save terrain.rrd")?;
+                if startup.rerun.is_some() {
+                    return Err("--rerun 与 --rerun-save 只能二选一".into());
+                }
+                startup.rerun = Some(RerunOutput::Save(PathBuf::from(path)));
+            }
+            Some("--rerun-step") => {
+                preview_options = true;
+                startup.rerun_step = Some(
+                    iter.next()
+                        .and_then(|s| s.to_str())
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .filter(|n| (1..=16).contains(n))
+                        .ok_or("--rerun-step 需要 1 到 16 的整数")?,
+                );
+            }
             _ => return Err(format!("未知参数: {arg:?}")),
         }
     }
     if preview_requested { startup.preview = Some(profile); }
     else if preview_options { return Err("预览参数需要 --preview".into()); }
     Ok(Some(startup))
+}
+
+#[cfg(feature = "rerun")]
+fn export_rerun(startup: &Startup, output: RerunOutput) {
+    let mut profile = startup.preview.expect("--rerun 需要 --preview");
+    let kind = startup.map.unwrap_or(MapKind::Natural);
+    let seed = profile
+        .seed
+        .unwrap_or_else(|| getrandom::u32().expect("无法获取随机地图种子"));
+    profile.seed = Some(seed);
+
+    let started = std::time::Instant::now();
+    let world = world::World::preview(seed, kind, profile);
+    let generation_ms = started.elapsed().as_secs_f64() * 1000.0;
+
+    let viz_output = match output {
+        RerunOutput::Spawn => world::viz::VizOutput::Spawn,
+        RerunOutput::Save(path) => world::viz::VizOutput::Save(path),
+    };
+    if let Err(err) = world::viz::log_preview(
+        &world,
+        seed,
+        profile,
+        viz_output,
+        startup.rerun_step,
+        generation_ms,
+    ) {
+        eprintln!("Rerun 导出失败: {err}");
+        std::process::exit(1);
+    }
+}
+
+#[cfg(not(feature = "rerun"))]
+fn export_rerun(_startup: &Startup, _output: RerunOutput) {
+    eprintln!(
+        "当前构建没有启用 Rerun。请改用：\n  cargo run --release --features rerun -- --preview --rerun"
+    );
+    std::process::exit(2);
 }
 
 fn main() {
@@ -123,6 +206,12 @@ fn main() {
             std::process::exit(2);
         }
     };
+
+    // Rerun 导出是纯 CPU、无窗口的离线流程：生成完直接退出，不进入事件循环。
+    if let Some(output) = startup.rerun.clone() {
+        export_rerun(&startup, output);
+        return;
+    }
 
     // 事件循环必须在主线程创建，且整个程序生命周期内只有一个。
     let event_loop = winit::event_loop::EventLoop::new().expect("创建事件循环失败");
