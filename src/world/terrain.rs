@@ -8,9 +8,12 @@ use crate::world::chunk::Chunk;
 use crate::world::coords::{CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z, ChunkPos};
 use crate::world::noise::Perlin;
 use crate::world::surface::{ColumnStep, SolidSpan, SurfaceChunk};
+use volume::Volume;
 
-mod landforms;
+mod density;
 mod features;
+mod landforms;
+mod volume;
 
 const GRID: usize = 4;
 pub const WORLD_SEED: u32 = 20261208;
@@ -124,19 +127,34 @@ impl Terrain {
         }
         let (ox, oz) = pos.origin();
         let mut field = DensityGrid::new(&self.noise, ox, oz);
-        let trees = self.trees_for_chunk(ox, oz);
+        let mut volume = volume::enabled().then(|| Volume::new(&self.noise, ox, oz));
+        let trees = self.trees_for_chunk(volume.as_mut(), ox, oz);
         let mut surface = SurfaceChunk::new();
         let mut spans = Vec::new();
+        let mut ranges = Vec::new();
         for z in 0..CHUNK_SIZE_Z {
             for x in 0..CHUNK_SIZE_X {
                 let (wx, wz) = ((ox + x as i32) as f32, (oz + z as i32) as f32);
                 let (height, caves_allowed) = self.relief(wx, wz);
                 spans.clear();
+
+                match volume.as_mut() {
+                    // 高度场 ± BAND 之外必然实心/必然空气，只有这个带里按密度逐格判断。
+                    Some(volume) => {
+                        let lo = height.saturating_sub(volume::BAND);
+                        let hi = (height + volume::BAND).min(CHUNK_SIZE_Y);
+                        volume.solid_ranges(x, z, height as f32, lo, hi, &mut ranges);
+                        push_span(&mut spans, 0, lo, false);
+                        let top = ranges.len().saturating_sub(1);
+                        for (index, range) in ranges.iter().enumerate() {
+                            push_span(&mut spans, range.start, range.end, index == top);
+                        }
+                    }
+                    None => push_span(&mut spans, 0, height, true),
+                }
+
                 if let Some(gap) = features::cave(self.seed, wx, wz, height, caves_allowed) {
-                    push_span(&mut spans, 0, gap.start, false);
-                    push_span(&mut spans, gap.end, height, true);
-                } else {
-                    push_span(&mut spans, 0, height, true);
+                    carve(&mut spans, gap);
                 }
 
                 if let Some((center, thickness)) = self.island_envelope(wx, wz) {
@@ -158,7 +176,7 @@ impl Terrain {
         surface
     }
 
-    fn trees_for_chunk(&self, ox: i32, oz: i32) -> Vec<Tree> {
+    fn trees_for_chunk(&self, mut volume: Option<&mut Volume<'_>>, ox: i32, oz: i32) -> Vec<Tree> {
         let min_x = (ox - TREE_MARGIN).div_euclid(TREE_GRID);
         let max_x = (ox + CHUNK_SIZE_X as i32 - 1 + TREE_MARGIN).div_euclid(TREE_GRID);
         let min_z = (oz - TREE_MARGIN).div_euclid(TREE_GRID);
@@ -186,7 +204,6 @@ impl Terrain {
                 if height < 12 || height + trunk_height + 2 >= CHUNK_SIZE_Y {
                     continue;
                 }
-
                 let nearby = [
                     self.ground_height(wx - 2.0, wz - 2.0),
                     self.ground_height(wx + 2.0, wz - 2.0),
@@ -203,15 +220,54 @@ impl Terrain {
                     continue;
                 }
 
+                // 树要栽在真正的表面上（高度场 + 3D 扰动），否则会浮空或埋进地里。
+                let Some(base_y) = self.tree_base(volume.as_deref_mut(), x, z, height) else {
+                    continue;
+                };
+                if base_y + trunk_height + 2 >= CHUNK_SIZE_Y {
+                    continue;
+                }
+
                 trees.push(Tree {
                     x,
                     z,
-                    base_y: height,
+                    base_y,
                     trunk_height,
                 });
             }
         }
         trees
+    }
+
+    /// 该列最高实心方块之上的高度，用与本区块相同的插值，所以跨区块时树冠不会错位。
+    fn tree_base(
+        &self,
+        volume: Option<&mut Volume<'_>>,
+        wx: i32,
+        wz: i32,
+        height: usize,
+    ) -> Option<usize> {
+        let Some(volume) = volume else {
+            return Some(height);
+        };
+        let lo = height.saturating_sub(volume::BAND);
+        let hi = (height + volume::BAND).min(CHUNK_SIZE_Y);
+        let (ox, oz) = volume.origin();
+        let (lx, lz) = (wx - ox, wz - oz);
+        if (0..CHUNK_SIZE_X as i32).contains(&lx) && (0..CHUNK_SIZE_Z as i32).contains(&lz) {
+            return volume.top_solid(lx as usize, lz as usize, height as f32, lo, hi);
+        }
+        // 树冠会伸进邻区块，那些树干按它自己所在区块的网格求值。
+        let pos = ChunkPos::from_block(wx, wz);
+        let (ox, oz) = pos.origin();
+        let mut neighbor = Volume::new(&self.noise, ox, oz);
+        neighbor.top_solid(
+            (wx - ox) as usize,
+            (wz - oz) as usize,
+            height as f32,
+            lo,
+            hi,
+        )
     }
 
     fn append_tree_spans(&self, trees: &[Tree], x: i32, z: i32, spans: &mut Vec<SolidSpan>) {
@@ -320,6 +376,32 @@ fn push_material_span(
     }
 }
 
+/// 从列区间里减掉一段（洞穴），上半段保留原来的材质与草地标记，下半段只是石头。
+fn carve(spans: &mut Vec<SolidSpan>, gap: std::ops::Range<usize>) {
+    let mut carved = Vec::with_capacity(spans.len() + 1);
+    for span in spans.iter().copied() {
+        let (start, end) = (span.start as usize, span.end as usize);
+        if end <= gap.start || start >= gap.end {
+            carved.push(span);
+            continue;
+        }
+        if start < gap.start {
+            carved.push(SolidSpan {
+                end: gap.start as u16,
+                grassy: false,
+                ..span
+            });
+        }
+        if end > gap.end {
+            carved.push(SolidSpan {
+                start: gap.end as u16,
+                ..span
+            });
+        }
+    }
+    *spans = carved;
+}
+
 fn normalize_spans(spans: &mut Vec<SolidSpan>) {
     spans.sort_unstable_by_key(|span| (span.start, span.end, span.base, span.grassy));
     let mut write = 0;
@@ -327,8 +409,11 @@ fn normalize_spans(spans: &mut Vec<SolidSpan>) {
         let span = spans[read];
         if write > 0 {
             let last = &mut spans[write - 1];
-            if span.start <= last.end && span.base == last.base && span.grassy == last.grassy {
+            // 相邻的同材质区间要并起来：区间之间只允许是空气。
+            // 草地标记取两者的或，草只会长在合并后区间的顶端。
+            if span.start <= last.end && span.base == last.base {
                 last.end = last.end.max(span.end);
+                last.grassy |= span.grassy;
                 continue;
             }
         }
@@ -585,6 +670,47 @@ mod tests {
     }
 
     #[test]
+    fn natural_terrain_folds_above_and_below_the_heightfield() {
+        let terrain = Terrain::new(WORLD_SEED, MapKind::Natural);
+        let (mut raised, mut lowered, mut columns) = (0, 0, 0);
+        for chunk_z in -2..=2 {
+            for chunk_x in -2..=2 {
+                let pos = ChunkPos::new(chunk_x * 7, chunk_z * 5);
+                let surface = terrain.generate_surface(pos);
+                let (ox, oz) = pos.origin();
+                for z in 0..CHUNK_SIZE_Z {
+                    for x in 0..CHUNK_SIZE_X {
+                        let h =
+                            terrain.ground_height((ox + x as i32) as f32, (oz + z as i32) as f32);
+                        let spans = surface.column(x, z);
+                        let top = spans.last().map_or(0, |span| span.end as usize);
+                        // 扰动只是折出少量悬垂，不应该把每列切成很多段。
+                        assert!(spans.len() <= 6, "{spans:?}");
+                        columns += 1;
+                        raised += usize::from(top > h + 2);
+                        lowered += usize::from(top + 2 < h);
+                    }
+                }
+            }
+        }
+        // 3D 扰动让表面在两个方向上都偏离高度场；抬高的列更多，因为最高实心
+        // 取的是整个扫描带里的局部极值，这是这种「表面位移」写法的固有偏置。
+        assert!(
+            raised + lowered > columns / 3,
+            "只有 {} / {columns} 列被扰动",
+            raised + lowered
+        );
+        assert!(
+            lowered > columns / 10,
+            "只有 {lowered}/{columns} 列被扰动压低"
+        );
+        assert!(
+            raised > columns / 10,
+            "只有 {raised}/{columns} 列被扰动抬高"
+        );
+    }
+
+    #[test]
     fn sparse_caves_have_deep_roofs_and_rare_connected_openings() {
         let terrain = Terrain::new(42, MapKind::Natural);
         let mut caves = 0;
@@ -602,8 +728,12 @@ mod tests {
                 let (h, allowed) = terrain.relief(wx, wz);
                 if !allowed {
                     if checked_protected < 32 {
+                        // 3D 扰动让整张地形都可能出现小空腔，但只发生在 height ± BAND 以内；
+                        // 带以下仍然必然实心，这条不变量必须一直成立。
                         let s = terrain.generate_surface(ChunkPos::from_block(x, z));
-                        assert!((0..h).all(|y| s.get(ChunkPos::local_x(x), y, ChunkPos::local_z(z)) != block::AIR));
+                        let floor = h.saturating_sub(volume::BAND);
+                        let column = |y| s.get(ChunkPos::local_x(x), y, ChunkPos::local_z(z));
+                        assert!((0..floor).all(|y| column(y) != block::AIR));
                         checked_protected += 1;
                     }
                     continue;
