@@ -31,6 +31,18 @@ pub const MATERIAL_JUNGLE_LOG_TOP: u8 = 5;
 pub const MATERIAL_OAK_LEAVES: u8 = 6;
 pub const MATERIAL_GLASS: u8 = 7;
 
+// 以下编号给阶段 3 的地表规则预留：沙滩、河床、雪线、陡坡裸岩等。
+// 贴图还没画时按 `texture::source` 里的回退色显示，画好放进 assets/textures 即生效。
+pub const MATERIAL_SAND: u8 = 8;
+pub const MATERIAL_SANDSTONE: u8 = 9;
+pub const MATERIAL_GRAVEL: u8 = 10;
+pub const MATERIAL_CLAY: u8 = 11;
+pub const MATERIAL_SNOW: u8 = 12;
+pub const MATERIAL_ICE: u8 = 13;
+pub const MATERIAL_ANDESITE: u8 = 14;
+pub const MATERIAL_GRANITE: u8 = 15;
+pub const MATERIAL_BEDROCK: u8 = 16;
+
 /// 六个面的顺序：+X, -X, +Y, -Y, +Z, -Z
 const fn uniform_materials(material: u8) -> [u8; 6] {
     [material; 6]

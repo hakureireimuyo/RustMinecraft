@@ -9,7 +9,12 @@ use crate::world::block;
 const BUILTIN_ROOT: &str = "assets/textures";
 const BUILTIN_MAP: &str = include_str!("../../assets/textures/materials.json");
 const RESOURCE_MAP_FILE: &str = "materials.json";
-const TARGET_TILE_SIZE: u32 = 64;
+
+/// 运行时统一的方块贴图边长（像素）。
+///
+/// 按 16×16 像素风定：源图小于它时用**最近邻**放大，色块边缘保持锐利；
+/// 源图大于它时用 **Lanczos3** 缩小，避免大面积降采样的走样。
+const TARGET_TILE_SIZE: u32 = 16;
 
 type MaterialMap = BTreeMap<u8, String>;
 
@@ -127,14 +132,23 @@ fn parse_map(contents: &str) -> Result<MaterialMap, String> {
 }
 
 fn load_image(root: &Path, relative_path: &str) -> image::ImageResult<RgbaImage> {
-    let path = root.join(relative_path);
-    let image = image::open(path)?.to_rgba8();
-    Ok(imageops::resize(
-        &image,
-        TARGET_TILE_SIZE,
-        TARGET_TILE_SIZE,
-        imageops::FilterType::Triangle,
-    ))
+    let image = image::open(root.join(relative_path))?.to_rgba8();
+    Ok(fit_to_tile(image))
+}
+
+/// 把任意尺寸的源图变成一块 [`TARGET_TILE_SIZE`] 见方的贴图。
+///
+/// 放大用最近邻：像素风放大要变成整齐色块，不能被插值糊掉。
+/// 缩小用 Lanczos3：`image` 的缩放支持核会随缩放比例扩大，几十倍降采样也只按
+/// 目标像素数计费，比逐级减半更快，也不像双线性那样走样。
+fn fit_to_tile(image: RgbaImage) -> RgbaImage {
+    let (width, height) = image.dimensions();
+    let filter = if width <= TARGET_TILE_SIZE && height <= TARGET_TILE_SIZE {
+        imageops::FilterType::Nearest
+    } else {
+        imageops::FilterType::Lanczos3
+    };
+    imageops::resize(&image, TARGET_TILE_SIZE, TARGET_TILE_SIZE, filter)
 }
 
 fn solid_tile(id: u8) -> RgbaImage {
@@ -147,6 +161,15 @@ fn solid_tile(id: u8) -> RgbaImage {
         block::MATERIAL_JUNGLE_LOG_TOP => [180, 145, 96],
         block::MATERIAL_OAK_LEAVES => [70, 123, 66],
         block::MATERIAL_GLASS => [174, 213, 225],
+        block::MATERIAL_SAND => [219, 207, 163],
+        block::MATERIAL_SANDSTONE => [213, 200, 154],
+        block::MATERIAL_GRAVEL => [128, 126, 124],
+        block::MATERIAL_CLAY => [164, 168, 184],
+        block::MATERIAL_SNOW => [240, 245, 245],
+        block::MATERIAL_ICE => [168, 200, 232],
+        block::MATERIAL_ANDESITE => [138, 141, 143],
+        block::MATERIAL_GRANITE => [154, 117, 99],
+        block::MATERIAL_BEDROCK => [86, 86, 86],
         _ => [160, 160, 160],
     };
     RgbaImage::from_pixel(TARGET_TILE_SIZE, TARGET_TILE_SIZE, image::Rgba([r, g, b, 255]))
@@ -167,6 +190,50 @@ mod tests {
             assert_ne!(color, solid_tile(255).get_pixel(0, 0));
             assert!(colors.insert(color.0));
         }
+    }
+
+    /// 内置清单必须覆盖所有给方块面用的材质编号，否则纹理数组会缺层。
+    ///
+    /// 这里只查清单与常量的对应关系，不去读盘：贴图是否存在取决于使用者的资源目录，
+    /// 端到端加载由运行程序验证。
+    #[test]
+    fn declared_map_covers_every_block_material() {
+        let declared = parse_map(BUILTIN_MAP).unwrap();
+        for id in 0..=block::MATERIAL_BEDROCK {
+            assert!(
+                declared.contains_key(&id),
+                "材质 {id} 没有在 materials.json 里声明"
+            );
+        }
+    }
+
+    /// 像素风放大要保持色块锐利，大图缩小要被加权平均而不是直接抽点。
+    #[test]
+    fn upscale_keeps_hard_edges_and_downscale_blends() {
+        let mut small = RgbaImage::from_pixel(4, 4, image::Rgba([0, 0, 0, 255]));
+        small.put_pixel(0, 0, image::Rgba([255, 255, 255, 255]));
+        let upscaled = fit_to_tile(small);
+        assert_eq!(upscaled.dimensions(), (TARGET_TILE_SIZE, TARGET_TILE_SIZE));
+        assert!(
+            upscaled
+                .pixels()
+                .all(|pixel| { pixel.0 == [0, 0, 0, 255] || pixel.0 == [255, 255, 255, 255] }),
+            "最近邻放大不应该产生中间色"
+        );
+
+        let mut large = RgbaImage::from_pixel(64, 64, image::Rgba([0, 0, 0, 255]));
+        large.put_pixel(32, 32, image::Rgba([255, 255, 255, 255]));
+        let downscaled = fit_to_tile(large);
+        assert_eq!(
+            downscaled.dimensions(),
+            (TARGET_TILE_SIZE, TARGET_TILE_SIZE)
+        );
+        assert!(
+            downscaled
+                .pixels()
+                .any(|pixel| pixel.0[0] > 0 && pixel.0[0] < 255),
+            "Lanczos3 缩小应该把单点亮度摊到邻居上"
+        );
     }
 
     #[test]
