@@ -34,7 +34,7 @@ use crate::camera::Camera;
 use crate::gpu::GpuContext;
 use crate::input::InputState;
 use crate::player::Movement;
-use crate::render::{Renderer, RenderStats};
+use crate::render::Renderer;
 use crate::settings::Settings;
 use crate::ui::menu::{Action, MenuLayout};
 use crate::world::World;
@@ -558,22 +558,28 @@ impl ApplicationHandler for App {
                             )
                         })
                         .unwrap_or_default();
-                    self.overlay = if let Some(player) = &self.movement { build_overlay(
-                        self.fps,
-                        camera,
-                        cam_chunk,
-                        &self.world,
-                        stats,
-                        &layout,
-                        vsync,
-                        &mode_text,
-                        self.free_view,
-                        player.label(),
-                        &self.cpu,
-                        &self.gpu_name,
-                    ) } else {
+                    self.overlay = if let Some(player) = &self.movement {
+                        crate::ui::debug_overlay::build(crate::ui::debug_overlay::DebugInfo {
+                            fps: self.fps,
+                            camera,
+                            cam_chunk,
+                            world: &self.world,
+                            stats,
+                            layout: &layout,
+                            vsync,
+                            mode: &mode_text,
+                            free_view: self.free_view,
+                            movement: player.label(),
+                            cpu: &self.cpu,
+                            gpu: &self.gpu_name,
+                        })
+                    } else {
                         let p = self.preview.expect("observer has a preview profile");
-                        format!("TERRAIN PREVIEW  |  SEED {}  |  SIZE {}  |  GEN STEP {}  |  AUTO MESH LOD\nWASD / ARROWS MOVE   HOLD FOR SPEED   SPACE / SHIFT UP / DOWN\nR RANDOM SEED   CLICK LOOK   ESC RELEASE   HOME RESET   F3 HIDE", self.seed, p.size.blocks(), p.generation as usize)
+                        crate::ui::debug_overlay::preview_hint(
+                            self.seed,
+                            p.size.blocks(),
+                            p.generation as usize,
+                        )
                     };
                 }
                 let overlay = if self.show_debug && !self.show_trends && !self.menu_open {
@@ -648,14 +654,9 @@ impl ApplicationHandler for App {
                     // 几何总量每秒只统计一次，避免每帧遍历所有聚簇。
                     let stats = self.renderer.as_ref().map(|r| r.stats).unwrap_or_default();
                     let totals = self.renderer.as_ref().map(Renderer::geometry_totals).unwrap_or_default();
-                    let row = crate::metrics::Row {
-                        quads: totals.quads,
-                        faces: totals.faces,
-                        holes: totals.holes,
-                        vertices: totals.vertices,
-                        indices: totals.indices,
-                        lod: totals.lod_summary(),
-                        clusters: stats.clusters as u32,
+                    let row = crate::metrics::Row::capture(crate::metrics::RowInput {
+                        totals,
+                        stats,
                         mode: self.settings.mode.name(),
                         hiz: self.settings.hiz,
                         shadows: self.settings.shadows,
@@ -670,7 +671,7 @@ impl ApplicationHandler for App {
                         memory_mb,
                         pos: camera.position.to_array(),
                         chunk: [cam_chunk.x, cam_chunk.z],
-                    };
+                    });
                     if let Err(e) = m.write_row(window, row) {
                         log::warn!("写入性能日志失败: {e}");
                     }
@@ -740,91 +741,5 @@ fn chunk_of(camera: &Camera) -> ChunkPos {
     ChunkPos::from_block(
         camera.position.x.floor() as i32,
         camera.position.z.floor() as i32,
-    )
-}
-
-/// 构建 F3 面板文本（字体只支持大写字母，所以标签全用大写）
-fn build_overlay(
-    fps: f32,
-    camera: &Camera,
-    cam_chunk: ChunkPos,
-    world: &World,
-    stats: RenderStats,
-    layout: &crate::lod::LodLayout,
-    vsync: bool,
-    mode: &str,
-    free_view: bool,
-    movement: &str,
-    cpu: &str,
-    gpu: &str,
-) -> String {
-    let p = camera.position;
-    let frame_ms = if fps > 0.0 { 1000.0 / fps } else { 0.0 };
-
-    // 驱动不支持时间戳时显示 N/A，而不是误导性的 0。
-    let gpu_ms = |i: usize| -> String {
-        match stats.gpu_ms.get(i).copied().unwrap_or(-1.0) {
-            ms if ms >= 0.0 => format!("{ms:.2}"),
-            _ => "N/A".into(),
-        }
-    };
-
-    format!(
-        "FPS {:.0} ({:.1} MS)  VSYNC {}\n\
-         CPU {cpu}\n\
-         GPU {gpu}\n\
-         GPU SHADOW {} SKY {} MAIN {} HIZ {} HUD {} MS\n\
-         MODE {}\n\
-         VIEW {}   SPACE JUMP / DEPLOY   DOUBLE SPACE FLY   A/D ROLL   RMB BOOST\n\
-         XYZ {:.1} / {:.1} / {:.1}\n\
-         CHUNK {} / {}\n\
-         YAW {:.0} PITCH {:.0}\n\
-         DETAIL {}  LOAD {} CH  ZFAR {:.0}\n\
-         LOD {}  FOG {:.0}-{:.0} M\n\
-         CHUNKS {} (FULL {} / SURF {}) {:.0} MB\n\
-         PENDING {}  CLUSTERS {}  DRAWN {}  CULLED {}\n\
-         OCCLUDED CELLS {} / {} IN VIEW   CULL {:.2} MS   HIZ {:.2} MS\n\
-         TRIS {}\n\
-         ESC SETTINGS   M MODE   V VSYNC   F4 FREE VIEW",
-        fps,
-        frame_ms,
-        if vsync { "ON" } else { "OFF" },
-        gpu_ms(0),
-        gpu_ms(1),
-        gpu_ms(2),
-        gpu_ms(3),
-        gpu_ms(4),
-        mode,
-        if free_view {
-            "FREE / SNAPSHOT"
-        } else {
-            movement
-        },
-        p.x,
-        p.y,
-        p.z,
-        cam_chunk.x,
-        cam_chunk.z,
-        camera.yaw.to_degrees(),
-        camera.pitch.to_degrees(),
-        layout.detail(),
-        layout.distance(),
-        layout.zfar_blocks(),
-        layout.summary(),
-        layout.fog_blocks().0,
-        layout.fog_blocks().1,
-        world.loaded_count(),
-        world.full_count(),
-        world.surface_count(),
-        world.memory_bytes() as f64 / (1024.0 * 1024.0),
-        world.pending_count(),
-        stats.clusters,
-        stats.drawn,
-        stats.culled,
-        stats.occluded_cells,
-        stats.in_view_cells,
-        stats.cull_ms,
-        stats.hiz_ms,
-        stats.triangles,
     )
 }

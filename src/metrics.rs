@@ -64,6 +64,55 @@ pub struct Row {
     pub chunk: [i32; 2],
 }
 
+/// 一行 CSV 的输入：渲染统计 + 世界状态 + 当前配置。
+pub struct RowInput {
+    pub totals: crate::render::GeometryTotals,
+    pub stats: crate::render::RenderStats,
+    pub mode: &'static str,
+    pub hiz: bool,
+    pub shadows: bool,
+    pub vsync: bool,
+    pub generation_lod: bool,
+    pub detail: i32,
+    pub distance: i32,
+    pub loaded: u32,
+    pub full: u32,
+    pub surface: u32,
+    pub pending: u32,
+    pub memory_mb: f32,
+    pub pos: [f32; 3],
+    pub chunk: [i32; 2],
+}
+
+impl Row {
+    /// 把一秒内的一次采样整理成 CSV 行。
+    pub fn capture(input: RowInput) -> Self {
+        Self {
+            quads: input.totals.quads,
+            faces: input.totals.faces,
+            holes: input.totals.holes,
+            vertices: input.totals.vertices,
+            indices: input.totals.indices,
+            lod: input.totals.lod_summary(),
+            clusters: input.stats.clusters as u32,
+            mode: input.mode,
+            hiz: input.hiz,
+            shadows: input.shadows,
+            vsync: input.vsync,
+            generation_lod: input.generation_lod,
+            detail: input.detail,
+            distance: input.distance,
+            loaded: input.loaded,
+            full: input.full,
+            surface: input.surface,
+            pending: input.pending,
+            memory_mb: input.memory_mb,
+            pos: input.pos,
+            chunk: input.chunk,
+        }
+    }
+}
+
 #[derive(Default, Clone, Copy)]
 pub(crate) struct Acc {
     frames: u32,

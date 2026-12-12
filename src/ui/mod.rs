@@ -1,5 +1,6 @@
 //! 界面层：只负责"把状态画成屏幕上的东西"，不持有游戏状态。
 
+pub mod debug_overlay;
 pub mod menu;
 
 use crate::metrics::Trends;
