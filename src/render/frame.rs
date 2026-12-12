@@ -76,7 +76,7 @@ impl Renderer {
         };
         let sun = shadow::sun_direction(time_seconds);
         let daylight = shadow::daylight(sun.y);
-        let shadows = self.shadows_enabled && self.mode == RenderMode::Textured && daylight > 0.02;
+        let shadows = self.settings.shadows && self.settings.mode == RenderMode::Textured && daylight > 0.02;
         let shadow_sun = shadow::sun_direction((time_seconds * 2.0).floor() * 0.5);
         let light_view_proj = if shadows {
             shadow::light_matrix(culling_camera.position, shadow_sun)
@@ -92,7 +92,7 @@ impl Renderer {
             );
         let (width, height) = gpu.size();
         let snapshot_backface_culling =
-            snapshot_view && self.pipelines.culls_backfaces(self.mode);
+            snapshot_view && self.pipelines.culls_backfaces(self.settings.mode);
         // 预览保留原来的「按远裁剪面取比例」的雾；游戏内雾由 LOD 分层决定。
         let (fog_start, fog_end) = if self.preview {
             (camera.zfar * 0.12, camera.zfar * 0.88)
@@ -112,7 +112,7 @@ impl Renderer {
             inv_view_proj: view_proj.inverse().to_cols_array_2d(),
             sky_params: [width as f32, height as f32, time_seconds, daylight],
             fog: [fog_start, fog_end, 0.0, 0.0],
-            material_flags: [self.parallax as u32, self.surface_shading as u32, 0, 0],
+            material_flags: [self.settings.parallax as u32, self.settings.surface_shading as u32, 0, 0],
         };
         gpu.queue
             .write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&globals));
@@ -246,9 +246,9 @@ impl Renderer {
             });
 
             let pipeline = if snapshot_view {
-                self.pipelines.get_snapshot(self.mode)
+                self.pipelines.get_snapshot(self.settings.mode)
             } else {
-                self.pipelines.get(self.mode)
+                self.pipelines.get(self.settings.mode)
             };
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &self.globals_bind_group, &[]);

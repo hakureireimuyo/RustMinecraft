@@ -115,13 +115,34 @@ pub struct RendererOptions {
     pub greedy: bool,
 }
 
-pub struct Renderer {
+/// 渲染器实际生效的配置快照。
+///
+/// [`Settings`] 是用户偏好（可持久化、可被菜单改），这里记录的是"已经应用"的值；
+/// 两者只在 [`Renderer::apply_settings`] 处单向同步，避免多处字段各存一份。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct RenderSettings {
     parallax: bool,
     surface_shading: bool,
+    shadows: bool,
+    mode: RenderMode,
+}
+
+impl RenderSettings {
+    fn from(settings: &Settings) -> Self {
+        Self {
+            parallax: settings.parallax,
+            surface_shading: settings.surface_shading,
+            shadows: settings.shadows,
+            mode: settings.mode,
+        }
+    }
+}
+
+pub struct Renderer {
+    settings: RenderSettings,
     day_cycle_start: Option<Instant>,
     snapshot_time: Option<f32>,
     pipelines: ChunkPipelines,
-    mode: RenderMode,
     greedy: bool,
     /// 地形预览使用固定分层，行为与游戏内设置无关。
     preview: bool,
@@ -223,12 +244,10 @@ impl Renderer {
         let hud = Hud::new(&gpu.device, &gpu.queue, gpu.config.format);
 
         Self {
-            parallax: settings.parallax,
-            surface_shading: settings.surface_shading,
+            settings: RenderSettings::from(settings),
             day_cycle_start: (!options.preview).then(Instant::now),
             snapshot_time: None,
             pipelines,
-            mode: settings.mode,
             greedy: options.greedy,
             preview: options.preview,
             layout: if options.preview {
@@ -267,8 +286,8 @@ impl Renderer {
     }
 
     pub fn cycle_mode(&mut self) -> RenderMode {
-        self.mode = self.mode.next();
-        self.mode
+        self.settings.mode = self.settings.mode.next();
+        self.settings.mode
     }
 
     pub fn apply_settings(&mut self, gpu: &GpuContext, settings: &Settings) {
@@ -287,10 +306,7 @@ impl Renderer {
                 }
             }
         }
-        self.parallax = settings.parallax;
-        self.surface_shading = settings.surface_shading;
-        self.shadows_enabled = settings.shadows;
-        self.mode = settings.mode;
+        self.settings = RenderSettings::from(settings);
     }
 
     /// 当前生效的 LOD 分层（调试面板与相机远裁剪面共用）。
@@ -304,16 +320,16 @@ impl Renderer {
     }
 
     pub fn prev_mode(&mut self) -> RenderMode {
-        self.mode = self.mode.prev();
-        self.mode
+        self.settings.mode = self.settings.mode.prev();
+        self.settings.mode
     }
 
     pub fn mode(&self) -> RenderMode {
-        self.mode
+        self.settings.mode
     }
 
     pub fn set_mode(&mut self, mode: RenderMode) {
-        self.mode = mode;
+        self.settings.mode = mode;
     }
 }
 
