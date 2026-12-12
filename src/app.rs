@@ -51,10 +51,16 @@ const BUDGET_FULL: usize = 2;
 const BUDGET_SURFACE: usize = 12;
 const STREAM_TIME_BUDGET: Duration = Duration::from_millis(3);
 
+/// 窗口 + GPU 上下文 + 渲染器。三者同时创建、同时销毁，所以绑成一个状态，
+/// 避免两个 `Option` 永远一起从 `None` 变成 `Some` 却无法在类型上表达。
+struct Graphics {
+    window: Arc<Window>,
+    gpu: GpuContext,
+    renderer: Renderer,
+}
+
 pub struct App {
-    window: Option<Arc<Window>>,
-    gpu: Option<GpuContext>,
-    renderer: Option<Renderer>,
+    graphics: Option<Graphics>,
     world: World,
     camera: Camera,
     movement: Option<Movement>,
@@ -110,9 +116,7 @@ impl App {
         log::info!("地图: {} | 种子: {seed} | Hi-Z: {}", kind.name(), settings.hiz);
         let world = if let Some(p) = preview { World::preview(seed, kind.clone(), p) } else { World::with_map(seed, kind.clone()) };
         Self {
-            window: None,
-            gpu: None,
-            renderer: None,
+            graphics: None,
             seed,
             camera: initial_camera(&kind, preview, &world),
             map_kind: kind,
@@ -150,10 +154,10 @@ impl App {
 
     /// 抓住 / 释放光标。
     fn set_grab(&mut self, grab: bool) {
-        let Some(window) = &self.window else {
+        let Some(graphics) = &self.graphics else {
             return;
         };
-
+        let window = &graphics.window;
         if grab {
             // Windows 上 Locked 通常可用；失败就退到 Confined（光标被限制在窗口内）
             if window.set_cursor_grab(CursorGrabMode::Locked).is_err() {
@@ -176,7 +180,7 @@ impl App {
     }
 
     fn hovered(&self) -> Option<(Action, i32)> {
-        MenuLayout::new(self.gpu.as_ref()?.size()).hit(self.cursor?)
+        MenuLayout::new(self.graphics.as_ref()?.gpu.size()).hit(self.cursor?)
     }
 
     fn activate(&mut self, action: Action, direction: i32) {
@@ -200,9 +204,11 @@ impl App {
         }
         s.normalize();
         if old == *s { return; }
-        if let (Some(gpu), Some(renderer)) = (&mut self.gpu, &mut self.renderer) {
-            if gpu.vsync_enabled() != s.vsync { gpu.toggle_vsync(); }
-            renderer.apply_settings(gpu, s);
+        if let Some(graphics) = &mut self.graphics {
+            if graphics.gpu.vsync_enabled() != s.vsync {
+                graphics.gpu.toggle_vsync();
+            }
+            graphics.renderer.apply_settings(&graphics.gpu, s);
         }
         if let Err(e) = s.save(crate::config::SETTINGS_FILE.as_ref()) {
             log::error!("保存设置失败: {e}");
@@ -212,8 +218,8 @@ impl App {
             "设置变更: hi-z={} shadows={} vsync={} gen_lod={} detail={} distance={} mode={}",
             s.hiz, s.shadows, s.vsync, s.generation_lod, s.detail, s.distance, s.mode.name()
         );
-        if let Some(window) = &self.window {
-            window.set_title(&self.window_title());
+        if let Some(graphics) = &self.graphics {
+            graphics.window.set_title(&self.window_title());
         }
     }
 }
@@ -294,9 +300,7 @@ impl ApplicationHandler for App {
             "操作：左键抓鼠标 | 行走：Space 跳跃，双击 Space 自由飞行 | 下落或自由飞行时单击 Space 展翼 | 鞘翅：A/D 滚转，右键助推，G 收翼 | F4 快照视角 | Esc 设置 / 返回游戏"
         ); }
 
-        self.window = Some(window);
-        self.gpu = Some(gpu);
-        self.renderer = Some(renderer);
+        self.graphics = Some(Graphics { window, gpu, renderer });
         self.last_frame = Instant::now();
     }
 
@@ -323,15 +327,13 @@ impl ApplicationHandler for App {
             }
 
             WindowEvent::Resized(size) => {
-                if let Some(gpu) = &mut self.gpu {
-                    gpu.resize(size.width, size.height);
+                if let Some(graphics) = &mut self.graphics {
+                    graphics.gpu.resize(size.width, size.height);
                     // 深度纹理也必须跟着改成同样的像素尺寸
-                    if let Some(renderer) = &mut self.renderer {
-                        renderer.resize(gpu);
-                    }
+                    graphics.renderer.resize(&graphics.gpu);
                 }
-                if let Some(window) = &self.window {
-                    window.request_redraw();
+                if let Some(graphics) = &self.graphics {
+                    graphics.window.request_redraw();
                 }
             }
 
@@ -420,7 +422,8 @@ impl ApplicationHandler for App {
                 }
                 let preview = self.movement.is_none();
                 if self.map_kind.scene().is_none() && self.input.just_pressed(KeyCode::KeyR)
-                    && let (Some(p), Some(gpu), Some(renderer)) = (self.preview, &self.gpu, &mut self.renderer)
+                    && let Some(p) = self.preview
+                    && let Some(graphics) = &mut self.graphics
                 {
                     match getrandom::u32() {
                         Ok(seed) => {
@@ -428,7 +431,7 @@ impl ApplicationHandler for App {
                             self.world = World::preview(self.seed, self.map_kind.clone(), p);
                             self.camera = initial_camera(&self.map_kind, Some(p), &self.world);
                             self.preview_flight.reset();
-                            renderer.bake_preview(gpu, &self.world, p.size, self.camera.position);
+                            graphics.renderer.bake_preview(&graphics.gpu, &self.world, p.size, self.camera.position);
                             log::info!("新预览种子: {}", self.seed);
                         }
                         Err(e) => log::error!("无法获取新种子，保留当前地图: {e}"),
@@ -442,8 +445,8 @@ impl ApplicationHandler for App {
                         self.free_camera = Some(observer);
                     }
                     self.free_view = !self.free_view;
-                    if self.free_view && let Some(renderer) = &mut self.renderer {
-                        renderer.begin_frozen();
+                    if self.free_view && let Some(graphics) = &mut self.graphics {
+                        graphics.renderer.begin_frozen();
                     }
                     log::info!(
                         "自由视角 {}",
@@ -541,14 +544,14 @@ impl ApplicationHandler for App {
                 let stream_ms = stream_start.elapsed().as_secs_f32() * 1000.0;
 
                 // ---- 6. 渲染 ----
-                let stats = self.renderer.as_ref().map(|r| r.stats).unwrap_or_default();
-                let vsync = self.gpu.as_ref().map(|g| g.vsync_enabled()).unwrap_or(true);
+                let stats = self.graphics.as_ref().map(|g| g.renderer.stats).unwrap_or_default();
+                let vsync = self.graphics.as_ref().map(|g| g.gpu.vsync_enabled()).unwrap_or(true);
                 if self.show_debug && !self.show_trends && !self.menu_open {
                     let mode_text = self
-                        .renderer
+                        .graphics
                         .as_ref()
-                        .map(|r| {
-                            let m = r.mode();
+                        .map(|g| {
+                            let m = g.renderer.mode();
                             format!(
                                 "{}/{} {} - {}",
                                 m.index() + 1,
@@ -601,7 +604,9 @@ impl ApplicationHandler for App {
                 };
                 let (mut mesh_ms, mut render_ms) = (0.0, 0.0);
                 let (mut mesh_build_ms, mut upload_ms) = (0.0, 0.0);
-                if let (Some(gpu), Some(renderer)) = (&mut self.gpu, &mut self.renderer) {
+                if let Some(graphics) = &mut self.graphics {
+                    let gpu = &mut graphics.gpu;
+                    let renderer = &mut graphics.renderer;
                     let mesh_start = Instant::now();
                     if preview {
                         renderer.update_preview(gpu, world, camera.position);
@@ -628,6 +633,12 @@ impl ApplicationHandler for App {
                 }
 
                 // ---- 7. 每秒性能样本 ----
+                let stats = self.graphics.as_ref().map(|g| g.renderer.stats).unwrap_or_default();
+                // 没有渲染器时保持 -1（"未测量"），与 CSV 的约定一致。
+                let gpu_ms = self
+                    .graphics
+                    .as_ref()
+                    .map_or([-1.0; crate::render::timing::SPANS], |g| g.renderer.stats.gpu_ms);
                 let sample = crate::metrics::Frame {
                     frame_ms: frame_time * 1000.0,
                     stream_ms,
@@ -635,16 +646,16 @@ impl ApplicationHandler for App {
                     mesh_build_ms,
                     upload_ms,
                     render_ms,
-                    cull_ms: self.renderer.as_ref().map_or(0.0, |r| r.stats.cull_ms),
-                    hiz_ms: self.renderer.as_ref().map_or(0.0, |r| r.stats.hiz_ms),
-                    gpu: self.renderer.as_ref().map_or([-1.0; crate::render::timing::SPANS], |r| r.stats.gpu_ms),
-                    triangles: self.renderer.as_ref().map_or(0, |r| r.stats.triangles) as u32,
-                    drawn_vertices: self.renderer.as_ref().map_or(0, |r| r.stats.drawn_vertices) as u32,
-                    draws: self.renderer.as_ref().map_or(0, |r| r.stats.draws) as u32,
-                    drawn: self.renderer.as_ref().map_or(0, |r| r.stats.drawn) as u32,
-                    culled: self.renderer.as_ref().map_or(0, |r| r.stats.culled) as u32,
-                    occluded_cells: self.renderer.as_ref().map_or(0, |r| r.stats.occluded_cells) as u32,
-                    in_view_cells: self.renderer.as_ref().map_or(0, |r| r.stats.in_view_cells) as u32,
+                    cull_ms: stats.cull_ms,
+                    hiz_ms: stats.hiz_ms,
+                    gpu: gpu_ms,
+                    triangles: stats.triangles as u32,
+                    drawn_vertices: stats.drawn_vertices as u32,
+                    draws: stats.draws as u32,
+                    drawn: stats.drawn as u32,
+                    culled: stats.culled as u32,
+                    occluded_cells: stats.occluded_cells as u32,
+                    in_view_cells: stats.in_view_cells as u32,
                 };
                 let chunks = self.world.loaded_count() as u32;
                 let memory_mb = self.world.memory_bytes() as f32 / (1024.0 * 1024.0);
@@ -652,8 +663,12 @@ impl ApplicationHandler for App {
                     && let Some(m) = &mut self.metrics
                 {
                     // 几何总量每秒只统计一次，避免每帧遍历所有聚簇。
-                    let stats = self.renderer.as_ref().map(|r| r.stats).unwrap_or_default();
-                    let totals = self.renderer.as_ref().map(Renderer::geometry_totals).unwrap_or_default();
+                    let (stats, totals) = self
+                        .graphics
+                        .as_ref()
+                        .map_or((Default::default(), Default::default()), |g| {
+                            (g.renderer.stats, g.renderer.geometry_totals())
+                        });
                     let row = crate::metrics::Row::capture(crate::metrics::RowInput {
                         totals,
                         stats,
@@ -680,8 +695,9 @@ impl ApplicationHandler for App {
                 // ---- 8. 周期性性能日志 ----
                 self.frame_counter += 1;
                 if self.frame_counter % 120 == 0
-                    && let Some(renderer) = &self.renderer
+                    && let Some(graphics) = &self.graphics
                 {
+                    let renderer = &graphics.renderer;
                     let s = renderer.stats;
                     let t = renderer.geometry_totals();
                     let (quads, faces, holes) = (t.quads, t.faces, t.holes);
@@ -730,8 +746,8 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Some(window) = &self.window {
-            window.request_redraw();
+        if let Some(graphics) = &self.graphics {
+            graphics.window.request_redraw();
         }
     }
 }
