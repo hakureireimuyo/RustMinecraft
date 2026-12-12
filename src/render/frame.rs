@@ -5,10 +5,9 @@ use glam::{Mat4, Vec3};
 use crate::camera::Camera;
 use crate::gpu::GpuContext;
 use crate::render::frustum::Frustum;
-use crate::render_mode::RenderMode;
 use crate::render::uniforms::Globals;
-use crate::settings::Settings;
-use crate::ui::menu::{self, Action, MenuView};
+use crate::render_mode::RenderMode;
+use crate::ui::menu;
 
 use super::{RenderStats, Renderer, hiz, shadow, timing};
 
@@ -55,9 +54,7 @@ impl Renderer {
         &mut self,
         gpu: &mut GpuContext,
         camera: &Camera,
-        overlay: Option<&str>,
-        trends: Option<&crate::metrics::Trends>,
-        menu: Option<(&Settings, bool, Option<Action>)>,
+        ui: crate::ui::UiFrame<'_>,
         // 自由视角：冻结上一次正常视角的剔除结果与光照，只换渲染相机。
         frozen_view: Option<&Camera>,
     ) {
@@ -327,14 +324,14 @@ impl Renderer {
                 .capture(&mut encoder, culling_view_proj, camera, writes, candidates);
         }
 
-        if menu.is_some() || trends.is_some() || overlay.is_some() {
+        if !ui.is_empty() {
             let (w, h) = gpu.size();
             self.hud.begin((w as f32, h as f32));
-            if let Some((settings, natural, hover)) = menu {
-                menu::draw(&mut self.hud, (w, h), MenuView { settings, natural, hover });
-            } else if let Some(trends) = trends {
+            if let Some(view) = ui.menu {
+                menu::draw(&mut self.hud, (w, h), view);
+            } else if let Some(trends) = ui.trends {
                 self.hud.trends(trends, w, h);
-            } else if let Some(text) = overlay {
+            } else if let Some(text) = ui.overlay {
             let lines: Vec<&str> = text.lines().collect();
 
             let scale = 2.0f32;

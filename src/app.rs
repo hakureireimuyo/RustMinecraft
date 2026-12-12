@@ -584,7 +584,15 @@ impl ApplicationHandler for App {
 
                 let world = &self.world;
                 let hover = self.hovered().map(|(action, _)| action);
-                let menu = self.menu_open.then_some((&self.settings, self.map_kind.scene().is_none(), hover));
+                let ui = crate::ui::UiFrame {
+                    overlay,
+                    trends: self.show_trends.then_some(&self.trends),
+                    menu: self.menu_open.then_some(crate::ui::menu::MenuView {
+                        settings: &self.settings,
+                        natural: self.map_kind.scene().is_none(),
+                        hover,
+                    }),
+                };
                 let (mut mesh_ms, mut render_ms) = (0.0, 0.0);
                 let (mut mesh_build_ms, mut upload_ms) = (0.0, 0.0);
                 if let (Some(gpu), Some(renderer)) = (&mut self.gpu, &mut self.renderer) {
@@ -607,9 +615,7 @@ impl ApplicationHandler for App {
                     renderer.render(
                         gpu,
                         camera,
-                        overlay,
-                        self.show_trends.then_some(&self.trends),
-                        menu,
+                        ui,
                         self.free_view.then_some(&self.camera),
                     );
                     render_ms = render_start.elapsed().as_secs_f32() * 1000.0;
