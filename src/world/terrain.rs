@@ -25,6 +25,14 @@ const TREE_MARGIN: i32 = 6;
 
 static PERSISTENCE: OnceLock<f32> = OnceLock::new();
 
+/// 覆盖噪声 persistence（必须在第一次生成地形前调用一次）。
+///
+/// 环境变量由 [`crate::config`] 读取并在这里显式注入，地形生成本身因此
+/// 不依赖进程环境。
+pub fn set_persistence(value: f32) {
+    let _ = PERSISTENCE.set(value.clamp(0.1, 0.9));
+}
+
 pub(super) struct Terrain {
     seed: u32,
     noise: Perlin,
@@ -33,14 +41,7 @@ pub(super) struct Terrain {
 
 impl Terrain {
     pub(super) fn new(seed: u32) -> Self {
-        let persistence = *PERSISTENCE.get_or_init(|| {
-            std::env::var("MC_PERSISTENCE")
-                .ok()
-                .and_then(|value| value.parse::<f32>().ok())
-                .filter(|value| value.is_finite())
-                .unwrap_or(0.5)
-                .clamp(0.1, 0.9)
-        });
+        let persistence = *PERSISTENCE.get_or_init(|| 0.5);
         Self {
             seed,
             noise: Perlin::new(seed),

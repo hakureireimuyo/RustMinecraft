@@ -13,7 +13,7 @@
 
 use crate::gpu::GpuContext;
 use crate::gpu::buffer::vertex_layout;
-use crate::render::modes::RenderMode;
+use crate::render_mode::RenderMode;
 
 /// 深度缓冲格式。`Depth32Float` 精度高、带宽适中。
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;

@@ -13,6 +13,7 @@
 mod app;
 mod assets;
 mod camera;
+mod config;
 mod gpu;
 mod input;
 mod lod;
@@ -20,8 +21,10 @@ mod metrics;
 mod player;
 mod preview;
 mod render;
+mod render_mode;
 mod settings;
 mod texture;
+mod ui;
 mod units;
 mod vertex;
 mod world;
@@ -193,6 +196,9 @@ fn export_rerun(_startup: &Startup, _output: RerunOutput) {
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+
+    // 环境变量只在这里进入程序：地形噪声的 persistence 必须在生成前固定下来。
+    world::terrain::set_persistence(config::persistence());
 
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let startup = match parse_args(&args) {

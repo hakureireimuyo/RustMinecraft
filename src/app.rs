@@ -35,7 +35,8 @@ use crate::gpu::GpuContext;
 use crate::input::InputState;
 use crate::player::Movement;
 use crate::render::{Renderer, RenderStats};
-use crate::settings::{Action, MenuLayout, Settings};
+use crate::settings::Settings;
+use crate::ui::menu::{Action, MenuLayout};
 use crate::world::World;
 use crate::world::coords::ChunkPos;
 use crate::world::{MapKind, terrain::WORLD_SEED};
@@ -44,7 +45,6 @@ use crate::world::{MapKind, terrain::WORLD_SEED};
 const MOUSE_SENSITIVITY: f32 = 0.0022;
 /// 飞行速度：单位 / 秒
 const FLY_SPEED: f32 = 8.0;
-const SETTINGS_FILE: &str = "settings.json";
 /// 每帧最多生成多少个区块（完整 / 仅表面）。
 /// 表面生成包含共享 3D 密度采样；已加载的表面区块升级时复用实心区间。
 const BUDGET_FULL: usize = 2;
@@ -91,19 +91,7 @@ pub struct App {
 
 impl App {
     pub fn new(requested: Option<MapKind>, metrics_enabled: bool, preview: Option<crate::preview::Preview>) -> Self {
-        let mut settings = Settings::load(SETTINGS_FILE.as_ref()).unwrap_or_else(|e| {
-            log::warn!("读取设置失败，将使用默认值: {e}");
-            Settings::default()
-        });
-        settings.hiz |= std::env::var_os("MC_OCCLUSION").is_some();
-        settings.shadows &= std::env::var_os("MC_NO_SHADOWS").is_none();
-        settings.vsync &= std::env::var_os("MC_NO_VSYNC").is_none();
-        settings.detail = env_i32("MC_VIEW_RADIUS", settings.detail, 2, 32);
-        settings.distance = env_i32("MC_LOAD_RADIUS", settings.distance, 16, 192);
-        settings.normalize();
-        if let Ok(v) = std::env::var("MC_MODE") && let Ok(i) = v.parse() && let Some(mode) = crate::render::modes::RenderMode::from_index(i) {
-            settings.mode = mode;
-        }
+        let mut settings = crate::config::load_settings(crate::config::SETTINGS_FILE.as_ref());
         let kind = requested.unwrap_or(if settings.generation_lod { MapKind::GenerationLod } else { MapKind::Natural });
         let natural = kind.scene().is_none();
         if natural { settings.generation_lod = kind == MapKind::GenerationLod; }
@@ -216,7 +204,7 @@ impl App {
             if gpu.vsync_enabled() != s.vsync { gpu.toggle_vsync(); }
             renderer.apply_settings(gpu, s);
         }
-        if let Err(e) = s.save(SETTINGS_FILE.as_ref()) {
+        if let Err(e) = s.save(crate::config::SETTINGS_FILE.as_ref()) {
             log::error!("保存设置失败: {e}");
         }
         // 与 CSV 里的开关列对应，便于在控制台日志里对齐「什么时候换了配置」。
@@ -265,7 +253,15 @@ impl ApplicationHandler for App {
 
         let gpu = GpuContext::new(window.clone(), self.settings.vsync);
         self.gpu_name = gpu.adapter_info.name.to_ascii_uppercase();
-        let mut renderer = Renderer::new(&gpu, materials, &self.settings, self.preview.is_none());
+        let mut renderer = Renderer::new(
+            &gpu,
+            materials,
+            &self.settings,
+            crate::render::RendererOptions {
+                preview: self.preview.is_some(),
+                greedy: crate::config::greedy(),
+            },
+        );
         if let Some(p) = self.preview {
             let start = Instant::now();
             renderer.bake_preview(&gpu, &self.world, p.size, self.camera.position);
@@ -274,7 +270,7 @@ impl ApplicationHandler for App {
 
         // 每秒一行的性能日志；需要显式 --metrics 启动，用 MC_STAGE 给整次运行打标签。
         if self.metrics_enabled {
-            let dir = std::env::var("MC_METRICS_DIR").unwrap_or_else(|_| "metrics".into());
+            let dir = crate::config::metrics_dir();
             match crate::metrics::Metrics::create(dir.as_ref(), &self.cpu, &self.gpu_name) {
                 Ok(m) => {
                     log::info!(
@@ -550,7 +546,7 @@ impl ApplicationHandler for App {
                             format!(
                                 "{}/{} {} - {}",
                                 m.index() + 1,
-                                crate::render::modes::RenderMode::ALL.len(),
+                                crate::render_mode::RenderMode::ALL.len(),
                                 m.name(),
                                 m.hint()
                             )
@@ -725,15 +721,6 @@ impl ApplicationHandler for App {
             window.request_redraw();
         }
     }
-}
-
-/// 读一个整数环境变量（方便压测）
-fn env_i32(name: &str, default: i32, min: i32, max: i32) -> i32 {
-    std::env::var(name)
-        .ok()
-        .and_then(|s| s.parse::<i32>().ok())
-        .unwrap_or(default)
-        .clamp(min, max)
 }
 
 /// 相机所在的世界坐标 → 区块坐标

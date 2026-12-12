@@ -25,7 +25,7 @@ use glam::Mat4;
 use crate::gpu::GpuContext;
 use crate::lod::LodLayout;
 use crate::render::hud::Hud;
-use crate::render::modes::RenderMode;
+use crate::render_mode::RenderMode;
 use crate::render::pipeline::{ChunkPipelines, DEPTH_FORMAT};
 use crate::render::uniforms::Globals;
 use crate::texture::MaterialLibrary;
@@ -39,7 +39,6 @@ pub mod frustum;
 mod hiz;
 pub mod hud;
 pub mod mesh;
-pub mod modes;
 pub mod pipeline;
 mod shadow;
 pub mod timing;
@@ -107,6 +106,15 @@ impl GeometryTotals {
     }
 }
 
+/// 渲染器构造选项：把"预览/游戏"和实验开关从 env 读取搬到调用方。
+#[derive(Clone, Copy, Debug)]
+pub struct RendererOptions {
+    /// 地形预览：固定分层、不跑昼夜循环。
+    pub preview: bool,
+    /// 贪心合并（`MC_NO_GREEDY` 关闭时用于几何对照）。
+    pub greedy: bool,
+}
+
 pub struct Renderer {
     parallax: bool,
     surface_shading: bool,
@@ -144,7 +152,12 @@ pub struct Renderer {
 }
 
 impl Renderer {
-    pub fn new(gpu: &GpuContext, materials: MaterialLibrary, settings: &Settings, cycle_daylight: bool) -> Self {
+    pub fn new(
+        gpu: &GpuContext,
+        materials: MaterialLibrary,
+        settings: &Settings,
+        options: RendererOptions,
+    ) -> Self {
         let pipelines = pipeline::create_chunk_pipelines(gpu);
         let atlas_bind_group = materials.bind(&gpu.device, &gpu.queue, &pipelines.atlas_layout);
 
@@ -212,16 +225,16 @@ impl Renderer {
         Self {
             parallax: settings.parallax,
             surface_shading: settings.surface_shading,
-            day_cycle_start: cycle_daylight.then(Instant::now),
+            day_cycle_start: (!options.preview).then(Instant::now),
             snapshot_time: None,
             pipelines,
             mode: settings.mode,
-            greedy: std::env::var("MC_NO_GREEDY").is_err(),
-            preview: !cycle_daylight,
-            layout: if cycle_daylight {
-                LodLayout::new(settings.detail, settings.distance)
-            } else {
+            greedy: options.greedy,
+            preview: options.preview,
+            layout: if options.preview {
                 LodLayout::new(8, 128)
+            } else {
+                LodLayout::new(settings.detail, settings.distance)
             },
             clusters: HashMap::new(),
             partial: HashMap::new(),

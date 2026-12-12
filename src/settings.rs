@@ -1,8 +1,12 @@
+//! 用户设置：纯数据 + JSON 持久化。
+//!
+//! 菜单的行模型、布局与绘制在 [`crate::ui::menu`]；环境变量覆盖在 [`crate::config`]。
+
 use std::{fs, io, path::Path};
 
 use serde::{Deserialize, Serialize};
 
-use crate::render::modes::RenderMode;
+use crate::render_mode::RenderMode;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -57,112 +61,9 @@ impl Settings {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Action {
-    Hiz,
-    Shadows,
-    Parallax,
-    Surface,
-    Vsync,
-    Detail,
-    Distance,
-    Mode,
-    Generation,
-    Resume,
-}
-
-impl Action {
-    pub const ROWS: [Self; 10] = [
-        Self::Hiz,
-        Self::Shadows,
-        Self::Parallax,
-        Self::Surface,
-        Self::Vsync,
-        Self::Detail,
-        Self::Distance,
-        Self::Mode,
-        Self::Generation,
-        Self::Resume,
-    ];
-
-    pub fn label(self, s: &Settings, natural: bool) -> String {
-        let on = |b| if b { "ON" } else { "OFF" };
-        match self {
-            Self::Parallax => format!("HEIGHT PARALLAX: {}", on(s.parallax)),
-            Self::Surface => format!("PBR SURFACE: {}", on(s.surface_shading)),
-            Self::Hiz => format!("HI-Z OCCLUSION: {}", on(s.hiz)),
-            Self::Shadows => format!("SUN SHADOWS: {}", on(s.shadows)),
-            Self::Vsync => format!("VSYNC: {}", on(s.vsync)),
-            Self::Detail => format!("<  DETAIL: {}  >", s.detail),
-            Self::Distance => format!("<  DISTANCE: {}  >", s.distance),
-            Self::Mode => format!("<  MODE: {}  >", s.mode.name()),
-            Self::Generation if !natural => "GENERATION LOD: TEST MAP".into(),
-            Self::Generation => format!("GENERATION LOD: {}", on(s.generation_lod)),
-            Self::Resume => "BACK TO GAME".into(),
-        }
-    }
-}
-
-pub struct MenuLayout {
-    pub x: f32,
-    pub y: f32,
-    pub scale: f32,
-}
-
-impl MenuLayout {
-    pub const WIDTH: f32 = 232.0;
-    pub const ROW: f32 = 17.0;
-    pub const HEADER: f32 = 18.0;
-    pub const HEIGHT: f32 = Self::HEADER + Action::ROWS.len() as f32 * Self::ROW + 3.0;
-
-    pub fn new((w, h): (u32, u32)) -> Self {
-        let scale = 2.0_f32
-            .min(w as f32 / (Self::WIDTH + 8.0))
-            .min(h as f32 / (Self::HEIGHT + 8.0));
-        Self {
-            x: (w as f32 - Self::WIDTH * scale) / 2.0,
-            y: (h as f32 - Self::HEIGHT * scale) / 2.0,
-            scale,
-        }
-    }
-
-    pub fn hit(&self, cursor: (f64, f64)) -> Option<(Action, i32)> {
-        let x = (cursor.0 as f32 - self.x) / self.scale;
-        let y = (cursor.1 as f32 - self.y) / self.scale - Self::HEADER;
-        if !(4.0..Self::WIDTH - 4.0).contains(&x) || y < 0.0 || y % Self::ROW >= Self::ROW - 2.0 {
-            return None;
-        }
-        Action::ROWS
-            .get((y / Self::ROW) as usize)
-            .map(|&a| (a, if x < Self::WIDTH / 2.0 { -1 } else { 1 }))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn menu_hits_match_rows_and_skip_gaps_at_different_sizes() {
-        for size in [(1280, 720), (320, 180)] {
-            let layout = MenuLayout::new(size);
-            for (i, row) in Action::ROWS.into_iter().enumerate() {
-                let top =
-                    layout.y + (MenuLayout::HEADER + i as f32 * MenuLayout::ROW) * layout.scale;
-                for (x, dir) in [(8.0, -1), (MenuLayout::WIDTH - 8.0, 1)] {
-                    let x = (layout.x + x * layout.scale) as f64;
-                    assert_eq!(
-                        layout.hit((x, (top + layout.scale) as f64)),
-                        Some((row, dir))
-                    );
-                    assert_eq!(
-                        layout.hit((x, (top + (MenuLayout::ROW - 1.0) * layout.scale) as f64)),
-                        None
-                    );
-                }
-            }
-        }
-    }
 
     #[test]
     fn saves_and_replaces_preferences_and_normalizes_loaded_radii() {

@@ -149,7 +149,7 @@ impl Metrics {
             .as_secs();
         let path = dir.join(format!("run-{now}.csv"));
         let mut writer = BufWriter::new(File::create(&path)?);
-        let stage = std::env::var("MC_STAGE").unwrap_or_default();
+        let stage = crate::config::metrics_stage();
         writeln!(writer, "# cpu={cpu}")?;
         writeln!(writer, "# gpu={gpu}")?;
         writeln!(writer, "# started={}", iso8601(now))?;

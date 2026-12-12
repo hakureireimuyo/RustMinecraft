@@ -5,9 +5,10 @@ use glam::{Mat4, Vec3};
 use crate::camera::Camera;
 use crate::gpu::GpuContext;
 use crate::render::frustum::Frustum;
-use crate::render::modes::RenderMode;
+use crate::render_mode::RenderMode;
 use crate::render::uniforms::Globals;
-use crate::settings::{Action, MenuLayout, Settings};
+use crate::settings::Settings;
+use crate::ui::menu::{self, Action, MenuView};
 
 use super::{RenderStats, Renderer, hiz, shadow, timing};
 
@@ -330,20 +331,7 @@ impl Renderer {
             let (w, h) = gpu.size();
             self.hud.begin((w as f32, h as f32));
             if let Some((settings, natural, hover)) = menu {
-                let MenuLayout {x, y, scale: s} = MenuLayout::new((w,h));
-                let width = MenuLayout::WIDTH;
-                self.hud.rect(0.0, 0.0, w as f32, h as f32, [0.0,0.0,0.0,0.5]);
-                self.hud.rect(x, y, width*s, MenuLayout::HEIGHT*s, [0.06,0.07,0.09,0.95]);
-                self.hud.text(x+(width-64.0)*s/2.0, y+5.0*s, s, [1.0;4], "SETTINGS");
-                for (i, action) in Action::ROWS.into_iter().enumerate() {
-                    let top = y+(MenuLayout::HEADER+i as f32*MenuLayout::ROW)*s;
-                    let disabled = action == Action::Generation && !natural;
-                    let color = if !disabled && Some(action) == hover { [0.23,0.36,0.46,1.0] } else { [0.16,0.18,0.2,1.0] };
-                    self.hud.rect(x+4.0*s, top, (width-8.0)*s, (MenuLayout::ROW-2.0)*s, color);
-                    let label = action.label(settings, natural);
-                    let ink = if disabled { [0.6,0.6,0.6,1.0] } else { [1.0;4] };
-                    self.hud.text(x+(width-8.0*label.len() as f32)*s/2.0, top+4.0*s, s, ink, &label);
-                }
+                menu::draw(&mut self.hud, (w, h), MenuView { settings, natural, hover });
             } else if let Some(trends) = trends {
                 self.hud.trends(trends, w, h);
             } else if let Some(text) = overlay {

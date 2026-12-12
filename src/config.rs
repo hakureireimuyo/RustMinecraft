@@ -1,0 +1,76 @@
+//! 启动配置：CLI 参数、环境变量与 `settings.json` 的唯一汇合点。
+//!
+//! 只有本模块读环境变量；其余模块一律接收显式参数，这样"同参数 = 同行为"
+//! 在测试里也成立。
+
+use std::path::{Path, PathBuf};
+
+use crate::render_mode::RenderMode;
+use crate::settings::Settings;
+
+/// 设置文件名（相对启动目录）。
+pub const SETTINGS_FILE: &str = "settings.json";
+
+/// 读取 `settings.json`，叠加环境变量覆盖，并做一次范围归一。
+pub fn load_settings(path: &Path) -> Settings {
+    let mut settings = Settings::load(path).unwrap_or_else(|e| {
+        log::warn!("读取设置失败，将使用默认值: {e}");
+        Settings::default()
+    });
+    apply_environment(&mut settings);
+    settings
+}
+
+fn apply_environment(settings: &mut Settings) {
+    settings.hiz |= std::env::var_os("MC_OCCLUSION").is_some();
+    settings.shadows &= std::env::var_os("MC_NO_SHADOWS").is_none();
+    settings.vsync &= std::env::var_os("MC_NO_VSYNC").is_none();
+    settings.detail = env_i32("MC_VIEW_RADIUS", settings.detail, 2, 32);
+    settings.distance = env_i32("MC_LOAD_RADIUS", settings.distance, 16, 192);
+    if let Ok(v) = std::env::var("MC_MODE")
+        && let Ok(i) = v.parse()
+        && let Some(mode) = RenderMode::from_index(i)
+    {
+        settings.mode = mode;
+    }
+    settings.normalize();
+}
+
+/// 读一个整数环境变量（方便压测）。
+fn env_i32(name: &str, default: i32, min: i32, max: i32) -> i32 {
+    std::env::var(name)
+        .ok()
+        .and_then(|s| s.parse::<i32>().ok())
+        .unwrap_or(default)
+        .clamp(min, max)
+}
+
+/// `MC_NO_GREEDY` 关闭贪心合并（几何对照实验）。
+pub fn greedy() -> bool {
+    std::env::var("MC_NO_GREEDY").is_err()
+}
+
+/// 性能日志目录（`MC_METRICS_DIR`，默认 `metrics/`）。
+pub fn metrics_dir() -> PathBuf {
+    std::env::var("MC_METRICS_DIR").unwrap_or_else(|_| "metrics".into()).into()
+}
+
+/// 本次运行的标签（`MC_STAGE`），写进 CSV 便于按实验分组。
+pub fn metrics_stage() -> String {
+    std::env::var("MC_STAGE").unwrap_or_default()
+}
+
+/// 地形噪声的 persistence 覆盖（`MC_PERSISTENCE`，会改变地形形状）。
+pub fn persistence() -> f32 {
+    std::env::var("MC_PERSISTENCE")
+        .ok()
+        .and_then(|value| value.parse::<f32>().ok())
+        .filter(|value| value.is_finite())
+        .unwrap_or(0.5)
+        .clamp(0.1, 0.9)
+}
+
+/// 额外的材质包目录（`MC_RESOURCE_PACK`）。
+pub fn resource_pack() -> Option<PathBuf> {
+    std::env::var_os("MC_RESOURCE_PACK").map(PathBuf::from)
+}
