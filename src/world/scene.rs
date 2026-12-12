@@ -31,6 +31,29 @@ pub struct Scene {
 }
 
 impl Scene {
+    /// `assets/scenes` 里可加载的地图名；目录不存在时返回空列表。
+    pub fn names() -> Vec<String> {
+        let Ok(entries) = std::fs::read_dir(crate::assets::root().join("scenes")) else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = entries
+            .filter_map(|entry| {
+                let path = entry.ok()?.path();
+                if path.extension()? != "json" {
+                    return None;
+                }
+                let stem = path.file_stem()?.to_str()?;
+                let valid = !stem.is_empty()
+                    && stem
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_');
+                valid.then(|| stem.to_owned())
+            })
+            .collect();
+        names.sort();
+        names
+    }
+
     pub fn load(name: &str) -> Result<Self, String> {
         if name.is_empty()
             || !name

@@ -30,11 +30,12 @@ pub mod coords;
 pub mod mesher;
 pub mod noise;
 mod occlusion;
+pub mod scene;
+pub mod spec;
 mod streaming;
 #[cfg(feature = "rerun")]
 pub(crate) mod viz;
 pub mod surface;
-pub mod scene;
 pub mod terrain;
 
 use std::collections::HashMap;
@@ -44,7 +45,7 @@ use chunk::Chunk;
 use coords::{CHUNK_SIZE_Y, ChunkPos};
 use surface::{ColumnStep, SolidSpan, SurfaceChunk};
 mod source;
-pub use source::MapKind;
+pub use source::{Algorithm, MapKind};
 use source::TerrainSource;
 use terrain::TerrainConfig;
 

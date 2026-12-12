@@ -34,6 +34,27 @@ pub(crate) enum ColumnStep {
     Eight = 8,
 }
 
+impl ColumnStep {
+    pub(crate) fn step(self) -> u8 {
+        self as u8
+    }
+
+    pub(crate) fn from_step(step: u8) -> Option<Self> {
+        match step {
+            1 => Some(Self::Exact),
+            2 => Some(Self::Two),
+            4 => Some(Self::Four),
+            8 => Some(Self::Eight),
+            _ => None,
+        }
+    }
+
+    /// 只接受 1、2、4、8，避免写出无法复现的世界文件。
+    pub(crate) fn named(name: &str) -> Option<Self> {
+        name.parse::<u8>().ok().and_then(Self::from_step)
+    }
+}
+
 pub struct SurfaceChunk {
     pub(super) step: ColumnStep,
     offsets: Vec<u32>,

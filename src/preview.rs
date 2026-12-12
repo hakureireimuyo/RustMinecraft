@@ -40,6 +40,11 @@ impl Size {
         self.0 / 2
     }
 
+    /// 边长相对默认预览的倍数，也就是 `--size` 里写的那个数。
+    pub fn multiplier(self) -> i32 {
+        self.0 / Size::default().0
+    }
+
     pub fn camera(self, world: &World) -> Camera {
         let width = self.blocks() as f32;
         let z = 32;
@@ -53,6 +58,12 @@ impl Size {
         );
         camera.zfar = (width * 6.0).max(3000.0);
         camera
+    }
+}
+
+impl std::fmt::Display for Size {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}x", self.multiplier())
     }
 }
 

@@ -151,23 +151,31 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(requested: Option<MapKind>, metrics_enabled: bool, preview: Option<crate::preview::Preview>) -> Self {
+    pub fn new(launch: crate::launch::Launch) -> Self {
         let mut settings = crate::config::load_settings(crate::config::SETTINGS_FILE.as_ref());
-        let kind = requested.unwrap_or(if settings.generation_lod { MapKind::GenerationLod } else { MapKind::Natural });
+        let kind = launch.map.unwrap_or(if settings.generation_lod { MapKind::GenerationLod } else { MapKind::Natural });
         let natural = kind.scene().is_none();
         if natural { settings.generation_lod = kind == MapKind::GenerationLod; }
-        let preview = preview.or_else(|| {
-            kind.scene().filter(|scene| scene.preview).map(|_| crate::preview::Preview {
-                generation: crate::world::surface::ColumnStep::Exact,
-                ..Default::default()
-            })
-        });
+        let preview = match launch.mode {
+            crate::launch::Mode::Play => None,
+            crate::launch::Mode::Preview(profile) => Some(profile),
+        };
         let mut system = sysinfo::System::new();
         system.refresh_cpu_specifics(sysinfo::CpuRefreshKind::nothing());
         let cpu = system.cpus().first().map(|c| c.brand().trim()).filter(|s| !s.is_empty()).unwrap_or_else(|| {
             log::warn!("CPU 型号不可用"); "UNKNOWN"
         }).to_ascii_uppercase();
-        let seed = preview.filter(|_| natural).map_or(WORLD_SEED, |p| p.seed.unwrap_or_else(|| getrandom::u32().expect("无法获取随机地图种子")));
+        // 显式种子优先；预览没给种子时随机，游戏模式沿用固定种子。
+        let seed = launch
+            .seed
+            .or(preview.and_then(|profile| profile.seed))
+            .unwrap_or_else(|| {
+                if preview.is_some() && natural {
+                    getrandom::u32().expect("无法获取随机地图种子")
+                } else {
+                    WORLD_SEED
+                }
+            });
         log::info!("地图: {} | 种子: {seed} | Hi-Z: {}", kind.name(), settings.hiz);
         let terrain_config = crate::config::terrain(seed);
         let world = if let Some(p) = preview {
@@ -194,9 +202,9 @@ impl App {
             cpu,
             gpu_name: String::new(),
             metrics: None,
-            metrics_enabled,
+            metrics_enabled: launch.metrics,
             trends: Default::default(),
-            show_trends: metrics_enabled,
+            show_trends: launch.metrics,
             menu_open: false,
             cursor: None,
             show_debug: natural || preview.is_none(),
@@ -296,7 +304,7 @@ fn initial_camera(kind: &MapKind, preview: Option<crate::preview::Preview>, worl
 
 impl Default for App {
     fn default() -> Self {
-        Self::new(None, false, None)
+        Self::new(crate::launch::Launch::default())
     }
 }
 

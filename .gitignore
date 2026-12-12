@@ -2,6 +2,7 @@
 /settings.json
 /settings.*.tmp
 /metrics/
+/worlds/
 .VSCodeCounter/
 /assets/textures/
 /assets/pbr/

@@ -12,13 +12,39 @@
 
 ```powershell
 # 直接查看一张随机自然地图
-cargo run --release -- --preview
+cargo run --release -- preview
 
 # 进入游戏模式
-cargo run --release
+cargo run --release -- play
 
 # 显示详细帮助并退出，不打开窗口（也支持 --help 和 -h）
 cargo run --release -- help
+```
+
+## 命令行：命令 + 世界配置
+
+命令行固定为 `minecraft <命令> [<世界名>] [选项]`。`new` 把参数写进 `worlds/<名字>.json`，之后 `play`、`preview`、`open`、`export` 都读同一份配置；命令后面再给的选项只覆盖这一次运行。世界只记录「怎么生成」，不保存方块改动，所以同一份配置在任何模式下都是同一张地图。
+
+| 命令 | 作用 |
+| --- | --- |
+| `new <名字>` | 创建世界文件；已有同名文件时报错，`--force` 覆盖 |
+| `set <名字>` | 修改已有世界的参数 |
+| `show <名字>` / `list` / `delete <名字>` | 查看、列出、删除世界文件 |
+| `maps` | 列出生成算法和 `assets/scenes` 里的固定地图 |
+| `play [<名字>]` | 流式加载、无限世界的游戏模式 |
+| `preview [<名字>]` | 固定边界、无玩家的地形预览 |
+| `open <名字>` | 按世界保存的 `mode` 打开 |
+| `export rerun [<名字>]` | 无窗口导出 Rerun，见下文 |
+
+世界参数在 `new` / `set` / `play` / `preview` / `open` / `export` 上通用：`--seed <整数|random>`、`--algorithm natural|generation-lod`、`--map <地图|none>`、`--size <倍数>x`、`--generation-step 1|2|4|8`；`--mode play|preview` 只对 `new` / `set` 生效，决定 `open` 用哪种模式。`--map` 的固定地图优先于 `--algorithm`，给 `--algorithm` 会清掉固定地图。
+
+省略世界名时不读世界文件，生成算法交给 `settings.json` 的 `generation_lod` 决定。旧的纯参数写法（`--preview`、`--map ...`）不再解析，会提示对应的新命令。
+
+```powershell
+cargo run --release -- new hills --seed 999 --algorithm generation-lod
+cargo run --release -- preview hills --size 4x --generation-step 1
+cargo run --release -- play hills --metrics
+cargo run --release -- list
 ```
 
 ## 携带材质的发行包
@@ -33,15 +59,15 @@ python tools/package_release.py --pack assets/pbr/exports
 
 ## 固定场景：离线生成，运行时只读
 
-从仓库根目录运行 `cargo run --release -- --map grass-parallax` 可看草地，换成 `occlusion-test` 可看遮挡场。两者都是 [场景数据](assets/scenes/)，不是引擎内置分支。P 和 O 同时关闭就是基础色加原有世界光照；不更换贴图或几何。
+从仓库根目录运行 `cargo run --release -- preview --map grass-parallax` 可看草地，换成 `occlusion-test` 可看遮挡场。两者都是 [场景数据](assets/scenes/)，不是引擎内置分支。P 和 O 同时关闭就是基础色加原有世界光照；不更换贴图或几何。
 
-新增场景只需要一个独立脚本。参考 [草地生成器](tools/scenes/grass_platform.py)：向 [公共写入器](tools/scenes/scene_file.py) 提供名称、宽深、相机和每列的 `(起始 Y, 结束 Y, 方块名)`。区间左闭右开、升序不重叠；空列用空列表。支持负原点、有限边界或 X/Z 周期重复。固定预览默认围绕世界原点，较大的场景可显式传 `--preview --size Nx`；流式游戏模式无该预览边界。
+新增场景只需要一个独立脚本。参考 [草地生成器](tools/scenes/grass_platform.py)：向 [公共写入器](tools/scenes/scene_file.py) 提供名称、宽深、相机和每列的 `(起始 Y, 结束 Y, 方块名)`。区间左闭右开、升序不重叠；空列用空列表。支持负原点、有限边界或 X/Z 周期重复。固定预览默认围绕世界原点，较大的场景可显式传 `--size Nx`；流式游戏模式没有预览边界。
 
-例如运行 `python tools/scenes/grass_platform.py` 会重建草地 JSON。将新脚本写出的 `assets/scenes/<名称>.json` 随项目分发，直接用 `--map <名称>` 打开；玩家不需要 Python，也不需要重新编译。保存的调色板引用已注册的方块名，与材质文件及 GPU 层号无关。
+例如运行 `python tools/scenes/grass_platform.py` 会重建草地 JSON。将新脚本写出的 `assets/scenes/<名称>.json` 随项目分发，直接用 `preview --map <名称>` 打开，或用 `new <世界名> --map <名称>` 存成世界；玩家不需要 Python，也不需要重新编译。保存的调色板引用已注册的方块名，与材质文件及 GPU 层号无关。
 
 ## 浏览与复现地形
 
-预览默认显示一张边长 **16 个区块（256 方块）**、生成步长为 **4** 的随机地图。相机从中心附近的地形上方开始，不随地图尺寸抬高。按 **R** 换种子并回到低空起点；遇到想保留的地图，记下 F3 面板里的 `SEED`。平原、高原、山峰、低谷和峡谷由同一套自然地形算法组合生成，不需要选择地形类型。
+预览默认显示一张边长 **16 个区块（256 方块）**、生成步长为 **4** 的随机地图。这些参数由世界文件保存，也可以写在 `play` / `preview` 后面临时覆盖。相机从中心附近的地形上方开始，不随地图尺寸抬高。按 **R** 换种子并回到低空起点；遇到想保留的地图，记下 F3 面板里的 `SEED`。平原、高原、山峰、低谷和峡谷由同一套自然地形算法组合生成，不需要选择地形类型。
 
 | 预览参数 | 作用 |
 | --- | --- |
@@ -56,8 +82,8 @@ python tools/package_release.py --pack assets/pbr/exports
 例如，用同一个种子和边界比较快速概览与精确地形：
 
 ```powershell
-cargo run --release -- --preview --size 4x --seed 42 --generation-step 8
-cargo run --release -- --preview --size 4x --seed 42 --generation-step 1
+cargo run --release -- preview --size 4x --seed 42 --generation-step 8
+cargo run --release -- preview --size 4x --seed 42 --generation-step 1
 ```
 
 **生成 LOD 和渲染 LOD 不同**：前者决定这次生成了哪些数据；后者根据相机距离简化或细化网格。飞近粗采样区域不会补出洞穴。要判断局部细节，请固定种子并以步长 1 重开预览。比较生成算法前后的结果时，还应记录代码版本。
@@ -93,7 +119,7 @@ F3 面板会显示当前分层（如 `1<16 2<32 4<64 8<96`）和雾的起止米�
 ## 调试与开发
 
 - **实时分析**：在游戏或预览窗口按 `F6`，显示最近 120 秒的四条曲线，再按一次返回。横轴从左（旧）到右（新）；每条曲线独立缩放，显示最新值和窗口峰值。FPS 为每秒采样窗口的平均帧率，GPU MS 为有效渲染阶段耗时之和（不支持时显示 `N/A`），CHUNKS 为已加载区块数，TERRAIN MIB 为地形数据估算内存，不是进程总内存。
-- **地图**：`--map natural` 使用自然地形；游戏模式下 `--map generation-lod` 用于对比远景稀疏生成与近景细化。`--map occlusion-test` 是固定的遮挡测试场，不用于浏览随机地貌。
+- **地图**：`--algorithm natural` 使用自然地形；`--algorithm generation-lod` 用于对比远景稀疏生成与近景细化。`--map occlusion-test` 是固定的遮挡测试场，不用于浏览随机地貌。`maps` 命令列出所有可选项。
 - **记录**：默认只在内存中保留曲线。加 `--metrics` 会直接显示图表，并将同一批每秒样本写入 `metrics/`；隐藏图表不影响记录。可用 `MC_METRICS_DIR` 更改输出目录。游戏设置保存在启动目录的 `settings.json`。
 - **源码入口**：[地貌参数表](src/world/terrain/landforms.rs)、[曲线原语](src/world/terrain/density.rs)、[三维密度场](src/world/terrain/volume.rs)、[洞穴、空岛与植被](src/world/terrain.rs)、[区块网格](src/world/mesher.rs)、[预览渲染 LOD](src/render/cluster/preview.rs)。
 - **地形管线**：2D 气候噪声（大陆性 / 侵蚀 / 山脊 / 谷线 / 细节）→ 曲线原语（分段缓动、端点可算的样条）→ 每列高度与洞穴许可 → 三维密度扰动（世界对齐网格 8/4/8 + 三线性插值）→ 实心区间。结构对齐 Minecraft 1.18+ 的 noise router 与 `upscale`，但不是它的逐方块复刻；调地貌只改 `landforms.rs` 顶部的参数表与控制点，扰动幅度与尺度在 `volume.rs` 顶部。
@@ -107,10 +133,10 @@ F3 面板会显示当前分层（如 `1<16 2<32 4<64 8<96`）和雾的起止米�
 cargo install rerun-cli --locked
 
 # 生成后自动启动查看器（需要 rerun 命令在 PATH 中）
-cargo run --release --features rerun -- --preview --size 4x --seed 42 --rerun
+cargo run --release --features rerun -- export rerun --size 4x --seed 42
 
 # 只写文件，稍后手动打开；算法改动前后各存一份，便于并排对比
-cargo run --release --features rerun -- --preview --size 4x --seed 42 --rerun-save before.rrd
+cargo run --release --features rerun -- export rerun --size 4x --seed 42 --output before.rrd
 rerun before.rrd
 ```
 
@@ -123,7 +149,7 @@ rerun before.rrd
 | `terrain/heightmap` | 俯视高度图，颜色 = 地表材质，亮度 = 相对高度 |
 | `terrain/summary` | 种子、耗时、区块数、内存、顶点/三角形数 |
 
-`--rerun-step` 控制导出网格的采样步长，默认跟随 `--generation-step`：可视化不会比生成数据更细（更小的值会被抬到生成步长），更大的值会向上取 2 的幂。生成时没采样的列不会在可视化里补出来，所以对比细节请固定步长 1。导出是无窗口的纯 CPU 流程，不依赖显卡；种子省略时会随机生成并打印出来。
+`--export-step` 控制导出网格的采样步长，默认跟随 `--generation-step`：可视化不会比生成数据更细（更小的值会被抬到生成步长），更大的值会向上取 2 的幂。生成时没采样的列不会在可视化里补出来，所以对比细节请固定步长 1。导出是无窗口的纯 CPU 流程，不依赖显卡；种子省略时会随机生成并打印出来。
 
 ```powershell
 cargo test --locked

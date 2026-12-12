@@ -8,6 +8,52 @@ use super::{
 };
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
+
+/// 生成算法。与固定地图（`assets/scenes`）互斥：有固定地图时算法不参与。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Algorithm {
+    #[default]
+    Natural,
+    GenerationLod,
+}
+
+impl Algorithm {
+    pub const ALL: [Self; 2] = [Self::Natural, Self::GenerationLod];
+
+    pub fn named(name: &str) -> Result<Self, String> {
+        match name {
+            "natural" => Ok(Self::Natural),
+            "generation-lod" => Ok(Self::GenerationLod),
+            _ => Err(format!(
+                "未知的生成算法: {name}；可用：natural、generation-lod"
+            )),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Natural => "natural",
+            Self::GenerationLod => "generation-lod",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Natural => "自然地形：高度场、洞穴、空岛和树木",
+            Self::GenerationLod => "远景按稀疏列生成，走近后恢复完整细节",
+        }
+    }
+
+    pub fn map_kind(self) -> MapKind {
+        match self {
+            Self::Natural => MapKind::Natural,
+            Self::GenerationLod => MapKind::GenerationLod,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum MapKind {
     Natural,
@@ -16,12 +62,22 @@ pub enum MapKind {
 }
 
 impl MapKind {
+    /// 内置算法名或固定地图名；测试里按名字建图用。
     pub fn named(name: &str) -> Result<Self, String> {
-        match name {
-            "natural" => Ok(Self::Natural),
-            "generation-lod" => Ok(Self::GenerationLod),
-            _ => Scene::load(name).map(|s| Self::Fixed(s.into())),
+        match Algorithm::named(name) {
+            Ok(algorithm) => Ok(algorithm.map_kind()),
+            Err(_) => Self::scene_named(name),
         }
+    }
+
+    /// 只接受固定地图，避免把 `natural` 当文件名去读。
+    pub fn scene_named(name: &str) -> Result<Self, String> {
+        if Algorithm::named(name).is_ok() {
+            return Err(format!(
+                "{name} 是生成算法，请用 --algorithm {name}"
+            ));
+        }
+        Scene::load(name).map(|s| Self::Fixed(s.into()))
     }
 
     pub fn name(&self) -> &str {
