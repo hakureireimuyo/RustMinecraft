@@ -16,10 +16,13 @@ pub const RADII: [f32; CASCADES] = [112.0, 384.0, 1024.0];
 /// 级联交界处的混合宽度（方块）。
 pub const BLEND: f32 = 24.0;
 
+/// 太阳相位偏移：让 0 秒落在上午（高度角约 31°），而不是正午。
+const PHASE_OFFSET: f32 = 0.57;
+
 pub fn sun_direction(time_seconds: f32) -> Vec3 {
     let phase = time_seconds.rem_euclid(DAY_CYCLE_SECONDS) / DAY_CYCLE_SECONDS
         * std::f32::consts::TAU
-        + 0.57;
+        + PHASE_OFFSET;
     let elevation = phase.sin() * std::f32::consts::FRAC_PI_2;
     let azimuth = phase * 0.55 - 3.08;
     Vec3::new(
@@ -30,9 +33,18 @@ pub fn sun_direction(time_seconds: f32) -> Vec3 {
     .normalize()
 }
 
-pub fn daylight(sun_height: f32) -> f32 {
-    let t = ((sun_height + 0.10) / 0.22).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
+/// 太阳达到指定高度角（度）时的当天时刻，`rising` 取上升段（清晨），否则取下降段。
+/// 高度角按正弦相位定义，可以直接反解，用来推导 day/noon/sunset 等时间别名。
+pub fn time_at_elevation(elevation_deg: f32, rising: bool) -> f32 {
+    let ratio = (elevation_deg.to_radians() / std::f32::consts::FRAC_PI_2).clamp(-1.0, 1.0);
+    let phase = ratio.asin();
+    let phase = if rising {
+        phase
+    } else {
+        std::f32::consts::PI - phase
+    };
+    ((phase - PHASE_OFFSET) / std::f32::consts::TAU * DAY_CYCLE_SECONDS)
+        .rem_euclid(DAY_CYCLE_SECONDS)
 }
 
 /// 相机到每级级联边界的距离，写进 shader 做选择与混合。
@@ -114,13 +126,31 @@ mod tests {
     }
 
     #[test]
+    fn time_at_elevation_round_trips_through_the_sun_model() {
+        for (elevation, rising) in [
+            (90.0, true),
+            (6.0, true),
+            (0.0, true),
+            (0.0, false),
+            (-6.0, false),
+            (-18.0, false),
+            (-90.0, false),
+        ] {
+            let time = time_at_elevation(elevation, rising);
+            let altitude = sun_direction(time).y.asin().to_degrees();
+            assert!(
+                (altitude - elevation).abs() < 0.01,
+                "elevation {elevation} rising {rising} -> {time}s gives {altitude}"
+            );
+        }
+    }
+
+    #[test]
     fn day_cycle_repeats_and_reaches_day_and_night() {
         let day = sun_direction(0.0);
         let night = sun_direction(DAY_CYCLE_SECONDS * 0.5);
         assert!(day.y > 0.5);
         assert!(night.y < -0.5);
         assert!(day.distance(sun_direction(DAY_CYCLE_SECONDS)) < 0.00001);
-        assert!(daylight(day.y) > 0.9);
-        assert_eq!(daylight(night.y), 0.0);
     }
 }

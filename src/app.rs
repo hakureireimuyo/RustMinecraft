@@ -230,6 +230,14 @@ impl App {
         format!("{title} | Parallax {effect} (P) | PBR surface {surface} (O)")
     }
 
+    /// F3 面板用的太阳高度角与天文阶段。
+    fn sky_text(&self) -> String {
+        self.graphics.as_ref().map_or_else(String::new, |graphics| {
+            let sky = graphics.renderer.atmosphere();
+            format!("SUN {:.1} DEG  {}", sky.altitude_deg, sky.phase.label())
+        })
+    }
+
     /// 抓住 / 释放光标。
     fn set_grab(&mut self, grab: bool) {
         let Some(graphics) = &self.graphics else {
@@ -370,11 +378,14 @@ pub(crate) fn initial_camera(kind: &MapKind, preview: Option<crate::preview::Pre
 }
 
 fn time_status(renderer: &Renderer) -> String {
+    let sky = renderer.atmosphere();
     format!(
-        "TIME {:.1}S / {:.0}S {}",
+        "TIME {:.1}S / {:.0}S {} | {} ({:.1} DEG)",
         renderer.time(),
         crate::render::clock::DAY_CYCLE_SECONDS,
-        if renderer.time_frozen() { "FROZEN" } else { "RUNNING" }
+        if renderer.time_frozen() { "FROZEN" } else { "RUNNING" },
+        sky.phase.label(),
+        sky.altitude_deg
     )
 }
 
@@ -761,6 +772,7 @@ impl ApplicationHandler for App {
                             layout: &layout,
                             vsync,
                             mode: &mode_text,
+                            sky: &self.sky_text(),
                             free_view: self.free.active(),
                             movement: player.label(),
                             cpu: &self.cpu,

@@ -2,7 +2,7 @@
 //!
 //! 文本渲染只有 ASCII 字模，所以指令反馈也保持 ASCII（大写更好读）。
 
-use crate::render::clock::DAY_CYCLE_SECONDS;
+use crate::render::{DAY_CYCLE_SECONDS, time_at_elevation};
 
 pub const HELP: &str = "/TIME SET <DAY|NOON|SUNSET|NIGHT|MIDNIGHT|SUNRISE|SECONDS>\n/TIME ADD <SECONDS>\n/TIME FREEZE [ON|OFF]\n/TIME QUERY";
 
@@ -58,17 +58,17 @@ fn parse_time(args: &[&str]) -> Result<Command, String> {
     }
 }
 
-/// 时间别名与昼夜周期相对应：0 秒是白天，正午约 96 秒，300 秒是夜晚。
+/// 时间别名与太阳高度角对应：0 秒是上午，正午太阳最高，sunset/sunrise 是高度角 0°。
 pub fn time_value(text: &str) -> Result<f32, String> {
     let seconds = match text.to_ascii_lowercase().as_str() {
         "day" => 0.0,
-        "noon" => 96.0,
-        "sunset" => 240.0,
-        "night" => 300.0,
-        "midnight" => 396.0,
-        "sunrise" => 540.0,
+        "noon" => time_at_elevation(90.0, true),
+        "sunset" => time_at_elevation(0.0, false),
+        "night" => DAY_CYCLE_SECONDS * 0.5,
+        "midnight" => time_at_elevation(-90.0, true),
+        "sunrise" => time_at_elevation(0.0, true),
         other => other.parse::<f32>().map_err(|_| {
-            format!("BAD TIME: {text} (USE DAY/NOON/SUNSET/NIGHT/MIDNIGHT/SUNRISE OR 0..600 SECONDS)")
+            format!("BAD TIME: {text} (USE DAY/NOON/SUNSET/NIGHT/MIDNIGHT/SUNRISE OR 0..1800 SECONDS)")
         })?,
     };
     if !seconds.is_finite() || !(0.0..DAY_CYCLE_SECONDS).contains(&seconds) {
@@ -84,7 +84,26 @@ mod tests {
     #[test]
     fn parses_time_aliases_and_numeric_seconds() {
         assert_eq!(parse("/time set day"), Ok(Command::TimeSet(0.0)));
-        assert_eq!(parse("TIME SET NOON"), Ok(Command::TimeSet(96.0)));
+        assert_eq!(
+            parse("/time set noon"),
+            Ok(Command::TimeSet(time_at_elevation(90.0, true)))
+        );
+        assert_eq!(
+            parse("TIME SET SUNSET"),
+            Ok(Command::TimeSet(time_at_elevation(0.0, false)))
+        );
+        assert_eq!(
+            parse("/time set sunrise"),
+            Ok(Command::TimeSet(time_at_elevation(0.0, true)))
+        );
+        assert_eq!(
+            parse("/time set midnight"),
+            Ok(Command::TimeSet(time_at_elevation(-90.0, true)))
+        );
+        assert_eq!(
+            parse("/time set night"),
+            Ok(Command::TimeSet(DAY_CYCLE_SECONDS * 0.5))
+        );
         assert_eq!(parse("/time set 300"), Ok(Command::TimeSet(300.0)));
         assert_eq!(parse("/time add 12.5"), Ok(Command::TimeAdd(12.5)));
         assert_eq!(parse("/time freeze"), Ok(Command::TimeFreeze(true)));
@@ -97,7 +116,7 @@ mod tests {
     fn rejects_unknown_commands_and_out_of_range_time() {
         assert!(parse("").is_err());
         assert!(parse("/fly").unwrap_err().contains("UNKNOWN COMMAND"));
-        assert!(parse("/time set 600").is_err());
+        assert!(parse("/time set 1800").is_err());
         assert!(parse("/time set -1").is_err());
         assert!(parse("/time set dusk").is_err());
         assert!(parse("/time freeze maybe").is_err());

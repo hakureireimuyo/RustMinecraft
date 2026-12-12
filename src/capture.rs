@@ -59,6 +59,11 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
     );
     let (width, height) = gpu.size();
     renderer.enable_capture(&gpu, width, height);
+    // 截图时刻固定，不随 --wait 的加载时间漂移。
+    if let Some(seconds) = capture.time {
+        renderer.set_time(seconds);
+    }
+    renderer.freeze_time(true);
 
     let terrain = config::terrain(seed);
     let mut world = match preview {

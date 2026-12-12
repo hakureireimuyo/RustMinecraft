@@ -66,7 +66,7 @@ fn specular_sun(n: vec3<f32>, view: vec3<f32>, roughness: f32, f0: vec3<f32>) ->
     let distribution = a2 / max(3.14159 * d * d, 1e-8);
     let visibility = 0.5 / max(nl * sqrt(nv*nv*(1.0-a2)+a2) + nv * sqrt(nl*nl*(1.0-a2)+a2), 0.0001);
     let fresnel = f0 + (1.0-f0) * pow(1.0-clamp(dot(view,h),0.0,1.0),5.0);
-    return sun_color() * globals.sky_params.w * nl * distribution * visibility * fresnel;
+    return sun_color() * globals.sun_light.w * nl * distribution * visibility * fresnel;
 }
 
 // ---------------- 模式 0：最终画面 ----------------

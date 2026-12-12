@@ -1,11 +1,11 @@
 //! 昼夜时钟：可设置、可加减、可冻结。
 //!
-//! 游戏模式从启动时刻开始走；预览和截图默认停在 0 秒。
+//! 一整天 30 分钟（1800 秒）。游戏模式从启动时刻开始走；预览和截图默认停在 0 秒。
 //! 指令只改这个时钟，渲染、天空动画和太阳方向都共用同一个时间。
 
 use std::time::Instant;
 
-pub const DAY_CYCLE_SECONDS: f32 = 600.0;
+pub const DAY_CYCLE_SECONDS: f32 = 1800.0;
 
 #[derive(Clone, Copy, Debug)]
 pub struct DayClock {
@@ -70,7 +70,7 @@ mod tests {
         assert_eq!(clock.now(), 123.0);
         clock.add(10.0);
         assert_eq!(clock.now(), 133.0);
-        clock.set(700.0);
+        clock.set(1900.0);
         assert_eq!(clock.now(), 100.0);
         clock.freeze(true);
         assert!(clock.frozen());

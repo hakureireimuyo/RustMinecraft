@@ -66,9 +66,13 @@ cargo run --release -- capture --mode play --seed 42 \
 # 关闭 HDR 后处理，对比原始光照
 cargo run --release -- capture --mode play --seed 42 \
   --camera 0,300,0,0,-15 --wait 6 --no-post --output captures/raw.png
+
+# 固定太阳时刻：蓝调时刻与正午各一张
+cargo run --release -- capture --map grass-parallax --time 765 --output captures/blue-hour.png
+cargo run --release -- capture --map grass-parallax --time noon --output captures/noon.png
 ```
 
-`--camera` 是 `x,y,z,yaw,pitch`（方块 + 度），省略时用固定场景/预览的默认相机；`--wait` 默认 2 秒，`--resolution` 默认 1280×720，`--output` 默认 `captures/capture.png`。固定地图默认按场景的 `preview` 标记选择预览模式，也可以用 `--mode play` 强制流式加载。
+`--camera` 是 `x,y,z,yaw,pitch`（方块 + 度），省略时用固定场景/预览的默认相机；`--wait` 默认 2 秒，`--resolution` 默认 1280×720，`--output` 默认 `captures/capture.png`，`--time` 固定太阳时刻（支持 `day`、`noon`、`sunset`、`night`、`midnight`、`sunrise` 或 0–1800 秒）。固定地图默认按场景的 `preview` 标记选择预览模式，也可以用 `--mode play` 强制流式加载。
 
 ## 携带材质的发行包
 
@@ -135,7 +139,20 @@ cargo run --release -- preview --size 4x --seed 42 --generation-step 1
 | `/time freeze [on\|off]` | 冻结 / 恢复时间流动，省略参数等于 `on` |
 | `/time query` | 显示当前时间和冻结状态 |
 
-一个昼夜周期是 600 秒：`day` = 0、`noon` = 96、`sunset` = 240、`night` = 300、`midnight` = 396、`sunrise` = 540，`/time set` 只接受 `0..600`。时钟是太阳的唯一来源，天空颜色、太阳方向、级联阴影矩阵和泛光都跟着它变化；冻结后这些全部静止，阴影矩阵不再每秒重画。
+一个昼夜周期是 1800 秒（30 分钟）：`day` = 0、`noon` ≈ 287、`sunset` ≈ 737、`night` = 900、`midnight` ≈ 1187、`sunrise` ≈ 1637，`/time set` 只接受 `0..1800`。时钟是太阳的唯一来源，天空颜色、太阳方向、级联阴影矩阵和泛光都跟着它变化；冻结后这些全部静止，阴影矩阵不再每秒重画。
+
+太阳高度角决定光照阶段（见 [sky.rs](src/render/sky.rs)）：
+
+| 太阳高度角 | 阶段 | 画面 |
+| --- | --- | --- |
+| > +6° | 白昼 | 正常日照，阴影最短 |
+| +6°..0° | 黄金时刻 | 低角度暖光，阴影拉长 |
+| 0°..-6° | 民用曙暮光 | 地平线橙红，天空仍亮 |
+| -6°..-12° | 蓝调时刻 | 余晖只在太阳方向，天空转深蓝 |
+| -12°..-18° | 天文曙暮光 | 只剩很暗的蓝紫余光 |
+| < -18° | 夜晚 | 月光与星空 |
+
+阶段之间不做硬切换：天空、太阳、环境光和霞光都在相邻关键帧之间用 smoothstep 插值；直射光在 0° 到 -1° 之间淡出，阴影随之关闭。F3 面板显示 `SUN <高度角> DEG <阶段>`，`/time query` 也会带上阶段。
 
 指令大小写不敏感，前导 `/` 可省略；输入只接受 ASCII 字符（HUD 使用内置 5×7 字模）。
 

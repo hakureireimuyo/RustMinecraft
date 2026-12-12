@@ -19,6 +19,7 @@ pub struct DebugInfo<'a> {
     pub layout: &'a LodLayout,
     pub vsync: bool,
     pub mode: &'a str,
+    pub sky: &'a str,
     pub free_view: bool,
     pub movement: &'a str,
     pub cpu: &'a str,
@@ -35,6 +36,7 @@ pub fn build(info: DebugInfo<'_>) -> String {
         layout,
         vsync,
         mode,
+        sky,
         free_view,
         movement,
         cpu,
@@ -57,6 +59,7 @@ pub fn build(info: DebugInfo<'_>) -> String {
          GPU {gpu}\n\
          GPU SHADOW {} SKY {} MAIN {} HIZ {} HUD {} MS\n\
          MODE {}\n\
+         {}\n\
          VIEW {}   SPACE JUMP / DEPLOY   DOUBLE SPACE FLY   A/D ROLL   RMB BOOST\n\
          XYZ {:.1} / {:.1} / {:.1}\n\
          CHUNK {} / {}\n\
@@ -77,6 +80,7 @@ pub fn build(info: DebugInfo<'_>) -> String {
         gpu_ms(3),
         gpu_ms(4),
         mode,
+        sky,
         if free_view { "FREE / SNAPSHOT" } else { movement },
         p.x,
         p.y,

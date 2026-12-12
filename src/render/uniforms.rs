@@ -21,6 +21,14 @@ pub struct Globals {
     pub snapshot_face_camera: [f32; 4],
     /// 线性空间的清屏色，供地形雾效使用。
     pub sky_color: [f32; 4],
+    /// xyz = 天空环境光颜色，w = 地面反弹光强度 0..1。
+    pub sky_light: [f32; 4],
+    /// xyz = 直射光颜色，w = 直射光强度（太阳在地平线下为 0）。
+    pub sun_light: [f32; 4],
+    /// 天空渐变的地平线颜色（线性空间）。
+    pub horizon_color: [f32; 4],
+    /// 天空渐变的天顶颜色（线性空间）。
+    pub zenith_color: [f32; 4],
     /// 每级太阳光空间的视图投影矩阵。
     pub light_view_proj: [[[f32; 4]; 4]; super::shadow::CASCADES],
     /// xyz = 朝向太阳的单位向量，w = 是否启用阴影。
@@ -29,6 +37,8 @@ pub struct Globals {
     pub inv_view_proj: [[f32; 4]; 4],
     /// viewport 宽高、天空动画时间、日照强度。
     pub sky_params: [f32; 4],
+    /// x = 星空可见度，y = 霞光强度，zw 保留。
+    pub sky_phase: [f32; 4],
     /// x = 雾起点、y = 雾终点（方块）。由 LOD 分层推导，而不是远裁剪面。
     pub fog: [f32; 4],
     /// xyz = 三级级联的结束距离，w = 级联混合宽度（方块）。

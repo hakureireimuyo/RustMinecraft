@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use glam::{Mat4, Vec3};
+use glam::Mat4;
 
 use crate::camera::Camera;
 use crate::gpu::GpuContext;
@@ -9,7 +9,7 @@ use crate::render::uniforms::Globals;
 use crate::render_mode::RenderMode;
 use crate::ui::menu;
 
-use super::{RenderStats, Renderer, hiz, shadow, timing};
+use super::{RenderStats, Renderer, hiz, shadow, sky, timing};
 
 impl Renderer {
     fn draw_shadow_map(
@@ -74,8 +74,12 @@ impl Renderer {
             elapsed
         };
         let sun = shadow::sun_direction(time_seconds);
-        let daylight = shadow::daylight(sun.y);
-        let shadows = self.settings.shadows && self.settings.mode == RenderMode::Textured && daylight > 0.02;
+        let atmosphere = sky::Atmosphere::from_sun(sun);
+        let daylight = atmosphere.daylight;
+        // 直射光已经落到地平线以下时不必再画阴影贴图。
+        let shadows = self.settings.shadows
+            && self.settings.mode == RenderMode::Textured
+            && atmosphere.sun_intensity > 0.02;
         let shadow_sun = shadow::sun_direction((time_seconds * 2.0).floor() * 0.5);
         let shadow_matrices = if shadows {
             std::array::from_fn(|index| {
@@ -88,13 +92,6 @@ impl Renderer {
         } else {
             [Mat4::IDENTITY; shadow::CASCADES]
         };
-        let twilight = 1.0 - (sun.y.abs() / 0.48).clamp(0.0, 1.0);
-        let horizon = Vec3::new(0.012, 0.020, 0.060)
-            .lerp(Vec3::new(0.34, 0.62, 0.88), daylight)
-            .lerp(
-                Vec3::new(0.95, 0.30, 0.10),
-                twilight * 4.0 * daylight * (1.0 - daylight),
-            );
         let (width, height) = gpu.size();
         let snapshot_backface_culling =
             snapshot_view && self.pipelines.culls_backfaces(self.settings.mode);
@@ -111,11 +108,16 @@ impl Renderer {
                 .position
                 .extend(if snapshot_backface_culling { 1.0 } else { 0.0 })
                 .to_array(),
-            sky_color: horizon.extend(1.0).to_array(),
+            sky_color: atmosphere.horizon.extend(1.0).to_array(),
+            sky_light: atmosphere.ambient.extend(atmosphere.ambient_scale).to_array(),
+            sun_light: atmosphere.sun_color.extend(atmosphere.sun_intensity).to_array(),
+            horizon_color: atmosphere.horizon.extend(1.0).to_array(),
+            zenith_color: atmosphere.zenith.extend(1.0).to_array(),
             light_view_proj: shadow_matrices.map(|matrix| matrix.to_cols_array_2d()),
             sun: sun.extend(if shadows { 1.0 } else { 0.0 }).to_array(),
             inv_view_proj: view_proj.inverse().to_cols_array_2d(),
             sky_params: [width as f32, height as f32, time_seconds, daylight],
+            sky_phase: [atmosphere.night, atmosphere.twilight, 0.0, 0.0],
             fog: [fog_start, fog_end, 0.0, 0.0],
             shadow_splits: shadow::splits(),
             material_flags: [self.settings.parallax as u32, self.settings.surface_shading as u32, 0, 0],

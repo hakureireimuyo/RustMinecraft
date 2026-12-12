@@ -45,6 +45,7 @@ const USAGE: &str = "\
 截图（capture，全部无窗口）：
   --output <文件.png>         默认 captures/capture.png
   --wait <秒>                 先渲染/流式加载多久再取帧，默认 2
+  --time <秒|别名>            固定太阳时刻（day/noon/sunset/night/midnight/sunrise），默认 0
   --resolution <宽>x<高>      输出尺寸，默认 1280x720
   --camera <x,y,z,yaw,pitch>  观察位置与朝向，角度用度；省略则用地图/预览默认相机
   --mode <play|preview>       用流式世界还是固定边界预览，默认 play
@@ -118,7 +119,7 @@ pub fn help(topic: Option<&str>) -> Result<String, String> {
 无窗口渲染一帧并写成 PNG：不创建窗口、不显示画面，直接读回离屏纹理。\n\
 默认用游戏模式生成并流式加载；--mode preview 则用固定边界预览。\n\
 --camera 的位置单位是方块，yaw/pitch 用度；省略时使用地图或预览的默认相机。\n\n\
-可用选项：世界参数（含 --mode）、--output、--wait、--resolution、--camera、--no-post。",
+可用选项：世界参数（含 --mode）、--output、--wait、--time、--resolution、--camera、--no-post。",
         _ => return Err(format!("未知命令: {topic}\n\n运行 minecraft help 查看全部命令")),
     };
     Ok(format!("{text}\n\n{COMMON}"))
@@ -149,6 +150,7 @@ pub enum Request {
         open: Open,
         output: PathBuf,
         wait: f32,
+        time: Option<f32>,
         resolution: (u32, u32),
         camera: Option<CameraSpec>,
         post: bool,
@@ -249,6 +251,7 @@ struct Flags {
     export_step: Option<usize>,
     camera: Option<CameraSpec>,
     wait: Option<f32>,
+    time: Option<f32>,
     resolution: Option<(u32, u32)>,
     no_post: bool,
 }
@@ -352,6 +355,7 @@ pub fn parse(args: &[OsString]) -> Result<Request, String> {
                     .output
                     .unwrap_or_else(|| PathBuf::from("captures/capture.png")),
                 wait: flags.wait.unwrap_or(2.0),
+                time: flags.time,
                 resolution: flags.resolution.unwrap_or((1280, 720)),
                 camera: flags.camera,
                 post: !flags.no_post,
@@ -476,6 +480,14 @@ fn parse_flag(rest: &[OsString], i: usize, flags: &mut Flags) -> Result<usize, S
             );
             next += 1;
         }
+        "--time" => {
+            let text = value(arg)?;
+            flags.time = Some(
+                crate::command::time_value(text)
+                    .map_err(|error| format!("--time 参数无效：{text}（{error}）"))?,
+            );
+            next += 1;
+        }
         "--resolution" => {
             flags.resolution = Some(parse_resolution(value(arg)?)?);
             next += 1;
@@ -571,6 +583,7 @@ fn check(flags: &Flags, command: &str) -> Result<(), String> {
     )?;
     only(flags.camera.is_some(), "--camera", "capture", &["capture"])?;
     only(flags.wait.is_some(), "--wait", "capture", &["capture"])?;
+    only(flags.time.is_some(), "--time", "capture", &["capture"])?;
     only(
         flags.resolution.is_some(),
         "--resolution",
@@ -689,6 +702,7 @@ pub fn run(request: Request) -> Result<Option<Launch>, String> {
             open,
             output,
             wait,
+            time,
             resolution,
             camera,
             post,
@@ -705,6 +719,7 @@ pub fn run(request: Request) -> Result<Option<Launch>, String> {
             let capture = Capture {
                 path: output,
                 wait,
+                time,
                 size: resolution,
                 camera,
                 post,
@@ -1102,6 +1117,7 @@ mod tests {
                 ),
                 output: PathBuf::from("shot.png"),
                 wait: 1.5,
+                time: None,
                 resolution: (1920, 1080),
                 camera: Some(CameraSpec {
                     position: [-10.0, 80.0, -5.0],
@@ -1132,6 +1148,12 @@ mod tests {
         assert!(parse(&["capture", "--camera", "1,2,3"]).is_err());
         assert!(parse(&["play", "--camera", "1,2,3,4,5"]).is_err());
         assert!(parse(&["play", "--wait", "1"]).is_err());
+        assert!(parse(&["play", "--time", "noon"]).is_err());
+        assert!(parse(&["capture", "--time", "1800"]).is_err());
+        let Request::Capture { time, .. } = parse(&["capture", "--time", "noon"]).unwrap() else {
+            panic!("expected capture");
+        };
+        assert_eq!(time, Some(crate::render::time_at_elevation(90.0, true)));
         assert!(parse(&["capture", "--metrics"]).is_err());
     }
 

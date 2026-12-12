@@ -25,6 +25,8 @@ pub struct Capture {
     pub path: PathBuf,
     /// 开始渲染后等待多少秒再取帧，给流式加载留时间。
     pub wait: f32,
+    /// 固定太阳时刻（秒），`None` 时使用 0 秒（清晨）。
+    pub time: Option<f32>,
     pub size: (u32, u32),
     pub camera: Option<CameraSpec>,
     /// 是否启用 HDR 后处理；`false` 时只做直通合成，便于对比原始光照。

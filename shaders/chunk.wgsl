@@ -12,10 +12,15 @@ struct Globals {
     camera_pos_far: vec4<f32>,
     snapshot_face_camera: vec4<f32>,
     sky_color: vec4<f32>,
+    sky_light: vec4<f32>,
+    sun_light: vec4<f32>,
+    horizon_color: vec4<f32>,
+    zenith_color: vec4<f32>,
     light_view_proj: array<mat4x4<f32>, 3>,
     sun: vec4<f32>,
     inv_view_proj: mat4x4<f32>,
     sky_params: vec4<f32>,
+    sky_phase: vec4<f32>,
     fog: vec4<f32>,
     shadow_splits: vec4<f32>,
     material_flags: vec4<u32>,
@@ -98,24 +103,23 @@ fn face_uv(f: u32, p: vec3<f32>) -> vec2<f32> {
 }
 
 // 轴对齐的法线在整张面上不变，冷暖光照在顶点阶段算一次。
-const SUN_COLOR: vec3<f32> = vec3<f32>(1.00, 0.79, 0.55);
-const SKY_LIGHT: vec3<f32> = vec3<f32>(0.42, 0.53, 0.68);
+// 颜色与强度由 CPU 的太阳高度角调色板给出（见 src/render/sky.rs）。
 const GROUND_BOUNCE: vec3<f32> = vec3<f32>(0.21, 0.17, 0.14);
-const NIGHT_LIGHT: vec3<f32> = vec3<f32>(0.025, 0.035, 0.085);
+const MOON_LIGHT: vec3<f32> = vec3<f32>(0.20, 0.30, 0.58);
 
 fn ambient_light(n: vec3<f32>) -> vec3<f32> {
-    let sky = mix(GROUND_BOUNCE, SKY_LIGHT, n.y * 0.5 + 0.5);
-    return mix(NIGHT_LIGHT, sky, globals.sky_params.w);
+    let ground = GROUND_BOUNCE * globals.sky_light.w;
+    return mix(ground, globals.sky_light.rgb, n.y * 0.5 + 0.5);
 }
 
 fn sun_color() -> vec3<f32> {
-    return mix(vec3<f32>(1.0, 0.38, 0.18), SUN_COLOR, smoothstep(0.0, 0.55, globals.sun.y));
+    return globals.sun_light.rgb;
 }
 
 fn direct_light(n: vec3<f32>) -> vec3<f32> {
     let ndl = dot(n, globals.sun.xyz);
-    return sun_color() * (0.95 * globals.sky_params.w * max(ndl, 0.0))
-        + vec3<f32>(0.20, 0.30, 0.58) * (0.14 * (1.0 - globals.sky_params.w) * max(-ndl, 0.0));
+    return sun_color() * (globals.sun_light.w * max(ndl, 0.0))
+        + MOON_LIGHT * (0.14 * (1.0 - globals.sky_params.w) * max(-ndl, 0.0));
 }
 
 @vertex
@@ -275,26 +279,27 @@ fn fs_sky(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
     let ray = normalize(world.xyz / world.w - globals.camera_pos_far.xyz);
     let sun = normalize(globals.sun.xyz);
     let daylight = globals.sky_params.w;
-    let night = 1.0 - daylight;
+    let night = globals.sky_phase.x;
+    let twilight = globals.sky_phase.y;
     let vertical = smoothstep(-0.08, 0.72, ray.y);
 
-    let day_horizon = vec3<f32>(0.34, 0.62, 0.88);
-    let day_zenith = vec3<f32>(0.035, 0.20, 0.62);
-    let night_horizon = vec3<f32>(0.012, 0.020, 0.060);
-    let night_zenith = vec3<f32>(0.002, 0.006, 0.028);
-    let horizon = mix(night_horizon, day_horizon, daylight);
-    let zenith = mix(night_zenith, day_zenith, daylight);
+    let horizon = globals.horizon_color.rgb;
+    let zenith = globals.zenith_color.rgb;
     var color = mix(horizon, zenith, vertical);
 
-    let twilight = 1.0 - smoothstep(0.06, 0.48, abs(sun.y));
-    let sunset_band = twilight * (1.0 - smoothstep(0.08, 0.52, ray.y)) * 0.65;
-    color = mix(color, vec3<f32>(0.95, 0.30, 0.10), sunset_band);
+    let sunset_band = twilight
+        * pow(max(dot(normalize(vec3<f32>(sun.x, 0.0, sun.z) + vec3<f32>(1e-5, 0.0, 0.0)),
+                    normalize(vec3<f32>(ray.x, 0.0, ray.z) + vec3<f32>(1e-5, 0.0, 0.0))), 0.0), 2.5)
+        * (1.0 - smoothstep(0.0, 0.16, ray.y))
+        * 0.85;
+    color = mix(color, vec3<f32>(0.95, 0.34, 0.12), sunset_band);
 
     let sun_dot = dot(ray, sun);
-    let sun_disc = smoothstep(cos(0.012), cos(0.008), sun_dot) * smoothstep(-0.12, 0.02, sun.y);
+    let sun_disc = smoothstep(cos(0.012), cos(0.008), sun_dot) * smoothstep(-0.10, 0.0, sun.y);
     let sun_halo = pow(max(sun_dot, 0.0), 48.0) * daylight * 0.22;
     color += vec3<f32>(1.0, 0.48, 0.20) * sun_halo;
-    color = mix(color, vec3<f32>(1.0, 0.86, 0.60), sun_disc * daylight);
+    let disc_color = mix(globals.sun_light.rgb, vec3<f32>(1.0, 0.94, 0.82), 0.45);
+    color = mix(color, disc_color, sun_disc);
 
     let moon_dot = dot(ray, -sun);
     let moon_disc = smoothstep(cos(0.014), cos(0.009), moon_dot) * night;
@@ -327,7 +332,8 @@ fn fs_sky(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
         let cloud_day = vec3<f32>(0.92, 0.94, 0.98);
         let cloud_night = vec3<f32>(0.045, 0.060, 0.12);
         var cloud_color = mix(cloud_night, cloud_day, daylight);
-        cloud_color = mix(cloud_color, vec3<f32>(1.0, 0.40, 0.20), twilight * 0.38);
+        // 霞光只染被太阳照到的云；太阳落下后云层转为暗蓝灰。
+        cloud_color = mix(cloud_color, vec3<f32>(1.0, 0.40, 0.20), twilight * 0.38 * daylight);
         color = mix(color, cloud_color, cloud_alpha);
     }
 

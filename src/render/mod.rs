@@ -33,6 +33,9 @@ use crate::settings::Settings;
 
 use cluster::{ClusterMesh, ClusterPos, PartialCluster};
 
+pub(crate) use clock::DAY_CYCLE_SECONDS;
+pub(crate) use shadow::time_at_elevation;
+
 pub(crate) mod clock;
 mod cluster;
 mod frame;
@@ -43,6 +46,7 @@ pub mod mesh;
 pub mod pipeline;
 mod post;
 mod shadow;
+pub(crate) mod sky;
 pub mod timing;
 pub mod uniforms;
 
@@ -498,6 +502,11 @@ impl Renderer {
 
     pub fn time(&self) -> f32 {
         self.clock.now()
+    }
+
+    /// 当前时刻的天空与光照结果（指令反馈、调试面板复用同一份推导）。
+    pub fn atmosphere(&self) -> sky::Atmosphere {
+        sky::Atmosphere::from_time(self.clock.now())
     }
 
     pub fn time_frozen(&self) -> bool {
