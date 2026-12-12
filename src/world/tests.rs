@@ -110,17 +110,55 @@ fn parallel_preview_matches_single_thread_generation() {
 }
 
 #[test]
-fn generation_setting_replaces_distant_data_without_moving_the_camera() {
+fn switching_generation_settings_reuses_finer_columns_without_regenerating() {
     let center = ChunkPos::new(0, 0);
     let far = ChunkPos::new(6, 0);
     let mut world = World::new(20261205);
-    for (setting, expected) in [(false, ColumnStep::Exact), (true, ColumnStep::Four), (false, ColumnStep::Exact)] {
-        world.set_generation_lod(setting);
-        world.stream(center, 0, 6, 200, 200, Instant::now() + std::time::Duration::from_secs(30));
-        let Some(ChunkSlot::Surface(s)) = world.slot(far) else { panic!("missing far chunk"); };
-        assert_eq!(s.step, expected);
-        assert!(world.chunk(center).is_some());
+    world.set_generation_lod(false);
+    world.stream(center, 0, 6, 200, 200, Instant::now() + std::time::Duration::from_secs(30));
+    let Some(ChunkSlot::Surface(s)) = world.slot(far) else { panic!("missing far chunk"); };
+    assert_eq!(s.step, ColumnStep::Exact);
+
+    // 切到 generation-lod：已有精确列已经比目标更细，直接复用，不重算。
+    world.set_generation_lod(true);
+    let refined = world.stream(center, 0, 6, 200, 200, Instant::now() + std::time::Duration::from_secs(30));
+    let Some(ChunkSlot::Surface(s)) = world.slot(far) else { panic!("missing far chunk"); };
+    assert_eq!(s.step, ColumnStep::Exact);
+    assert!(refined.is_empty());
+    assert!(world.chunk(center).is_some());
+}
+
+#[test]
+fn full_chunks_load_from_the_cache_instead_of_regenerating() {
+    let name = format!("cache-world-{}", std::process::id());
+    let dir = crate::world::spec::WorldSpec::dir(&name).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let pos = ChunkPos::new(0, 0);
+    let mut surface = SurfaceChunk::at_step(ColumnStep::Exact);
+    for _ in 0..CHUNK_SIZE_X * CHUNK_SIZE_Z {
+        surface.push_column(&[SolidSpan {
+            start: 0,
+            end: 2,
+            base: block::STONE,
+            grassy: false,
+        }]);
     }
+    ChunkStore::open(&name, 99).unwrap().save(pos, &surface).unwrap();
+
+    let mut world = World::with_store(
+        TerrainConfig::from_seed(99),
+        MapKind::Natural,
+        ChunkStore::open(&name, 99).unwrap(),
+    );
+    world.generate_batch([(pos, GenerationTarget::Full)], &mut Vec::new());
+    let chunk = world.chunk(pos).expect("full chunk");
+    assert_eq!(chunk.get(0, 0, 0), block::STONE);
+    assert_eq!(
+        chunk.get(0, 10, 0),
+        block::AIR,
+        "缓存里的列数据优先于重新生成"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

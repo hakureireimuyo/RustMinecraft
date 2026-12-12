@@ -3,7 +3,28 @@ use std::time::Instant;
 
 use crate::lod::{LodLayout, chunk_cluster_distance};
 
-use super::{Chunk, ChunkKind, ChunkPos, ChunkSlot, ColumnStep, GenerationTarget, World};
+use super::{
+    Chunk, ChunkKind, ChunkPos, ChunkSlot, ColumnStep, GenerationTarget, World,
+    surface::SurfaceChunk,
+};
+
+/// 已有列数据能否满足目标精度：细的可以当粗的用，粗的不能补出细节。
+///
+/// 现在没有方块更新机制，同一份 LOD 数据可以一直复用；
+/// 只有需要更高精度时才重新生成，并把更细的结果写回缓存。
+fn surface_satisfies(surface: &SurfaceChunk, target: GenerationTarget) -> bool {
+    match target {
+        GenerationTarget::Full => surface.step() == ColumnStep::Exact,
+        GenerationTarget::Surface(step) => surface.step() as u8 <= step as u8,
+    }
+}
+
+fn slot_for(surface: SurfaceChunk, target: GenerationTarget) -> Option<ChunkSlot> {
+    surface_satisfies(&surface, target).then(|| match target {
+        GenerationTarget::Full => ChunkSlot::Full(Box::new(Chunk::from_surface(surface))),
+        GenerationTarget::Surface(_) => ChunkSlot::Surface(Box::new(surface)),
+    })
+}
 
 /// 相机移动超过这么多区块才重建待办队列
 const QUEUE_SLACK: i32 = 4;
@@ -61,9 +82,7 @@ impl World {
             let (pos, target) = self.queue[self.cursor];
             let satisfied = match self.chunks.get(&pos) {
                 Some(ChunkSlot::Full(_)) => true,
-                // 只有 Surface 不够 —— 需要升级成全细节
-                Some(ChunkSlot::Surface(s)) => matches!(target, GenerationTarget::Surface(step) if
-                    s.step == step || (s.step != ColumnStep::Exact && (s.step as usize) < step as usize)),
+                Some(ChunkSlot::Surface(surface)) => surface_satisfies(surface, target),
                 None => false,
             };
             if satisfied {
@@ -147,54 +166,97 @@ impl World {
         batch: impl IntoIterator<Item = (ChunkPos, GenerationTarget)>,
         refined: &mut Vec<ChunkPos>,
     ) {
-        let jobs: Vec<_> = batch
-            .into_iter()
-            .map(|(pos, target)| {
-                let exact = match self.chunks.remove(&pos) {
-                    Some(ChunkSlot::Surface(surface)) => {
+        struct Job {
+            pos: ChunkPos,
+            target: GenerationTarget,
+            /// 缓存里已有的精度；写入更低精度的结果时用它避免覆盖更细的数据。
+            cached_step: Option<ColumnStep>,
+        }
+
+        let mut jobs = Vec::new();
+        let mut ready = Vec::new();
+        for (pos, target) in batch {
+            let mut cached_step = None;
+            if let Some(slot) = self.chunks.remove(&pos) {
+                match slot {
+                    ChunkSlot::Surface(surface) => {
                         self.surface_count -= 1;
                         self.memory_bytes = self.memory_bytes.saturating_sub(surface.byte_size());
-                        if matches!(target, GenerationTarget::Full)
-                            && surface.step == ColumnStep::Exact
-                        {
-                            Some(surface)
-                        } else {
-                            refined.push(pos);
-                            None
+                        cached_step = Some(surface.step());
+                        if let Some(slot) = slot_for(*surface, target) {
+                            ready.push((pos, slot));
+                            continue;
                         }
+                        refined.push(pos);
                     }
-                    None => None,
-                    Some(ChunkSlot::Full(_)) => unreachable!("full chunk is already loaded"),
-                };
-                (pos, target, exact)
-            })
-            .collect();
-        if jobs.is_empty() {
-            return;
+                    ChunkSlot::Full(_) => unreachable!("full chunk is already loaded"),
+                }
+            }
+            jobs.push(Job {
+                pos,
+                target,
+                cached_step,
+            });
         }
+
+        // 磁盘读取和地形生成都放在工作线程里：缓存命中时不需要等整个批次串行读盘。
         let generated: Vec<_> = jobs
             .into_par_iter()
-            .map(|(pos, target, exact)| {
-                let slot = match target {
-                    GenerationTarget::Full => ChunkSlot::Full(Box::new(match exact {
-                        Some(surface) => Chunk::from_surface(*surface),
-                        None => self.terrain.generate_chunk(pos),
-                    })),
-                    GenerationTarget::Surface(step) => {
-                        ChunkSlot::Surface(Box::new(self.terrain.generate_far_surface(pos, step)))
+            .map(|job| {
+                let mut cached_step = job.cached_step;
+                if let Some(store) = &self.store {
+                    match store.load(job.pos) {
+                        Ok(Some(surface)) => {
+                            let step = surface.step();
+                            if let Some(slot) = slot_for(surface, job.target) {
+                                return (job.pos, slot, cached_step, true);
+                            }
+                            cached_step = Some(step);
+                        }
+                        Ok(None) => {}
+                        Err(err) => log::warn!("读取地形缓存失败，改为重新生成: {err}"),
                     }
+                }
+                let slot = match job.target {
+                    GenerationTarget::Full => {
+                        ChunkSlot::Full(Box::new(self.terrain.generate_chunk(job.pos)))
+                    }
+                    GenerationTarget::Surface(step) => ChunkSlot::Surface(Box::new(
+                        self.terrain.generate_far_surface(job.pos, step),
+                    )),
                 };
-                (pos, slot)
+                (job.pos, slot, cached_step, false)
             })
             .collect();
-        for (pos, slot) in generated {
-            self.memory_bytes += slot.byte_size();
-            match slot.kind() {
-                ChunkKind::Full => self.full_count += 1,
-                ChunkKind::Surface => self.surface_count += 1,
+        for (pos, slot, cached_step, from_cache) in generated {
+            if from_cache {
+                self.insert_slot(pos, slot);
+                continue;
             }
-            self.chunks.insert(pos, slot);
+            if let Some(store) = &self.store {
+                let surface = match &slot {
+                    ChunkSlot::Full(chunk) => chunk.surface(),
+                    ChunkSlot::Surface(surface) => surface,
+                };
+                let keep = cached_step.map_or(true, |step| surface.step() as u8 <= step as u8);
+                if keep && let Err(err) = store.save(pos, surface) {
+                    log::warn!("写入地形缓存失败: {err}");
+                }
+            }
+            self.insert_slot(pos, slot);
         }
+        for (pos, slot) in ready {
+            self.insert_slot(pos, slot);
+        }
+    }
+
+    fn insert_slot(&mut self, pos: ChunkPos, slot: ChunkSlot) {
+        self.memory_bytes += slot.byte_size();
+        match slot.kind() {
+            ChunkKind::Full => self.full_count += 1,
+            ChunkKind::Surface => self.surface_count += 1,
+        }
+        self.chunks.insert(pos, slot);
     }
 
     /// 重建待办队列：按同心环从内到外排列，近的优先
@@ -202,7 +264,7 @@ impl World {
     /// 只收录**圆内**的区块（`dx² + dz² ≤ r²`）。
     /// 用方形的话，对角方向的加载半径会是正方向的 1.41 倍，
     /// 转头时远角的地形会突然出现 —— 就是「转角装卸」那个观感问题。
-    fn rebuild_queue(&mut self, center: ChunkPos, detail_radius: i32, load_radius: i32) {
+    pub(super) fn rebuild_queue(&mut self, center: ChunkPos, detail_radius: i32, load_radius: i32) {
         let outer = load_radius + 1;
         let detail = detail_radius + FULL_MARGIN;
         let outer2 = (outer as i64) * (outer as i64);

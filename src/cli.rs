@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use crate::launch::{Capture, CameraSpec, Launch, Mode as LaunchMode};
 use crate::preview::Size;
-use crate::world::{Algorithm, MapKind};
+use crate::world::{Algorithm, ChunkStore, MapKind};
 use crate::world::spec::{Mode as WorldMode, WorldSpec};
 use crate::world::surface::ColumnStep;
 
@@ -18,13 +18,14 @@ const USAGE: &str = "\
   minecraft help [<命令>]                    显示帮助；给出命令名时只看该命令
   minecraft new <名字> [选项]                创建世界并写入 worlds/<名字>.world
   minecraft set <名字> [选项]                修改已有世界的参数
-  minecraft show <名字>                      查看世界存档（二进制）
+  minecraft show <名字>                      查看世界存档（二进制）和地形缓存状态
   minecraft list                             列出 worlds/ 里的世界
   minecraft maps                             列出生成算法和可加载的固定地图
   minecraft delete <名字>                    删除世界文件
   minecraft play [<名字>] [选项]             以游戏模式打开；省略名字表示临时世界
   minecraft preview [<名字>] [选项]          以预览模式打开；省略名字表示临时世界
   minecraft open <名字>                      按世界保存的默认模式打开
+  minecraft bake <名字> [选项]               预生成地形写入 worlds/<名字>/（近处精确、远处 LOD）
   minecraft capture [<名字>] [选项]          无窗口渲染一帧并写成 PNG
   minecraft export rerun [<名字>] [选项]     把地形导出到 Rerun，不打开窗口
 
@@ -41,6 +42,10 @@ const USAGE: &str = "\
   --force                     覆盖已有世界文件，只对 new 生效
   --output <文件>             写入文件（export 的 .rrd 或 capture 的 .png）
   --export-step <1..16>       导出网格采样步长，默认跟随 --generation-step
+
+预生成（bake）：
+  --detail <区块>             近处全细节半径，默认取 settings.json 的 detail
+  --distance <区块>           预生成半径（包含 LOD），默认取 settings.json 的 distance
 
 截图（capture，全部无窗口）：
   --output <文件.png>         默认 captures/capture.png
@@ -76,8 +81,8 @@ const COMMON: &str = "\
 ";
 
 const COMMANDS: &[&str] = &[
-    "help", "new", "set", "show", "list", "maps", "delete", "play", "preview", "open", "capture",
-    "export",
+    "help", "new", "set", "show", "list", "maps", "delete", "play", "preview", "open", "bake",
+    "capture", "export",
 ];
 
 pub fn overview() -> String {
@@ -111,6 +116,11 @@ pub fn help(topic: Option<&str>) -> Result<String, String> {
         "open" => "用法：minecraft open <名字> [选项]\n\n\
 读世界文件，按里面保存的 mode 选择游戏或预览。\n\n\
 可用选项：世界参数、--metrics。",
+        "bake" => "用法：minecraft bake <名字> [--detail <区块>] [--distance <区块>]\n\n\
+按游戏内流式加载的精度分层预生成地形：近处是完整区块的精确列数据，远处按世界算法的精度，\n\
+写进 worlds/<名字>/seed-<种子>/regions/。完成后再 play 直接读缓存，不再重新计算地形。\n\
+第一次 bake 会把随机种子固定写回世界文件；缓存按种子分目录，临时换种子不会破坏原缓存。\n\n\
+可用选项：世界参数、--detail、--distance。",
         "export" => "用法：minecraft export rerun [<名字>] [选项]\n\n\
 无窗口地生成整张预览地图并导出到 Rerun，需要 --features rerun 构建。\n\
 省略 --output 时启动 Viewer；给出 --output 时只写 .rrd。\n\n\
@@ -145,6 +155,11 @@ pub enum Request {
     Open {
         open: Open,
         metrics: bool,
+    },
+    Bake {
+        open: Open,
+        detail: Option<i32>,
+        distance: Option<i32>,
     },
     Capture {
         open: Open,
@@ -252,6 +267,8 @@ struct Flags {
     camera: Option<CameraSpec>,
     wait: Option<f32>,
     time: Option<f32>,
+    detail: Option<i32>,
+    distance: Option<i32>,
     resolution: Option<(u32, u32)>,
     no_post: bool,
 }
@@ -359,6 +376,18 @@ pub fn parse(args: &[OsString]) -> Result<Request, String> {
                 resolution: flags.resolution.unwrap_or((1280, 720)),
                 camera: flags.camera,
                 post: !flags.no_post,
+            })
+        }
+        "bake" => {
+            let (world, flags) = parse_flags(rest)?;
+            check(&flags, command)?;
+            Ok(Request::Bake {
+                open: Open {
+                    world: Some(required_name(world, "bake")?),
+                    overrides: flags.overrides,
+                },
+                detail: flags.detail,
+                distance: flags.distance,
             })
         }
         "export" => parse_export(rest),
@@ -488,6 +517,14 @@ fn parse_flag(rest: &[OsString], i: usize, flags: &mut Flags) -> Result<usize, S
             );
             next += 1;
         }
+        "--detail" => {
+            flags.detail = Some(parse_radius(value(arg)?, arg, 1, 64)?);
+            next += 1;
+        }
+        "--distance" => {
+            flags.distance = Some(parse_radius(value(arg)?, arg, 2, 256)?);
+            next += 1;
+        }
         "--resolution" => {
             flags.resolution = Some(parse_resolution(value(arg)?)?);
             next += 1;
@@ -510,6 +547,13 @@ fn raw_value<'a>(rest: &'a [OsString], i: usize, flag: &str) -> Result<&'a str, 
     rest.get(i + 1)
         .and_then(|arg| arg.to_str())
         .ok_or_else(|| format!("{flag} 需要一个值"))
+}
+
+fn parse_radius(text: &str, flag: &str, min: i32, max: i32) -> Result<i32, String> {
+    text.parse::<i32>()
+        .ok()
+        .filter(|value| (min..=max).contains(value))
+        .ok_or_else(|| format!("{flag} 需要 {min} 到 {max} 的整数：{text}"))
 }
 
 fn parse_camera(expr: &str) -> Result<CameraSpec, String> {
@@ -591,6 +635,8 @@ fn check(flags: &Flags, command: &str) -> Result<(), String> {
         &["capture"],
     )?;
     only(flags.no_post, "--no-post", "capture", &["capture"])?;
+    only(flags.detail.is_some(), "--detail", "bake", &["bake"])?;
+    only(flags.distance.is_some(), "--distance", "bake", &["bake"])?;
     Ok(())
 }
 
@@ -698,6 +744,14 @@ pub fn run(request: Request) -> Result<Option<Launch>, String> {
             };
             Ok(Some(build(&open, spec, kind, mode, metrics)))
         }
+        Request::Bake {
+            open,
+            detail,
+            distance,
+        } => {
+            bake(open, detail, distance)?;
+            Ok(None)
+        }
         Request::Capture {
             open,
             output,
@@ -764,12 +818,24 @@ fn preview_profile(spec: &WorldSpec, kind: &MapKind, open: &Open) -> crate::prev
     profile
 }
 
-fn build(open: &Open, spec: WorldSpec, kind: MapKind, mode: LaunchMode, metrics: bool) -> Launch {
+fn build(open: &Open, mut spec: WorldSpec, kind: MapKind, mode: LaunchMode, metrics: bool) -> Launch {
+    // 有名字的世界第一次被打开时固定随机种子：否则每次启动都是另一张地图，缓存也无从复用。
+    if let Some(name) = &open.world
+        && spec.seed.is_none()
+        && let Ok(seed) = random_seed()
+    {
+        spec.seed = Some(seed);
+        match spec.save(name, true) {
+            Ok(_) => log::info!("世界 {name} 固定随机种子 {seed}"),
+            Err(err) => log::warn!("无法把随机种子写回世界文件: {err}"),
+        }
+    }
     Launch {
         map: open.selects_map().then_some(kind),
         seed: spec.seed,
         mode,
         metrics,
+        world: open.world.clone(),
         capture: None,
     }
 }
@@ -784,13 +850,87 @@ fn create(edit: Edit) -> Result<(), String> {
     if edit.overrides.generation_step.is_none() && WorldSpec::scene_preview(&kind) {
         spec.generation_step = ColumnStep::Exact;
     }
+    // 世界一旦创建就固定种子；否则每次启动都是另一张地图，缓存也就无从复用。
+    if spec.seed.is_none() {
+        spec.seed = Some(random_seed()?);
+    }
     let path = spec.save(&edit.name, edit.force)?;
     println!("已创建世界 {} → {}", edit.name, path.display());
     println!("  {}", summary(&spec));
     println!(
-        "下一步：minecraft preview {} 或 minecraft play {}",
+        "下一步：minecraft bake {}（预生成地形）或 minecraft play {}",
         edit.name, edit.name
     );
+    Ok(())
+}
+
+fn random_seed() -> Result<u32, String> {
+    getrandom::u32().map_err(|err| format!("无法获取随机种子: {err}"))
+}
+
+/// 按游戏内流式加载的精度分层预生成地形，写进 `worlds/<名字>/regions/`。
+fn bake(open: Open, detail: Option<i32>, distance: Option<i32>) -> Result<(), String> {
+    use std::time::Instant;
+
+    let name = required_name(open.world.clone(), "bake")?;
+    let (mut spec, kind) = resolve(&open)?;
+    if kind.scene().is_some() {
+        return Err(format!(
+            "{name} 使用固定地图 {}，场景数据已经在 assets/scenes，不需要预生成",
+            kind.name()
+        ));
+    }
+    let seed = match spec.seed {
+        Some(seed) => seed,
+        None => random_seed()?,
+    };
+    if spec.seed != Some(seed) {
+        spec.seed = Some(seed);
+        spec.save(&name, true)?;
+        println!("已把随机种子固定为 {seed} 并写回世界文件");
+    }
+    let settings = crate::config::load_settings(crate::config::SETTINGS_FILE.as_ref());
+    let detail = detail.unwrap_or(settings.detail);
+    let distance = distance.unwrap_or(settings.distance);
+    if detail < 1 || distance <= detail || distance > 256 {
+        return Err(format!(
+            "预生成范围无效：detail={detail}, distance={distance}（需要 1 ≤ detail < distance ≤ 256）"
+        ));
+    }
+
+    let store = ChunkStore::open(&name, seed)?;
+    let cache = ChunkStore::dir(&name, seed)?.join("regions");
+    let mut world =
+        crate::world::World::with_store(crate::config::terrain(seed), kind.clone(), store);
+    let camera = crate::camera::Camera::default();
+    let center = crate::world::coords::ChunkPos::from_block(
+        camera.position.x as i32,
+        camera.position.z as i32,
+    );
+    println!(
+        "开始预生成 {name}：种子 {seed}，全细节 {detail} 区块，总半径 {distance} 区块，出生区块 ({}, {})",
+        center.x, center.z
+    );
+    let started = Instant::now();
+    let mut last_report = 0usize;
+    let stats = world.bake(center, detail, distance, |done, total| {
+        if done == total || done - last_report >= 1024 {
+            last_report = done;
+            println!(
+                "  {done}/{total} 区块  {:.1}s",
+                started.elapsed().as_secs_f32()
+            );
+        }
+    });
+    println!(
+        "预生成完成：{} 区块（完整 {} / 远处列数据 {}），耗时 {:.1}s",
+        stats.chunks,
+        stats.full,
+        stats.surface,
+        started.elapsed().as_secs_f32()
+    );
+    println!("缓存目录: {}", cache.display());
+    println!("下一步：minecraft play {name}");
     Ok(())
 }
 
@@ -834,8 +974,15 @@ fn describe(name: &str, spec: &WorldSpec) -> Result<String, String> {
         None => format!("算法 {}", spec.algorithm.name()),
     };
     let seed = spec.seed.map_or_else(|| "random".into(), |seed| seed.to_string());
+    let cache = match spec.seed {
+        Some(seed) if ChunkStore::exists(name, seed) => {
+            format!("已预生成（{}）", ChunkStore::dir(name, seed)?.display())
+        }
+        Some(_) => "未预生成（play 时边跑边写）".to_string(),
+        None => "未预生成（还没有固定种子）".to_string(),
+    };
     Ok(format!(
-        "世界 {name}\n  文件: {}（{bytes} 字节，二进制）\n  打开: {}\n  生成: {source}\n  种子: {seed}\n  预览: {}，采样步长 {}\n",
+        "世界 {name}\n  文件: {}（{bytes} 字节，二进制）\n  打开: {}\n  生成: {source}\n  种子: {seed}\n  预览: {}，采样步长 {}\n  地形缓存: {cache}\n",
         path.display(),
         spec.mode.name(),
         spec.size,
@@ -1085,6 +1232,24 @@ mod tests {
             Request::Help(Some("preview".into()))
         );
         assert!(parse(&["help", "a", "b"]).is_err());
+    }
+
+    #[test]
+    fn bake_parses_precision_overrides() {
+        let parsed = parse(&["bake", "hills", "--detail", "8", "--distance", "64"]).unwrap();
+        assert_eq!(
+            parsed,
+            Request::Bake {
+                open: open(Some("hills"), Overrides::default()),
+                detail: Some(8),
+                distance: Some(64),
+            }
+        );
+        assert!(parse(&["bake"]).is_err());
+        assert!(parse(&["bake", "hills", "--detail", "0"]).is_err());
+        assert!(parse(&["bake", "hills", "--distance", "1"]).is_err());
+        assert!(parse(&["play", "--detail", "8"]).is_err());
+        assert!(parse(&["bake", "hills", "--time", "noon"]).is_err());
     }
 
     #[test]

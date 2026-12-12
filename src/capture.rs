@@ -68,7 +68,16 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
     let terrain = config::terrain(seed);
     let mut world = match preview {
         Some(profile) => World::preview(terrain, kind.clone(), profile),
-        None => World::with_map(terrain, kind.clone()),
+        None => match &launch.world {
+            Some(name) => match crate::world::ChunkStore::open(name, seed) {
+                Ok(store) => World::with_store(terrain, kind.clone(), store),
+                Err(err) => {
+                    log::warn!("地形缓存不可用，改为每次重新生成: {err}");
+                    World::with_map(terrain, kind.clone())
+                }
+            },
+            None => World::with_map(terrain, kind.clone()),
+        },
     };
     let mut camera = initial_camera(&kind, preview, &world);
     if let Some(spec) = capture.camera {

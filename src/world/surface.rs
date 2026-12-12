@@ -4,7 +4,9 @@
 use std::mem::size_of;
 
 use crate::world::block::{self, BlockId};
-use crate::world::coords::{CHUNK_SIZE_X, CHUNK_SIZE_Z};
+use crate::world::coords::{CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z};
+
+use super::binary::{Reader, Writer};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct SolidSpan {
@@ -125,6 +127,76 @@ impl SurfaceChunk {
 
     pub fn byte_size(&self) -> usize {
         self.offsets.capacity() * size_of::<u32>() + self.spans.capacity() * size_of::<SolidSpan>()
+    }
+
+    pub(crate) fn step(&self) -> ColumnStep {
+        self.step
+    }
+
+    /// 区块缓存的记录格式：`u8` 步长 + 每列 `u16` 区间数 + 区间
+    /// （`u16` 起点、`u16` 终点、`u8` 方块、`u8` 标志）。
+    /// 只按列顺序写区间，不写偏移表：列数由步长唯一确定，读回时重新累计。
+    pub(crate) fn write_record(&self) -> Vec<u8> {
+        let columns = self.offsets.len().saturating_sub(1);
+        let mut writer = Writer::new(4 + columns * 2 + self.spans.len() * 6);
+        writer.u8(self.step.step());
+        for i in 0..columns {
+            let spans = &self.spans[self.offsets[i] as usize..self.offsets[i + 1] as usize];
+            writer.u16(spans.len() as u16);
+            for span in spans {
+                writer.u16(span.start);
+                writer.u16(span.end);
+                writer.u8(span.base as u8);
+                writer.u8(u8::from(span.grassy));
+            }
+        }
+        writer.finish()
+    }
+
+    pub(crate) fn from_record(bytes: &[u8]) -> Result<Self, String> {
+        let mut reader = Reader::new(bytes);
+        let raw_step = reader.u8()?;
+        let step = ColumnStep::from_step(raw_step)
+            .ok_or_else(|| format!("非法采样步长: {raw_step}；可用：1、2、4、8"))?;
+        let columns = (CHUNK_SIZE_X / step as usize) * (CHUNK_SIZE_Z / step as usize);
+        let mut surface = Self::at_step(step);
+        let mut spans = Vec::new();
+        for _ in 0..columns {
+            let count = reader.u16()? as usize;
+            if count > CHUNK_SIZE_Y as usize {
+                return Err(format!("列内实心区间过多: {count}"));
+            }
+            spans.clear();
+            let mut previous_end = 0u16;
+            for _ in 0..count {
+                let start = reader.u16()?;
+                let end = reader.u16()?;
+                let base = BlockId::from(reader.u8()?);
+                let flags = reader.u8()?;
+                if start >= end || end as usize > CHUNK_SIZE_Y {
+                    return Err(format!("非法实心区间: {start}..{end}"));
+                }
+                if start < previous_end {
+                    return Err("实心区间没有按 Y 升序排列或互相重叠".into());
+                }
+                if base as usize >= block::INFO.len() {
+                    return Err(format!("未知方块编号: {base}"));
+                }
+                if flags & !1 != 0 {
+                    return Err(format!("未知区间标志: {flags:#04x}"));
+                }
+                previous_end = end;
+                spans.push(SolidSpan {
+                    start,
+                    end,
+                    base,
+                    grassy: flags & 1 != 0,
+                });
+            }
+            surface.push_column(&spans);
+        }
+        reader.finish()?;
+        Ok(surface)
     }
 }
 

@@ -186,6 +186,14 @@ impl App {
         let terrain_config = crate::config::terrain(seed);
         let world = if let Some(p) = preview {
             World::preview(terrain_config, kind.clone(), p)
+        } else if let Some(name) = &launch.world {
+            match crate::world::ChunkStore::open(name, seed) {
+                Ok(store) => World::with_store(terrain_config, kind.clone(), store),
+                Err(err) => {
+                    log::warn!("地形缓存不可用，改为每次重新生成: {err}");
+                    World::with_map(terrain_config, kind.clone())
+                }
+            }
         } else {
             World::with_map(terrain_config, kind.clone())
         };

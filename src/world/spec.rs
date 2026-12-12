@@ -148,6 +148,11 @@ impl WorldSpec {
         Ok(Path::new(DIR).join(format!("{name}.{EXTENSION}")))
     }
 
+    /// 世界的数据目录（地形缓存）；与世界文件同名、同目录。
+    pub fn dir(name: &str) -> Result<PathBuf, String> {
+        Ok(Self::path(name)?.with_extension(""))
+    }
+
     pub fn load(name: &str) -> Result<Self, String> {
         Self::load_from(&Self::path(name)?)
     }
@@ -182,6 +187,11 @@ impl WorldSpec {
             std::io::ErrorKind::NotFound => format!("世界不存在: {name}"),
             _ => format!("{}: {err}", path.display()),
         })?;
+        // 地形缓存是派生数据，跟着世界一起删除。
+        let dir = Self::dir(name)?;
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir).map_err(|err| format!("{}: {err}", dir.display()))?;
+        }
         Ok(path)
     }
 

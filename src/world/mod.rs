@@ -24,8 +24,9 @@
 //! （否则接缝处会多出一堵墙）。这就是 `has_neighbors` 存在的原因：
 //! **只有 8 个邻居都加载好的区块，才可以生成网格。**
 
-pub mod block;
+mod bake;
 mod binary;
+pub mod block;
 pub mod chunk;
 pub mod coords;
 pub mod mesher;
@@ -33,6 +34,7 @@ pub mod noise;
 mod occlusion;
 pub mod scene;
 pub mod spec;
+mod store;
 mod streaming;
 #[cfg(feature = "rerun")]
 pub(crate) mod viz;
@@ -47,6 +49,7 @@ use coords::{CHUNK_SIZE_Y, ChunkPos};
 use surface::{ColumnStep, SolidSpan, SurfaceChunk};
 mod source;
 pub use source::{Algorithm, MapKind};
+pub use store::ChunkStore;
 use source::TerrainSource;
 use terrain::TerrainConfig;
 
@@ -113,6 +116,8 @@ impl ChunkSlot {
 pub struct World {
     chunks: HashMap<ChunkPos, ChunkSlot>,
     terrain: TerrainSource,
+    /// 地形缓存；预览、导出和匿名的临时世界没有。
+    store: Option<ChunkStore>,
     memory_bytes: usize,
     /// 待生成的区块及目标精度，按由近到远排列。
     queue: Vec<(ChunkPos, GenerationTarget)>,
@@ -146,6 +151,7 @@ impl World {
         Self {
             chunks: HashMap::new(),
             terrain: TerrainSource::new(config, kind),
+            store: None,
             memory_bytes: 0,
             queue: Vec::new(),
             cursor: 0,
@@ -155,6 +161,14 @@ impl World {
             full_center: None,
             full_count: 0,
             surface_count: 0,
+        }
+    }
+
+    /// 带磁盘缓存的流式世界：生成的列数据写入 `store`，启动时优先读回。
+    pub fn with_store(config: TerrainConfig, kind: MapKind, store: ChunkStore) -> Self {
+        Self {
+            store: Some(store),
+            ..Self::with_map(config, kind)
         }
     }
 

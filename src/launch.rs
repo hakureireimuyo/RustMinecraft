@@ -15,6 +15,8 @@ pub struct Launch {
     pub mode: Mode,
     /// 是否写每秒一行的性能日志。
     pub metrics: bool,
+    /// 世界名；有名字时地形缓存落在 `worlds/<名字>/`。
+    pub world: Option<String>,
     /// 离屏截图任务；`Some` 时不创建窗口，渲染完直接写 PNG 并退出。
     pub capture: Option<Capture>,
 }

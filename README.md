@@ -23,17 +23,18 @@ cargo run --release -- help
 
 ## 命令行：命令 + 世界配置
 
-命令行固定为 `minecraft <命令> [<世界名>] [选项]`。`new` 把参数写进 `worlds/<名字>.world`，之后 `play`、`preview`、`open`、`export` 都读同一份存档；命令后面再给的选项只覆盖这一次运行。存档只记录「怎么生成」，不保存方块改动，所以同一份存档在任何模式下都是同一张地图。
+命令行固定为 `minecraft <命令> [<世界名>] [选项]`。`new` 把参数写进 `worlds/<名字>.world`，之后 `play`、`preview`、`open`、`export` 都读同一份存档；命令后面再给的选项只覆盖这一次运行。存档只记录「怎么生成」，生成结果作为缓存写到 `worlds/<名字>/`，所以同一份存档在任何模式下都是同一张地图。
 
 | 命令 | 作用 |
 | --- | --- |
-| `new <名字>` | 创建世界文件；已有同名文件时报错，`--force` 覆盖 |
+| `new <名字>` | 创建世界文件并固定一个随机种子；已有同名文件时报错，`--force` 覆盖 |
 | `set <名字>` | 修改已有世界的参数 |
-| `show <名字>` / `list` / `delete <名字>` | 查看、列出、删除世界文件 |
+| `show <名字>` / `list` / `delete <名字>` | 查看、列出、删除世界（`delete` 连同地形缓存一起删） |
 | `maps` | 列出生成算法和 `assets/scenes` 里的固定地图 |
 | `play [<名字>]` | 流式加载、无限世界的游戏模式 |
 | `preview [<名字>]` | 固定边界、无玩家的地形预览 |
 | `open <名字>` | 按世界保存的 `mode` 打开 |
+| `bake <名字>` | 按游戏内的精度分层预生成地形缓存，见下文 |
 | `capture [<名字>]` | 无窗口渲染一帧到 PNG，可指定相机、等待时间与分辨率 |
 | `export rerun [<名字>]` | 无窗口导出 Rerun，见下文 |
 
@@ -45,10 +46,38 @@ cargo run --release -- help
 
 ```powershell
 cargo run --release -- new hills --seed 999 --algorithm generation-lod
+cargo run --release -- bake hills --detail 16 --distance 96
 cargo run --release -- preview hills --size 4x --generation-step 1
 cargo run --release -- play hills --metrics
 cargo run --release -- list
 ```
+
+### 地形缓存与预生成
+
+`worlds/<名字>.world` 只存生成参数；实际地形数据放在 `worlds/<名字>/`：
+
+```text
+worlds/hills.world                     参数（种子、算法、默认模式…）
+worlds/hills/seed-<种子>/cache.meta    这份缓存对应的种子
+worlds/hills/seed-<种子>/regions/      32×32 区块一个区域文件（r.<rx>.<rz>.mcr）
+```
+
+区域文件按 4 KiB 扇区存放每个区块的列数据，记录里带精度（1/2/4/8）。播放时生成的区块会立即写盘，下次启动优先读缓存，只有缓存精度不够时才重新计算。缓存按精度复用：**细的可以当粗的用**（靠近后生成的精确列，走远后仍可直接给 LOD 网格），粗的不能补出细节。现在没有方块更新机制，缓存条目不会失效。缓存按种子分目录：临时 `--seed` 覆盖不会动到世界原本的缓存，`set --seed` 更换种子后旧目录仍保留，`show` 只报告当前种子的缓存。
+
+有名字的世界第一次被打开时会固定一个随机种子并写回 `.world`；此后 `play`、`preview`、`bake` 都是同一张地图。
+
+`bake` 用和游戏内流式加载完全相同的分层，把配置范围内的地形一次写到磁盘：
+
+```powershell
+# 近处 16 区块全细节，总共 96 区块，远处按渲染 LOD 的步长生成
+cargo run --release -- bake hills --detail 16 --distance 96
+```
+
+- 半径内先铺 `detail + 4` 区块的完整精度列数据（可直接转成完整区块，不用再采样噪声）。
+- 远处精度跟随世界算法：`generation-lod` 按 `LodLayout` 的生成步长（2/4/8）只采样稀疏列；`natural` 保存精确列（仍然不是完整区块）。两者都与游戏内流式加载一致。
+- 预生成只关心写盘，每批生成完就丢掉内存区块，峰值内存与出生点附近的细节区大小无关。
+- `--detail` / `--distance` 省略时取 `settings.json` 的 `detail` / `distance`。
+- 第一次 `bake` 会把随机种子固定并写回世界文件；之后 `play` 与 `bake` 使用同一个种子。`show <名字>` 会显示当前种子的地形缓存是否已生成。
 
 ### 无窗口截图
 
