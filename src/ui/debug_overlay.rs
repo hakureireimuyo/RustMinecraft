@@ -67,7 +67,7 @@ pub fn build(info: DebugInfo<'_>) -> String {
          PENDING {}  CLUSTERS {}  DRAWN {}  CULLED {}\n\
          OCCLUDED CELLS {} / {} IN VIEW   CULL {:.2} MS   HIZ {:.2} MS\n\
          TRIS {}\n\
-         ESC SETTINGS   M MODE   V VSYNC   F4 FREE VIEW",
+         ESC SETTINGS   M MODE   V VSYNC   F4 FREE VIEW   T COMMANDS",
         fps,
         frame_ms,
         if vsync { "ON" } else { "OFF" },
@@ -112,6 +112,6 @@ pub fn preview_hint(seed: u32, blocks: i32, generation: usize) -> String {
     format!(
         "TERRAIN PREVIEW  |  SEED {seed}  |  SIZE {blocks}  |  GEN STEP {generation}  |  AUTO MESH LOD\n\
          WASD / ARROWS MOVE   HOLD FOR SPEED   SPACE / SHIFT UP / DOWN\n\
-         R RANDOM SEED   CLICK LOOK   ESC RELEASE   HOME RESET   F3 HIDE"
+         R RANDOM SEED   CLICK LOOK   ESC RELEASE   HOME RESET   F3 HIDE   T COMMANDS"
     )
 }

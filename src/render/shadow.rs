@@ -6,6 +6,8 @@
 
 use glam::{Mat4, Vec3};
 
+use super::clock::DAY_CYCLE_SECONDS;
+
 pub const SIZE: u32 = 2048;
 pub const CASCADES: usize = 3;
 /// 每一级覆盖的半径（方块，相机为中心）。最后一级盖到默认视距的大部分，
@@ -13,7 +15,6 @@ pub const CASCADES: usize = 3;
 pub const RADII: [f32; CASCADES] = [112.0, 384.0, 1024.0];
 /// 级联交界处的混合宽度（方块）。
 pub const BLEND: f32 = 24.0;
-pub const DAY_CYCLE_SECONDS: f32 = 600.0;
 
 pub fn sun_direction(time_seconds: f32) -> Vec3 {
     let phase = time_seconds.rem_euclid(DAY_CYCLE_SECONDS) / DAY_CYCLE_SECONDS

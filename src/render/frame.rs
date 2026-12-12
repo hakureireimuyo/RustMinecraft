@@ -66,7 +66,7 @@ impl Renderer {
         let culling_camera = frozen_view.unwrap_or(camera);
         let culling_view_proj = culling_camera.view_proj(gpu.aspect_ratio());
         // Time zero is daylight with an oblique sun, so terrain relief stays visible in previews.
-        let elapsed = self.day_cycle_start.map_or(0.0, |start| start.elapsed().as_secs_f32());
+        let elapsed = self.clock.now();
         let time_seconds = if snapshot_view {
             *self.snapshot_time.get_or_insert(elapsed)
         } else {
@@ -395,6 +395,9 @@ impl Renderer {
                     line,
                 );
             }
+            }
+            if let Some(console) = ui.console {
+                crate::ui::console::draw(&mut self.hud, (w, h), console);
             }
             self.hud.finish(&gpu.queue);
 

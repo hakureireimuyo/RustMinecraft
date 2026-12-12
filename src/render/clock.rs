@@ -1,0 +1,85 @@
+//! 昼夜时钟：可设置、可加减、可冻结。
+//!
+//! 游戏模式从启动时刻开始走；预览和截图默认停在 0 秒。
+//! 指令只改这个时钟，渲染、天空动画和太阳方向都共用同一个时间。
+
+use std::time::Instant;
+
+pub const DAY_CYCLE_SECONDS: f32 = 600.0;
+
+#[derive(Clone, Copy, Debug)]
+pub struct DayClock {
+    start: Option<Instant>,
+    offset: f32,
+    frozen: Option<f32>,
+}
+
+impl DayClock {
+    pub fn new(start: Option<Instant>) -> Self {
+        Self {
+            start,
+            offset: 0.0,
+            frozen: None,
+        }
+    }
+
+    pub fn now(&self) -> f32 {
+        let seconds = self
+            .frozen
+            .unwrap_or_else(|| self.offset + self.start.map_or(0.0, |s| s.elapsed().as_secs_f32()));
+        seconds.rem_euclid(DAY_CYCLE_SECONDS)
+    }
+
+    pub fn frozen(&self) -> bool {
+        self.frozen.is_some()
+    }
+
+    pub fn set(&mut self, seconds: f32) {
+        let seconds = seconds.rem_euclid(DAY_CYCLE_SECONDS);
+        if self.frozen.is_some() {
+            self.frozen = Some(seconds);
+        } else {
+            self.offset = seconds - self.start.map_or(0.0, |s| s.elapsed().as_secs_f32());
+        }
+    }
+
+    pub fn add(&mut self, seconds: f32) {
+        self.set(self.now() + seconds);
+    }
+
+    pub fn freeze(&mut self, frozen: bool) {
+        if frozen {
+            if self.frozen.is_none() {
+                self.frozen = Some(self.now());
+            }
+        } else if let Some(seconds) = self.frozen.take() {
+            self.offset = seconds - self.start.map_or(0.0, |s| s.elapsed().as_secs_f32());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn set_add_and_freeze_keep_the_same_time_source() {
+        let mut clock = DayClock::new(None);
+        assert_eq!(clock.now(), 0.0);
+        clock.set(123.0);
+        assert_eq!(clock.now(), 123.0);
+        clock.add(10.0);
+        assert_eq!(clock.now(), 133.0);
+        clock.set(700.0);
+        assert_eq!(clock.now(), 100.0);
+        clock.freeze(true);
+        assert!(clock.frozen());
+        clock.set(50.0);
+        assert_eq!(clock.now(), 50.0);
+        clock.add(5.0);
+        assert_eq!(clock.now(), 55.0);
+        clock.freeze(false);
+        assert!(!clock.frozen());
+        assert_eq!(clock.now(), 55.0);
+    }
+}

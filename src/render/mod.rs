@@ -33,6 +33,7 @@ use crate::settings::Settings;
 
 use cluster::{ClusterMesh, ClusterPos, PartialCluster};
 
+pub(crate) mod clock;
 mod cluster;
 mod frame;
 pub mod frustum;
@@ -151,7 +152,7 @@ impl RenderSettings {
 
 pub struct Renderer {
     settings: RenderSettings,
-    day_cycle_start: Option<Instant>,
+    clock: clock::DayClock,
     snapshot_time: Option<f32>,
     pipelines: ChunkPipelines,
     greedy: bool,
@@ -291,7 +292,7 @@ impl Renderer {
 
         Self {
             settings: RenderSettings::from(settings),
-            day_cycle_start: (!options.preview).then(Instant::now),
+            clock: clock::DayClock::new((!options.preview).then(Instant::now)),
             snapshot_time: None,
             pipelines,
             greedy: options.greedy,
@@ -344,6 +345,8 @@ impl Renderer {
 
     /// 切到离屏渲染：之后的帧画进内部纹理，不再碰交换链。
     pub fn enable_capture(&mut self, gpu: &GpuContext, width: u32, height: u32) {
+        // 截图要可复现：固定从 0 秒开始，不随流式加载等待时间漂移。
+        self.clock = clock::DayClock::new(None);
         let width = width.max(1);
         let height = height.max(1);
         let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
@@ -491,6 +494,26 @@ impl Renderer {
 
     pub fn set_mode(&mut self, mode: RenderMode) {
         self.settings.mode = mode;
+    }
+
+    pub fn time(&self) -> f32 {
+        self.clock.now()
+    }
+
+    pub fn time_frozen(&self) -> bool {
+        self.clock.frozen()
+    }
+
+    pub fn set_time(&mut self, seconds: f32) {
+        self.clock.set(seconds);
+    }
+
+    pub fn add_time(&mut self, seconds: f32) {
+        self.clock.add(seconds);
+    }
+
+    pub fn freeze_time(&mut self, frozen: bool) {
+        self.clock.freeze(frozen);
     }
 }
 

@@ -1,0 +1,107 @@
+//! 控制台指令：解析文本并给出可执行动作。
+//!
+//! 文本渲染只有 ASCII 字模，所以指令反馈也保持 ASCII（大写更好读）。
+
+use crate::render::clock::DAY_CYCLE_SECONDS;
+
+pub const HELP: &str = "/TIME SET <DAY|NOON|SUNSET|NIGHT|MIDNIGHT|SUNRISE|SECONDS>\n/TIME ADD <SECONDS>\n/TIME FREEZE [ON|OFF]\n/TIME QUERY";
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Command {
+    Help,
+    TimeSet(f32),
+    TimeAdd(f32),
+    TimeFreeze(bool),
+    TimeQuery,
+}
+
+pub fn parse(input: &str) -> Result<Command, String> {
+    let text = input.trim().trim_start_matches('/');
+    let parts: Vec<&str> = text.split_whitespace().collect();
+    let Some(name) = parts.first() else {
+        return Err("TYPE A COMMAND, FOR EXAMPLE /TIME SET DAY".into());
+    };
+    match name.to_ascii_lowercase().as_str() {
+        "help" => Ok(Command::Help),
+        "time" => parse_time(&parts[1..]),
+        other => Err(format!("UNKNOWN COMMAND: {}", other.to_ascii_uppercase())),
+    }
+}
+
+fn parse_time(args: &[&str]) -> Result<Command, String> {
+    let Some(subcommand) = args.first() else {
+        return Err("USAGE: /TIME SET|ADD|FREEZE|QUERY".into());
+    };
+    match subcommand.to_ascii_lowercase().as_str() {
+        "set" | "add" => {
+            let value = args
+                .get(1)
+                .ok_or_else(|| format!("USAGE: /TIME {}", subcommand.to_ascii_uppercase()))?;
+            let seconds = time_value(value)?;
+            Ok(if subcommand.eq_ignore_ascii_case("add") {
+                Command::TimeAdd(seconds)
+            } else {
+                Command::TimeSet(seconds)
+            })
+        }
+        "freeze" => {
+            let frozen = match args.get(1).map(|value| value.to_ascii_lowercase()) {
+                None => true,
+                Some(value) if value == "on" => true,
+                Some(value) if value == "off" => false,
+                _ => return Err("USAGE: /TIME FREEZE [ON|OFF]".into()),
+            };
+            Ok(Command::TimeFreeze(frozen))
+        }
+        "query" => Ok(Command::TimeQuery),
+        other => Err(format!("UNKNOWN TIME SUBCOMMAND: {}", other.to_ascii_uppercase())),
+    }
+}
+
+/// 时间别名与昼夜周期相对应：0 秒是白天，正午约 96 秒，300 秒是夜晚。
+pub fn time_value(text: &str) -> Result<f32, String> {
+    let seconds = match text.to_ascii_lowercase().as_str() {
+        "day" => 0.0,
+        "noon" => 96.0,
+        "sunset" => 240.0,
+        "night" => 300.0,
+        "midnight" => 396.0,
+        "sunrise" => 540.0,
+        other => other.parse::<f32>().map_err(|_| {
+            format!("BAD TIME: {text} (USE DAY/NOON/SUNSET/NIGHT/MIDNIGHT/SUNRISE OR 0..600 SECONDS)")
+        })?,
+    };
+    if !seconds.is_finite() || !(0.0..DAY_CYCLE_SECONDS).contains(&seconds) {
+        return Err(format!("TIME MUST BE 0..{DAY_CYCLE_SECONDS:.0} SECONDS: {text}"));
+    }
+    Ok(seconds)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_time_aliases_and_numeric_seconds() {
+        assert_eq!(parse("/time set day"), Ok(Command::TimeSet(0.0)));
+        assert_eq!(parse("TIME SET NOON"), Ok(Command::TimeSet(96.0)));
+        assert_eq!(parse("/time set 300"), Ok(Command::TimeSet(300.0)));
+        assert_eq!(parse("/time add 12.5"), Ok(Command::TimeAdd(12.5)));
+        assert_eq!(parse("/time freeze"), Ok(Command::TimeFreeze(true)));
+        assert_eq!(parse("/time freeze off"), Ok(Command::TimeFreeze(false)));
+        assert_eq!(parse("/time query"), Ok(Command::TimeQuery));
+        assert_eq!(parse("/help"), Ok(Command::Help));
+    }
+
+    #[test]
+    fn rejects_unknown_commands_and_out_of_range_time() {
+        assert!(parse("").is_err());
+        assert!(parse("/fly").unwrap_err().contains("UNKNOWN COMMAND"));
+        assert!(parse("/time set 600").is_err());
+        assert!(parse("/time set -1").is_err());
+        assert!(parse("/time set dusk").is_err());
+        assert!(parse("/time freeze maybe").is_err());
+        assert!(parse("/time").is_err());
+        assert!(parse("/time set").is_err());
+    }
+}

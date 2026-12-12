@@ -15,6 +15,7 @@ mod assets;
 mod camera;
 mod capture;
 mod cli;
+mod command;
 mod config;
 mod gpu;
 mod input;

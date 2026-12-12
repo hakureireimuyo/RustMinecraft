@@ -142,6 +142,12 @@ pub struct App {
     show_trends: bool,
     /// F3 面板开关
     show_debug: bool,
+    /// 指令输入框的当前文本（`Some` 表示控制台打开）
+    console: Option<String>,
+    /// 打开控制台前光标是否被抓住，关闭时按原状态恢复
+    console_regrab: bool,
+    /// 最近一条指令反馈与产生时刻（到期自动消失）
+    console_message: Option<(String, Instant)>,
     /// 平滑后的 FPS
     fps: f32,
     /// F3 面板文本（每帧重建）
@@ -208,6 +214,9 @@ impl App {
             menu_open: false,
             cursor: None,
             show_debug: natural || preview.is_none(),
+            console: None,
+            console_regrab: false,
+            console_message: None,
             fps: 0.0,
             overlay: String::new(),
             frame_counter: 0,
@@ -246,6 +255,64 @@ impl App {
         self.input = InputState::default();
         if let Some(player) = &mut self.movement { player.clear_taps(); }
         self.set_grab(!self.menu_open);
+    }
+
+    /// T 或 / 打开底部指令输入框，以 "/" 开头；打开时释放鼠标并停掉移动。
+    fn open_console(&mut self) {
+        if self.menu_open || self.console.is_some() {
+            return;
+        }
+        self.input = InputState::default();
+        if let Some(player) = &mut self.movement { player.clear_taps(); }
+        self.console_regrab = self.grabbed;
+        self.set_grab(false);
+        self.console = Some("/".to_string());
+        self.console_message = None;
+    }
+
+    fn close_console(&mut self, regrab: bool) {
+        if self.console.take().is_some() && regrab && self.console_regrab && !self.menu_open {
+            self.set_grab(true);
+        }
+    }
+
+    fn submit_console(&mut self) {
+        let Some(text) = self.console.take() else {
+            return;
+        };
+        let message = match crate::command::parse(&text) {
+            Ok(command) => self.run_command(command),
+            Err(error) => error,
+        };
+        log::info!("指令 {text} -> {message}");
+        self.console_message = Some((message, Instant::now()));
+        if self.console_regrab && !self.menu_open {
+            self.set_grab(true);
+        }
+    }
+
+    fn run_command(&mut self, command: crate::command::Command) -> String {
+        use crate::command::Command;
+        let Some(graphics) = &mut self.graphics else {
+            return "RENDERER NOT READY".into();
+        };
+        let renderer = &mut graphics.renderer;
+        match command {
+            Command::Help => crate::command::HELP.into(),
+            Command::TimeSet(seconds) => {
+                renderer.set_time(seconds);
+                time_status(renderer)
+            }
+            Command::TimeAdd(seconds) => {
+                renderer.add_time(seconds);
+                time_status(renderer)
+            }
+            Command::TimeFreeze(frozen) => {
+                renderer.freeze_time(frozen);
+                time_status(renderer)
+            }
+            Command::TimeQuery => time_status(renderer),
+        }
     }
 
     fn hovered(&self) -> Option<(Action, i32)> {
@@ -293,12 +360,22 @@ impl App {
     }
 }
 
-pub(crate) fn initial_camera(kind: &MapKind, preview: Option<crate::preview::Preview>, world: &World) -> Camera {    if let Some(scene) = kind.scene() {
+pub(crate) fn initial_camera(kind: &MapKind, preview: Option<crate::preview::Preview>, world: &World) -> Camera {
+    if let Some(scene) = kind.scene() {
         let [x, y, z, yaw, pitch] = scene.camera;
         Camera::new(glam::Vec3::new(x, y, z), yaw, pitch)
     } else {
         preview.map_or_else(Camera::default, |p| p.size.camera(world))
     }
+}
+
+fn time_status(renderer: &Renderer) -> String {
+    format!(
+        "TIME {:.1}S / {:.0}S {}",
+        renderer.time(),
+        crate::render::clock::DAY_CYCLE_SECONDS,
+        if renderer.time_frozen() { "FROZEN" } else { "RUNNING" }
+    )
 }
 
 impl Default for App {
@@ -407,6 +484,42 @@ impl ApplicationHandler for App {
             }
 
             WindowEvent::KeyboardInput { event, .. } => {
+                // 控制台打开时吞掉所有按键：只处理编辑、提交和关闭。
+                if self.console.is_some() {
+                    if event.state.is_pressed() {
+                        match event.physical_key {
+                            PhysicalKey::Code(KeyCode::Escape) => {
+                                if !event.repeat {
+                                    self.close_console(true);
+                                }
+                            }
+                            PhysicalKey::Code(KeyCode::Enter)
+                            | PhysicalKey::Code(KeyCode::NumpadEnter) => {
+                                if !event.repeat {
+                                    self.submit_console();
+                                }
+                            }
+                            PhysicalKey::Code(KeyCode::Backspace) => {
+                                if let Some(input) = &mut self.console {
+                                    input.pop();
+                                }
+                            }
+                            _ => {
+                                if let Some(text) = event.text.as_deref()
+                                    && let Some(input) = &mut self.console
+                                {
+                                    // HUD 只有 ASCII 字模，中文输入法打进来的字符会被忽略。
+                                    for ch in text.chars() {
+                                        if ch.is_ascii() && !ch.is_control() && input.len() < 128 {
+                                            input.push(ch);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    return;
+                }
                 if event.physical_key == PhysicalKey::Code(KeyCode::Escape) {
                     if event.state.is_pressed() && !event.repeat {
                         if self.movement.is_some() { self.toggle_menu(); } else { self.set_grab(false); }
@@ -414,6 +527,16 @@ impl ApplicationHandler for App {
                     return;
                 }
                 if self.menu_open { return; }
+                if !event.repeat
+                    && event.state.is_pressed()
+                    && matches!(
+                        event.physical_key,
+                        PhysicalKey::Code(KeyCode::Slash) | PhysicalKey::Code(KeyCode::KeyT)
+                    )
+                {
+                    self.open_console();
+                    return;
+                }
                 if !self.free.active() && !event.repeat && event.state.is_pressed()
                     && event.physical_key == PhysicalKey::Code(KeyCode::Space)
                     && let Some(player) = &mut self.movement
@@ -435,6 +558,9 @@ impl ApplicationHandler for App {
                 button: MouseButton::Left,
                 ..
             } => {
+                if self.console.is_some() {
+                    return;
+                }
                 if self.menu_open {
                     if let Some((action, dir)) = self.hovered() { self.activate(action, dir); }
                 } else { self.set_grab(true); }
@@ -549,14 +675,14 @@ impl ApplicationHandler for App {
                     FLY_SPEED
                 };
                 let axes = self.input.movement_axes();
-                if !self.menu_open && self.free.active() {
+                if !self.menu_open && self.console.is_none() && self.free.active() {
                     if let Some(camera) = self.free.camera_mut() {
                         if self.grabbed && (dx != 0.0 || dy != 0.0) {
                             camera.apply_look_delta(dx, dy, MOUSE_SENSITIVITY);
                         }
                         camera.fly(axes, speed, dt);
                     }
-                } else if !self.menu_open {
+                } else if !self.menu_open && self.console.is_none() {
                     if self.grabbed && (dx != 0.0 || dy != 0.0) {
                         self.camera.apply_look_delta(dx, dy, MOUSE_SENSITIVITY);
                     }
@@ -657,6 +783,18 @@ impl ApplicationHandler for App {
 
                 let world = &self.world;
                 let hover = self.hovered().map(|(action, _)| action);
+                if let Some((_, at)) = &self.console_message
+                    && at.elapsed() > Duration::from_secs(6)
+                {
+                    self.console_message = None;
+                }
+                let console_message = self.console_message.as_ref().map(|(text, _)| text.as_str());
+                let console = (self.console.is_some() || console_message.is_some()).then_some(
+                    crate::ui::console::ConsoleView {
+                        input: self.console.as_deref(),
+                        message: console_message,
+                    },
+                );
                 let ui = crate::ui::UiFrame {
                     overlay,
                     trends: self.show_trends.then_some(&self.trends),
@@ -665,6 +803,7 @@ impl ApplicationHandler for App {
                         natural: self.map_kind.scene().is_none(),
                         hover,
                     }),
+                    console,
                 };
                 let (mut mesh_ms, mut render_ms) = (0.0, 0.0);
                 let (mut mesh_build_ms, mut upload_ms) = (0.0, 0.0);
