@@ -1,6 +1,9 @@
 //! Read the v2 block/face bindings first, then decode only the packed images they use.
+//!
+//! The loader receives the block-name table from the caller instead of importing the
+//! world module: 材质层只负责"名字 → 槽位"的映射，方块定义归世界层。
+
 use super::{FaceBinding, MaterialLibrary};
-use crate::world::block;
 use image::{Rgba, RgbaImage, imageops};
 use serde::Deserialize;
 use std::{
@@ -211,8 +214,13 @@ impl Pack {
 }
 
 impl MaterialLibrary {
-    pub fn load() -> Result<Self> {
-        let directory = crate::assets::root().join("pbr");
+    /// `blocks` 是按方块 ID 排序的名字表；`extra` 是最高优先级的额外材质包。
+    pub fn load(
+        blocks: &[&'static str],
+        assets_root: &Path,
+        extra: Option<&Path>,
+    ) -> Result<Self> {
+        let directory = assets_root.join("pbr");
         let mut roots = Vec::new();
         if directory.is_dir() {
             for entry in std::fs::read_dir(directory)? {
@@ -232,16 +240,16 @@ impl MaterialLibrary {
                 (priority, p.clone())
             });
         }
-        if let Some(root) = std::env::var_os("MC_RESOURCE_PACK") {
-            roots.push(root.into());
+        if let Some(root) = extra {
+            roots.push(root.to_path_buf());
         }
-        Ok(Self::from_roots(roots))
+        Ok(Self::from_roots(blocks, roots))
     }
 
-    pub(super) fn from_roots(roots: Vec<PathBuf>) -> Self {
+    pub(super) fn from_roots(blocks: &[&'static str], roots: Vec<PathBuf>) -> Self {
         // First resolve overrides; a replaced material is never opened or uploaded.
         let mut packs = Vec::new();
-        let mut slots = vec![Vec::new(); block::INFO.len() * 6];
+        let mut slots = vec![Vec::new(); blocks.len() * 6];
         for root in roots {
             let pack = match Pack::open(root.clone()) {
                 Ok(pack) => pack,
@@ -252,7 +260,7 @@ impl MaterialLibrary {
             };
             for b in &pack.blocks {
                 let key = b.id.as_deref().unwrap_or(&b.name);
-                let Some(id) = block::id_named(key) else {
+                let Some(id) = blocks.iter().position(|name| *name == key) else {
                     continue;
                 };
                 for (face, name) in FACE_NAMES.iter().enumerate() {
@@ -333,6 +341,11 @@ impl MaterialLibrary {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::world::block;
+
+    fn block_names() -> Vec<&'static str> {
+        block::names().collect()
+    }
 
     #[test]
     fn overlay_resolves_export_ids_per_face_without_changing_other_blocks() {
@@ -371,7 +384,7 @@ mod tests {
         RgbaImage::from_pixel(16, 16, Rgba([0, 0, 0, 45]))
             .save(path.join("height.png"))
             .unwrap();
-        let library = MaterialLibrary::from_roots(vec![path.clone()]);
+        let library = MaterialLibrary::from_roots(&block_names(), vec![path.clone()]);
         std::fs::remove_dir_all(path).unwrap();
         let binding = |block, face: usize| library.faces[block as usize * 6 + face];
         for (face, number) in [5, 4, 0, 1, 2, 3].into_iter().enumerate() {
@@ -399,7 +412,7 @@ mod tests {
 
     #[test]
     fn clean_checkout_needs_no_material_pack() {
-        let library = MaterialLibrary::from_roots(Vec::new());
+        let library = MaterialLibrary::from_roots(&block_names(), Vec::new());
         assert_eq!(library.faces.len(), block::INFO.len() * 6);
         assert!(
             library

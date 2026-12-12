@@ -68,3 +68,9 @@ pub fn is_air(id: BlockId) -> bool {
 pub fn id_named(name: &str) -> Option<BlockId> {
     INFO.iter().position(|b| b.name == name).map(|i| i as BlockId)
 }
+
+/// 按 ID 顺序排列的法方块名。材质层用它建立「ID → 贴图槽位」映射，
+/// 从而不需要反过来依赖本模块。
+pub fn names() -> impl Iterator<Item = &'static str> {
+    INFO.iter().map(|b| b.name)
+}

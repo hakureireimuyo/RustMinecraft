@@ -238,7 +238,13 @@ impl ApplicationHandler for App {
         // 先把 CPU 密集的素材处理做完（读图 + 缩放），再创建窗口。
         // 否则窗口先出现、主线程还在处理图片，用户会看到几秒白屏。
         let t_tex = Instant::now();
-        let materials = crate::texture::MaterialLibrary::load().expect("加载 PBR v2 材质失败");
+        let blocks: Vec<&'static str> = crate::world::block::names().collect();
+        let materials = crate::texture::MaterialLibrary::load(
+            &blocks,
+            &crate::assets::root(),
+            crate::config::resource_pack().as_deref(),
+        )
+        .expect("加载 PBR v2 材质失败");
         log::info!("素材加载耗时 {:?}", t_tex.elapsed());
 
         let attributes = Window::default_attributes()
