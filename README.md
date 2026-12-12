@@ -68,7 +68,7 @@ cargo run --release -- capture --mode play --seed 42 \
   --camera 0,300,0,0,-15 --wait 6 --no-post --output captures/raw.png
 
 # 固定太阳时刻：蓝调时刻与正午各一张
-cargo run --release -- capture --map grass-parallax --time 765 --output captures/blue-hour.png
+cargo run --release -- capture --map grass-parallax --time 940 --output captures/blue-hour.png
 cargo run --release -- capture --map grass-parallax --time noon --output captures/noon.png
 ```
 
@@ -104,7 +104,7 @@ python tools/package_release.py --pack assets/pbr/exports
 | `--generation-step 1\|2\|4\|8` | 控制全图生成采样间距。1 保留精确地形；2、4、8 近似地表和空岛，不生成树木与洞穴。 |
 | `--seed <整数>` | 使用指定种子，范围为 0 到 4294967295；省略则随机。 |
 
-预览默认停在 0 秒（白天），游戏模式保留昼夜循环；两种模式都能用 `/time set`、`/time add` 和 `/time freeze` 改变时间。
+预览默认停在约 162 秒（上午，太阳高度角约 48°；`0` 秒是日出），游戏模式保留昼夜循环；两种模式都能用 `/time set`、`/time add` 和 `/time freeze` 改变时间。
 
 自然地图中的洞室分两种。**贴地空腔**来自三维密度扰动，遍布全图：密度由「高度场 + 3D 噪声」决定，表面因此会折出悬崖、悬垂和岩洞，扰动范围固定在高度场 ±18 格以内，带外仍然必然实心。**洞室**（手工腔体）只出现在非山地的高原内部或低谷、峡谷谷底；除少数连通地面的窄入口外，洞顶至少覆盖 30 格地层。空岛独立选址，每片 768 × 768 方块区域约有 1/8 的机会产生一座候选岛，小地图看不到空岛是正常的。查看洞穴请使用 `--generation-step 1`；设置 `MC_WOBBLE=0` 可以关掉三维扰动，回到纯高度场地形做对比。
 
@@ -139,7 +139,7 @@ cargo run --release -- preview --size 4x --seed 42 --generation-step 1
 | `/time freeze [on\|off]` | 冻结 / 恢复时间流动，省略参数等于 `on` |
 | `/time query` | 显示当前时间和冻结状态 |
 
-一个昼夜周期是 1800 秒（30 分钟）：`day` = 0、`noon` ≈ 287、`sunset` ≈ 737、`night` = 900、`midnight` ≈ 1187、`sunrise` ≈ 1637，`/time set` 只接受 `0..1800`。时钟是太阳的唯一来源，天空颜色、太阳方向、级联阴影矩阵和泛光都跟着它变化；冻结后这些全部静止，阴影矩阵不再每秒重画。
+一个昼夜周期是 1800 秒（30 分钟），**0 秒就是日出**：`day`/`sunrise` = 0、`noon` = 450、`sunset` = 900、`night` ≈ 958（天文曙暮光结束）、`midnight` = 1350，`/time set` 只接受 `0..1800`。时钟是太阳的唯一来源，天空颜色、太阳方向、级联阴影矩阵和泛光都跟着它变化；冻结后这些全部静止，阴影矩阵不再每秒重画。
 
 太阳高度角决定光照阶段（见 [sky.rs](src/render/sky.rs)）：
 

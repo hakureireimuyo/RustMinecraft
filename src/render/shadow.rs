@@ -16,8 +16,8 @@ pub const RADII: [f32; CASCADES] = [112.0, 384.0, 1024.0];
 /// 级联交界处的混合宽度（方块）。
 pub const BLEND: f32 = 24.0;
 
-/// 太阳相位偏移：让 0 秒落在上午（高度角约 31°），而不是正午。
-const PHASE_OFFSET: f32 = 0.57;
+/// 太阳相位偏移。0 表示 0 秒正好是日出（高度角 0° 上升）。
+const PHASE_OFFSET: f32 = 0.0;
 
 pub fn sun_direction(time_seconds: f32) -> Vec3 {
     let phase = time_seconds.rem_euclid(DAY_CYCLE_SECONDS) / DAY_CYCLE_SECONDS
@@ -146,11 +146,15 @@ mod tests {
     }
 
     #[test]
-    fn day_cycle_repeats_and_reaches_day_and_night() {
-        let day = sun_direction(0.0);
-        let night = sun_direction(DAY_CYCLE_SECONDS * 0.5);
-        assert!(day.y > 0.5);
-        assert!(night.y < -0.5);
-        assert!(day.distance(sun_direction(DAY_CYCLE_SECONDS)) < 0.00001);
+    fn day_cycle_starts_at_sunrise_and_repeats() {
+        // 0 秒正好日出（高度角 0°、正在上升），四分之一周期是正午，四分之三是午夜。
+        let sunrise = sun_direction(0.0);
+        let noon = sun_direction(DAY_CYCLE_SECONDS * 0.25);
+        let night = sun_direction(DAY_CYCLE_SECONDS * 0.75);
+        assert!(sunrise.y.abs() < 0.001);
+        assert!(sun_direction(1.0).y > sunrise.y);
+        assert!(noon.y > 0.99);
+        assert!(night.y < -0.99);
+        assert!(sunrise.distance(sun_direction(DAY_CYCLE_SECONDS)) < 0.00001);
     }
 }

@@ -271,6 +271,41 @@ fn vs_sky(@builtin(vertex_index) vertex_index: u32) -> SkyVertexOutput {
     return out;
 }
 
+// 星点：把方向映射到立方体的 6 个面，再在面内切空间里取网格。
+// 旧实现用 1/y 平面投影，低空会把格子拉得极细，转视角时星点会闪。
+fn star_field(ray: vec3<f32>) -> vec2<f32> {
+    let a = abs(ray);
+    var face = 0u;
+    var uv: vec2<f32>;
+    if a.x >= a.y && a.x >= a.z {
+        uv = ray.yz / max(a.x, 1e-5);
+        face = select(1u, 0u, ray.x > 0.0);
+    } else if a.y >= a.z {
+        uv = ray.xz / max(a.y, 1e-5);
+        face = select(3u, 2u, ray.y > 0.0);
+    } else {
+        uv = ray.xy / max(a.z, 1e-5);
+        face = select(5u, 4u, ray.z > 0.0);
+    }
+    let cells = 30.0;
+    let grid = (uv * 0.5 + 0.5) * cells;
+    let cell = floor(grid);
+    let local = fract(grid);
+    let offset = vec2<f32>(f32(face) * 53.0, f32(face) * 17.0);
+    let seed = hash21(cell + offset);
+    let center = vec2<f32>(
+        hash21(cell + offset + vec2<f32>(19.1, 7.7)),
+        hash21(cell + offset + vec2<f32>(3.4, 41.3)),
+    );
+    // 星点只放在格子内部（留出大于半径的边距），跨格时不会被裁掉。
+    let inside = step(0.2, center.x) * step(center.x, 0.8)
+        * step(0.2, center.y) * step(center.y, 0.8);
+    let present = step(0.7, seed);
+    let shape = 1.0 - smoothstep(0.03, 0.09, distance(local, center));
+    let brightness = mix(0.35, 1.0, hash21(cell + offset + vec2<f32>(7.3, 23.9)));
+    return vec2<f32>(present * inside * shape * brightness, seed);
+}
+
 @fragment
 fn fs_sky(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
     let viewport = globals.sky_params.xy;
@@ -308,18 +343,10 @@ fn fs_sky(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
     color = mix(color, vec3<f32>(0.72, 0.82, 1.0), moon_disc);
 
     if ray.y > -0.02 {
-        let star_uv = ray.xz / max(ray.y, 0.08) * 180.0;
-        let star_cell = floor(star_uv);
-        let star_local = fract(star_uv);
-        let seed = hash21(star_cell);
-        let center = vec2<f32>(
-            hash21(star_cell + vec2<f32>(19.1, 7.7)),
-            hash21(star_cell + vec2<f32>(3.4, 41.3)),
-        );
-        let star_shape = 1.0 - smoothstep(0.025, 0.13, distance(star_local, center));
-        let star = star_shape * step(0.992, seed);
-        let twinkle = 0.78 + 0.22 * sin(globals.sky_params.z * 1.7 + seed * 6.28318);
-        color += vec3<f32>(0.64, 0.76, 1.0) * star * twinkle * night;
+        let star = star_field(ray);
+        let twinkle = 0.82 + 0.18 * sin(globals.sky_params.z * 1.1 + star.y * 6.28318);
+        let horizon_fade = smoothstep(-0.02, 0.10, ray.y);
+        color += vec3<f32>(0.64, 0.76, 1.0) * star.x * twinkle * night * horizon_fade;
     }
 
     if ray.y > -0.04 {

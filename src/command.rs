@@ -58,15 +58,16 @@ fn parse_time(args: &[&str]) -> Result<Command, String> {
     }
 }
 
-/// 时间别名与太阳高度角对应：0 秒是上午，正午太阳最高，sunset/sunrise 是高度角 0°。
+/// 时间别名与太阳高度角对应：0 秒是日出，sunset/sunrise 是高度角 0°。
 pub fn time_value(text: &str) -> Result<f32, String> {
     let seconds = match text.to_ascii_lowercase().as_str() {
-        "day" => 0.0,
+        // 0 秒是日出；day 表示一天开始（与 sunrise 相同）。
+        "day" | "sunrise" => time_at_elevation(0.0, true),
         "noon" => time_at_elevation(90.0, true),
         "sunset" => time_at_elevation(0.0, false),
-        "night" => DAY_CYCLE_SECONDS * 0.5,
+        // 天文曙暮光结束、真正入夜。
+        "night" => time_at_elevation(-18.0, false),
         "midnight" => time_at_elevation(-90.0, true),
-        "sunrise" => time_at_elevation(0.0, true),
         other => other.parse::<f32>().map_err(|_| {
             format!("BAD TIME: {text} (USE DAY/NOON/SUNSET/NIGHT/MIDNIGHT/SUNRISE OR 0..1800 SECONDS)")
         })?,
@@ -102,7 +103,7 @@ mod tests {
         );
         assert_eq!(
             parse("/time set night"),
-            Ok(Command::TimeSet(DAY_CYCLE_SECONDS * 0.5))
+            Ok(Command::TimeSet(time_at_elevation(-18.0, false)))
         );
         assert_eq!(parse("/time set 300"), Ok(Command::TimeSet(300.0)));
         assert_eq!(parse("/time add 12.5"), Ok(Command::TimeAdd(12.5)));

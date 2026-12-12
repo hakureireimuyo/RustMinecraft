@@ -45,7 +45,7 @@ const USAGE: &str = "\
 截图（capture，全部无窗口）：
   --output <文件.png>         默认 captures/capture.png
   --wait <秒>                 先渲染/流式加载多久再取帧，默认 2
-  --time <秒|别名>            固定太阳时刻（day/noon/sunset/night/midnight/sunrise），默认 0
+  --time <秒|别名>            固定太阳时刻（day/noon/sunset/night/midnight/sunrise），默认用上午光照
   --resolution <宽>x<高>      输出尺寸，默认 1280x720
   --camera <x,y,z,yaw,pitch>  观察位置与朝向，角度用度；省略则用地图/预览默认相机
   --mode <play|preview>       用流式世界还是固定边界预览，默认 play

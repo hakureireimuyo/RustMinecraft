@@ -7,6 +7,10 @@ use std::time::Instant;
 
 pub const DAY_CYCLE_SECONDS: f32 = 1800.0;
 
+/// 预览和截图的默认时刻：太阳约 48°，和以前的默认光照一致。
+/// 0 秒本身是日出，需要明亮基线时不要用 0。
+pub const PREVIEW_TIME_SECONDS: f32 = DAY_CYCLE_SECONDS * 0.09;
+
 #[derive(Clone, Copy, Debug)]
 pub struct DayClock {
     start: Option<Instant>,

@@ -296,7 +296,13 @@ impl Renderer {
 
         Self {
             settings: RenderSettings::from(settings),
-            clock: clock::DayClock::new((!options.preview).then(Instant::now)),
+            clock: {
+                let mut clock = clock::DayClock::new((!options.preview).then(Instant::now));
+                if options.preview {
+                    clock.set(clock::PREVIEW_TIME_SECONDS);
+                }
+                clock
+            },
             snapshot_time: None,
             pipelines,
             greedy: options.greedy,
@@ -349,8 +355,9 @@ impl Renderer {
 
     /// 切到离屏渲染：之后的帧画进内部纹理，不再碰交换链。
     pub fn enable_capture(&mut self, gpu: &GpuContext, width: u32, height: u32) {
-        // 截图要可复现：固定从 0 秒开始，不随流式加载等待时间漂移。
+        // 截图要可复现：固定从默认上午时刻开始，不随流式加载等待时间漂移。
         self.clock = clock::DayClock::new(None);
+        self.clock.set(clock::PREVIEW_TIME_SECONDS);
         let width = width.max(1);
         let height = height.max(1);
         let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
