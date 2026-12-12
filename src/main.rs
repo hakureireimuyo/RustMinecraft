@@ -13,6 +13,7 @@
 mod app;
 mod assets;
 mod camera;
+mod capture;
 mod cli;
 mod config;
 mod gpu;

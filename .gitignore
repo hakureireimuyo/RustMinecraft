@@ -3,6 +3,7 @@
 /settings.*.tmp
 /metrics/
 /worlds/
+/captures/
 .VSCodeCounter/
 /assets/textures/
 /assets/pbr/

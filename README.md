@@ -34,6 +34,7 @@ cargo run --release -- help
 | `play [<名字>]` | 流式加载、无限世界的游戏模式 |
 | `preview [<名字>]` | 固定边界、无玩家的地形预览 |
 | `open <名字>` | 按世界保存的 `mode` 打开 |
+| `capture [<名字>]` | 无窗口渲染一帧到 PNG，可指定相机、等待时间与分辨率 |
 | `export rerun [<名字>]` | 无窗口导出 Rerun，见下文 |
 
 世界参数在 `new` / `set` / `play` / `preview` / `open` / `export` 上通用：`--seed <整数|random>`、`--algorithm natural|generation-lod`、`--map <地图|none>`、`--size <倍数>x`、`--generation-step 1|2|4|8`；`--mode play|preview` 只对 `new` / `set` 生效，决定 `open` 用哪种模式。`--map` 的固定地图优先于 `--algorithm`，给 `--algorithm` 会清掉固定地图。
@@ -48,6 +49,26 @@ cargo run --release -- preview hills --size 4x --generation-step 1
 cargo run --release -- play hills --metrics
 cargo run --release -- list
 ```
+
+### 无窗口截图
+
+`capture` 不创建窗口：渲染完成后把离屏纹理读回成 PNG，适合对比不同种子、相机和光照参数。
+
+```powershell
+# 固定场景，相机位置 + 角度（度）
+cargo run --release -- capture --map grass-parallax \
+  --camera 8,33,17,14,-27 --resolution 1920x1080 --output captures/grass.png
+
+# 流式世界：先等 6 秒让远处区块加载完
+cargo run --release -- capture --mode play --seed 42 \
+  --camera 0,300,0,0,-15 --wait 6 --output captures/landscape.png
+
+# 关闭 HDR 后处理，对比原始光照
+cargo run --release -- capture --mode play --seed 42 \
+  --camera 0,300,0,0,-15 --wait 6 --no-post --output captures/raw.png
+```
+
+`--camera` 是 `x,y,z,yaw,pitch`（方块 + 度），省略时用固定场景/预览的默认相机；`--wait` 默认 2 秒，`--resolution` 默认 1280×720，`--output` 默认 `captures/capture.png`。固定地图默认按场景的 `preview` 标记选择预览模式，也可以用 `--mode play` 强制流式加载。
 
 ## 携带材质的发行包
 

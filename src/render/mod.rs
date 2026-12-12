@@ -40,6 +40,7 @@ mod hiz;
 pub mod hud;
 pub mod mesh;
 pub mod pipeline;
+mod post;
 mod shadow;
 pub mod timing;
 pub mod uniforms;
@@ -113,6 +114,16 @@ pub struct RendererOptions {
     pub preview: bool,
     /// 贪心合并（`MC_NO_GREEDY` 关闭时用于几何对照）。
     pub greedy: bool,
+    /// HDR 后处理（曝光/泛光/色调映射）。关闭后只做直通合成。
+    pub post: bool,
+}
+
+/// 离屏渲染目标：`minecraft capture` 不创建窗口，直接画到这里再读回。
+struct CaptureTarget {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    width: u32,
+    height: u32,
 }
 
 /// 渲染器实际生效的配置快照。
@@ -162,10 +173,14 @@ pub struct Renderer {
     globals_bind_group: wgpu::BindGroup,
     atlas_bind_group: wgpu::BindGroup,
     depth_view: wgpu::TextureView,
-    shadow_view: wgpu::TextureView,
+    shadow_views: [wgpu::TextureView; shadow::CASCADES],
     shadow_bind_group: wgpu::BindGroup,
-    shadow_matrix: Option<Mat4>,
-    shadows_enabled: bool,
+    cascade_buffers: [wgpu::Buffer; shadow::CASCADES],
+    cascade_bind_groups: [wgpu::BindGroup; shadow::CASCADES],
+    shadow_matrix: [Option<Mat4>; shadow::CASCADES],
+    post: post::Post,
+    post_enabled: bool,
+    capture: Option<CaptureTarget>,
     timers: Option<timing::Timers>,
     hiz: Option<hiz::HiZ>,
     hud: Hud,
@@ -202,24 +217,34 @@ impl Renderer {
         let (width, height) = gpu.size();
         let depth_view = create_depth_view(&gpu.device, width, height);
         let hiz = settings.hiz.then(|| hiz::HiZ::new(&gpu.device, &depth_view, (width, height)));
-        let shadow_view = gpu
-            .device
-            .create_texture(&wgpu::TextureDescriptor {
-                label: Some("sun-shadow-map"),
-                size: wgpu::Extent3d {
-                    width: shadow::SIZE,
-                    height: shadow::SIZE,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: DEPTH_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            })
-            .create_view(&wgpu::TextureViewDescriptor::default());
+
+        // 三级级联共用一张深度纹理数组；每级一个渲染视图，绑定用整张数组。
+        let shadow_texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("sun-shadow-map"),
+            size: wgpu::Extent3d {
+                width: shadow::SIZE,
+                height: shadow::SIZE,
+                depth_or_array_layers: shadow::CASCADES as u32,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let shadow_array_view =
+            shadow_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let shadow_views: [wgpu::TextureView; shadow::CASCADES] =
+            std::array::from_fn(|layer| {
+                shadow_texture.create_view(&wgpu::TextureViewDescriptor {
+                    label: Some("sun-shadow-layer"),
+                    dimension: Some(wgpu::TextureViewDimension::D2),
+                    base_array_layer: layer as u32,
+                    array_layer_count: Some(1),
+                    ..Default::default()
+                })
+            });
         let shadow_sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("sun-shadow-comparison-sampler"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -233,7 +258,7 @@ impl Renderer {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&shadow_view),
+                    resource: wgpu::BindingResource::TextureView(&shadow_array_view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -241,6 +266,27 @@ impl Renderer {
                 },
             ],
         });
+        let cascade_buffers: [wgpu::Buffer; shadow::CASCADES] =
+            std::array::from_fn(|_| {
+                gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("shadow-cascade-uniform"),
+                    size: std::mem::size_of::<shadow::CascadeUniform>() as u64,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                })
+            });
+        let cascade_bind_groups: [wgpu::BindGroup; shadow::CASCADES] =
+            std::array::from_fn(|index| {
+                gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("shadow-cascade-bind-group"),
+                    layout: &pipelines.cascade_layout,
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: cascade_buffers[index].as_entire_binding(),
+                    }],
+                })
+            });
+        let post = post::Post::new(&gpu.device, &gpu.queue, gpu.config.format, (width, height));
         let hud = Hud::new(&gpu.device, &gpu.queue, gpu.config.format);
 
         Self {
@@ -266,10 +312,14 @@ impl Renderer {
             globals_bind_group,
             atlas_bind_group,
             depth_view,
-            shadow_view,
+            shadow_views,
             shadow_bind_group,
-            shadow_matrix: None,
-            shadows_enabled: settings.shadows,
+            cascade_buffers,
+            cascade_bind_groups,
+            shadow_matrix: [None; shadow::CASCADES],
+            post,
+            post_enabled: options.post,
+            capture: None,
             timers: timing::Timers::new(&gpu.device, &gpu.queue, gpu.timestamps),
             hiz,
             hud,
@@ -280,9 +330,120 @@ impl Renderer {
     pub fn resize(&mut self, gpu: &GpuContext) {
         let (width, height) = gpu.size();
         self.depth_view = create_depth_view(&gpu.device, width, height);
+        self.post
+            .rebuild(&gpu.device, &gpu.queue, (width, height));
         if self.hiz.is_some() {
             self.hiz = Some(hiz::HiZ::new(&gpu.device, &self.depth_view, (width, height)));
         }
+    }
+
+    /// 几何集合变了：下一帧必须重画所有级联。
+    fn invalidate_shadows(&mut self) {
+        self.shadow_matrix = [None; shadow::CASCADES];
+    }
+
+    /// 切到离屏渲染：之后的帧画进内部纹理，不再碰交换链。
+    pub fn enable_capture(&mut self, gpu: &GpuContext, width: u32, height: u32) {
+        let width = width.max(1);
+        let height = height.max(1);
+        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("capture-target"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: gpu.config.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        self.capture = Some(CaptureTarget {
+            texture,
+            view,
+            width,
+            height,
+        });
+    }
+
+    /// 把最近一帧的离屏结果读回成 RGBA8 像素。
+    pub fn read_capture(&self, gpu: &GpuContext) -> Result<(u32, u32, Vec<u8>), String> {
+        let Some(target) = &self.capture else {
+            return Err("没有启用离屏渲染".into());
+        };
+        let (width, height) = (target.width, target.height);
+        let unpadded = width * 4;
+        let padded = unpadded.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+            * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("capture-readback"),
+            size: u64::from(padded) * u64::from(height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder =
+            gpu.device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("capture-encoder"),
+                });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &target.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: Some(height),
+                },
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        gpu.queue.submit(std::iter::once(encoder.finish()));
+        let slice = buffer.slice(..);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |result| {
+            let _ = sender.send(result);
+        });
+        gpu.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|err| format!("等待 GPU 读回失败: {err}"))?;
+        receiver
+            .recv()
+            .map_err(|_| "GPU 读回回调丢失".to_string())?
+            .map_err(|err| format!("映射读回缓冲失败: {err}"))?;
+        let data = slice
+            .get_mapped_range()
+            .map_err(|err| format!("读取映射缓冲失败: {err}"))?;
+        let bgra = matches!(
+            gpu.config.format,
+            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+        );
+        let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+        for row in 0..height {
+            let start = (row * padded) as usize;
+            for pixel in data[start..start + unpadded as usize].chunks_exact(4) {
+                if bgra {
+                    pixels.extend_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
+                } else {
+                    pixels.extend_from_slice(pixel);
+                }
+            }
+        }
+        drop(data);
+        buffer.unmap();
+        Ok((width, height, pixels))
     }
 
     pub fn cycle_mode(&mut self) -> RenderMode {

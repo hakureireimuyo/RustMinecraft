@@ -1,4 +1,4 @@
-use std::time::{Duration, Instant};
+﻿use std::time::{Duration, Instant};
 
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
@@ -24,11 +24,11 @@ const CLUSTER_DEPTH: usize = CLUSTER_CHUNKS as usize * CHUNK_SIZE_Z;
 fn cull_edge(step: i32) -> usize {
     16 * step.clamp(1, 4) as usize
 }
-/// 每帧最多烘焙多少个区块的网格
+/// 姣忓抚鏈€澶氱儤鐒欏灏戜釜鍖哄潡鐨勭綉鏍?
 const MESH_BUDGET_CHUNKS: usize = 4;
 const MESH_TIME_BUDGET: Duration = Duration::from_millis(3);
 
-/// 每簇原点 uniform（group 2）
+/// 姣忕皣鍘熺偣 uniform锛坓roup 2锛?
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 struct ClusterOrigin {
@@ -61,7 +61,7 @@ impl ClusterPos {
         )
     }
 
-    /// 聚簇原点（世界坐标）
+    /// 鑱氱皣鍘熺偣锛堜笘鐣屽潗鏍囷級
     fn origin(self) -> [i32; 3] {
         [
             self.x * CLUSTER_CHUNKS * CHUNK_SIZE_X as i32,
@@ -71,7 +71,7 @@ impl ClusterPos {
     }
 }
 
-// 单次扫描只考虑可烘焙的聚簇，避免未加载时反复搜索同一片区域。
+// 鍗曟鎵弿鍙€冭檻鍙儤鐒欑殑鑱氱皣锛岄伩鍏嶆湭鍔犺浇鏃跺弽澶嶆悳绱㈠悓涓€鐗囧尯鍩熴€?
 fn nearest_ready_cluster(
     center: ClusterPos,
     keep_dist: f32,
@@ -109,14 +109,14 @@ pub(super) struct ClusterMesh {
     pub(super) max: Vec3,
     quads: u32,
     faces: u32,
-    /// 构建时用的 LOD 步长（相机移动后可能过期）
+    /// 鏋勫缓鏃剁敤鐨?LOD 姝ラ暱锛堢浉鏈虹Щ鍔ㄥ悗鍙兘杩囨湡锛?
     step: i32,
-    /// 该聚簇几何里的空洞数（自检用）
+    /// 璇ヨ仛绨囧嚑浣曢噷鐨勭┖娲炴暟锛堣嚜妫€鐢級
     holes: u32,
     pub(super) sections: Vec<SectionDraw>,
 }
 
-/// 一个非空剔除单元在本簇占一段连续索引，可与相邻可见段合并提交。
+/// 涓€涓潪绌哄墧闄ゅ崟鍏冨湪鏈皣鍗犱竴娈佃繛缁储寮曪紝鍙笌鐩搁偦鍙娈靛悎骞舵彁浜ゃ€?
 pub(super) struct SectionDraw {
     pub(super) index_start: u32,
     pub(super) index_count: u32,
@@ -138,7 +138,7 @@ fn section_bounds(vertices: &[Vertex], indices: &[u32], origin: [i32; 3]) -> hiz
     [lo, hi].map(|p| std::array::from_fn(|i| origin[i] + i32::from(p[i])))
 }
 
-/// 正在拼装的聚簇
+/// 姝ｅ湪鎷艰鐨勮仛绨?
 pub(super) struct PartialCluster {
     vertices: Vec<Vertex>,
     cell_indices: Vec<Vec<u32>>,
@@ -148,7 +148,7 @@ pub(super) struct PartialCluster {
     left: usize,
     quads: u32,
     faces: u32,
-    /// 本次拼装使用的 LOD 步长
+    /// 鏈鎷艰浣跨敤鐨?LOD 姝ラ暱
     step: i32,
     holes: u32,
 }
@@ -216,7 +216,7 @@ impl PartialCluster {
 }
 
 impl Renderer {
-    /// 已烘焙几何的合并统计：(四边形数, 单位面数, 聚簇数, 空洞数)
+    /// 宸茬儤鐒欏嚑浣曠殑鍚堝苟缁熻锛?鍥涜竟褰㈡暟, 鍗曚綅闈㈡暟, 鑱氱皣鏁? 绌烘礊鏁?
     pub fn geometry_totals(&self) -> GeometryTotals {
         let mut t = GeometryTotals::default();
         for cluster in self.clusters.values().flatten() {
@@ -225,17 +225,17 @@ impl Renderer {
             t.holes += cluster.holes as u64;
             t.step_count(cluster.step);
         }
-        // 贪心合并后每个四边形固定 4 顶点 / 6 索引。
+        // 璐績鍚堝苟鍚庢瘡涓洓杈瑰舰鍥哄畾 4 椤剁偣 / 6 绱㈠紩銆?
         t.vertices = t.quads * 4;
         t.indices = t.quads * 6;
         t.clusters = self.clusters.len();
         t
     }
 
-    /// 每帧调用：卸载远处聚簇，按预算烘焙区块，凑满一个聚簇就上传。
+    /// 姣忓抚璋冪敤锛氬嵏杞借繙澶勮仛绨囷紝鎸夐绠楃儤鐒欏尯鍧楋紝鍑戞弧涓€涓仛绨囧氨涓婁紶銆?
     ///
-    /// - `detail_radius`：区块半径，以内是 step=1 的全细节
-    /// - `load_radius`：区块半径，LOD 一直铺到这里
+    /// - `detail_radius`锛氬尯鍧楀崐寰勶紝浠ュ唴鏄?step=1 鐨勫叏缁嗚妭
+    /// - `load_radius`锛氬尯鍧楀崐寰勶紝LOD 涓€鐩撮摵鍒拌繖閲?
     pub fn update(
         &mut self,
         gpu: &GpuContext,
@@ -250,20 +250,20 @@ impl Renderer {
         self.upload_ms = 0.0;
         let center = ClusterPos::from_chunk(camera_chunk);
         let layout = LodLayout::new(detail_radius, load_radius);
-        // 聚簇距离 → 区块距离（欧氏）
+        // 鑱氱皣璺濈 鈫?鍖哄潡璺濈锛堟姘忥級
         let chunk_dist =
             |cp: &ClusterPos| cluster_ring_distance((cp.x, cp.z), (center.x, center.z));
 
-        // 聚簇边长 4 区块，中心到最远角约 2.83 区块；
-        // 再给世界多加载的一圈邻居留出余量，所以最后收一圈。
+        // 鑱氱皣杈归暱 4 鍖哄潡锛屼腑蹇冨埌鏈€杩滆绾?2.83 鍖哄潡锛?
+        // 鍐嶇粰涓栫晫澶氬姞杞界殑涓€鍦堥偦灞呯暀鍑轰綑閲忥紝鎵€浠ユ渶鍚庢敹涓€鍦堛€?
         let keep_dist = (load_radius - 3).max(CLUSTER_CHUNKS) as f32;
         let in_range = |cp: &ClusterPos| chunk_dist(cp) <= keep_dist;
 
-        // 卸载远处；相机移动导致 LOD 步长变化的聚簇也要重建。
+        // 鍗歌浇杩滃锛涚浉鏈虹Щ鍔ㄥ鑷?LOD 姝ラ暱鍙樺寲鐨勮仛绨囦篃瑕侀噸寤恒€?
         //
-        // 重建时不能直接丢——一个聚簇要 16 个区块、每帧只烘 4 个，
-        // 中间至少 4 帧那片地形是空的。所以先把旧几何放进 `retired`，
-        // 新几何上传时再丢掉。
+        // 閲嶅缓鏃朵笉鑳界洿鎺ヤ涪鈥斺€斾竴涓仛绨囪 16 涓尯鍧椼€佹瘡甯у彧鐑?4 涓紝
+        // 涓棿鑷冲皯 4 甯ч偅鐗囧湴褰㈡槸绌虹殑銆傛墍浠ュ厛鎶婃棫鍑犱綍鏀捐繘 `retired`锛?
+        // 鏂板嚑浣曚笂浼犳椂鍐嶄涪鎺夈€?
         self.stale_clusters.clear();
         // A refined column can change boundary faces and AO in neighboring clusters.
         for pos in refined {
@@ -289,19 +289,23 @@ impl Renderer {
                     _ => None,
                 }
             }));
+        let mut shadows_stale = false;
         for cp in self.stale_clusters.drain(..) {
             if let Some(Some(m)) = self.clusters.remove(&cp) {
                 if in_range(&cp) {
                     self.retired.insert(cp, m);
                 } else {
-                    self.shadow_matrix = None;
+                    shadows_stale = true;
                 }
             }
         }
         let retired_count = self.retired.len();
         self.retired.retain(|cp, _| in_range(cp));
         if self.retired.len() != retired_count {
-            self.shadow_matrix = None;
+            shadows_stale = true;
+        }
+        if shadows_stale {
+            self.invalidate_shadows();
         }
         self.partial.retain(|cp, p| {
             in_range(cp) && p.step == layout.step_hysteretic(Some(p.step), chunk_dist(cp))
@@ -345,7 +349,7 @@ impl Renderer {
 
             let build_start = Instant::now();
             let Some(data) = mesher::build_mesh(world, pos, self.greedy, origin, step) else {
-                log::warn!("已就绪区块 {:?} 未能生成网格", pos);
+                log::warn!("宸插氨缁尯鍧?{:?} 鏈兘鐢熸垚缃戞牸", pos);
                 break;
             };
             self.mesh_build_ms += build_start.elapsed().as_secs_f32() * 1000.0;
@@ -367,10 +371,10 @@ impl Renderer {
     }
 
     fn upload_cluster(&mut self, gpu: &GpuContext, cp: ClusterPos, mut p: PartialCluster) {
-        // 新几何就绪，旧 LOD 的过渡几何可以退场了。
+        // 鏂板嚑浣曞氨缁紝鏃?LOD 鐨勮繃娓″嚑浣曞彲浠ラ€€鍦轰簡銆?
         let replaced = self.retired.remove(&cp).is_some();
         if replaced || !p.vertices.is_empty() {
-            self.shadow_matrix = None;
+            self.invalidate_shadows();
         }
         if p.vertices.is_empty() {
             self.clusters.insert(cp, None);
@@ -381,7 +385,7 @@ impl Renderer {
         let (indices, sections) = p.pack_cells(cp.origin());
         let mesh = GpuMesh::from_vertices_indices(&gpu.device, &label, &p.vertices, &indices);
 
-        // 每簇一个原点 uniform（16 字节）
+        // 姣忕皣涓€涓師鐐?uniform锛?6 瀛楄妭锛?
         let origin = cp.origin();
         let uniform = ClusterOrigin {
             origin: [origin[0] as f32, origin[1] as f32, origin[2] as f32, 0.0],

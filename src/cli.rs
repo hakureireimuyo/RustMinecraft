@@ -7,7 +7,7 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use crate::launch::{Launch, Mode as LaunchMode};
+use crate::launch::{Capture, CameraSpec, Launch, Mode as LaunchMode};
 use crate::preview::Size;
 use crate::world::{Algorithm, MapKind};
 use crate::world::spec::{Mode as WorldMode, WorldSpec};
@@ -25,6 +25,7 @@ const USAGE: &str = "\
   minecraft play [<名字>] [选项]             以游戏模式打开；省略名字表示临时世界
   minecraft preview [<名字>] [选项]          以预览模式打开；省略名字表示临时世界
   minecraft open <名字>                      按世界保存的默认模式打开
+  minecraft capture [<名字>] [选项]          无窗口渲染一帧并写成 PNG
   minecraft export rerun [<名字>] [选项]     把地形导出到 Rerun，不打开窗口
 
 世界参数（play / preview / open / export / new / set 通用）：
@@ -38,8 +39,16 @@ const USAGE: &str = "\
 运行与导出：
   --metrics                   显示性能曲线，并每秒写一行到 metrics/run-<时间戳>.csv
   --force                     覆盖已有世界文件，只对 new 生效
-  --output <文件>             写入 .rrd 而不启动 Viewer，只对 export 生效
+  --output <文件>             写入文件（export 的 .rrd 或 capture 的 .png）
   --export-step <1..16>       导出网格采样步长，默认跟随 --generation-step
+
+截图（capture，全部无窗口）：
+  --output <文件.png>         默认 captures/capture.png
+  --wait <秒>                 先渲染/流式加载多久再取帧，默认 2
+  --resolution <宽>x<高>      输出尺寸，默认 1280x720
+  --camera <x,y,z,yaw,pitch>  观察位置与朝向，角度用度；省略则用地图/预览默认相机
+  --mode <play|preview>       用流式世界还是固定边界预览，默认 play
+  --no-post                   关闭 HDR 后处理，输出原始光照
 
 play / preview / export 里给出的参数只影响这次运行；要长期保存请用 set。
 ";
@@ -66,7 +75,8 @@ const COMMON: &str = "\
 ";
 
 const COMMANDS: &[&str] = &[
-    "help", "new", "set", "show", "list", "maps", "delete", "play", "preview", "open", "export",
+    "help", "new", "set", "show", "list", "maps", "delete", "play", "preview", "open", "capture",
+    "export",
 ];
 
 pub fn overview() -> String {
@@ -104,6 +114,11 @@ pub fn help(topic: Option<&str>) -> Result<String, String> {
 无窗口地生成整张预览地图并导出到 Rerun，需要 --features rerun 构建。\n\
 省略 --output 时启动 Viewer；给出 --output 时只写 .rrd。\n\n\
 可用选项：世界参数、--output、--export-step。",
+        "capture" => "用法：minecraft capture [<名字>] [选项]\n\n\
+无窗口渲染一帧并写成 PNG：不创建窗口、不显示画面，直接读回离屏纹理。\n\
+默认用游戏模式生成并流式加载；--mode preview 则用固定边界预览。\n\
+--camera 的位置单位是方块，yaw/pitch 用度；省略时使用地图或预览的默认相机。\n\n\
+可用选项：世界参数（含 --mode）、--output、--wait、--resolution、--camera、--no-post。",
         _ => return Err(format!("未知命令: {topic}\n\n运行 minecraft help 查看全部命令")),
     };
     Ok(format!("{text}\n\n{COMMON}"))
@@ -129,6 +144,14 @@ pub enum Request {
     Open {
         open: Open,
         metrics: bool,
+    },
+    Capture {
+        open: Open,
+        output: PathBuf,
+        wait: f32,
+        resolution: (u32, u32),
+        camera: Option<CameraSpec>,
+        post: bool,
     },
     Export {
         open: Open,
@@ -224,6 +247,10 @@ struct Flags {
     force: bool,
     output: Option<PathBuf>,
     export_step: Option<usize>,
+    camera: Option<CameraSpec>,
+    wait: Option<f32>,
+    resolution: Option<(u32, u32)>,
+    no_post: bool,
 }
 
 pub fn parse(args: &[OsString]) -> Result<Request, String> {
@@ -311,6 +338,23 @@ pub fn parse(args: &[OsString]) -> Result<Request, String> {
                     overrides: flags.overrides,
                 },
                 metrics: flags.metrics,
+            })
+        }
+        "capture" => {
+            let (world, flags) = parse_flags(rest)?;
+            check(&flags, command)?;
+            Ok(Request::Capture {
+                open: Open {
+                    world,
+                    overrides: flags.overrides,
+                },
+                output: flags
+                    .output
+                    .unwrap_or_else(|| PathBuf::from("captures/capture.png")),
+                wait: flags.wait.unwrap_or(2.0),
+                resolution: flags.resolution.unwrap_or((1280, 720)),
+                camera: flags.camera,
+                post: !flags.no_post,
             })
         }
         "export" => parse_export(rest),
@@ -417,6 +461,26 @@ fn parse_flag(rest: &[OsString], i: usize, flags: &mut Flags) -> Result<usize, S
             );
             next += 1;
         }
+        "--camera" => {
+            flags.camera = Some(parse_camera(raw_value(rest, i, arg)?)?);
+            next += 1;
+        }
+        "--wait" => {
+            let seconds = value(arg)?;
+            flags.wait = Some(
+                seconds
+                    .parse::<f32>()
+                    .ok()
+                    .filter(|value| value.is_finite() && *value >= 0.0)
+                    .ok_or_else(|| format!("--wait 需要非负秒数：{seconds}"))?,
+            );
+            next += 1;
+        }
+        "--resolution" => {
+            flags.resolution = Some(parse_resolution(value(arg)?)?);
+            next += 1;
+        }
+        "--no-post" => flags.no_post = true,
         _ => return Err(unknown_argument(arg)),
     }
     Ok(next)
@@ -427,6 +491,49 @@ fn flag_value<'a>(rest: &'a [OsString], i: usize, flag: &str) -> Result<&'a str,
         Some(value) if !value.starts_with('-') => Ok(value),
         _ => Err(format!("{flag} 需要一个值")),
     }
+}
+
+/// 允许以负号开头的值（相机坐标、角度都可能为负）。
+fn raw_value<'a>(rest: &'a [OsString], i: usize, flag: &str) -> Result<&'a str, String> {
+    rest.get(i + 1)
+        .and_then(|arg| arg.to_str())
+        .ok_or_else(|| format!("{flag} 需要一个值"))
+}
+
+fn parse_camera(expr: &str) -> Result<CameraSpec, String> {
+    let parts: Vec<&str> = expr.split(',').map(str::trim).collect();
+    if parts.len() != 5 {
+        return Err(format!(
+            "--camera 需要 x,y,z,yaw,pitch 五个数（角度用度）：{expr}"
+        ));
+    }
+    let mut values = [0.0f32; 5];
+    for (value, text) in values.iter_mut().zip(&parts) {
+        *value = text
+            .parse()
+            .map_err(|_| format!("--camera 里的数无法解析：{text}"))?;
+        if !value.is_finite() {
+            return Err(format!("--camera 里有非有限数：{text}"));
+        }
+    }
+    Ok(CameraSpec {
+        position: [values[0], values[1], values[2]],
+        yaw_degrees: values[3],
+        pitch_degrees: values[4],
+    })
+}
+
+fn parse_resolution(expr: &str) -> Result<(u32, u32), String> {
+    let (width, height) = expr
+        .split_once('x')
+        .ok_or_else(|| format!("--resolution 需要 宽x高，例如 1920x1080：{expr}"))?;
+    let parse = |text: &str| {
+        text.parse::<u32>()
+            .ok()
+            .filter(|value| *value > 0)
+            .ok_or_else(|| format!("--resolution 尺寸必须是正整数：{text}"))
+    };
+    Ok((parse(width.trim())?, parse(height.trim())?))
 }
 
 fn check(flags: &Flags, command: &str) -> Result<(), String> {
@@ -444,7 +551,12 @@ fn check(flags: &Flags, command: &str) -> Result<(), String> {
         &["play", "preview", "open"],
     )?;
     only(flags.force, "--force", "new", &["new"])?;
-    only(flags.output.is_some(), "--output", "export rerun", &["export"])?;
+    only(
+        flags.output.is_some(),
+        "--output",
+        "export rerun / capture",
+        &["export", "capture"],
+    )?;
     only(
         flags.export_step.is_some(),
         "--export-step",
@@ -454,9 +566,18 @@ fn check(flags: &Flags, command: &str) -> Result<(), String> {
     only(
         flags.overrides.mode.is_some(),
         "--mode",
-        "new / set",
-        &["new", "set"],
+        "new / set / capture",
+        &["new", "set", "capture"],
     )?;
+    only(flags.camera.is_some(), "--camera", "capture", &["capture"])?;
+    only(flags.wait.is_some(), "--wait", "capture", &["capture"])?;
+    only(
+        flags.resolution.is_some(),
+        "--resolution",
+        "capture",
+        &["capture"],
+    )?;
+    only(flags.no_post, "--no-post", "capture", &["capture"])?;
     Ok(())
 }
 
@@ -564,6 +685,34 @@ pub fn run(request: Request) -> Result<Option<Launch>, String> {
             };
             Ok(Some(build(&open, spec, kind, mode, metrics)))
         }
+        Request::Capture {
+            open,
+            output,
+            wait,
+            resolution,
+            camera,
+            post,
+        } => {
+            let (mut spec, kind) = resolve(&open)?;
+            if open.overrides.mode.is_none() && kind.scene().is_some() {
+                spec.mode = WorldSpec::default_mode(&kind);
+            }
+            let mode = match spec.mode {
+                WorldMode::Play => LaunchMode::Play,
+                WorldMode::Preview => LaunchMode::Preview(spec.preview()),
+            };
+            let mut launch = build(&open, spec, kind, mode, false);
+            let capture = Capture {
+                path: output,
+                wait,
+                size: resolution,
+                camera,
+                post,
+            };
+            launch.capture = Some(capture.clone());
+            crate::capture::render(launch, capture)?;
+            Ok(None)
+        }
         Request::Export {
             open,
             output,
@@ -606,6 +755,7 @@ fn build(open: &Open, spec: WorldSpec, kind: MapKind, mode: LaunchMode, metrics:
         seed: spec.seed,
         mode,
         metrics,
+        capture: None,
     }
 }
 
@@ -920,6 +1070,69 @@ mod tests {
             Request::Help(Some("preview".into()))
         );
         assert!(parse(&["help", "a", "b"]).is_err());
+    }
+
+    #[test]
+    fn capture_parses_headless_options() {
+        let parsed = parse(&[
+            "capture",
+            "hills",
+            "--mode",
+            "preview",
+            "--camera",
+            "-10,80,-5,45,-20",
+            "--wait",
+            "1.5",
+            "--resolution",
+            "1920x1080",
+            "--output",
+            "shot.png",
+            "--no-post",
+        ])
+        .unwrap();
+        assert_eq!(
+            parsed,
+            Request::Capture {
+                open: open(
+                    Some("hills"),
+                    Overrides {
+                        mode: Some(WorldMode::Preview),
+                        ..Default::default()
+                    }
+                ),
+                output: PathBuf::from("shot.png"),
+                wait: 1.5,
+                resolution: (1920, 1080),
+                camera: Some(CameraSpec {
+                    position: [-10.0, 80.0, -5.0],
+                    yaw_degrees: 45.0,
+                    pitch_degrees: -20.0,
+                }),
+                post: false,
+            }
+        );
+
+        let parsed = parse(&["capture"]).unwrap();
+        let Request::Capture {
+            output,
+            wait,
+            resolution,
+            camera,
+            post,
+            ..
+        } = parsed
+        else {
+            panic!("expected capture");
+        };
+        assert_eq!(
+            (output, wait, resolution, camera, post),
+            (PathBuf::from("captures/capture.png"), 2.0, (1280, 720), None, true)
+        );
+        assert!(parse(&["capture", "--resolution", "0x720"]).is_err());
+        assert!(parse(&["capture", "--camera", "1,2,3"]).is_err());
+        assert!(parse(&["play", "--camera", "1,2,3,4,5"]).is_err());
+        assert!(parse(&["play", "--wait", "1"]).is_err());
+        assert!(parse(&["capture", "--metrics"]).is_err());
     }
 
     #[test]

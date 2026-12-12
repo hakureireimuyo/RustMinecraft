@@ -17,6 +17,8 @@ use crate::render_mode::RenderMode;
 
 /// 深度缓冲格式。`Depth32Float` 精度高、带宽适中。
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// 场景渲染目标：HDR，后处理之前保留高光与泛光源。
+pub const SCENE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 pub struct ChunkPipelines {
     /// group 0：每帧的相机 uniform
@@ -25,6 +27,7 @@ pub struct ChunkPipelines {
     pub atlas_layout: wgpu::BindGroupLayout,
     /// group 2：每个聚簇的原点 uniform
     pub cluster_layout: wgpu::BindGroupLayout,
+    pub cascade_layout: wgpu::BindGroupLayout,
     pub shadow_layout: wgpu::BindGroupLayout,
     pub sky_pipeline: wgpu::RenderPipeline,
     pub shadow_pipeline: wgpu::RenderPipeline,
@@ -118,6 +121,23 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
             }],
         });
 
+    // group 3（阴影 pass）：当前级联的光空间矩阵
+    let cascade_layout = gpu
+        .device
+        .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("shadow-cascade-layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+
     let shadow_layout = gpu
         .device
         .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -128,7 +148,7 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
                         multisampled: false,
                     },
                     count: None,
@@ -150,6 +170,7 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
                 Some(&globals_layout),
                 Some(&atlas_layout),
                 Some(&cluster_layout),
+                Some(&cascade_layout),
             ],
             immediate_size: 0,
         });
@@ -216,7 +237,7 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
                 entry_point: Some("fs_sky"),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: gpu.config.format,
+                    format: SCENE_FORMAT,
                     blend: Some(wgpu::BlendState::REPLACE),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -251,7 +272,7 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
             &gpu.device,
             &shader,
             &layout,
-            gpu.config.format,
+            SCENE_FORMAT,
             mode,
             wireframe,
             !wireframe,
@@ -260,7 +281,7 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
             &gpu.device,
             &shader,
             &layout,
-            gpu.config.format,
+            SCENE_FORMAT,
             mode,
             wireframe,
             false,
@@ -274,6 +295,7 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
         globals_layout,
         atlas_layout,
         cluster_layout,
+        cascade_layout,
         shadow_layout,
         sky_pipeline,
         shadow_pipeline,

@@ -1,11 +1,11 @@
-use super::{ClusterPos, PartialCluster, Renderer, CLUSTER_CHUNKS, CLUSTER_WIDTH};
+﻿use super::{ClusterPos, PartialCluster, Renderer, CLUSTER_CHUNKS, CLUSTER_WIDTH};
 use crate::gpu::GpuContext;
 use crate::lod::LodLayout;
 use crate::preview::Size;
 use crate::world::{World, coords::{CHUNK_SIZE_X, CHUNK_SIZE_Y}, mesher};
 use glam::Vec3;
 
-/// 预览固定使用同一套分层，与游戏里的设置无关。
+/// 棰勮鍥哄畾浣跨敤鍚屼竴濂楀垎灞傦紝涓庢父鎴忛噷鐨勮缃棤鍏炽€?
 fn preview_layout() -> LodLayout {
     LodLayout::new(8, 128)
 }
@@ -31,7 +31,7 @@ impl Renderer {
     pub fn bake_preview(&mut self, gpu: &GpuContext, world: &World, size: Size, eye: Vec3) {
         if !self.clusters.is_empty() {
             self.clusters.clear();
-            self.shadow_matrix = None;
+            self.invalidate_shadows();
             if self.hiz.is_some() {
                 self.hiz = Some(crate::render::hiz::HiZ::new(&gpu.device, &self.depth_view, gpu.size()));
             }

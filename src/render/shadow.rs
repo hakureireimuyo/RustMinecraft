@@ -1,11 +1,19 @@
 //! 相机附近的太阳深度图。光空间按纹素对齐，减少移动时的阴影抖动。
+//!
+//! 用三级级联覆盖从近景到 LOD 远景：
+//! 近处纹素细、能看清单个方块的影子；远处纹素粗，但整片 LOD 地形都有阴影，
+//! 不会在固定半径处突然「影子消失」。级联之间留一段混合带，过渡不用硬切。
 
 use glam::{Mat4, Vec3};
 
 pub const SIZE: u32 = 2048;
+pub const CASCADES: usize = 3;
+/// 每一级覆盖的半径（方块，相机为中心）。最后一级盖到默认视距的大部分，
+/// 更远处由雾接管。
+pub const RADII: [f32; CASCADES] = [112.0, 384.0, 1024.0];
+/// 级联交界处的混合宽度（方块）。
+pub const BLEND: f32 = 24.0;
 pub const DAY_CYCLE_SECONDS: f32 = 600.0;
-const HALF_WIDTH: f32 = 112.0;
-const DEPTH: f32 = 640.0;
 
 pub fn sun_direction(time_seconds: f32) -> Vec3 {
     let phase = time_seconds.rem_euclid(DAY_CYCLE_SECONDS) / DAY_CYCLE_SECONDS
@@ -26,24 +34,36 @@ pub fn daylight(sun_height: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-pub fn light_matrix(center: Vec3, sun: Vec3) -> Mat4 {
-    let rotation = glam::camera::rh::view::look_to_mat4(Vec3::ZERO, -sun, Vec3::Y);
-    let texel = 2.0 * HALF_WIDTH / SIZE as f32;
+/// 相机到每级级联边界的距离，写进 shader 做选择与混合。
+pub fn splits() -> [f32; 4] {
+    [RADII[0], RADII[1], RADII[2], BLEND]
+}
+
+/// 阴影 pass 的每级级联矩阵。布局必须和 WGSL 的 CascadeMatrix 一致。
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct CascadeUniform {
+    pub view_proj: [[f32; 4]; 4],
+}
+
+fn light_rotation(sun: Vec3) -> Mat4 {
+    glam::camera::rh::view::look_to_mat4(Vec3::ZERO, -sun, Vec3::Y)
+}
+
+pub fn light_matrix(center: Vec3, sun: Vec3, radius: f32) -> Mat4 {
+    let rotation = light_rotation(sun);
+    let texel = 2.0 * radius / SIZE as f32;
     let light_center = rotation.transform_point3(center);
     let snapped = Vec3::new(
         (light_center.x / texel).round() * texel,
         (light_center.y / texel).round() * texel,
         light_center.z.round(),
     );
-    let view = Mat4::from_translation(-snapped - Vec3::Z * (DEPTH * 0.5)) * rotation;
-    glam::camera::rh::proj::directx::orthographic(
-        -HALF_WIDTH,
-        HALF_WIDTH,
-        -HALF_WIDTH,
-        HALF_WIDTH,
-        0.0,
-        DEPTH,
-    ) * view
+    // 阴影投射者可能比接收者更靠近太阳，深度范围要盖住整片地形。
+    let depth = radius * 2.0 + 640.0;
+    let view = Mat4::from_translation(-snapped - Vec3::Z * (depth * 0.5)) * rotation;
+    glam::camera::rh::proj::directx::orthographic(-radius, radius, -radius, radius, 0.0, depth)
+        * view
 }
 
 #[cfg(test)]
@@ -54,12 +74,42 @@ mod tests {
     fn sun_ray_uses_same_texel_and_caster_is_closer_to_the_light() {
         let receiver = Vec3::new(100.0, 60.0, -180.0);
         let sun = sun_direction(0.0);
-        let matrix = light_matrix(receiver, sun);
+        let matrix = light_matrix(receiver, sun, RADII[0]);
         let a = matrix.project_point3(receiver);
         let b = matrix.project_point3(receiver + sun * 150.0);
-        assert!(a.truncate().abs().max_element() <= 1.0 / SIZE as f32 + 0.00001);
+        assert!(a.truncate().abs().max_element() <= 2.0 / SIZE as f32 + 0.00001);
         assert!((a.truncate() - b.truncate()).length() < 0.00001);
         assert!(0.0 < b.z && b.z < a.z && a.z < 1.0);
+    }
+
+    #[test]
+    fn cascades_cover_increasing_areas_and_splits_match_radii() {
+        let sun = sun_direction(0.0);
+        let center = Vec3::new(12.0, 80.0, -5.0);
+        let splits = splits();
+        assert_eq!(&splits[..CASCADES], &RADII);
+        assert!(splits[3] > 0.0);
+        let rotation = light_rotation(sun);
+        let axis_x = rotation.inverse().transform_vector3(Vec3::X);
+        let axis_y = rotation.inverse().transform_vector3(Vec3::Y);
+        let mut previous_reach = 0.0;
+        for (index, radius) in RADII.iter().enumerate() {
+            let matrix = light_matrix(center, sun, *radius);
+            for axis in [axis_x, axis_y] {
+                let inside = matrix.project_point3(center + axis * radius * 0.95);
+                let outside = matrix.project_point3(center + axis * radius * 1.05);
+                assert!(
+                    inside.truncate().abs().max_element() <= 1.0,
+                    "cascade {index}: inside={inside:?}"
+                );
+                assert!(
+                    outside.truncate().abs().max_element() > 1.0,
+                    "cascade {index}: outside={outside:?}"
+                );
+            }
+            assert!(*radius > previous_reach, "cascade radii grow");
+            previous_reach = *radius;
+        }
     }
 
     #[test]

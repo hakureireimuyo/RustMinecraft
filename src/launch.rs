@@ -1,6 +1,8 @@
 //! 一次启动的完整意图：命令行解析完成后交给 [`crate::app::App`]，
 //! App 不再自己读命令行参数。
 
+use std::path::PathBuf;
+
 use crate::preview::Preview;
 use crate::world::MapKind;
 
@@ -13,6 +15,28 @@ pub struct Launch {
     pub mode: Mode,
     /// 是否写每秒一行的性能日志。
     pub metrics: bool,
+    /// 离屏截图任务；`Some` 时不创建窗口，渲染完直接写 PNG 并退出。
+    pub capture: Option<Capture>,
+}
+
+/// `minecraft capture` 的任务参数。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Capture {
+    pub path: PathBuf,
+    /// 开始渲染后等待多少秒再取帧，给流式加载留时间。
+    pub wait: f32,
+    pub size: (u32, u32),
+    pub camera: Option<CameraSpec>,
+    /// 是否启用 HDR 后处理；`false` 时只做直通合成，便于对比原始光照。
+    pub post: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraSpec {
+    pub position: [f32; 3],
+    /// 角度制，便于命令行填写。
+    pub yaw_degrees: f32,
+    pub pitch_degrees: f32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

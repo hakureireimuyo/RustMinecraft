@@ -12,11 +12,12 @@ struct Globals {
     camera_pos_far: vec4<f32>,
     snapshot_face_camera: vec4<f32>,
     sky_color: vec4<f32>,
-    light_view_proj: mat4x4<f32>,
+    light_view_proj: array<mat4x4<f32>, 3>,
     sun: vec4<f32>,
     inv_view_proj: mat4x4<f32>,
     sky_params: vec4<f32>,
     fog: vec4<f32>,
+    shadow_splits: vec4<f32>,
     material_flags: vec4<u32>,
 };
 
@@ -31,7 +32,7 @@ struct ClusterOrigin {
 };
 
 @group(2) @binding(0) var<uniform> cluster: ClusterOrigin;
-@group(3) @binding(0) var shadow_map: texture_depth_2d;
+@group(3) @binding(0) var shadow_map: texture_depth_2d_array;
 @group(3) @binding(1) var shadow_sampler: sampler_comparison;
 
 struct MaterialFace {
@@ -43,6 +44,11 @@ struct MaterialFace {
 @group(1) @binding(2) var normal_height: texture_2d_array<f32>;
 @group(1) @binding(3) var surface_params: texture_2d_array<f32>;
 @group(1) @binding(4) var<storage, read> face_materials: array<MaterialFace>;
+
+struct CascadeMatrix {
+    view_proj: mat4x4<f32>,
+};
+@group(3) @binding(0) var<uniform> cascade_matrix: CascadeMatrix;
 
 fn material_for(packed: u32, face: u32) -> MaterialFace {
     let block = (packed >> 8u) & 0xffffu;
@@ -161,7 +167,7 @@ fn vs_shadow(in: VertexInput) -> ShadowVertexOutput {
     let local = vec3<f32>(f32(in.local_pos.x), f32(in.local_pos.y), f32(in.local_pos.z));
     let world = local + cluster.origin.xyz;
     var out: ShadowVertexOutput;
-    out.position = globals.light_view_proj * vec4<f32>(world, 1.0);
+    out.position = cascade_matrix.view_proj * vec4<f32>(world, 1.0);
     out.uv = face_uv(face, world);
     out.layer = material.layer;
     return out;
@@ -181,11 +187,34 @@ fn fs_shadow(in: ShadowVertexOutput) {
     }
 }
 
-fn sun_visibility(world: vec3<f32>, normal: vec3<f32>) -> f32 {
+fn sun_visibility(world: vec3<f32>, normal: vec3<f32>, dist: f32) -> f32 {
     if globals.sun.w == 0.0 || dot(normal, globals.sun.xyz) <= 0.0 {
         return 1.0;
     }
-    let p = (globals.light_view_proj * vec4<f32>(world + normal * 0.10, 1.0)).xyz;
+    let s0 = globals.shadow_splits.x;
+    let s1 = globals.shadow_splits.y;
+    let band = max(globals.shadow_splits.w, 0.001);
+    if dist <= s0 - band {
+        return cascade_visibility(world, normal, 0);
+    }
+    if dist <= s0 + band {
+        let t = smoothstep(s0 - band, s0 + band, dist);
+        return mix(cascade_visibility(world, normal, 0), cascade_visibility(world, normal, 1), t);
+    }
+    if dist <= s1 - band {
+        return cascade_visibility(world, normal, 1);
+    }
+    if dist <= s1 + band {
+        let t = smoothstep(s1 - band, s1 + band, dist);
+        return mix(cascade_visibility(world, normal, 1), cascade_visibility(world, normal, 2), t);
+    }
+    // 最远一级在地形边缘淡出，避免「突然没有影子」的硬边。
+    let far = cascade_visibility(world, normal, 2);
+    return mix(far, 1.0, smoothstep(globals.shadow_splits.z * 0.82, globals.shadow_splits.z, dist));
+}
+
+fn cascade_visibility(world: vec3<f32>, normal: vec3<f32>, layer: i32) -> f32 {
+    let p = (globals.light_view_proj[layer] * vec4<f32>(world + normal * 0.12, 1.0)).xyz;
     let edge = max(abs(p.x), abs(p.y));
     if edge >= 1.0 || p.z <= 0.0 || p.z >= 1.0 {
         return 1.0;
@@ -197,12 +226,12 @@ fn sun_visibility(world: vec3<f32>, normal: vec3<f32>) -> f32 {
     let depth_bias = 0.00012 + (1.0 - ndotl) * 0.00012;
     let depth = p.z - depth_bias;
     let visible =
-        textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-radius.x, -radius.y), depth)
-        + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>( radius.x, -radius.y), depth)
-        + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-radius.x,  radius.y), depth)
-        + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>( radius.x,  radius.y), depth);
+        textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-radius.x, -radius.y), layer, depth)
+        + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>( radius.x, -radius.y), layer, depth)
+        + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-radius.x,  radius.y), layer, depth)
+        + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>( radius.x,  radius.y), layer, depth);
     let filtered = visible * 0.25;
-    return mix(filtered, 1.0, smoothstep(0.80, 1.0, edge));
+    return mix(filtered, 1.0, smoothstep(0.82, 1.0, edge));
 }
 
 fn hash21(p: vec2<f32>) -> f32 {

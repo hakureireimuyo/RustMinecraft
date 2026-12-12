@@ -77,6 +77,11 @@ pub fn terrain(seed: u32) -> TerrainConfig {
     config
 }
 
+/// `MC_NO_POST` 关闭 HDR 后处理（曝光、泛光、色调映射），用于对比原始光照。
+pub fn post() -> bool {
+    std::env::var_os("MC_NO_POST").is_none()
+}
+
 /// 额外的材质包目录（`MC_RESOURCE_PACK`）。
 pub fn resource_pack() -> Option<PathBuf> {
     std::env::var_os("MC_RESOURCE_PACK").map(PathBuf::from)

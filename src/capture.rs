@@ -1,0 +1,157 @@
+//! 无窗口离屏渲染：`minecraft capture` 只输出一张 PNG，不打开窗口。
+//!
+//! 复用游戏里的世界生成、流式加载、网格与渲染器，只是把渲染目标换成内部纹理：
+//! 1. 建离屏 GPU 上下文（无 surface）；
+//! 2. 按世界参数生成或流式加载；等待 `--wait` 秒给远处区块留出加载时间；
+//! 3. 渲染最后一帧，把纹理读回成 RGBA 并写成 PNG。
+
+use std::time::{Duration, Instant};
+
+use glam::Vec3;
+
+use crate::app::{BUDGET_FULL, BUDGET_SURFACE, STREAM_TIME_BUDGET, initial_camera};
+use crate::camera::Camera;
+use crate::config;
+use crate::gpu::GpuContext;
+use crate::launch::{Capture, Launch, Mode as LaunchMode};
+use crate::render::{Renderer, RendererOptions};
+use crate::ui::UiFrame;
+use crate::world::World;
+use crate::world::coords::ChunkPos;
+use crate::world::terrain::WORLD_SEED;
+
+pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
+    let settings = config::load_settings(config::SETTINGS_FILE.as_ref());
+    let kind = launch.map.clone().unwrap_or_else(|| {
+        if settings.generation_lod {
+            crate::world::MapKind::GenerationLod
+        } else {
+            crate::world::MapKind::Natural
+        }
+    });
+    let natural = kind.scene().is_none();
+    let preview = match launch.mode {
+        LaunchMode::Play => None,
+        LaunchMode::Preview(profile) => Some(profile),
+    };
+    let seed = launch
+        .seed
+        .or(preview.and_then(|profile| profile.seed))
+        .unwrap_or_else(|| {
+            if preview.is_some() && natural {
+                getrandom::u32().unwrap_or(WORLD_SEED)
+            } else {
+                WORLD_SEED
+            }
+        });
+
+    let mut gpu = GpuContext::headless(capture.size.0, capture.size.1);
+    let materials = load_materials()?;
+    let mut renderer = Renderer::new(
+        &gpu,
+        materials,
+        &settings,
+        RendererOptions {
+            preview: preview.is_some(),
+            greedy: config::greedy(),
+            post: capture.post && config::post(),
+        },
+    );
+    let (width, height) = gpu.size();
+    renderer.enable_capture(&gpu, width, height);
+
+    let terrain = config::terrain(seed);
+    let mut world = match preview {
+        Some(profile) => World::preview(terrain, kind.clone(), profile),
+        None => World::with_map(terrain, kind.clone()),
+    };
+    let mut camera = initial_camera(&kind, preview, &world);
+    if let Some(spec) = capture.camera {
+        camera = Camera::new(
+            Vec3::from_array(spec.position),
+            spec.yaw_degrees.to_radians(),
+            spec.pitch_degrees.to_radians(),
+        );
+    }
+    if let Some(profile) = preview {
+        renderer.bake_preview(&gpu, &world, profile.size, camera.position);
+    } else {
+        camera.zfar = renderer.layout().zfar_blocks();
+    }
+
+    log::info!(
+        "capture: 地图={} 种子={seed} 模式={} {}x{} 等待={:.1}s",
+        kind.name(),
+        if preview.is_some() { "preview" } else { "play" },
+        width,
+        height,
+        capture.wait
+    );
+
+    let deadline = Instant::now() + Duration::from_secs_f32(capture.wait.max(0.0));
+    let mut frames = 0u32;
+    loop {
+        if preview.is_some() {
+            renderer.update_preview(&gpu, &world, camera.position);
+        } else {
+            let center = chunk_at(&camera);
+            let started = Instant::now();
+            let refined = world.stream(
+                center,
+                settings.detail,
+                settings.distance,
+                BUDGET_FULL,
+                BUDGET_SURFACE,
+                started + STREAM_TIME_BUDGET,
+            );
+            renderer.update(
+                &gpu,
+                &world,
+                &refined,
+                center,
+                settings.detail,
+                settings.distance,
+            );
+        }
+        renderer.render(&mut gpu, &camera, UiFrame::default(), None);
+        frames += 1;
+        if frames >= 2 && Instant::now() >= deadline {
+            break;
+        }
+    }
+
+    let (width, height, pixels) = renderer.read_capture(&gpu)?;
+    if let Some(dir) = capture.path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
+    }
+    image::save_buffer(
+        &capture.path,
+        &pixels,
+        width,
+        height,
+        image::ExtendedColorType::Rgba8,
+    )
+    .map_err(|err| format!("写入 {} 失败: {err}", capture.path.display()))?;
+    println!(
+        "已写出 {}（{width}x{height}，{frames} 帧）",
+        capture.path.display()
+    );
+    Ok(())
+}
+
+fn load_materials() -> Result<crate::texture::MaterialLibrary, String> {
+    let blocks: Vec<&'static str> = crate::world::block::names().collect();
+    crate::texture::MaterialLibrary::load(
+        &blocks,
+        &crate::assets::root(),
+        config::resource_pack().as_deref(),
+    )
+    .map_err(|err| format!("加载 PBR v2 材质失败: {err}"))
+}
+
+fn chunk_at(camera: &Camera) -> ChunkPos {
+    ChunkPos::from_block(
+        camera.position.x.floor() as i32,
+        camera.position.z.floor() as i32,
+    )
+}

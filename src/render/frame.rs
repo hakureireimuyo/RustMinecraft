@@ -15,6 +15,7 @@ impl Renderer {
     fn draw_shadow_map(
         &self,
         encoder: &mut wgpu::CommandEncoder,
+        cascade: usize,
         matrix: Mat4,
         timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
     ) {
@@ -23,7 +24,7 @@ impl Renderer {
             label: Some("sun-shadow-pass"),
             color_attachments: &[],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &self.shadow_view,
+                view: &self.shadow_views[cascade],
                 depth_ops: Some(wgpu::Operations {
                     load: wgpu::LoadOp::Clear(1.0),
                     store: wgpu::StoreOp::Store,
@@ -36,6 +37,7 @@ impl Renderer {
         pass.set_pipeline(&self.pipelines.shadow_pipeline);
         pass.set_bind_group(0, &self.globals_bind_group, &[]);
         pass.set_bind_group(1, &self.atlas_bind_group, &[]);
+        pass.set_bind_group(3, &self.cascade_bind_groups[cascade], &[]);
         for cluster in self
             .clusters
             .values()
@@ -75,10 +77,16 @@ impl Renderer {
         let daylight = shadow::daylight(sun.y);
         let shadows = self.settings.shadows && self.settings.mode == RenderMode::Textured && daylight > 0.02;
         let shadow_sun = shadow::sun_direction((time_seconds * 2.0).floor() * 0.5);
-        let light_view_proj = if shadows {
-            shadow::light_matrix(culling_camera.position, shadow_sun)
+        let shadow_matrices = if shadows {
+            std::array::from_fn(|index| {
+                shadow::light_matrix(
+                    culling_camera.position,
+                    shadow_sun,
+                    shadow::RADII[index],
+                )
+            })
         } else {
-            Mat4::IDENTITY
+            [Mat4::IDENTITY; shadow::CASCADES]
         };
         let twilight = 1.0 - (sun.y.abs() / 0.48).clamp(0.0, 1.0);
         let horizon = Vec3::new(0.012, 0.020, 0.060)
@@ -104,38 +112,51 @@ impl Renderer {
                 .extend(if snapshot_backface_culling { 1.0 } else { 0.0 })
                 .to_array(),
             sky_color: horizon.extend(1.0).to_array(),
-            light_view_proj: light_view_proj.to_cols_array_2d(),
+            light_view_proj: shadow_matrices.map(|matrix| matrix.to_cols_array_2d()),
             sun: sun.extend(if shadows { 1.0 } else { 0.0 }).to_array(),
             inv_view_proj: view_proj.inverse().to_cols_array_2d(),
             sky_params: [width as f32, height as f32, time_seconds, daylight],
             fog: [fog_start, fog_end, 0.0, 0.0],
+            shadow_splits: shadow::splits(),
             material_flags: [self.settings.parallax as u32, self.settings.surface_shading as u32, 0, 0],
         };
         gpu.queue
             .write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&globals));
 
-        let frame = match gpu.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(frame)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
-            wgpu::CurrentSurfaceTexture::Outdated => {
-                gpu.reconfigure();
-                return;
-            }
-            wgpu::CurrentSurfaceTexture::Lost => {
-                log::warn!("surface lost");
-                gpu.reconfigure();
-                return;
-            }
-            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => return,
-            wgpu::CurrentSurfaceTexture::Validation => {
-                log::error!("surface validation error");
-                return;
-            }
-        };
+        self.post.rebuild(&gpu.device, &gpu.queue, gpu.size());
 
-        let view = frame
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
+        let (view, frame) = if let Some(target) = &self.capture {
+            (target.view.clone(), None)
+        } else {
+            let surface = gpu
+                .surface
+                .as_ref()
+                .expect("窗口渲染缺少 surface（离屏渲染应启用 capture 目标）");
+            let frame = match surface.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(frame)
+                | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
+                wgpu::CurrentSurfaceTexture::Outdated => {
+                    gpu.reconfigure();
+                    return;
+                }
+                wgpu::CurrentSurfaceTexture::Lost => {
+                    log::warn!("surface lost");
+                    gpu.reconfigure();
+                    return;
+                }
+                wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                    return;
+                }
+                wgpu::CurrentSurfaceTexture::Validation => {
+                    log::error!("surface validation error");
+                    return;
+                }
+            };
+            let view = frame
+                .texture
+                .create_view(&wgpu::TextureViewDescriptor::default());
+            (view, Some(frame))
+        };
 
         let culling_frustum = Frustum::from_view_proj(culling_view_proj);
 
@@ -179,17 +200,31 @@ impl Renderer {
         let record_gpu = timers.is_some_and(timing::Timers::idle);
         let mut stamp_mask = 0u16;
 
-        if shadows && self.shadow_matrix != Some(light_view_proj) {
-            let writes = render_stamp(timers, record_gpu, &mut stamp_mask, timing::Span::Shadow);
-            self.draw_shadow_map(&mut encoder, light_view_proj, writes);
-            self.shadow_matrix = Some(light_view_proj);
+        if shadows {
+            for (index, matrix) in shadow_matrices.iter().enumerate() {
+                if self.shadow_matrix[index] == Some(*matrix) {
+                    continue;
+                }
+                gpu.queue.write_buffer(
+                    &self.cascade_buffers[index],
+                    0,
+                    bytemuck::bytes_of(&shadow::CascadeUniform {
+                        view_proj: matrix.to_cols_array_2d(),
+                    }),
+                );
+                let writes =
+                    render_stamp(timers, record_gpu, &mut stamp_mask, timing::Span::Shadow);
+                self.draw_shadow_map(&mut encoder, index, *matrix, writes);
+            }
+            self.shadow_matrix = shadow_matrices.map(Some);
         }
 
+        let scene_view = self.post.scene_view();
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("sky-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
+                    view: scene_view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -216,7 +251,7 @@ impl Renderer {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("main-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
+                    view: scene_view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -300,6 +335,15 @@ impl Renderer {
 
         }
 
+        // 场景先写进 HDR，再统一曝光、泛光和色调映射；调试模式只做直通拷贝。
+        self.post.encode(
+            &gpu.queue,
+            &mut encoder,
+            &view,
+            !self.post_enabled || self.settings.mode != RenderMode::Textured,
+            time_seconds,
+        );
+
         self.stats = RenderStats {
             clusters: self.clusters.len() + self.retired.len(),
             drawn,
@@ -382,7 +426,9 @@ impl Renderer {
             t.resolve(&mut encoder, stamp_mask);
         }
         gpu.queue.submit(std::iter::once(encoder.finish()));
-        gpu.queue.present(frame);
+        if let Some(frame) = frame {
+            gpu.queue.present(frame);
+        }
         if let Some(t) = &mut self.timers {
             t.poll();
         }

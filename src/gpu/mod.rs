@@ -1,11 +1,9 @@
 //! GPU 上下文层 —— 所有 wgpu 生命周期对象集中在这里，别处不直接 new。
 //!
-//! wgpu 初始化是一条固定链，记住它 = 理解现代显式图形 API 的一半：
-//!
 //! ```text
 //! Instance  → 选后端（Vulkan / DX12 / Metal / GL）
 //!    ↓
-//! Surface   → 承接窗口画面（由窗口创建）
+//! Surface   → 承接窗口画面（离屏渲染时没有）
 //!    ↓
 //! Adapter   → 物理 GPU + 能力查询（limits / features / format）
 //!    ↓
@@ -13,8 +11,10 @@
 //! Queue     → 命令队列：提交 command buffer、写 buffer
 //! ```
 //!
-//! 与 OpenGL 的关键区别：**没有全局状态**。GL 里 `glBindTexture` 一调，后面的绘制就受影响；
-//! wgpu 里每个资源都必须显式出现在 render pass / bind group 里，校验层会替你把关。
+//! 两种构造：
+//! - [`GpuContext::new`]：普通游戏窗口，带 surface；
+//! - [`GpuContext::headless`]：无窗口离屏渲染，只用 device/queue 和一个渲染格式，
+//!   供 `minecraft capture` 输出 PNG。
 
 use std::sync::Arc;
 
@@ -25,11 +25,12 @@ pub mod buffer;
 pub struct GpuContext {
     /// 实际渲染适配器，供日志和 F3 面板显示。
     pub adapter_info: wgpu::AdapterInfo,
-    /// 窗口画面。`'static` 是因为窗口被 `Arc` 持有，生命周期足够长。
-    pub surface: wgpu::Surface<'static>,
+    /// 窗口画面。离屏渲染时为 `None`。
+    pub surface: Option<wgpu::Surface<'static>>,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
-    /// 交换链配置：format / size / present_mode / alpha_mode …
+    /// 渲染目标配置：format / size / present_mode / alpha_mode …
+    /// 离屏渲染时 present_mode 等字段只是占位，不驱动交换链。
     pub config: wgpu::SurfaceConfiguration,
     /// 每帧清屏颜色。
     pub clear_color: wgpu::Color,
@@ -69,45 +70,10 @@ impl GpuContext {
             })
             .await
             .expect("没有找到可用的 GPU 适配器");
-
-        let adapter_info = adapter.get_info();
-        log::info!(
-            "GPU: {} ({:?})  backend={:?}  driver={} {}",
-            adapter_info.name,
-            adapter_info.device_type,
-            adapter_info.backend,
-            adapter_info.driver,
-            adapter_info.driver_info
-        );
+        log_adapter(&adapter);
 
         // ---- 4. Device + Queue ----
-        // device 是「逻辑设备」，一切资源（buffer/texture/pipeline）都由它创建；
-        // queue 负责把录制好的命令提交给 GPU。
-        // 线框调试需要这个特性；不是所有后端都支持（WebGL 就没有），先探测再请求
-        let supports_wireframe = adapter
-            .features()
-            .contains(wgpu::Features::POLYGON_MODE_LINE);
-        // 逐 pass 的 GPU 计时需要时间戳查询；缺任一项就退化为不采集。
-        let timestamps = adapter.features().contains(
-            wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES,
-        );
-        let mut required_features = wgpu::Features::empty();
-        if supports_wireframe {
-            required_features |= wgpu::Features::POLYGON_MODE_LINE;
-        }
-        if timestamps {
-            required_features |=
-                wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES;
-        }
-
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                label: Some("main-device"),
-                required_features,
-                ..Default::default()
-            })
-            .await
-            .expect("创建 wgpu::Device 失败");
+        let (device, queue, supports_wireframe, timestamps) = device_from_adapter(&adapter).await;
 
         // ---- 5. Surface 配置（交换链参数）----
         // get_default_config 会选第一个受支持的 format / present_mode，省得手填。
@@ -136,26 +102,61 @@ impl GpuContext {
         );
 
         Self {
-            adapter_info,
-            surface,
+            adapter_info: adapter.get_info(),
+            surface: Some(surface),
             device,
             queue,
             config,
-            // 注意：wgpu 的 clear_color 是**线性空间**的值。
-            // 若 format 是 sRGB（常见），GPU 写入时会自动做 linear → sRGB 编码，
-            // 所以想得到「看起来是天空蓝」的颜色，这里要填它对应的线性值。
-            clear_color: wgpu::Color {
-                r: 0.24,
-                g: 0.62,
-                b: 0.83,
-                a: 1.0,
-            },
+            clear_color: linear_sky(),
             supports_wireframe,
             timestamps,
         }
     }
 
-    /// 窗口尺寸变化时重建交换链。
+    /// 无窗口离屏渲染。目标格式选 `Rgba8UnormSrgb`，读回后可以直接写成 PNG。
+    pub fn headless(width: u32, height: u32) -> Self {
+        pollster::block_on(async {
+            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+                backends: wgpu::Backends::all(),
+                ..wgpu::InstanceDescriptor::new_without_display_handle()
+            });
+            let adapter = instance
+                .request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::HighPerformance,
+                    force_fallback_adapter: false,
+                    compatible_surface: None,
+                    ..Default::default()
+                })
+                .await
+                .expect("没有找到可用的 GPU 适配器");
+            log_adapter(&adapter);
+            let (device, queue, supports_wireframe, timestamps) = device_from_adapter(&adapter).await;
+            let config = wgpu::SurfaceConfiguration {
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                color_space: wgpu::SurfaceColorSpace::Auto,
+                width: width.max(1),
+                height: height.max(1),
+                present_mode: wgpu::PresentMode::Fifo,
+                alpha_mode: wgpu::CompositeAlphaMode::Auto,
+                view_formats: Vec::new(),
+                desired_maximum_frame_latency: 2,
+            };
+            log::info!("离屏渲染: {:?} {}x{}", config.format, config.width, config.height);
+            Self {
+                adapter_info: adapter.get_info(),
+                surface: None,
+                device,
+                queue,
+                config,
+                clear_color: linear_sky(),
+                supports_wireframe,
+                timestamps,
+            }
+        })
+    }
+
+    /// 窗口尺寸变化时重建交换链。离屏渲染只更新记录下来的尺寸。
     pub fn resize(&mut self, width: u32, height: u32) {
         // 最小化时 width/height 会是 0，wgpu 不允许 0 尺寸的 surface。
         if width == 0 || height == 0 {
@@ -163,13 +164,17 @@ impl GpuContext {
         }
         self.config.width = width;
         self.config.height = height;
-        self.surface.configure(&self.device, &self.config);
+        if let Some(surface) = &self.surface {
+            surface.configure(&self.device, &self.config);
+        }
         log::debug!("resize -> {width}x{height}");
     }
 
     /// 用当前 config 重新配置交换链（遇到 Outdated 时调用）。
     pub fn reconfigure(&mut self) {
-        self.surface.configure(&self.device, &self.config);
+        if let Some(surface) = &self.surface {
+            surface.configure(&self.device, &self.config);
+        }
     }
 
     /// 切换垂直同步（测性能上限时关掉）。
@@ -178,7 +183,9 @@ impl GpuContext {
             wgpu::PresentMode::AutoVsync => wgpu::PresentMode::AutoNoVsync,
             _ => wgpu::PresentMode::AutoVsync,
         };
-        self.surface.configure(&self.device, &self.config);
+        if let Some(surface) = &self.surface {
+            surface.configure(&self.device, &self.config);
+        }
     }
 
     pub fn vsync_enabled(&self) -> bool {
@@ -191,5 +198,59 @@ impl GpuContext {
 
     pub fn aspect_ratio(&self) -> f32 {
         self.config.width as f32 / self.config.height.max(1) as f32
+    }
+}
+
+fn log_adapter(adapter: &wgpu::Adapter) {
+    let adapter_info = adapter.get_info();
+    log::info!(
+        "GPU: {} ({:?})  backend={:?}  driver={} {}",
+        adapter_info.name,
+        adapter_info.device_type,
+        adapter_info.backend,
+        adapter_info.driver,
+        adapter_info.driver_info
+    );
+}
+
+async fn device_from_adapter(
+    adapter: &wgpu::Adapter,
+) -> (wgpu::Device, wgpu::Queue, bool, bool) {
+    // 线框调试需要这个特性；不是所有后端都支持（WebGL 就没有），先探测再请求。
+    let supports_wireframe = adapter
+        .features()
+        .contains(wgpu::Features::POLYGON_MODE_LINE);
+    // 逐 pass 的 GPU 计时需要时间戳查询；缺任一项就退化为不采集。
+    let timestamps = adapter
+        .features()
+        .contains(wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES);
+    let mut required_features = wgpu::Features::empty();
+    if supports_wireframe {
+        required_features |= wgpu::Features::POLYGON_MODE_LINE;
+    }
+    if timestamps {
+        required_features |=
+            wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES;
+    }
+    let (device, queue) = adapter
+        .request_device(&wgpu::DeviceDescriptor {
+            label: Some("main-device"),
+            required_features,
+            ..Default::default()
+        })
+        .await
+        .expect("创建 wgpu::Device 失败");
+    (device, queue, supports_wireframe, timestamps)
+}
+
+/// 注意：wgpu 的 clear_color 是**线性空间**的值。
+/// 若 format 是 sRGB（常见），GPU 写入时会自动做 linear → sRGB 编码，
+/// 所以想得到「看起来是天空蓝」的颜色，这里要填它对应的线性值。
+fn linear_sky() -> wgpu::Color {
+    wgpu::Color {
+        r: 0.24,
+        g: 0.62,
+        b: 0.83,
+        a: 1.0,
     }
 }

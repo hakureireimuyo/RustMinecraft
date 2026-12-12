@@ -21,7 +21,8 @@ pub struct Globals {
     pub snapshot_face_camera: [f32; 4],
     /// 线性空间的清屏色，供地形雾效使用。
     pub sky_color: [f32; 4],
-    pub light_view_proj: [[f32; 4]; 4],
+    /// 每级太阳光空间的视图投影矩阵。
+    pub light_view_proj: [[[f32; 4]; 4]; super::shadow::CASCADES],
     /// xyz = 朝向太阳的单位向量，w = 是否启用阴影。
     pub sun: [f32; 4],
     /// 天空像素重建用的逆视图投影矩阵。
@@ -30,6 +31,8 @@ pub struct Globals {
     pub sky_params: [f32; 4],
     /// x = 雾起点、y = 雾终点（方块）。由 LOD 分层推导，而不是远裁剪面。
     pub fog: [f32; 4],
+    /// xyz = 三级级联的结束距离，w = 级联混合宽度（方块）。
+    pub shadow_splits: [f32; 4],
     /// x: pixel height parallax; y: normal/AO, reflectance and emission.
     pub material_flags: [u32; 4],
 }

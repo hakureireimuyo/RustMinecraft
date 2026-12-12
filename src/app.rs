@@ -47,9 +47,9 @@ const MOUSE_SENSITIVITY: f32 = 0.0022;
 const FLY_SPEED: f32 = 8.0;
 /// 每帧最多生成多少个区块（完整 / 仅表面）。
 /// 表面生成包含共享 3D 密度采样；已加载的表面区块升级时复用实心区间。
-const BUDGET_FULL: usize = 2;
-const BUDGET_SURFACE: usize = 12;
-const STREAM_TIME_BUDGET: Duration = Duration::from_millis(3);
+pub(crate) const BUDGET_FULL: usize = 2;
+pub(crate) const BUDGET_SURFACE: usize = 12;
+pub(crate) const STREAM_TIME_BUDGET: Duration = Duration::from_millis(3);
 
 /// 窗口 + GPU 上下文 + 渲染器。三者同时创建、同时销毁，所以绑成一个状态，
 /// 避免两个 `Option` 永远一起从 `None` 变成 `Some` 却无法在类型上表达。
@@ -293,8 +293,7 @@ impl App {
     }
 }
 
-fn initial_camera(kind: &MapKind, preview: Option<crate::preview::Preview>, world: &World) -> Camera {
-    if let Some(scene) = kind.scene() {
+pub(crate) fn initial_camera(kind: &MapKind, preview: Option<crate::preview::Preview>, world: &World) -> Camera {    if let Some(scene) = kind.scene() {
         let [x, y, z, yaw, pitch] = scene.camera;
         Camera::new(glam::Vec3::new(x, y, z), yaw, pitch)
     } else {
@@ -341,6 +340,7 @@ impl ApplicationHandler for App {
             crate::render::RendererOptions {
                 preview: self.preview.is_some(),
                 greedy: crate::config::greedy(),
+                post: crate::config::post(),
             },
         );
         if let Some(session) = &self.preview {
