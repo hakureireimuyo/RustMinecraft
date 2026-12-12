@@ -26,7 +26,7 @@
 //! - **雾**：从最后一层开始（最多不超过 75% 半径）渐变到 95% 半径，遮住最外圈。
 //! - **远裁剪面**：比地形范围多留 64 方块，避免 LOD 半径大于 1000 时被裁掉。
 
-use crate::world::coords::CHUNK_SIZE_X;
+use crate::units::CHUNK_SIZE_X;
 
 /// 一个聚簇 = 4×4 个区块。渲染和生成都按聚簇决定步长。
 pub const CLUSTER_CHUNKS: i32 = 4;

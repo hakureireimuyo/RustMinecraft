@@ -22,9 +22,8 @@
 //! 区块高度为 512：单区块 16×512×16 = 131072 个方块（256 KiB），
 //! 垂直方向分为 32 个 16³ 渲染子区块。
 
-pub const CHUNK_SIZE_X: usize = 16;
-pub const CHUNK_SIZE_Y: usize = 512;
-pub const CHUNK_SIZE_Z: usize = 16;
+/// 尺寸常量本身定义在 [`crate::units`]；这里重导出，保持 `coords::CHUNK_SIZE_*` 路径可用。
+pub use crate::units::{CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z};
 
 /// 区块的二维坐标（垂直方向不分块，整根柱子在一个区块里）。
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

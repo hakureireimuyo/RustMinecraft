@@ -22,6 +22,7 @@ mod preview;
 mod render;
 mod settings;
 mod texture;
+mod units;
 mod world;
 
 use world::MapKind;
