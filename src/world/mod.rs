@@ -25,6 +25,7 @@
 //! **只有 8 个邻居都加载好的区块，才可以生成网格。**
 
 pub mod block;
+mod binary;
 pub mod chunk;
 pub mod coords;
 pub mod mesher;

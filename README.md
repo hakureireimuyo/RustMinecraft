@@ -23,7 +23,7 @@ cargo run --release -- help
 
 ## 命令行：命令 + 世界配置
 
-命令行固定为 `minecraft <命令> [<世界名>] [选项]`。`new` 把参数写进 `worlds/<名字>.json`，之后 `play`、`preview`、`open`、`export` 都读同一份配置；命令后面再给的选项只覆盖这一次运行。世界只记录「怎么生成」，不保存方块改动，所以同一份配置在任何模式下都是同一张地图。
+命令行固定为 `minecraft <命令> [<世界名>] [选项]`。`new` 把参数写进 `worlds/<名字>.world`，之后 `play`、`preview`、`open`、`export` 都读同一份存档；命令后面再给的选项只覆盖这一次运行。存档只记录「怎么生成」，不保存方块改动，所以同一份存档在任何模式下都是同一张地图。
 
 | 命令 | 作用 |
 | --- | --- |
@@ -38,7 +38,9 @@ cargo run --release -- help
 
 世界参数在 `new` / `set` / `play` / `preview` / `open` / `export` 上通用：`--seed <整数|random>`、`--algorithm natural|generation-lod`、`--map <地图|none>`、`--size <倍数>x`、`--generation-step 1|2|4|8`；`--mode play|preview` 只对 `new` / `set` 生效，决定 `open` 用哪种模式。`--map` 的固定地图优先于 `--algorithm`，给 `--algorithm` 会清掉固定地图。
 
-省略世界名时不读世界文件，生成算法交给 `settings.json` 的 `generation_lod` 决定。旧的纯参数写法（`--preview`、`--map ...`）不再解析，会提示对应的新命令。
+省略世界名时不读存档，生成算法交给 `settings.json` 的 `generation_lod` 决定。旧的纯参数写法（`--preview`、`--map ...`）不再解析，会提示对应的新命令。
+
+存档是自有紧凑二进制（小端，魔数 `MCWL`，版本号 1）：定长头记录算法、默认模式、采样步长和预览倍数，后面按标志位追加种子与固定地图名。全部字段都做范围检查，截断、未知版本、多余字节会直接报错；`show` 打印可读摘要而不是原始字节。格式不做向后兼容：改版本时直接迁移数据，旧文件按未知版本报错。
 
 ```powershell
 cargo run --release -- new hills --seed 999 --algorithm generation-lod
@@ -59,11 +61,13 @@ python tools/package_release.py --pack assets/pbr/exports
 
 ## 固定场景：离线生成，运行时只读
 
-从仓库根目录运行 `cargo run --release -- preview --map grass-parallax` 可看草地，换成 `occlusion-test` 可看遮挡场。两者都是 [场景数据](assets/scenes/)，不是引擎内置分支。P 和 O 同时关闭就是基础色加原有世界光照；不更换贴图或几何。
+从仓库根目录运行 `cargo run --release -- preview --map grass-parallax` 可看草地，换成 `occlusion-test` 可看遮挡场。两者都是 [二进制场景存档](assets/scenes/)，不是引擎内置分支。P 和 O 同时关闭就是基础色加原有世界光照；不更换贴图或几何。
 
 新增场景只需要一个独立脚本。参考 [草地生成器](tools/scenes/grass_platform.py)：向 [公共写入器](tools/scenes/scene_file.py) 提供名称、宽深、相机和每列的 `(起始 Y, 结束 Y, 方块名)`。区间左闭右开、升序不重叠；空列用空列表。支持负原点、有限边界或 X/Z 周期重复。固定预览默认围绕世界原点，较大的场景可显式传 `--size Nx`；流式游戏模式没有预览边界。
 
-例如运行 `python tools/scenes/grass_platform.py` 会重建草地 JSON。将新脚本写出的 `assets/scenes/<名称>.json` 随项目分发，直接用 `preview --map <名称>` 打开，或用 `new <世界名> --map <名称>` 存成世界；玩家不需要 Python，也不需要重新编译。保存的调色板引用已注册的方块名，与材质文件及 GPU 层号无关。
+场景存档（`assets/scenes/<名称>.scene`）同样是自有二进制：魔数 `MCSN`、版本号、宽深、原点、标志、相机，接着是「区间调色板」和每列的 `u8` 调色板索引。调色板只存方块名而不存内部 ID，所以调整方块表顺序不会让旧场景失效；读取时会校验区间顺序、索引范围和剩余字节。
+
+例如运行 `python tools/scenes/grass_platform.py` 会重建草地场景存档。将新脚本写出的 `assets/scenes/<名称>.scene` 随项目分发，直接用 `preview --map <名称>` 打开，或用 `new <世界名> --map <名称>` 存成世界；玩家不需要 Python，也不需要重新编译。保存的调色板引用已注册的方块名，与材质文件及 GPU 层号无关。
 
 ## 浏览与复现地形
 

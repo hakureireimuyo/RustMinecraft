@@ -1,23 +1,40 @@
-//! Immutable palette of columns read once from disk; no fixture-specific generation here.
+//! 固定场景：一次性从二进制存档读入的不可变列调色板，没有每个夹具的特判。
+//!
+//! # 场景存档（`assets/scenes/<名字>.scene`）
+//!
+//! 小端；定长头 + 调色板 + 每列索引：
+//!
+//! ```text
+//! 0..4   魔数 "MCSN"
+//! 4..6   版本 u16（当前 1）
+//! 6..8   宽 u16
+//! 8..10  深 u16
+//! 10..14 原点 x i32
+//! 14..18 原点 z i32
+//! 18     标志 u8：bit0 = X/Z 周期重复，bit1 = 固定预览
+//! 19..39 相机 5 × f32：x、y、z、yaw、pitch
+//! 39..41 调色板列数 u16（1..=255）
+//! 之后每列：区间数 u16，再逐区间
+//!   起始 Y u16、结束 Y u16（左闭右开）、方块名长度 u8 + UTF-8
+//! 最后 宽×深 个 u8：调色板索引，按 z 再 x
+//! ```
+//!
+//! 调色板只存方块名，不存内部 ID：方块表调整顺序不会让旧场景失效。
+//! 读取时校验区间顺序、索引范围和剩余字节；坏文件直接报错，不猜。
+
 use super::{
+    binary::{Reader, Writer},
     block,
     coords::{CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z, ChunkPos},
     surface::{ColumnStep, SolidSpan, SurfaceChunk},
 };
-use serde::Deserialize;
 
-#[derive(Deserialize)]
-struct File {
-    version: u32,
-    origin: [i32; 2],
-    #[serde(default)]
-    repeat: bool,
-    #[serde(default)]
-    preview: bool,
-    camera: [f32; 5],
-    palette: Vec<Vec<(u16, u16, String)>>,
-    grid: Vec<Vec<usize>>,
-}
+const MAGIC: &[u8; 4] = b"MCSN";
+const VERSION: u16 = 1;
+const FLAG_REPEAT: u8 = 1;
+const FLAG_PREVIEW: u8 = 1 << 1;
+const HEADER_LEN: usize = 41;
+const MAX_PALETTE: usize = 255;
 
 #[derive(Debug, PartialEq)]
 pub struct Scene {
@@ -31,7 +48,7 @@ pub struct Scene {
 }
 
 impl Scene {
-    /// `assets/scenes` 里可加载的地图名；目录不存在时返回空列表。
+    /// `assets/scenes` 里可加载的场景名；目录不存在时返回空列表。
     pub fn names() -> Vec<String> {
         let Ok(entries) = std::fs::read_dir(crate::assets::root().join("scenes")) else {
             return Vec::new();
@@ -39,15 +56,11 @@ impl Scene {
         let mut names: Vec<String> = entries
             .filter_map(|entry| {
                 let path = entry.ok()?.path();
-                if path.extension()? != "json" {
+                if path.extension()? != "scene" {
                     return None;
                 }
                 let stem = path.file_stem()?.to_str()?;
-                let valid = !stem.is_empty()
-                    && stem
-                        .bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_');
-                valid.then(|| stem.to_owned())
+                valid_name(stem).then(|| stem.to_owned())
             })
             .collect();
         names.sort();
@@ -55,46 +68,71 @@ impl Scene {
     }
 
     pub fn load(name: &str) -> Result<Self, String> {
-        if name.is_empty()
-            || !name
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
-        {
+        if !valid_name(name) {
             return Err(format!("非法场景名: {name}"));
         }
         let path = crate::assets::root()
             .join("scenes")
-            .join(format!("{name}.json"));
+            .join(format!("{name}.scene"));
         let bytes = std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
-        let file: File =
-            serde_json::from_slice(&bytes).map_err(|err| format!("{}: {err}", path.display()))?;
-        Self::from_file(name, file).map_err(|err| format!("{}: {err}", path.display()))
+        let mut scene =
+            Self::from_bytes(&bytes).map_err(|err| format!("{}: {err}", path.display()))?;
+        scene.name = name.into();
+        Ok(scene)
     }
 
-    fn from_file(name: &str, file: File) -> Result<Self, String> {
-        let width = file.grid.first().map_or(0, Vec::len);
-        if file.version != 1
-            || width == 0
-            || file
-                .grid
-                .iter()
-                .any(|r| r.len() != width || r.iter().any(|&id| id >= file.palette.len()))
-        {
-            return Err("invalid scene version, grid shape or palette index".into());
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+        let mut reader = Reader::new(bytes);
+        if reader.take(4)? != MAGIC {
+            return Err("不是场景存档（魔数不匹配）".into());
         }
-        let mut palette = Vec::new();
-        for column in file.palette {
-            let mut spans = Vec::new();
+        let version = reader.u16()?;
+        if version != VERSION {
+            return Err(format!("不支持的场景版本: {version}（当前 {VERSION}）"));
+        }
+        let width = usize::from(reader.u16()?);
+        let height = usize::from(reader.u16()?);
+        if width == 0 || height == 0 {
+            return Err("场景宽高必须为正".into());
+        }
+        let origin = [reader.i32()?, reader.i32()?];
+        let flags = reader.u8()?;
+        if flags & !(FLAG_REPEAT | FLAG_PREVIEW) != 0 {
+            return Err(format!("无法识别的场景标志: {flags:#04x}"));
+        }
+        let mut camera = [0.0; 5];
+        for value in &mut camera {
+            *value = reader.f32()?;
+        }
+        if !camera.iter().all(|value| value.is_finite()) {
+            return Err("相机参数必须是有限数".into());
+        }
+        let palette_len = usize::from(reader.u16()?);
+        if palette_len == 0 || palette_len > MAX_PALETTE {
+            return Err(format!("调色板列数超出范围: {palette_len}"));
+        }
+        let mut palette = Vec::with_capacity(palette_len);
+        for _ in 0..palette_len {
+            let span_count = usize::from(reader.u16()?);
+            let mut spans = Vec::with_capacity(span_count);
             let mut previous_end = 0;
-            for (start, end, block_name) in column {
-                let base = block::id_named(&block_name)
-                    .ok_or_else(|| format!("unknown block: {block_name}"))?;
+            for _ in 0..span_count {
+                let start = reader.u16()?;
+                let end = reader.u16()?;
+                let name_len = usize::from(reader.u8()?);
+                if name_len == 0 {
+                    return Err("方块名为空".into());
+                }
+                let name = std::str::from_utf8(reader.take(name_len)?)
+                    .map_err(|_| "方块名不是 UTF-8".to_string())?;
+                let base =
+                    block::id_named(name).ok_or_else(|| format!("未知方块: {name}"))?;
                 if start < previous_end
                     || start >= end
-                    || end as usize > CHUNK_SIZE_Y
+                    || usize::from(end) > CHUNK_SIZE_Y
                     || base == block::AIR
                 {
-                    return Err(format!("invalid solid span {start}..{end} ({block_name})"));
+                    return Err(format!("非法实心区间 {start}..{end}（{name}）"));
                 }
                 spans.push(SolidSpan {
                     start,
@@ -106,15 +144,85 @@ impl Scene {
             }
             palette.push(spans);
         }
+        let cells = width.checked_mul(height).ok_or("场景过大")?;
+        let indices = reader.take(cells)?;
+        let mut grid = Vec::with_capacity(height);
+        for z in 0..height {
+            let mut row = Vec::with_capacity(width);
+            for x in 0..width {
+                let index = usize::from(indices[z * width + x]);
+                if index >= palette_len {
+                    return Err(format!("调色板索引越界: {index}"));
+                }
+                row.push(index);
+            }
+            grid.push(row);
+        }
+        reader.finish()?;
         Ok(Self {
-            name: name.into(),
-            preview: file.preview,
-            camera: file.camera,
-            origin: file.origin,
-            repeat: file.repeat,
-            grid: file.grid,
+            name: String::new(),
+            camera,
+            preview: flags & FLAG_PREVIEW != 0,
+            origin,
+            repeat: flags & FLAG_REPEAT != 0,
             palette,
+            grid,
         })
+    }
+
+    pub fn to_bytes(&self) -> Result<Vec<u8>, String> {
+        let width = self.grid.first().map_or(0, Vec::len);
+        let height = self.grid.len();
+        if width == 0 || height == 0 {
+            return Err("场景不能为空".into());
+        }
+        let width = u16::try_from(width).map_err(|_| "场景宽超过 65535".to_string())?;
+        let height = u16::try_from(height).map_err(|_| "场景深超过 65535".to_string())?;
+        if self.palette.is_empty() || self.palette.len() > MAX_PALETTE {
+            return Err(format!("调色板列数超出范围: {}", self.palette.len()));
+        }
+        let mut flags = 0;
+        if self.repeat {
+            flags |= FLAG_REPEAT;
+        }
+        if self.preview {
+            flags |= FLAG_PREVIEW;
+        }
+        let mut writer = Writer::new(HEADER_LEN + 32);
+        writer.bytes(MAGIC);
+        writer.u16(VERSION);
+        writer.u16(width);
+        writer.u16(height);
+        writer.i32(self.origin[0]);
+        writer.i32(self.origin[1]);
+        writer.u8(flags);
+        for value in self.camera {
+            writer.f32(value);
+        }
+        writer.u16(self.palette.len() as u16);
+        for column in &self.palette {
+            let span_count =
+                u16::try_from(column.len()).map_err(|_| "调色板列区间过多".to_string())?;
+            writer.u16(span_count);
+            for span in column {
+                let name = block::info(span.base).name;
+                let name_len =
+                    u8::try_from(name.len()).map_err(|_| format!("方块名过长: {name}"))?;
+                writer.u16(span.start);
+                writer.u16(span.end);
+                writer.u8(name_len);
+                writer.bytes(name.as_bytes());
+            }
+        }
+        for row in &self.grid {
+            if row.len() != usize::from(width) {
+                return Err("网格行宽与表头不一致".into());
+            }
+            for &index in row {
+                writer.u8(u8::try_from(index).map_err(|_| "调色板索引超过 255".to_string())?);
+            }
+        }
+        Ok(writer.finish())
     }
 
     fn column(&self, x: i32, z: i32) -> &[SolidSpan] {
@@ -149,36 +257,109 @@ impl Scene {
     }
 }
 
+fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn sample() -> File {
-        serde_json::from_str(
-            r#"{"version":1,"origin":[-1,5],"camera":[0,4,0,0,0],
-            "palette":[[],[[2,3,"grass"]]],"grid":[[1,0]]}"#,
-        )
-        .unwrap()
+
+    fn sample() -> Scene {
+        Scene {
+            name: "sample".into(),
+            camera: [0.0, 4.0, 0.0, 0.0, 0.0],
+            preview: true,
+            origin: [-1, 5],
+            repeat: false,
+            palette: vec![
+                Vec::new(),
+                vec![SolidSpan {
+                    start: 2,
+                    end: 3,
+                    base: block::GRASS,
+                    grassy: false,
+                }],
+            ],
+            grid: vec![vec![1, 0]],
+        }
     }
 
     #[test]
     fn finite_and_repeating_scenes_sample_saved_columns_at_negative_origins() {
-        let scene = Scene::from_file("finite", sample()).unwrap();
+        let scene = Scene::from_bytes(&sample().to_bytes().unwrap()).unwrap();
         assert_eq!(scene.column(-1, 5)[0].base, block::GRASS);
         assert!(scene.column(-2, 5).is_empty());
         assert!(scene.column(1, 5).is_empty());
-        let mut file = sample();
-        file.repeat = true;
-        let scene = Scene::from_file("repeat", file).unwrap();
+
+        let mut repeating = sample();
+        repeating.repeat = true;
+        let scene = Scene::from_bytes(&repeating.to_bytes().unwrap()).unwrap();
         assert_eq!(scene.column(-3, -100), scene.column(-1, 5));
     }
 
     #[test]
-    fn invalid_palette_references_and_overlapping_spans_are_rejected() {
-        let mut file = sample();
-        file.grid[0][0] = 2;
-        assert!(Scene::from_file("broken", file).is_err());
-        let mut file = sample();
-        file.palette[1].push((2, 4, "stone".into()));
-        assert!(Scene::from_file("broken", file).is_err());
+    fn round_trips_every_field_and_rejects_corruption() {
+        let scene = sample();
+        let bytes = scene.to_bytes().unwrap();
+        assert_eq!(&bytes[..4], MAGIC);
+        let mut decoded = Scene::from_bytes(&bytes).unwrap();
+        assert_eq!(decoded.name, "", "文件名由 load 填入，字节里不带名字");
+        decoded.name = scene.name.clone();
+        assert_eq!(decoded, scene);
+
+        for cut in 0..bytes.len() {
+            assert!(Scene::from_bytes(&bytes[..cut]).is_err(), "cut={cut}");
+        }
+        let mut wrong_magic = bytes.clone();
+        wrong_magic[0] = b'X';
+        assert!(Scene::from_bytes(&wrong_magic).is_err());
+        let mut wrong_version = bytes.clone();
+        wrong_version[4] = 9;
+        assert!(Scene::from_bytes(&wrong_version).is_err());
+        let mut unknown_flag = bytes.clone();
+        unknown_flag[18] |= 0x80;
+        assert!(Scene::from_bytes(&unknown_flag).is_err());
+        let mut trailing = bytes.clone();
+        trailing.push(0);
+        assert!(Scene::from_bytes(&trailing).is_err());
+    }
+
+    #[test]
+    fn invalid_spans_and_palette_indices_are_rejected() {
+        let mut overlap = sample();
+        overlap.palette[1] = vec![
+            SolidSpan {
+                start: 2,
+                end: 4,
+                base: block::STONE,
+                grassy: false,
+            },
+            SolidSpan {
+                start: 3,
+                end: 5,
+                base: block::STONE,
+                grassy: false,
+            },
+        ];
+        assert!(Scene::from_bytes(&overlap.to_bytes().unwrap()).is_err());
+
+        let mut bad_index = sample();
+        bad_index.grid[0][0] = 2;
+        assert!(Scene::from_bytes(&bad_index.to_bytes().unwrap()).is_err());
+
+        let mut empty_block = sample();
+        empty_block.palette[1][0].base = block::AIR;
+        assert!(Scene::from_bytes(&empty_block.to_bytes().unwrap()).is_err());
+    }
+
+    #[test]
+    fn scene_names_live_next_to_the_scene_files() {
+        assert!(valid_name("occlusion-test"));
+        assert!(!valid_name("../x"));
+        assert!(!valid_name("场景"));
     }
 }

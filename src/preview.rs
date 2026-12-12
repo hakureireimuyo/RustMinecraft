@@ -20,7 +20,14 @@ impl Size {
         let n = expr
             .strip_suffix('x')
             .and_then(|s| s.parse::<u32>().ok())
-            .filter(|&n| n > 0)
+            .ok_or("预览尺寸需要正整数倍数，例如 --size 10x")?;
+        Self::from_multiplier(n)
+    }
+
+    /// 按正整数倍数构造；二进制存档直接存这个倍数。
+    pub fn from_multiplier(n: u32) -> Result<Self, &'static str> {
+        let n = (n > 0)
+            .then_some(n)
             .ok_or("预览尺寸需要正整数倍数，例如 --size 10x")?;
         let chunks = n
             .checked_mul(Self::default().0 as u32)

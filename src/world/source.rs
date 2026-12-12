@@ -8,11 +8,8 @@ use super::{
 };
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
-
 /// 生成算法。与固定地图（`assets/scenes`）互斥：有固定地图时算法不参与。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Algorithm {
     #[default]
     Natural,

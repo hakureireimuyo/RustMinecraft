@@ -1,23 +1,46 @@
-//! 世界配置文件：`worlds/<名字>.json`。
+//! 世界存档：`worlds/<名字>.world`，自有紧凑二进制。
 //!
-//! 世界只保存「怎么生成」的参数，不保存方块改动：地形生成是纯函数，
-//! 同一份配置在 play、preview 和 export 里得到的是同一张地图。
+//! 存档只保存「怎么生成」，不保存方块改动：地形生成是纯函数，
+//! 同一份存档在 play、preview 和 export 里得到的是同一张地图。
+//!
+//! # 布局
+//!
+//! 小端；定长头 + 两个可选字段：
+//!
+//! ```text
+//! 0..4   魔数 "MCWL"
+//! 4..6   格式版本 u16（当前 1）
+//! 6      标志 u8：bit0 = 有种子，bit1 = 有固定地图
+//! 7      生成算法 u8：0 = natural，1 = generation-lod
+//! 8      默认模式 u8：0 = play，1 = preview
+//! 9      采样步长 u8：1、2、4、8
+//! 10..12 预览边长倍数 u16
+//! 12..16 种子 u32（仅当 bit0）
+//! 16..   地图名长度 u16 + UTF-8 字节（仅当 bit1）
+//! ```
+//!
+//! 字段全部定长或带长度前缀，读取时逐项检查：截断、多余字节、未知标志
+//! 和非法枚举都会直接报错，不会悄悄退回默认值。
 
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
-
+use super::binary::{Reader, Writer};
 use super::source::{Algorithm, MapKind};
 use super::surface::ColumnStep;
 use crate::preview::{Preview, Size};
 
-/// 世界文件目录（相对启动目录）。
+/// 世界存档目录（相对启动目录）。
 pub const DIR: &str = "worlds";
-const VERSION: u32 = 1;
+/// 存档扩展名。
+const EXTENSION: &str = "world";
+const MAGIC: &[u8; 4] = b"MCWL";
+const VERSION: u16 = 1;
+const FLAG_SEED: u8 = 1;
+const FLAG_MAP: u8 = 1 << 1;
+const HEADER_LEN: usize = 12;
 
 /// 世界默认打开的界面。`play` / `preview` 命令可以临时覆盖它。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
     #[default]
     Play,
@@ -39,6 +62,43 @@ impl Mode {
             Self::Preview => "preview",
         }
     }
+
+    fn code(self) -> u8 {
+        match self {
+            Self::Play => 0,
+            Self::Preview => 1,
+        }
+    }
+
+    fn decode(code: u8) -> Result<Self, String> {
+        match code {
+            0 => Ok(Self::Play),
+            1 => Ok(Self::Preview),
+            other => Err(format!("未知的打开方式编号: {other}")),
+        }
+    }
+}
+
+fn algorithm_code(algorithm: Algorithm) -> u8 {
+    match algorithm {
+        Algorithm::Natural => 0,
+        Algorithm::GenerationLod => 1,
+    }
+}
+
+fn decode_algorithm(code: u8) -> Result<Algorithm, String> {
+    match code {
+        0 => Ok(Algorithm::Natural),
+        1 => Ok(Algorithm::GenerationLod),
+        other => Err(format!("未知的生成算法编号: {other}")),
+    }
+}
+
+fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -82,14 +142,10 @@ impl WorldSpec {
     }
 
     pub fn path(name: &str) -> Result<PathBuf, String> {
-        let valid = !name.is_empty()
-            && name
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_');
-        if !valid {
+        if !valid_name(name) {
             return Err(format!("非法世界名: {name}（只能用字母、数字、- 和 _）"));
         }
-        Ok(Path::new(DIR).join(format!("{name}.json")))
+        Ok(Path::new(DIR).join(format!("{name}.{EXTENSION}")))
     }
 
     pub fn load(name: &str) -> Result<Self, String> {
@@ -98,12 +154,10 @@ impl WorldSpec {
 
     pub fn load_from(path: &Path) -> Result<Self, String> {
         let bytes = std::fs::read(path).map_err(|err| format!("{}: {err}", path.display()))?;
-        let file: File =
-            serde_json::from_slice(&bytes).map_err(|err| format!("{}: {err}", path.display()))?;
-        Self::from_file(file).map_err(|err| format!("{}: {err}", path.display()))
+        Self::from_bytes(&bytes).map_err(|err| format!("{}: {err}", path.display()))
     }
 
-    /// `force` 为假时拒绝覆盖已有世界文件。
+    /// `force` 为假时拒绝覆盖已有存档。
     pub fn save(&self, name: &str, force: bool) -> Result<PathBuf, String> {
         let path = Self::path(name)?;
         if path.exists() && !force {
@@ -115,8 +169,10 @@ impl WorldSpec {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
         }
-        let json = self.json()?;
-        std::fs::write(&path, json).map_err(|err| format!("{}: {err}", path.display()))?;
+        let bytes = self.to_bytes()?;
+        let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+        std::fs::write(&temp, bytes).map_err(|err| format!("{}: {err}", temp.display()))?;
+        std::fs::rename(&temp, &path).map_err(|err| format!("{}: {err}", path.display()))?;
         Ok(path)
     }
 
@@ -131,20 +187,7 @@ impl WorldSpec {
 
     /// `worlds/` 里的世界名，已排序；目录不存在时返回空列表。
     pub fn names() -> Vec<String> {
-        let Ok(entries) = std::fs::read_dir(DIR) else {
-            return Vec::new();
-        };
-        let mut names: Vec<String> = entries
-            .filter_map(|entry| {
-                let path = entry.ok()?.path();
-                if path.extension()? != "json" {
-                    return None;
-                }
-                path.file_stem()?.to_str().map(str::to_owned)
-            })
-            .collect();
-        names.sort();
-        names
+        scan(EXTENSION)
     }
 
     pub fn map_kind(&self) -> Result<MapKind, String> {
@@ -162,77 +205,97 @@ impl WorldSpec {
         }
     }
 
-    pub fn json(&self) -> Result<String, String> {
-        let file = File::from(self);
-        serde_json::to_string_pretty(&file)
-            .map(|mut json| {
-                json.push('\n');
-                json
-            })
-            .map_err(|err| format!("无法序列化世界配置: {err}"))
+    pub fn to_bytes(&self) -> Result<Vec<u8>, String> {
+        let multiplier =
+            u16::try_from(self.size.multiplier()).map_err(|_| "预览尺寸过大".to_string())?;
+        let mut flags = 0;
+        if self.seed.is_some() {
+            flags |= FLAG_SEED;
+        }
+        if self.map.is_some() {
+            flags |= FLAG_MAP;
+        }
+        let mut writer = Writer::new(HEADER_LEN + 32);
+        writer.bytes(MAGIC);
+        writer.u16(VERSION);
+        writer.u8(flags);
+        writer.u8(algorithm_code(self.algorithm));
+        writer.u8(self.mode.code());
+        writer.u8(self.generation_step.step());
+        writer.u16(multiplier);
+        if let Some(seed) = self.seed {
+            writer.u32(seed);
+        }
+        if let Some(map) = &self.map {
+            let len = u16::try_from(map.len()).map_err(|_| format!("固定地图名过长: {map}"))?;
+            writer.u16(len);
+            writer.bytes(map.as_bytes());
+        }
+        Ok(writer.finish())
     }
 
-    fn from_file(file: File) -> Result<Self, String> {
-        if file.version != VERSION {
-            return Err(format!(
-                "不支持的世界文件版本: {}（当前为 {VERSION}）",
-                file.version
-            ));
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+        let mut reader = Reader::new(bytes);
+        if reader.take(4)? != MAGIC {
+            return Err("不是世界存档（魔数不匹配）".into());
         }
-        let size = Size::parse(&file.size).map_err(str::to_owned)?;
-        let generation_step = ColumnStep::from_step(file.generation_step).ok_or_else(|| {
-            format!("非法采样步长: {}；可用：1、2、4、8", file.generation_step)
-        })?;
+        let version = reader.u16()?;
+        if version != VERSION {
+            return Err(format!("不支持的存档版本: {version}（当前 {VERSION}）"));
+        }
+        let flags = reader.u8()?;
+        if flags & !(FLAG_SEED | FLAG_MAP) != 0 {
+            return Err(format!("无法识别的存档标志: {flags:#04x}"));
+        }
+        let algorithm = decode_algorithm(reader.u8()?)?;
+        let mode = Mode::decode(reader.u8()?)?;
+        let raw_step = reader.u8()?;
+        let generation_step = ColumnStep::from_step(raw_step)
+            .ok_or_else(|| format!("非法采样步长: {raw_step}；可用：1、2、4、8"))?;
+        let size = Size::from_multiplier(u32::from(reader.u16()?)).map_err(str::to_owned)?;
+        let seed = if flags & FLAG_SEED != 0 {
+            Some(reader.u32()?)
+        } else {
+            None
+        };
+        let map = if flags & FLAG_MAP != 0 {
+            let len = usize::from(reader.u16()?);
+            let name = std::str::from_utf8(reader.take(len)?)
+                .map_err(|_| "固定地图名不是 UTF-8".to_string())?;
+            if !valid_name(name) {
+                return Err(format!("非法固定地图名: {name}"));
+            }
+            Some(name.to_owned())
+        } else {
+            None
+        };
+        reader.finish()?;
         Ok(Self {
-            seed: file.seed,
-            algorithm: file.algorithm,
-            map: file.map,
-            mode: file.mode,
+            seed,
+            algorithm,
+            map,
+            mode,
             size,
             generation_step,
         })
     }
 }
 
-/// 磁盘格式。尺寸写成 `4x` 而不是区块数，方便手改。
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct File {
-    version: u32,
-    #[serde(default)]
-    seed: Option<u32>,
-    #[serde(default)]
-    algorithm: Algorithm,
-    #[serde(default)]
-    map: Option<String>,
-    #[serde(default)]
-    mode: Mode,
-    #[serde(default = "default_size")]
-    size: String,
-    #[serde(default = "default_generation_step")]
-    generation_step: u8,
-}
-
-fn default_size() -> String {
-    Size::default().to_string()
-}
-
-fn default_generation_step() -> u8 {
-    ColumnStep::Four.step()
-}
-
-impl From<&WorldSpec> for File {
-    fn from(spec: &WorldSpec) -> Self {
-        Self {
-            version: VERSION,
-            seed: spec.seed,
-            algorithm: spec.algorithm,
-            map: spec.map.clone(),
-            mode: spec.mode,
-            size: spec.size.to_string(),
-            generation_step: spec.generation_step.step(),
-        }
-    }
+fn scan(extension: &str) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(DIR) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .filter_map(|entry| {
+            let path = entry.ok()?.path();
+            if path.extension()? != extension {
+                return None;
+            }
+            path.file_stem()?.to_str().map(str::to_owned)
+        })
+        .collect();
+    names.sort();
+    names
 }
 
 #[cfg(test)]
@@ -241,7 +304,7 @@ mod tests {
 
     fn temp_path() -> PathBuf {
         std::env::temp_dir().join(format!(
-            "minecraft-world-{}-{}.json",
+            "minecraft-world-{}-{}.world",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -251,7 +314,7 @@ mod tests {
     }
 
     #[test]
-    fn round_trips_every_world_parameter() {
+    fn round_trips_every_world_parameter_through_the_file() {
         let path = temp_path();
         let spec = WorldSpec {
             seed: Some(999),
@@ -261,38 +324,76 @@ mod tests {
             size: Size::parse("4x").unwrap(),
             generation_step: ColumnStep::Exact,
         };
-        let json = spec.json().unwrap();
-        assert!(json.contains("\"seed\": 999"));
-        assert!(json.contains("\"size\": \"4x\""));
-        std::fs::write(&path, &json).unwrap();
+        let bytes = spec.to_bytes().unwrap();
+        assert_eq!(&bytes[..4], MAGIC, "存档带魔数");
+        assert!(bytes.len() <= 32, "存档保持紧凑: {} 字节", bytes.len());
+        std::fs::write(&path, &bytes).unwrap();
         assert_eq!(WorldSpec::load_from(&path).unwrap(), spec);
         std::fs::remove_file(path).unwrap();
     }
 
     #[test]
-    fn missing_fields_fall_back_to_defaults_and_bad_values_are_rejected() {
-        let path = temp_path();
-        std::fs::write(&path, r#"{"version":1,"seed":7}"#).unwrap();
-        let spec = WorldSpec::load_from(&path).unwrap();
-        assert_eq!(
-            (spec.seed, spec.algorithm, spec.mode),
-            (Some(7), Algorithm::Natural, Mode::Play)
-        );
-        assert_eq!(
-            (spec.size, spec.generation_step),
-            (Size::default(), ColumnStep::Four)
-        );
+    fn fixed_map_names_round_trip_as_utf8() {
+        let spec = WorldSpec {
+            map: Some("occlusion-test".into()),
+            ..Default::default()
+        };
+        assert_eq!(WorldSpec::from_bytes(&spec.to_bytes().unwrap()).unwrap(), spec);
+    }
 
-        for body in [
-            r#"{"version":2}"#,
-            r#"{"version":1,"generation_step":3}"#,
-            r#"{"version":1,"size":"0x"}"#,
-            r#"{"version":1,"algorithm":"moon"}"#,
-        ] {
-            std::fs::write(&path, body).unwrap();
-            assert!(WorldSpec::load_from(&path).is_err(), "{body}");
+    #[test]
+    fn truncated_and_unknown_archives_are_rejected() {
+        let spec = WorldSpec {
+            seed: Some(1),
+            ..Default::default()
+        };
+        let bytes = spec.to_bytes().unwrap();
+        for cut in 0..bytes.len() {
+            assert!(WorldSpec::from_bytes(&bytes[..cut]).is_err(), "cut={cut}");
         }
-        std::fs::remove_file(path).unwrap();
+
+        let mut wrong_magic = bytes.clone();
+        wrong_magic[0] = b'X';
+        assert!(WorldSpec::from_bytes(&wrong_magic).is_err());
+
+        let mut wrong_version = bytes.clone();
+        wrong_version[4] = 9;
+        assert!(WorldSpec::from_bytes(&wrong_version).is_err());
+
+        let mut unknown_flag = bytes.clone();
+        unknown_flag[6] |= 0x80;
+        assert!(WorldSpec::from_bytes(&unknown_flag).is_err());
+
+        let mut bad_step = bytes.clone();
+        bad_step[9] = 3;
+        assert!(WorldSpec::from_bytes(&bad_step).is_err());
+
+        let mut trailing = bytes.clone();
+        trailing.push(0);
+        assert!(WorldSpec::from_bytes(&trailing).is_err());
+    }
+
+    #[test]
+    fn zero_size_and_invalid_map_names_are_rejected() {
+        let mut bytes = WorldSpec::default().to_bytes().unwrap();
+        bytes[10..12].copy_from_slice(&0u16.to_le_bytes());
+        assert!(WorldSpec::from_bytes(&bytes).is_err());
+
+        let spec = WorldSpec {
+            map: Some("x".into()),
+            ..Default::default()
+        };
+        let mut bytes = spec.to_bytes().unwrap();
+        bytes[HEADER_LEN..HEADER_LEN + 2].copy_from_slice(&0u16.to_le_bytes());
+        assert!(WorldSpec::from_bytes(&bytes).is_err());
+
+        let mut bytes = spec.to_bytes().unwrap();
+        *bytes.last_mut().unwrap() = 0xFF;
+        assert!(WorldSpec::from_bytes(&bytes).is_err(), "非 UTF-8 的地图名");
+
+        let mut bytes = spec.to_bytes().unwrap();
+        *bytes.last_mut().unwrap() = b'/';
+        assert!(WorldSpec::from_bytes(&bytes).is_err(), "地图名不能越出目录");
     }
 
     #[test]
@@ -303,6 +404,12 @@ mod tests {
         for invalid in ["", "a/b", "a b", "../x", "世界"] {
             assert!(WorldSpec::path(invalid).is_err(), "{invalid}");
         }
+        assert!(
+            WorldSpec::path("hills")
+                .unwrap()
+                .to_string_lossy()
+                .ends_with("hills.world")
+        );
     }
 
     #[test]

@@ -16,9 +16,9 @@ use crate::world::surface::ColumnStep;
 const USAGE: &str = "\
 用法：
   minecraft help [<命令>]                    显示帮助；给出命令名时只看该命令
-  minecraft new <名字> [选项]                创建世界并写入 worlds/<名字>.json
+  minecraft new <名字> [选项]                创建世界并写入 worlds/<名字>.world
   minecraft set <名字> [选项]                修改已有世界的参数
-  minecraft show <名字>                      打印世界文件
+  minecraft show <名字>                      查看世界存档（二进制）
   minecraft list                             列出 worlds/ 里的世界
   minecraft maps                             列出生成算法和可加载的固定地图
   minecraft delete <名字>                    删除世界文件
@@ -80,17 +80,17 @@ pub fn help(topic: Option<&str>) -> Result<String, String> {
     let text = match topic {
         "help" => "用法：minecraft help [<命令>]\n\n不带参数时显示总览；给出命令名时只显示该命令。",
         "new" => "用法：minecraft new <名字> [选项]\n\n\
-创建世界并写入 worlds/<名字>.json。已有同名文件时报错，加 --force 覆盖。\n\
+创建世界并写入 worlds/<名字>.world（紧凑二进制存档）。已有同名文件时报错，加 --force 覆盖。\n\
 默认打开方式按固定地图的 preview 标记推断，可以用 --mode 指定。\n\n\
 可用选项：世界参数、--force。",
         "set" => "用法：minecraft set <名字> [选项]\n\n\
 读出已有世界、应用给出的参数后写回；没提到的字段保持不变。\n\
 改变固定地图或算法时，如果没有给 --mode，会重新推断默认打开方式。\n\n\
 可用选项：世界参数（含 --mode）。",
-        "show" => "用法：minecraft show <名字>\n\n把世界文件打印到标准输出。",
+        "show" => "用法：minecraft show <名字>\n\n读出二进制存档并打印可读摘要。",
         "list" => "用法：minecraft list\n\n列出 worlds/ 里每个世界的默认模式、生成来源、种子和预览参数。",
         "maps" => "用法：minecraft maps\n\n列出可用的世界生成算法和 assets/scenes 里的固定地图。",
-        "delete" => "用法：minecraft delete <名字>\n\n删除 worlds/<名字>.json。",
+        "delete" => "用法：minecraft delete <名字>\n\n删除 worlds/<名字>.world。",
         "play" => "用法：minecraft play [<名字>] [选项]\n\n\
 流式加载、无限世界的游戏模式。省略名字时不读世界文件，交给 settings.json 决定生成算法。\n\n\
 可用选项：世界参数、--metrics。",
@@ -524,7 +524,8 @@ pub fn run(request: Request) -> Result<Option<Launch>, String> {
             Ok(None)
         }
         Request::Show(name) => {
-            print!("{}", WorldSpec::load(&name)?.json()?);
+            let spec = WorldSpec::load(&name)?;
+            print!("{}", describe(&name, &spec)?);
             Ok(None)
         }
         Request::Delete(name) => {
@@ -660,6 +661,23 @@ fn summary(spec: &WorldSpec) -> String {
     )
 }
 
+fn describe(name: &str, spec: &WorldSpec) -> Result<String, String> {
+    let path = WorldSpec::path(name)?;
+    let bytes = std::fs::metadata(&path).map_or(0, |meta| meta.len());
+    let source = match &spec.map {
+        Some(map) => format!("固定地图 {map}"),
+        None => format!("算法 {}", spec.algorithm.name()),
+    };
+    let seed = spec.seed.map_or_else(|| "random".into(), |seed| seed.to_string());
+    Ok(format!(
+        "世界 {name}\n  文件: {}（{bytes} 字节，二进制）\n  打开: {}\n  生成: {source}\n  种子: {seed}\n  预览: {}，采样步长 {}\n",
+        path.display(),
+        spec.mode.name(),
+        spec.size,
+        spec.generation_step.step()
+    ))
+}
+
 fn print_worlds() {
     let names = WorldSpec::names();
     if names.is_empty() {
@@ -687,7 +705,7 @@ fn print_maps() {
         println!("  （assets/scenes 为空）");
     }
     for name in scenes {
-        println!("  {name:<16}assets/scenes/{name}.json");
+        println!("  {name:<16}assets/scenes/{name}.scene");
     }
     println!("\n固定地图由 tools/scenes 下的脚本生成，格式见 README。");
 }

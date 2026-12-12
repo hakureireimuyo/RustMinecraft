@@ -57,7 +57,7 @@ def package(packs, output):
                for i, source in enumerate(packs) for path in pack_files(source)]
     exe = build_game()
     entries.append((exe, Path(exe.name)))
-    entries.extend((p, p.relative_to(ROOT)) for p in sorted((ROOT / "assets/scenes").glob("*.json")))
+    entries.extend((p, p.relative_to(ROOT)) for p in sorted((ROOT / "assets/scenes").glob("*.scene")))
     output.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=output.parent, delete=False) as tmp:
         tmp_path = Path(tmp.name)
