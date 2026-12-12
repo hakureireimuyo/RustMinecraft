@@ -39,7 +39,7 @@ use crate::settings::Settings;
 use crate::ui::menu::{Action, MenuLayout};
 use crate::world::World;
 use crate::world::coords::ChunkPos;
-use crate::world::{MapKind, terrain::WORLD_SEED};
+use crate::world::{MapKind, terrain::{TerrainConfig, WORLD_SEED}};
 
 /// 鼠标灵敏度：弧度 / 像素。0.0022 接近 MC 默认手感。
 const MOUSE_SENSITIVITY: f32 = 0.0022;
@@ -122,7 +122,7 @@ pub struct App {
     camera: Camera,
     movement: Option<Movement>,
     preview: Option<PreviewSession>,
-    seed: u32,
+    terrain_config: TerrainConfig,
     map_kind: MapKind,
     free: FreeView,
     input: InputState,
@@ -169,10 +169,15 @@ impl App {
         }).to_ascii_uppercase();
         let seed = preview.filter(|_| natural).map_or(WORLD_SEED, |p| p.seed.unwrap_or_else(|| getrandom::u32().expect("无法获取随机地图种子")));
         log::info!("地图: {} | 种子: {seed} | Hi-Z: {}", kind.name(), settings.hiz);
-        let world = if let Some(p) = preview { World::preview(seed, kind.clone(), p) } else { World::with_map(seed, kind.clone()) };
+        let terrain_config = crate::config::terrain(seed);
+        let world = if let Some(p) = preview {
+            World::preview(terrain_config, kind.clone(), p)
+        } else {
+            World::with_map(terrain_config, kind.clone())
+        };
         Self {
             graphics: None,
-            seed,
+            terrain_config,
             camera: initial_camera(&kind, preview, &world),
             map_kind: kind,
             world,
@@ -488,12 +493,12 @@ impl ApplicationHandler for App {
                     let p = session.profile;
                     match getrandom::u32() {
                         Ok(seed) => {
-                            self.seed = if seed == self.seed { seed.wrapping_add(1) } else { seed };
-                            self.world = World::preview(self.seed, self.map_kind.clone(), p);
+                            self.terrain_config.seed = if seed == self.terrain_config.seed { seed.wrapping_add(1) } else { seed };
+                            self.world = World::preview(self.terrain_config, self.map_kind.clone(), p);
                             self.camera = initial_camera(&self.map_kind, Some(p), &self.world);
                             session.flight.reset();
                             graphics.renderer.bake_preview(&graphics.gpu, &self.world, p.size, self.camera.position);
-                            log::info!("新预览种子: {}", self.seed);
+                            log::info!("新预览种子: {}", self.terrain_config.seed);
                         }
                         Err(e) => log::error!("无法获取新种子，保留当前地图: {e}"),
                     }
@@ -580,7 +585,7 @@ impl ApplicationHandler for App {
                 let stream_chunk = chunk_of(&self.camera);
                 let stream_start = Instant::now();
                 // 自由视角检查激活时的世界与 LOD 快照，不再加载或重建几何。
-                if !preview && !self.free.active() {
+                let refined = if !preview && !self.free.active() {
                     self.world.stream(
                         stream_chunk,
                         self.settings.detail,
@@ -588,8 +593,10 @@ impl ApplicationHandler for App {
                         BUDGET_FULL,
                         BUDGET_SURFACE,
                         stream_start + STREAM_TIME_BUDGET,
-                    );
-                }
+                    )
+                } else {
+                    Vec::new()
+                };
                 let stream_ms = stream_start.elapsed().as_secs_f32() * 1000.0;
 
                 // ---- 6. 渲染 ----
@@ -628,7 +635,7 @@ impl ApplicationHandler for App {
                     } else {
                         let p = self.preview.as_ref().expect("observer has a preview profile").profile;
                         crate::ui::debug_overlay::preview_hint(
-                            self.seed,
+                            self.terrain_config.seed,
                             p.size.blocks(),
                             p.generation as usize,
                         )
@@ -663,6 +670,7 @@ impl ApplicationHandler for App {
                         renderer.update(
                             gpu,
                             world,
+                            &refined,
                             stream_chunk,
                             self.settings.detail,
                             self.settings.distance,

@@ -3,7 +3,7 @@ use std::time::Instant;
 #[test]
 fn finite_preview_is_complete_and_its_outer_faces_can_be_meshed() {
     let p = crate::preview::Preview::default();
-    let world = World::preview(0, MapKind::named("occlusion-test").unwrap(), p);
+    let world = World::preview(TerrainConfig::from_seed(0), MapKind::named("occlusion-test").unwrap(), p);
     let start = p.size.camera(&world);
     assert_eq!(start.position, crate::preview::Size::parse("10x").unwrap().camera(&world).position);
     let local_top = world.slot(ChunkPos::from_block(start.position.x as i32, start.position.z as i32)).unwrap().max_y();
@@ -33,7 +33,7 @@ use crate::world::coords::{CHUNK_SIZE_X, CHUNK_SIZE_Z};
 
 #[test]
 fn occlusion_map_has_hidden_and_visible_targets_from_spawn() {
-    let mut world = World::with_map(0, MapKind::named("occlusion-test").unwrap());
+    let mut world = World::with_map(TerrainConfig::from_seed(0), MapKind::named("occlusion-test").unwrap());
     for z in -2..=3 {
         for x in 0..=2 {
             let pos = ChunkPos::new(x, z);
@@ -70,10 +70,29 @@ fn initial_stream_loads_nearby_chunks_within_the_frame_budget() {
 }
 
 #[test]
+fn terrain_parameters_are_local_to_each_world() {
+    let base = TerrainConfig::from_seed(42);
+    let make = |config| World::with_map(config, MapKind::Natural);
+    let sample = |world: &World| {
+        let surface = world.terrain.generate_surface(ChunkPos::new(-3, 5));
+        (0..CHUNK_SIZE_Z).flat_map(|z| {
+            (0..CHUNK_SIZE_X).map(move |x| (x, z))
+        }).map(|(x, z)| surface.column(x, z).to_vec()).collect::<Vec<_>>()
+    };
+    let original = make(base);
+    let changed = make(TerrainConfig { persistence: 0.9, ..base });
+    let flat = make(TerrainConfig { wobble: false, ..base });
+    let expected = sample(&original);
+    assert_ne!(sample(&changed), expected);
+    assert_ne!(sample(&flat), expected);
+    assert_eq!(sample(&make(base)), expected);
+}
+
+#[test]
 fn parallel_preview_matches_single_thread_generation() {
     let preview = |threads| {
         rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap().install(|| {
-            World::preview(42, MapKind::Natural, crate::preview::Preview::default())
+            World::preview(TerrainConfig::from_seed(42), MapKind::Natural, crate::preview::Preview::default())
         })
     };
     let serial = preview(1);
@@ -108,8 +127,8 @@ fn generation_setting_replaces_distant_data_without_moving_the_camera() {
 fn generation_lod_stream_refines_to_the_original_world() {
     let seed = 20261205;
     let pos = ChunkPos::new(-22, 0);
-    let mut world = World::with_map(seed, MapKind::GenerationLod);
-    let exact = TerrainSource::new(seed, MapKind::Natural).generate_chunk(pos);
+    let mut world = World::with_map(TerrainConfig::from_seed(seed), MapKind::GenerationLod);
+    let exact = TerrainSource::new(TerrainConfig::from_seed(seed), MapKind::Natural).generate_chunk(pos);
     let deadline = || Instant::now() + std::time::Duration::from_secs(30);
     for (cx, step) in [(0, ColumnStep::Eight), (-6, ColumnStep::Four), (-13, ColumnStep::Two)] {
         world.stream(ChunkPos::new(cx, 0), 4, 24, 200, 3000, deadline());
@@ -121,8 +140,10 @@ fn generation_lod_stream_refines_to_the_original_world() {
             (0..CHUNK_SIZE_X).any(|x| far.column(x, z) != exact.surface().column(x, z))
         }));
     }
-    world.stream(pos, 4, 24, 1, 0, deadline());
-    assert!(world.refined_this_frame().contains(&pos));
+    let refined = world.stream(pos, 4, 24, 1, 0, deadline());
+    let no_changes = world.stream(pos, 4, 24, 0, 0, deadline());
+    assert!(no_changes.is_empty());
+    assert!(refined.contains(&pos));
     let near = world.chunk(pos).unwrap();
     for z in 0..CHUNK_SIZE_Z {
         for x in 0..CHUNK_SIZE_X {
@@ -139,7 +160,7 @@ fn surface_steps_follow_the_render_layout_at_any_load_radius() {
     let detail = 8;
     let load = 40;
     let layout = crate::lod::LodLayout::new(detail, load);
-    let mut world = World::with_map(20261205, MapKind::GenerationLod);
+    let mut world = World::with_map(TerrainConfig::from_seed(20261205), MapKind::GenerationLod);
     world.stream(center, detail, load, 500, 200_000, Instant::now() + std::time::Duration::from_secs(30));
     for pos in [ChunkPos::new(13, 0), ChunkPos::new(20, 0), ChunkPos::new(36, 0)] {
         let Some(ChunkSlot::Surface(surface)) = world.slot(pos) else {
@@ -164,7 +185,9 @@ fn upgrading_a_surface_keeps_its_spans_and_occupancy() {
     world.surface_count = 1;
     let before: Vec<_> = (0..CHUNK_SIZE_Y as i32).map(|y| world.block_at(x, y, z)).collect();
 
-    world.generate_batch([(pos, GenerationTarget::Full)]);
+    let mut refined = Vec::new();
+    world.generate_batch([(pos, GenerationTarget::Full)], &mut refined);
+    assert!(refined.is_empty());
 
     assert_eq!((world.full_count(), world.surface_count()), (1, 0));
     assert_eq!(world.column(x, z), spans);

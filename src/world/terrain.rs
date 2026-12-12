@@ -1,8 +1,6 @@
 //! 地表由平原、高原、山脊和谷线共同塑形；稀疏洞室按地貌筛选，空岛单独选址。
 //! 默认近远景共用精确区间；生成 LOD 实验以稀疏列保留地面与空岛主体。
 
-use std::sync::OnceLock;
-
 use crate::world::block::{self, BlockId};
 use crate::world::coords::{CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z, ChunkPos};
 use crate::world::noise::Perlin;
@@ -23,29 +21,30 @@ const ISLAND_DETAIL: f32 = 8.0;
 const TREE_GRID: i32 = 9;
 const TREE_MARGIN: i32 = 6;
 
-static PERSISTENCE: OnceLock<f32> = OnceLock::new();
+/// 决定自然地形的参数；相同参数生成相同地形。
+#[derive(Clone, Copy)]
+pub struct TerrainConfig {
+    pub seed: u32,
+    pub persistence: f32,
+    pub wobble: bool,
+}
 
-/// 覆盖噪声 persistence（必须在第一次生成地形前调用一次）。
-///
-/// 环境变量由 [`crate::config`] 读取并在这里显式注入，地形生成本身因此
-/// 不依赖进程环境。
-pub fn set_persistence(value: f32) {
-    let _ = PERSISTENCE.set(value.clamp(0.1, 0.9));
+impl TerrainConfig {
+    pub fn from_seed(seed: u32) -> Self {
+        Self { seed, persistence: 0.5, wobble: true }
+    }
 }
 
 pub(super) struct Terrain {
-    seed: u32,
+    config: TerrainConfig,
     noise: Perlin,
-    persistence: f32,
 }
 
 impl Terrain {
-    pub(super) fn new(seed: u32) -> Self {
-        let persistence = *PERSISTENCE.get_or_init(|| 0.5);
+    pub(super) fn new(config: TerrainConfig) -> Self {
         Self {
-            seed,
-            noise: Perlin::new(seed),
-            persistence,
+            config,
+            noise: Perlin::new(config.seed),
         }
     }
 
@@ -54,7 +53,7 @@ impl Terrain {
     }
 
     fn relief(&self, x: f32, z: f32) -> (usize, bool) {
-        let r = landforms::sample(&self.noise, self.persistence, x, z);
+        let r = landforms::sample(&self.noise, self.config.persistence, x, z);
         ((r.height.round() as usize).clamp(1, CHUNK_SIZE_Y - 1), r.caves_allowed)
     }
 
@@ -86,13 +85,13 @@ impl Terrain {
     }
 
     fn island_envelope(&self, wx: f32, wz: f32) -> Option<(f32, f32)> {
-        features::island(self.seed, wx, wz)
+        features::island(self.config.seed, wx, wz)
     }
 
     pub(super) fn generate_surface(&self, pos: ChunkPos) -> SurfaceChunk {
         let (ox, oz) = pos.origin();
         let mut field = DensityGrid::new(&self.noise, ox, oz);
-        let mut volume = volume::enabled().then(|| Volume::new(&self.noise, ox, oz));
+        let mut volume = self.config.wobble.then(|| Volume::new(&self.noise, ox, oz));
         let trees = self.trees_for_chunk(volume.as_mut(), ox, oz);
         let mut surface = SurfaceChunk::new();
         let mut spans = Vec::new();
@@ -118,7 +117,7 @@ impl Terrain {
                     None => push_span(&mut spans, 0, height, true),
                 }
 
-                if let Some(gap) = features::cave(self.seed, wx, wz, height, caves_allowed) {
+                if let Some(gap) = features::cave(self.config.seed, wx, wz, height, caves_allowed) {
                     carve(&mut spans, gap);
                 }
 
@@ -150,7 +149,7 @@ impl Terrain {
 
         for grid_z in min_z..=max_z {
             for grid_x in min_x..=max_x {
-                let hash = cell_hash(self.seed, grid_x, grid_z);
+                let hash = cell_hash(self.config.seed, grid_x, grid_z);
                 if hash % 100 >= 48 {
                     continue;
                 }
@@ -177,7 +176,7 @@ impl Terrain {
                 ];
                 let lowest = nearby.iter().copied().chain([height]).min().unwrap();
                 let highest = nearby.iter().copied().chain([height]).max().unwrap();
-                if highest - lowest > 6 || features::cave(self.seed, wx, wz, height, caves_allowed).is_some_and(|gap| gap.end == height) {
+                if highest - lowest > 6 || features::cave(self.config.seed, wx, wz, height, caves_allowed).is_some_and(|gap| gap.end == height) {
                     continue;
                 }
 
@@ -470,11 +469,7 @@ mod tests {
     #[test]
     #[ignore = "release-mode CPU generation experiment"]
     fn generation_lod_benchmark() {
-        let terrain = Terrain {
-            seed: 20261205,
-            noise: Perlin::new(20261205),
-            persistence: 0.5,
-        };
+        let terrain = Terrain::new(TerrainConfig::from_seed(20261205));
         let mut positions: Vec<_> = (-8..=8)
             .flat_map(|z| (-8..=8).map(move |x| ChunkPos::new(x * 23, z * 23)))
             .collect();
@@ -549,11 +544,7 @@ mod tests {
 
     #[test]
     fn natural_columns_are_ordered_and_trees_are_reproducible() {
-        let terrain = Terrain {
-            seed: WORLD_SEED,
-            noise: Perlin::new(WORLD_SEED),
-            persistence: 0.5,
-        };
+        let terrain = Terrain::new(TerrainConfig::from_seed(WORLD_SEED));
         let mut tree_logs = 0;
         let mut tree_leaves = 0;
         let mut verified_tree_determinism = false;
@@ -603,7 +594,7 @@ mod tests {
 
     #[test]
     fn natural_terrain_folds_above_and_below_the_heightfield() {
-        let terrain = Terrain::new(WORLD_SEED);
+        let terrain = Terrain::new(TerrainConfig::from_seed(WORLD_SEED));
         let (mut raised, mut lowered, mut columns) = (0, 0, 0);
         for chunk_z in -2..=2 {
             for chunk_x in -2..=2 {
@@ -644,7 +635,7 @@ mod tests {
 
     #[test]
     fn sparse_caves_have_deep_roofs_and_rare_connected_openings() {
-        let terrain = Terrain::new(42);
+        let terrain = Terrain::new(TerrainConfig::from_seed(42));
         let mut caves = 0;
         let mut entrances = 0;
         let mut connected = false;
@@ -719,8 +710,8 @@ mod tests {
     #[test]
     fn surface_matches_full_and_world_seeds_are_independent() {
         let pos = ChunkPos::new(-2, 1);
-        let a = Terrain::new(1234);
-        let b = Terrain::new(1235);
+        let a = Terrain::new(TerrainConfig::from_seed(1234));
+        let b = Terrain::new(TerrainConfig::from_seed(1235));
         let surface = a.generate_surface(pos);
         let other = b.generate_surface(pos);
         let full = crate::world::chunk::Chunk::from_surface(a.generate_surface(pos));

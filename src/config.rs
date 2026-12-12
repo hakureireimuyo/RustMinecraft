@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use crate::render_mode::RenderMode;
 use crate::settings::Settings;
+use crate::world::terrain::TerrainConfig;
 
 /// 设置文件名（相对启动目录）。
 pub const SETTINGS_FILE: &str = "settings.json";
@@ -60,14 +61,20 @@ pub fn metrics_stage() -> String {
     std::env::var("MC_STAGE").unwrap_or_default()
 }
 
-/// 地形噪声的 persistence 覆盖（`MC_PERSISTENCE`，会改变地形形状）。
-pub fn persistence() -> f32 {
-    std::env::var("MC_PERSISTENCE")
+/// 自然地形的启动参数；换种子时沿用本次运行的噪声与扰动设置。
+pub fn terrain(seed: u32) -> TerrainConfig {
+    let mut config = TerrainConfig::from_seed(seed);
+    if let Some(value) = std::env::var("MC_PERSISTENCE")
         .ok()
         .and_then(|value| value.parse::<f32>().ok())
         .filter(|value| value.is_finite())
-        .unwrap_or(0.5)
-        .clamp(0.1, 0.9)
+    {
+        config.persistence = value.clamp(0.1, 0.9);
+    }
+    if let Ok(value) = std::env::var("MC_WOBBLE") {
+        config.wobble = value != "0";
+    }
+    config
 }
 
 /// 额外的材质包目录（`MC_RESOURCE_PACK`）。

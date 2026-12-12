@@ -4,7 +4,7 @@
 //! - `coords`  : 世界坐标 / 区块坐标 / 局部坐标的换算（坐标系是第一大坑）
 //! - `block`   : 方块 ID 与属性表（贴图层、颜色乘数）
 //! - `chunk`   : 16×512×16 的方块数组
-//! - `terrain` : 地形生成（纯函数，同种子 = 同地形）
+//! - `terrain` : 地形生成（纯函数，相同生成参数 = 相同地形）
 //! - `mesher`  : 区块 → 顶点/索引（面剔除 + 贪心合并 + AO）
 //! - `streaming`：按帧预算加载、升级和卸载区块
 //! - `occlusion`：区块遮挡采样与视线查询
@@ -46,6 +46,7 @@ use surface::{ColumnStep, SolidSpan, SurfaceChunk};
 mod source;
 pub use source::MapKind;
 use source::TerrainSource;
+use terrain::TerrainConfig;
 
 /// 区块的两种精度。
 ///
@@ -110,7 +111,6 @@ impl ChunkSlot {
 pub struct World {
     chunks: HashMap<ChunkPos, ChunkSlot>,
     terrain: TerrainSource,
-    refined: Vec<ChunkPos>,
     memory_bytes: usize,
     /// 待生成的区块及目标精度，按由近到远排列。
     queue: Vec<(ChunkPos, GenerationTarget)>,
@@ -125,26 +125,25 @@ pub struct World {
 }
 
 impl World {
-    pub fn preview(seed: u32, kind: MapKind, profile: crate::preview::Preview) -> Self {
-        let mut world = Self::with_map(seed, kind);
+    pub fn preview(config: TerrainConfig, kind: MapKind, profile: crate::preview::Preview) -> Self {
+        let mut world = Self::with_map(config, kind);
         let half = profile.size.half_chunks();
         for z in -half..half {
             world.generate_batch((-half..half).map(|x| {
                 (ChunkPos::new(x, z), GenerationTarget::Surface(profile.generation))
-            }));
+            }), &mut Vec::new());
         }
         world
     }
 
     pub fn new(seed: u32) -> Self {
-        Self::with_map(seed, MapKind::Natural)
+        Self::with_map(TerrainConfig::from_seed(seed), MapKind::Natural)
     }
 
-    pub fn with_map(seed: u32, kind: MapKind) -> Self {
+    pub fn with_map(config: TerrainConfig, kind: MapKind) -> Self {
         Self {
             chunks: HashMap::new(),
-            terrain: TerrainSource::new(seed, kind),
-            refined: Vec::new(),
+            terrain: TerrainSource::new(config, kind),
             memory_bytes: 0,
             queue: Vec::new(),
             cursor: 0,
@@ -180,10 +179,6 @@ impl World {
     pub fn set_generation_lod(&mut self, enabled: bool) {
         self.terrain.set_generation_lod(enabled);
         self.queue_center = None;
-    }
-
-    pub fn refined_this_frame(&self) -> &[ChunkPos] {
-        &self.refined
     }
 
     pub fn full_count(&self) -> usize {

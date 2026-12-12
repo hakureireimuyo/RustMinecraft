@@ -166,7 +166,7 @@ fn export_rerun(startup: &Startup, output: RerunOutput) {
     profile.seed = Some(seed);
 
     let started = std::time::Instant::now();
-    let world = world::World::preview(seed, kind, profile);
+    let world = world::World::preview(config::terrain(seed), kind, profile);
     let generation_ms = started.elapsed().as_secs_f64() * 1000.0;
 
     let viz_output = match output {
@@ -196,9 +196,6 @@ fn export_rerun(_startup: &Startup, _output: RerunOutput) {
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
-
-    // 环境变量只在这里进入程序：地形噪声的 persistence 必须在生成前固定下来。
-    world::terrain::set_persistence(config::persistence());
 
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let startup = match parse_args(&args) {

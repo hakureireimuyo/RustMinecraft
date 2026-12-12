@@ -4,7 +4,7 @@ use super::{
     coords::ChunkPos,
     scene::Scene,
     surface::{ColumnStep, SurfaceChunk},
-    terrain::Terrain,
+    terrain::{Terrain, TerrainConfig},
 };
 use std::sync::Arc;
 
@@ -46,11 +46,11 @@ pub(super) enum TerrainSource {
 }
 
 impl TerrainSource {
-    pub fn new(seed: u32, kind: MapKind) -> Self {
+    pub fn new(config: TerrainConfig, kind: MapKind) -> Self {
         match kind {
             MapKind::Fixed(scene) => Self::Stored(scene),
             _ => Self::Generated {
-                terrain: Terrain::new(seed),
+                terrain: Terrain::new(config),
                 sparse_far: kind == MapKind::GenerationLod,
             },
         }

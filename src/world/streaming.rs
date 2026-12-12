@@ -29,6 +29,7 @@ impl World {
     ///
     /// 启动和移动都使用相同的逐帧预算，优先处理相机附近的区块。
     /// 在并行小批次之间检查截止时间，不打断已开始的区块生成。
+    /// 返回本次替换了地表内容的坐标，不含首次加载或复用精确地表的升级。
     pub fn stream(
         &mut self,
         center: ChunkPos,
@@ -37,8 +38,8 @@ impl World {
         budget_full: usize,
         budget_surface: usize,
         deadline: Instant,
-    ) {
-        self.refined.clear();
+    ) -> Vec<ChunkPos> {
+        let mut refined = Vec::new();
         let stale = match self.queue_center {
             Some(c) => (c.x - center.x).abs() > QUEUE_SLACK || (c.z - center.z).abs() > QUEUE_SLACK,
             None => true,
@@ -87,17 +88,18 @@ impl World {
             batch.push((pos, target));
             self.cursor += 1;
             if batch.len() == width {
-                self.generate_batch(batch.drain(..));
+                self.generate_batch(batch.drain(..), &mut refined);
             }
         }
-        self.generate_batch(batch);
+        self.generate_batch(batch, &mut refined);
 
         // 相机还未移动到重建队列的阈值时，用剩余预算补齐新进入近景的区块。
         let remaining = budget_full - made_full;
         if remaining > 0 && self.full_center != Some(center) && Instant::now() < deadline {
             self.full_center = Some(center);
-            self.upgrade_full_region(center, detail_radius + FULL_MARGIN, remaining, deadline);
+            self.upgrade_full_region(center, detail_radius + FULL_MARGIN, remaining, deadline, &mut refined);
         }
+        refined
     }
 
     /// 把全细节区里精度不够的区块升级成完整区块。
@@ -109,6 +111,7 @@ impl World {
         radius: i32,
         budget: usize,
         deadline: Instant,
+        refined: &mut Vec<ChunkPos>,
     ) {
         let r2 = (radius as i64) * (radius as i64);
         let mut made = 0usize;
@@ -131,17 +134,18 @@ impl World {
                 }
                 batch.push((pos, GenerationTarget::Full));
                 if batch.len() == width {
-                    self.generate_batch(batch.drain(..));
+                    self.generate_batch(batch.drain(..), refined);
                 }
                 made += 1;
             }
         }
-        self.generate_batch(batch);
+        self.generate_batch(batch, refined);
     }
 
     pub(super) fn generate_batch(
         &mut self,
         batch: impl IntoIterator<Item = (ChunkPos, GenerationTarget)>,
+        refined: &mut Vec<ChunkPos>,
     ) {
         let jobs: Vec<_> = batch
             .into_iter()
@@ -155,7 +159,7 @@ impl World {
                         {
                             Some(surface)
                         } else {
-                            self.refined.push(pos);
+                            refined.push(pos);
                             None
                         }
                     }

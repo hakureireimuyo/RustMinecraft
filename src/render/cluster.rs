@@ -240,6 +240,7 @@ impl Renderer {
         &mut self,
         gpu: &GpuContext,
         world: &World,
+        refined: &[ChunkPos],
         camera_chunk: ChunkPos,
         detail_radius: i32,
         load_radius: i32,
@@ -265,7 +266,7 @@ impl Renderer {
         // 新几何上传时再丢掉。
         self.stale_clusters.clear();
         // A refined column can change boundary faces and AO in neighboring clusters.
-        for pos in world.refined_this_frame() {
+        for pos in refined {
             for dz in -1..=1 {
                 for dx in -1..=1 {
                     let cp = ClusterPos::from_chunk(ChunkPos::new(pos.x + dx, pos.z + dz));

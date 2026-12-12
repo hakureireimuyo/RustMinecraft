@@ -22,7 +22,6 @@
 //! 远处 LOD 仍然走纯高度场，粗采样区域不会补出悬垂——见 README 的 LOD 说明。
 
 use std::ops::Range;
-use std::sync::OnceLock;
 
 use crate::world::coords::{CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z};
 use crate::world::noise::Perlin;
@@ -55,13 +54,6 @@ const HORIZONTAL_SCALE: f32 = 80.0;
 const VERTICAL_SCALE: f32 = 12.0;
 
 type Layer = [[f32; GRID_X]; GRID_Z];
-
-static ENABLED: OnceLock<bool> = OnceLock::new();
-
-/// `MC_WOBBLE=0` 关掉 3D 扰动，退回纯高度场，用于对比改前改后的地貌。
-pub(super) fn enabled() -> bool {
-    *ENABLED.get_or_init(|| std::env::var("MC_WOBBLE").map_or(true, |value| value != "0"))
-}
 
 pub(super) struct Volume<'a> {
     noise: &'a Perlin,
