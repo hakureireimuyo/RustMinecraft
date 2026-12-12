@@ -30,6 +30,8 @@ pub struct Globals {
     pub sky_params: [f32; 4],
     /// x = 雾起点、y = 雾终点（方块）。由 LOD 分层推导，而不是远裁剪面。
     pub fog: [f32; 4],
+    /// x: pixel height parallax; y: normal/AO, reflectance and emission.
+    pub material_flags: [u32; 4],
 }
 
 impl Globals {

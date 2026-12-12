@@ -28,7 +28,7 @@ use crate::render::hud::Hud;
 use crate::render::modes::RenderMode;
 use crate::render::pipeline::{ChunkPipelines, DEPTH_FORMAT};
 use crate::render::uniforms::Globals;
-use crate::texture::BlockTextures;
+use crate::texture::MaterialLibrary;
 use crate::settings::Settings;
 
 use cluster::{ClusterMesh, ClusterPos, PartialCluster};
@@ -108,6 +108,8 @@ impl GeometryTotals {
 }
 
 pub struct Renderer {
+    parallax: bool,
+    surface_shading: bool,
     day_cycle_start: Option<Instant>,
     snapshot_time: Option<f32>,
     pipelines: ChunkPipelines,
@@ -142,9 +144,9 @@ pub struct Renderer {
 }
 
 impl Renderer {
-    pub fn new(gpu: &GpuContext, tiles: Vec<image::RgbaImage>, settings: &Settings, cycle_daylight: bool) -> Self {
+    pub fn new(gpu: &GpuContext, materials: MaterialLibrary, settings: &Settings, cycle_daylight: bool) -> Self {
         let pipelines = pipeline::create_chunk_pipelines(gpu);
-        let textures = BlockTextures::load(&gpu.device, &gpu.queue, tiles);
+        let atlas_bind_group = materials.bind(&gpu.device, &gpu.queue, &pipelines.atlas_layout);
 
         let globals_buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("globals-uniform-buffer"),
@@ -162,20 +164,6 @@ impl Renderer {
             }],
         });
 
-        let atlas_bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("block-textures-bind-group"),
-            layout: &pipelines.atlas_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(textures.view()),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(textures.sampler()),
-                },
-            ],
-        });
 
         let (width, height) = gpu.size();
         let depth_view = create_depth_view(&gpu.device, width, height);
@@ -222,6 +210,8 @@ impl Renderer {
         let hud = Hud::new(&gpu.device, &gpu.queue, gpu.config.format);
 
         Self {
+            parallax: settings.parallax,
+            surface_shading: settings.surface_shading,
             day_cycle_start: cycle_daylight.then(Instant::now),
             snapshot_time: None,
             pipelines,
@@ -284,6 +274,8 @@ impl Renderer {
                 }
             }
         }
+        self.parallax = settings.parallax;
+        self.surface_shading = settings.surface_shading;
         self.shadows_enabled = settings.shadows;
         self.mode = settings.mode;
     }

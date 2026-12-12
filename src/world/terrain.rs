@@ -4,7 +4,6 @@
 use std::sync::OnceLock;
 
 use crate::world::block::{self, BlockId};
-use crate::world::chunk::Chunk;
 use crate::world::coords::{CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z, ChunkPos};
 use crate::world::noise::Perlin;
 use crate::world::surface::{ColumnStep, SolidSpan, SurfaceChunk};
@@ -26,22 +25,14 @@ const TREE_MARGIN: i32 = 6;
 
 static PERSISTENCE: OnceLock<f32> = OnceLock::new();
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MapKind {
-    Natural,
-    GenerationLod,
-    OcclusionTest,
-}
-
 pub(super) struct Terrain {
-    kind: MapKind,
     seed: u32,
     noise: Perlin,
     persistence: f32,
 }
 
 impl Terrain {
-    pub(super) fn new(seed: u32, kind: MapKind) -> Self {
+    pub(super) fn new(seed: u32) -> Self {
         let persistence = *PERSISTENCE.get_or_init(|| {
             std::env::var("MC_PERSISTENCE")
                 .ok()
@@ -51,7 +42,6 @@ impl Terrain {
                 .clamp(0.1, 0.9)
         });
         Self {
-            kind,
             seed,
             noise: Perlin::new(seed),
             persistence,
@@ -67,20 +57,6 @@ impl Terrain {
         ((r.height.round() as usize).clamp(1, CHUNK_SIZE_Y - 1), r.caves_allowed)
     }
 
-    pub(super) fn generate_chunk(&self, pos: ChunkPos) -> Chunk {
-        Chunk::from_surface(self.generate_surface(pos))
-    }
-
-    pub(super) fn approximate_far(&self) -> bool {
-        self.kind == MapKind::GenerationLod
-    }
-
-    pub(super) fn set_generation_lod(&mut self, enabled: bool) {
-        if self.kind != MapKind::OcclusionTest {
-            self.kind = if enabled { MapKind::GenerationLod } else { MapKind::Natural };
-        }
-    }
-
     pub(super) fn generate_far_surface(&self, pos: ChunkPos, step: ColumnStep) -> SurfaceChunk {
         if step == ColumnStep::Exact {
             return self.generate_surface(pos);
@@ -88,15 +64,6 @@ impl Terrain {
         let (ox, oz) = pos.origin();
         let mut surface = SurfaceChunk::at_step(step);
         let step = step as usize;
-        if self.kind == MapKind::OcclusionTest {
-            let exact = occlusion_test_surface(pos);
-            for z in (0..CHUNK_SIZE_Z).step_by(step) {
-                for x in (0..CHUNK_SIZE_X).step_by(step) {
-                    surface.push_column(exact.column(x + step / 2, z + step / 2));
-                }
-            }
-            return surface;
-        }
         let mut spans = Vec::with_capacity(2);
         for z in (0..CHUNK_SIZE_Z).step_by(step) {
             for x in (0..CHUNK_SIZE_X).step_by(step) {
@@ -122,9 +89,6 @@ impl Terrain {
     }
 
     pub(super) fn generate_surface(&self, pos: ChunkPos) -> SurfaceChunk {
-        if self.kind == MapKind::OcclusionTest {
-            return occlusion_test_surface(pos);
-        }
         let (ox, oz) = pos.origin();
         let mut field = DensityGrid::new(&self.noise, ox, oz);
         let mut volume = volume::enabled().then(|| Volume::new(&self.noise, ox, oz));
@@ -312,37 +276,6 @@ struct Tree {
     z: i32,
     base_y: usize,
     trunk_height: usize,
-}
-
-/// Repeating wall, inspection window, open lane and staggered rows of target towers.
-/// World coordinates keep the fixtures identical across chunk and LOD boundaries.
-fn occlusion_test_surface(pos: ChunkPos) -> SurfaceChunk {
-    let (ox, oz) = pos.origin();
-    let mut surface = SurfaceChunk::new();
-    let mut spans = Vec::with_capacity(2);
-    for z in oz..oz + CHUNK_SIZE_Z as i32 {
-        let z = z.rem_euclid(128);
-        for x in ox..ox + CHUNK_SIZE_X as i32 {
-            let x = x.rem_euclid(128);
-            spans.clear();
-            if z < 8 && !(64..96).contains(&x) {
-                if (32..48).contains(&x) {
-                    push_span(&mut spans, 0, 32, false);
-                    push_span(&mut spans, 48, 64, false);
-                } else {
-                    push_span(&mut spans, 0, 64, false);
-                }
-            } else if ((96..112).contains(&z) && x % 32 < 16)
-                || ((64..80).contains(&z) && x % 32 >= 16)
-            {
-                push_material_span(&mut spans, 0, 112, block::DIRT, true);
-            } else {
-                push_span(&mut spans, 0, 4, true);
-            }
-            surface.push_column(&spans);
-        }
-    }
-    surface
 }
 
 fn cell_hash(seed: u32, x: i32, z: i32) -> u32 {
@@ -537,7 +470,6 @@ mod tests {
     #[ignore = "release-mode CPU generation experiment"]
     fn generation_lod_benchmark() {
         let terrain = Terrain {
-            kind: MapKind::GenerationLod,
             seed: 20261205,
             noise: Perlin::new(20261205),
             persistence: 0.5,
@@ -617,7 +549,6 @@ mod tests {
     #[test]
     fn natural_columns_are_ordered_and_trees_are_reproducible() {
         let terrain = Terrain {
-            kind: MapKind::Natural,
             seed: WORLD_SEED,
             noise: Perlin::new(WORLD_SEED),
             persistence: 0.5,
@@ -671,7 +602,7 @@ mod tests {
 
     #[test]
     fn natural_terrain_folds_above_and_below_the_heightfield() {
-        let terrain = Terrain::new(WORLD_SEED, MapKind::Natural);
+        let terrain = Terrain::new(WORLD_SEED);
         let (mut raised, mut lowered, mut columns) = (0, 0, 0);
         for chunk_z in -2..=2 {
             for chunk_x in -2..=2 {
@@ -712,7 +643,7 @@ mod tests {
 
     #[test]
     fn sparse_caves_have_deep_roofs_and_rare_connected_openings() {
-        let terrain = Terrain::new(42, MapKind::Natural);
+        let terrain = Terrain::new(42);
         let mut caves = 0;
         let mut entrances = 0;
         let mut connected = false;
@@ -787,11 +718,11 @@ mod tests {
     #[test]
     fn surface_matches_full_and_world_seeds_are_independent() {
         let pos = ChunkPos::new(-2, 1);
-        let a = Terrain::new(1234, MapKind::Natural);
-        let b = Terrain::new(1235, MapKind::Natural);
+        let a = Terrain::new(1234);
+        let b = Terrain::new(1235);
         let surface = a.generate_surface(pos);
         let other = b.generate_surface(pos);
-        let full = a.generate_chunk(pos);
+        let full = crate::world::chunk::Chunk::from_surface(a.generate_surface(pos));
         assert!(
             (0..CHUNK_SIZE_Z)
                 .any(|z| (0..CHUNK_SIZE_X).any(|x| surface.column(x, z) != other.column(x, z)))

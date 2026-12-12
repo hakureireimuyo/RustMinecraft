@@ -38,7 +38,7 @@ use crate::render::{Renderer, RenderStats};
 use crate::settings::{Action, MenuLayout, Settings};
 use crate::world::World;
 use crate::world::coords::ChunkPos;
-use crate::world::terrain::{MapKind, WORLD_SEED};
+use crate::world::{MapKind, terrain::WORLD_SEED};
 
 /// 鼠标灵敏度：弧度 / 像素。0.0022 接近 MC 默认手感。
 const MOUSE_SENSITIVITY: f32 = 0.0022;
@@ -72,7 +72,6 @@ pub struct App {
     settings: Settings,
     menu_open: bool,
     cursor: Option<(f64, f64)>,
-    natural: bool,
     cpu: String,
     gpu_name: String,
     /// 每秒一行的性能日志（`--metrics` 启动时才创建）
@@ -106,25 +105,29 @@ impl App {
             settings.mode = mode;
         }
         let kind = requested.unwrap_or(if settings.generation_lod { MapKind::GenerationLod } else { MapKind::Natural });
-        if kind != MapKind::OcclusionTest { settings.generation_lod = kind == MapKind::GenerationLod; }
+        let natural = kind.scene().is_none();
+        if natural { settings.generation_lod = kind == MapKind::GenerationLod; }
+        let preview = preview.or_else(|| {
+            kind.scene().filter(|scene| scene.preview).map(|_| crate::preview::Preview {
+                generation: crate::world::surface::ColumnStep::Exact,
+                ..Default::default()
+            })
+        });
         let mut system = sysinfo::System::new();
         system.refresh_cpu_specifics(sysinfo::CpuRefreshKind::nothing());
         let cpu = system.cpus().first().map(|c| c.brand().trim()).filter(|s| !s.is_empty()).unwrap_or_else(|| {
             log::warn!("CPU 型号不可用"); "UNKNOWN"
         }).to_ascii_uppercase();
-        let seed = preview.map_or(WORLD_SEED, |p| p.seed.unwrap_or_else(|| getrandom::u32().expect("无法获取随机地图种子")));
-        log::info!("地图: {kind:?} | 种子: {seed} | Hi-Z: {}", settings.hiz);
-        let world = if let Some(p) = preview { World::preview(seed, kind, p) } else { World::with_map(seed, kind) };
+        let seed = preview.filter(|_| natural).map_or(WORLD_SEED, |p| p.seed.unwrap_or_else(|| getrandom::u32().expect("无法获取随机地图种子")));
+        log::info!("地图: {} | 种子: {seed} | Hi-Z: {}", kind.name(), settings.hiz);
+        let world = if let Some(p) = preview { World::preview(seed, kind.clone(), p) } else { World::with_map(seed, kind.clone()) };
         Self {
             window: None,
             gpu: None,
             renderer: None,
             seed,
+            camera: initial_camera(&kind, preview, &world),
             map_kind: kind,
-            camera: if let Some(p) = preview { p.size.camera(&world) } else { match kind {
-                MapKind::Natural | MapKind::GenerationLod => Camera::default(),
-                MapKind::OcclusionTest => Camera::new(glam::Vec3::new(8.0, 40.0, 56.0), 0.0, 0.0),
-            } },
             world,
             preview_flight: Default::default(),
             free_camera: None,
@@ -141,14 +144,20 @@ impl App {
             metrics_enabled,
             trends: Default::default(),
             show_trends: metrics_enabled,
-            natural: kind != MapKind::OcclusionTest,
             menu_open: false,
             cursor: None,
-            show_debug: true,
+            show_debug: natural || preview.is_none(),
             fps: 0.0,
             overlay: String::new(),
             frame_counter: 0,
         }
+    }
+
+    fn window_title(&self) -> String {
+        let title = self.map_kind.name();
+        let effect = if self.settings.parallax { "ON" } else { "OFF" };
+        let surface = if self.settings.surface_shading { "ON" } else { "OFF" };
+        format!("{title} | Parallax {effect} (P) | PBR surface {surface} (O)")
     }
 
     /// 抓住 / 释放光标。
@@ -186,13 +195,15 @@ impl App {
         let s = &mut self.settings;
         let old = *s;
         match action {
+            Action::Parallax => s.parallax = !s.parallax,
+            Action::Surface => s.surface_shading = !s.surface_shading,
             Action::Hiz => s.hiz = !s.hiz,
             Action::Shadows => s.shadows = !s.shadows,
             Action::Vsync => s.vsync = !s.vsync,
             Action::Detail => s.detail += direction * 2,
             Action::Distance => s.distance += direction * 8,
             Action::Mode => s.mode = if direction > 0 { s.mode.next() } else { s.mode.prev() },
-            Action::Generation if self.natural => {
+            Action::Generation if self.map_kind.scene().is_none() => {
                 s.generation_lod = !s.generation_lod;
                 self.world.set_generation_lod(s.generation_lod);
             }
@@ -213,6 +224,18 @@ impl App {
             "设置变更: hi-z={} shadows={} vsync={} gen_lod={} detail={} distance={} mode={}",
             s.hiz, s.shadows, s.vsync, s.generation_lod, s.detail, s.distance, s.mode.name()
         );
+        if let Some(window) = &self.window {
+            window.set_title(&self.window_title());
+        }
+    }
+}
+
+fn initial_camera(kind: &MapKind, preview: Option<crate::preview::Preview>, world: &World) -> Camera {
+    if let Some(scene) = kind.scene() {
+        let [x, y, z, yaw, pitch] = scene.camera;
+        Camera::new(glam::Vec3::new(x, y, z), yaw, pitch)
+    } else {
+        preview.map_or_else(Camera::default, |p| p.size.camera(world))
     }
 }
 
@@ -227,11 +250,11 @@ impl ApplicationHandler for App {
         // 先把 CPU 密集的素材处理做完（读图 + 缩放），再创建窗口。
         // 否则窗口先出现、主线程还在处理图片，用户会看到几秒白屏。
         let t_tex = Instant::now();
-        let tiles = crate::texture::source::load_tiles();
+        let materials = crate::texture::MaterialLibrary::load().expect("加载 PBR v2 材质失败");
         log::info!("素材加载耗时 {:?}", t_tex.elapsed());
 
         let attributes = Window::default_attributes()
-            .with_title(if self.movement.is_none() { "Minecraft - Terrain Preview" } else { "Minecraft (Rust)" })
+            .with_title(self.window_title())
             .with_inner_size(LogicalSize::new(1280.0, 720.0));
 
         let window = Arc::new(
@@ -242,7 +265,7 @@ impl ApplicationHandler for App {
 
         let gpu = GpuContext::new(window.clone(), self.settings.vsync);
         self.gpu_name = gpu.adapter_info.name.to_ascii_uppercase();
-        let mut renderer = Renderer::new(&gpu, tiles, &self.settings, self.preview.is_none());
+        let mut renderer = Renderer::new(&gpu, materials, &self.settings, self.preview.is_none());
         if let Some(p) = self.preview {
             let start = Instant::now();
             renderer.bake_preview(&gpu, &self.world, p.size, self.camera.position);
@@ -384,18 +407,24 @@ impl ApplicationHandler for App {
                 if self.input.just_pressed(KeyCode::F3) {
                     self.show_debug = !self.show_debug;
                 }
+                if self.input.just_pressed(KeyCode::KeyP) {
+                    self.activate(Action::Parallax, 1);
+                }
+                if self.input.just_pressed(KeyCode::KeyO) {
+                    self.activate(Action::Surface, 1);
+                }
                 if self.input.just_pressed(KeyCode::F6) {
                     self.show_trends = !self.show_trends;
                 }
                 let preview = self.movement.is_none();
-                if self.input.just_pressed(KeyCode::KeyR)
+                if self.map_kind.scene().is_none() && self.input.just_pressed(KeyCode::KeyR)
                     && let (Some(p), Some(gpu), Some(renderer)) = (self.preview, &self.gpu, &mut self.renderer)
                 {
                     match getrandom::u32() {
                         Ok(seed) => {
                             self.seed = if seed == self.seed { seed.wrapping_add(1) } else { seed };
-                            self.world = World::preview(self.seed, self.map_kind, p);
-                            self.camera = p.size.camera(&self.world);
+                            self.world = World::preview(self.seed, self.map_kind.clone(), p);
+                            self.camera = initial_camera(&self.map_kind, Some(p), &self.world);
                             self.preview_flight.reset();
                             renderer.bake_preview(gpu, &self.world, p.size, self.camera.position);
                             log::info!("新预览种子: {}", self.seed);
@@ -465,7 +494,7 @@ impl ApplicationHandler for App {
                         self.input.just_pressed(KeyCode::Space), dt, &self.world);
                     } else if let Some(p) = self.preview {
                         if self.input.just_pressed(KeyCode::Home) {
-                            self.camera = p.size.camera(&self.world);
+                        self.camera = initial_camera(&self.map_kind, Some(p), &self.world);
                             self.preview_flight.reset();
                         } else {
                             let axes = self.input.preview_axes();
@@ -553,7 +582,7 @@ impl ApplicationHandler for App {
 
                 let world = &self.world;
                 let hover = self.hovered().map(|(action, _)| action);
-                let menu = self.menu_open.then_some((&self.settings, self.natural, hover));
+                let menu = self.menu_open.then_some((&self.settings, self.map_kind.scene().is_none(), hover));
                 let (mut mesh_ms, mut render_ms) = (0.0, 0.0);
                 let (mut mesh_build_ms, mut upload_ms) = (0.0, 0.0);
                 if let (Some(gpu), Some(renderer)) = (&mut self.gpu, &mut self.renderer) {

@@ -4,7 +4,7 @@
 
 两种模式都使用 CPU 线程池并行生成区块。游戏模式按由近到远的顺序分批加载，每批之间检查帧预算；线程数不改变同一种子的地形。需要限制线程数时，可在启动前设置 `RAYON_NUM_THREADS`。
 
-**本仓库不提供 PNG 贴图。** 没有贴图也能运行：程序会为缺失的材质生成纯色，例如灰色石头、棕色泥土和绿色草面。已有贴图不受影响。如需替换，请自备有权使用的纹理，并按[纹理资源说明](assets/textures/README.md)配置。
+所有地图共用 [MC PBR v2 材质](docs/materials.md)。草块使用 Blender 导出的颜色与高度，无绑定的方块显示中性回退色。**P** 切换像素高度视差，**O** 切换表面光照（法线、材质 AO、反射、发光）。游戏设置菜单也提供这两项，选择会保存。
 
 ## 快速开始
 
@@ -20,6 +20,24 @@ cargo run --release
 # 显示详细帮助并退出，不打开窗口（也支持 --help 和 -h）
 cargo run --release -- help
 ```
+
+## 携带材质的发行包
+
+材质目录不进入 Git。把 Blender 的导出目录传给打包脚本即可在本机构建发行 ZIP：
+
+```powershell
+python tools/package_release.py --pack assets/pbr/exports
+```
+
+默认输出 `dist/minecraft.zip`。如有多个包，重复传 `--pack`：后一个只覆盖它声明的面。玩家将 ZIP 解压后直接运行，不需要 Git、Python、环境变量或联网下载。程序不记录材质版本。
+
+## 固定场景：离线生成，运行时只读
+
+从仓库根目录运行 `cargo run --release -- --map grass-parallax` 可看草地，换成 `occlusion-test` 可看遮挡场。两者都是 [场景数据](assets/scenes/)，不是引擎内置分支。P 和 O 同时关闭就是基础色加原有世界光照；不更换贴图或几何。
+
+新增场景只需要一个独立脚本。参考 [草地生成器](tools/scenes/grass_platform.py)：向 [公共写入器](tools/scenes/scene_file.py) 提供名称、宽深、相机和每列的 `(起始 Y, 结束 Y, 方块名)`。区间左闭右开、升序不重叠；空列用空列表。支持负原点、有限边界或 X/Z 周期重复。固定预览默认围绕世界原点，较大的场景可显式传 `--preview --size Nx`；流式游戏模式无该预览边界。
+
+例如运行 `python tools/scenes/grass_platform.py` 会重建草地 JSON。将新脚本写出的 `assets/scenes/<名称>.json` 随项目分发，直接用 `--map <名称>` 打开；玩家不需要 Python，也不需要重新编译。保存的调色板引用已注册的方块名，与材质文件及 GPU 层号无关。
 
 ## 浏览与复现地形
 

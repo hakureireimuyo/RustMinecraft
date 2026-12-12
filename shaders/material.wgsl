@@ -1,0 +1,126 @@
+// Intersect the view ray with nearest-neighbor height columns. Visiting texel boundaries
+// rather than fixed depth layers keeps the 16px steps sharp at oblique angles.
+fn parallax_hit(in: VertexOutput, footprint: f32) -> vec4<f32> {
+    let size = vec2<f32>(f32(in.face_info.y));
+    let view = normalize(globals.camera_pos_far.xyz - in.world_pos);
+    let facing = dot(view, in.normal);
+    // Fade unresolved pixels and extreme grazing angles instead of stretching the edge.
+    let strength = smoothstep(0.06, 0.20, facing) * (1.0 - smoothstep(0.4, 1.0, footprint * size.x));
+    let half_range = strength / 16.0;
+    if half_range == 0.0 { return vec4<f32>(in.uv, 0, 0); }
+    let offset = face_uv(in.face_info.x, view) * half_range / max(facing, 0.12);
+    let start = (in.uv + offset) * size;
+    let ray = -2.0 * offset * size;
+    let step_dir = sign(ray);
+    var cell = floor(start);
+    let inv_speed = 1.0 / max(abs(ray), vec2<f32>(1e-8));
+    var boundary = select(start - cell, cell + 1.0 - start, ray > vec2<f32>(0.0)) * inv_speed;
+    boundary = select(vec2<f32>(1e20), boundary, abs(ray) > vec2<f32>(1e-8));
+    var entry = 0.0;
+    var wall = vec2<f32>(0.0);
+    for (var i = 0u; i < 2u * in.face_info.y + 2u; i++) {
+        let pixel_uv = (cell + 0.5) / size;
+        // Heights are raw bytes, sampled at native texel centers.
+        let h = textureSampleLevel(normal_height, block_sampler, pixel_uv, in.layer, 0.0).a * 255.0;
+        let signed_height = (h - 128.0) / select(128.0, 127.0, h >= 128.0);
+        let top = (1.0 - signed_height) * 0.5;
+        if top <= min(boundary.x, boundary.y) {
+            if top < entry { return vec4<f32>(pixel_uv, wall); }
+            return vec4<f32>((start + ray * top) / size, 0, 0);
+        }
+        if boundary.x < boundary.y {
+            entry = boundary.x;
+            boundary.x += inv_speed.x;
+            cell.x += step_dir.x;
+            wall = vec2<f32>(-step_dir.x, 0.0);
+        } else {
+            entry = boundary.y;
+            boundary.y += inv_speed.y;
+            cell.y += step_dir.y;
+            wall = vec2<f32>(0.0, -step_dir.y);
+        }
+    }
+    return vec4<f32>(in.uv, 0, 0);
+}
+
+// Transpose of the face UV projection: the exported DirectX green axis follows PNG rows.
+fn tangent_to_world(face: u32, xy: vec2<f32>) -> vec3<f32> {
+    return vec3<f32>(
+        dot(xy, face_uv(face, vec3<f32>(1, 0, 0))),
+        dot(xy, face_uv(face, vec3<f32>(0, 1, 0))),
+        dot(xy, face_uv(face, vec3<f32>(0, 0, 1)))
+    );
+}
+
+// Cook-Torrance direct specular (GGX distribution, Schlick Fresnel and Smith visibility).
+fn specular_sun(n: vec3<f32>, view: vec3<f32>, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
+    let l = globals.sun.xyz;
+    let h = normalize(l + view + vec3<f32>(0, 1e-6, 0));
+    let nv = max(dot(n, view), 0.001);
+    let nl = max(dot(n, l), 0.0);
+    let nh = clamp(dot(n, h), 0.0, 1.0);
+    let a2 = pow(max(roughness, 0.08), 4.0);
+    let d = 1.0 + nh * nh * (a2 - 1.0);
+    let distribution = a2 / max(3.14159 * d * d, 1e-8);
+    let visibility = 0.5 / max(nl * sqrt(nv*nv*(1.0-a2)+a2) + nv * sqrt(nl*nl*(1.0-a2)+a2), 0.0001);
+    let fresnel = f0 + (1.0-f0) * pow(1.0-clamp(dot(view,h),0.0,1.0),5.0);
+    return sun_color() * globals.sky_params.w * nl * distribution * visibility * fresnel;
+}
+
+// ---------------- 模式 0：最终画面 ----------------
+@fragment
+fn fs_textured(in: VertexOutput) -> @location(0) vec4<f32> {
+    let dx = dpdx(in.uv);
+    let dy = dpdy(in.uv);
+    var uv = in.uv;
+    var surface_normal = in.normal;
+    var wall = false;
+    if globals.material_flags.x != 0u && in.face_info.z != 0u {
+        let hit = parallax_hit(in, max(length(dx), length(dy)));
+        uv = hit.xy;
+        wall = any(hit.zw != vec2<f32>(0.0));
+        if wall { surface_normal = tangent_to_world(in.face_info.x, hit.zw); }
+    }
+    var material_ao = 1.0;
+    if globals.material_flags.y != 0u && in.face_info.w != 0u {
+        let data = textureSampleGrad(normal_height, block_sampler, uv, in.layer, dx, dy);
+        material_ao = data.b;
+        if !wall {
+            let xy = (data.rg * 255.0 - 128.0) / 127.0;
+            surface_normal = normalize(tangent_to_world(in.face_info.x, xy)
+                + in.normal * sqrt(max(1.0 - dot(xy,xy), 0.0)));
+        }
+    }
+    let texel = textureSampleGrad(block_textures, block_sampler, uv, in.layer, dx, dy);
+    if texel.a < 0.5 {
+        discard;
+    }
+    let dist = distance(globals.camera_pos_far.xyz, in.world_pos);
+
+    // 粗 LOD 没有 AO。近处缝隙压暗，远处平滑过渡到无遮挡。
+    let occlusion = (1.0 - in.ao * in.ao) * (1.0 - smoothstep(100.0, 210.0, dist));
+    let visibility = sun_visibility(in.world_pos, in.normal);
+    let ambient_shadow = mix(0.58, 1.0, visibility);
+    var sky_light = in.sky_light;
+    var sun_light = in.sun_light;
+    if any(surface_normal != in.normal) {
+        sky_light = ambient_light(surface_normal);
+        sun_light = direct_light(surface_normal);
+    }
+    let ambient = sky_light * (1.0 - 0.78 * occlusion) * ambient_shadow * material_ao;
+    let direct = sun_light * (1.0 - 0.62 * occlusion) * visibility;
+    var lit_color = texel.rgb * (ambient + direct);
+    if globals.material_flags.y != 0u {
+        let p = textureSampleGrad(surface_params, block_sampler, uv, in.layer, dx, dy);
+        let roughness = (1.0 - p.r) * (1.0 - p.r);
+        let f0 = mix(vec3<f32>(p.g), texel.rgb, p.b);
+        let view = normalize(globals.camera_pos_far.xyz - in.world_pos);
+        lit_color = lit_color * (1.0 - p.b) * (1.0 - f0)
+            + specular_sun(surface_normal, view, roughness, f0) * visibility + texel.rgb * p.a;
+    }
+
+    // 在同一线性色彩空间中混合雾色和天空清屏色。
+    // 雾的起止由渲染距离决定，和 LOD 最外层一起收尾，避免远裁剪面出现硬边。
+    let fog = smoothstep(globals.fog.x, globals.fog.y, dist);
+    return vec4<f32>(mix(lit_color, globals.sky_color.rgb, fog * fog), 1.0);
+}

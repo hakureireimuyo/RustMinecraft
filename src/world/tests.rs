@@ -3,7 +3,7 @@ use std::time::Instant;
 #[test]
 fn finite_preview_is_complete_and_its_outer_faces_can_be_meshed() {
     let p = crate::preview::Preview::default();
-    let world = World::preview(0, MapKind::OcclusionTest, p);
+    let world = World::preview(0, MapKind::named("occlusion-test").unwrap(), p);
     let start = p.size.camera(&world);
     assert_eq!(start.position, crate::preview::Size::parse("10x").unwrap().camera(&world).position);
     let local_top = world.slot(ChunkPos::from_block(start.position.x as i32, start.position.z as i32)).unwrap().max_y();
@@ -33,7 +33,7 @@ use crate::world::coords::{CHUNK_SIZE_X, CHUNK_SIZE_Z};
 
 #[test]
 fn occlusion_map_has_hidden_and_visible_targets_from_spawn() {
-    let mut world = World::with_map(0, MapKind::OcclusionTest);
+    let mut world = World::with_map(0, MapKind::named("occlusion-test").unwrap());
     for z in -2..=3 {
         for x in 0..=2 {
             let pos = ChunkPos::new(x, z);
@@ -109,7 +109,7 @@ fn generation_lod_stream_refines_to_the_original_world() {
     let seed = 20261205;
     let pos = ChunkPos::new(-22, 0);
     let mut world = World::with_map(seed, MapKind::GenerationLod);
-    let exact = Terrain::new(seed, MapKind::Natural).generate_chunk(pos);
+    let exact = TerrainSource::new(seed, MapKind::Natural).generate_chunk(pos);
     let deadline = || Instant::now() + std::time::Duration::from_secs(30);
     for (cx, step) in [(0, ColumnStep::Eight), (-6, ColumnStep::Four), (-13, ColumnStep::Two)] {
         world.stream(ChunkPos::new(cx, 0), 4, 24, 200, 3000, deadline());

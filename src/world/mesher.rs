@@ -79,14 +79,14 @@ const FACES: [Face; 6] = [
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct QuadKey {
-    layer: u8,
+    block: BlockId,
     ao: [u8; 4],
 }
 
 impl QuadKey {
-    fn new(id: BlockId, face: usize) -> Self {
+    fn new(id: BlockId) -> Self {
         Self {
-            layer: block::info(id).materials[face],
+            block: id,
             ao: [4; 4],
         }
     }
@@ -162,7 +162,7 @@ impl MeshBuilder {
                         p.map(|value| value as u16),
                         face_index as u32,
                         key.ao[i],
-                        key.layer,
+                        key.block,
                         area,
                     ));
                 }
@@ -321,7 +321,7 @@ fn mesh_full(mesh: &mut MeshBuilder, height: usize, sample: impl Fn([i32; 3]) ->
                     if block::is_air(id) || opaque(p) {
                         continue;
                     }
-                    let mut key = QuadKey::new(id, direction);
+                    let mut key = QuadKey::new(id);
                     for (i, corner) in face.corners.iter().enumerate() {
                         let mut a = p;
                         let mut b = p;
@@ -358,7 +358,7 @@ fn exposed_key(
     v: usize,
     opaque: Option<&dyn Fn([i32; 3]) -> bool>,
 ) -> QuadKey {
-    let mut key = QuadKey::new(id, direction);
+    let mut key = QuadKey::new(id);
     if let Some(opaque) = opaque {
         let face = &FACES[direction];
         let (au, av) = face.axes;

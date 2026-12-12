@@ -17,6 +17,7 @@ struct Globals {
     inv_view_proj: mat4x4<f32>,
     sky_params: vec4<f32>,
     fog: vec4<f32>,
+    material_flags: vec4<u32>,
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;
@@ -33,6 +34,21 @@ struct ClusterOrigin {
 @group(3) @binding(0) var shadow_map: texture_depth_2d;
 @group(3) @binding(1) var shadow_sampler: sampler_comparison;
 
+struct MaterialFace {
+    layer: u32,
+    resolution: u32,
+    height: u32,
+    normal_ao: u32,
+};
+@group(1) @binding(2) var normal_height: texture_2d_array<f32>;
+@group(1) @binding(3) var surface_params: texture_2d_array<f32>;
+@group(1) @binding(4) var<storage, read> face_materials: array<MaterialFace>;
+
+fn material_for(packed: u32, face: u32) -> MaterialFace {
+    let block = (packed >> 8u) & 0xffffu;
+    return face_materials[block * 6u + face];
+}
+
 struct VertexInput {
     @location(0) local_pos: vec4<u32>,
     @location(1) packed: u32,
@@ -48,6 +64,7 @@ struct VertexOutput {
     @location(5) area: f32,
     @location(6) @interpolate(flat) sky_light: vec3<f32>,
     @location(7) @interpolate(flat) sun_light: vec3<f32>,
+    @location(8) @interpolate(flat) face_info: vec4<u32>, // face, native size, height present, normal/AO present
 };
 
 // 面序号 → 法线（顺序必须和 Rust 侧 FACES 一致）
@@ -80,14 +97,29 @@ const SKY_LIGHT: vec3<f32> = vec3<f32>(0.42, 0.53, 0.68);
 const GROUND_BOUNCE: vec3<f32> = vec3<f32>(0.21, 0.17, 0.14);
 const NIGHT_LIGHT: vec3<f32> = vec3<f32>(0.025, 0.035, 0.085);
 
+fn ambient_light(n: vec3<f32>) -> vec3<f32> {
+    let sky = mix(GROUND_BOUNCE, SKY_LIGHT, n.y * 0.5 + 0.5);
+    return mix(NIGHT_LIGHT, sky, globals.sky_params.w);
+}
+
+fn sun_color() -> vec3<f32> {
+    return mix(vec3<f32>(1.0, 0.38, 0.18), SUN_COLOR, smoothstep(0.0, 0.55, globals.sun.y));
+}
+
+fn direct_light(n: vec3<f32>) -> vec3<f32> {
+    let ndl = dot(n, globals.sun.xyz);
+    return sun_color() * (0.95 * globals.sky_params.w * max(ndl, 0.0))
+        + vec3<f32>(0.20, 0.30, 0.58) * (0.14 * (1.0 - globals.sky_params.w) * max(-ndl, 0.0));
+}
+
 @vertex
 fn vs_main(in: VertexInput) -> VertexOutput {
     var out: VertexOutput;
 
     let face = (in.packed >> 0u) & 0x7u;
     let ao_level = (in.packed >> 3u) & 0x7u;
-    let layer = (in.packed >> 8u) & 0xFFu;
-    let area = (in.packed >> 16u) & 0xFFu;
+    let material = material_for(in.packed, face);
+    let area = (in.packed >> 24u) & 0xFFu;
 
     // 局部坐标（整数）→ 世界坐标
     let local = vec3<f32>(f32(in.local_pos.x), f32(in.local_pos.y), f32(in.local_pos.z));
@@ -104,17 +136,12 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     out.normal = normal;
     out.uv = face_uv(face, world);
     out.ao = f32(ao_level) * 0.25;
-    out.layer = layer;
+    out.layer = material.layer;
     out.world_pos = world;
     out.area = f32(area);
-    let daylight = globals.sky_params.w;
-    let day_ambient = mix(GROUND_BOUNCE, SKY_LIGHT, normal.y * 0.5 + 0.5);
-    out.sky_light = mix(NIGHT_LIGHT, day_ambient, daylight);
-
-    let warm_sun = mix(vec3<f32>(1.0, 0.38, 0.18), SUN_COLOR, smoothstep(0.0, 0.55, globals.sun.y));
-    let sun_amount = 0.95 * daylight * max(dot(normal, globals.sun.xyz), 0.0);
-    let moon_amount = 0.14 * (1.0 - daylight) * max(dot(normal, -globals.sun.xyz), 0.0);
-    out.sun_light = warm_sun * sun_amount + vec3<f32>(0.20, 0.30, 0.58) * moon_amount;
+    out.face_info = vec4<u32>(face, material.resolution, material.height, material.normal_ao);
+    out.sky_light = ambient_light(normal);
+    out.sun_light = direct_light(normal);
     return out;
 }
 
@@ -130,13 +157,13 @@ fn face_shade(n: vec3<f32>) -> f32 {
 @vertex
 fn vs_shadow(in: VertexInput) -> ShadowVertexOutput {
     let face = (in.packed >> 0u) & 0x7u;
-    let layer = (in.packed >> 8u) & 0xFFu;
+    let material = material_for(in.packed, face);
     let local = vec3<f32>(f32(in.local_pos.x), f32(in.local_pos.y), f32(in.local_pos.z));
     let world = local + cluster.origin.xyz;
     var out: ShadowVertexOutput;
     out.position = globals.light_view_proj * vec4<f32>(world, 1.0);
     out.uv = face_uv(face, world);
-    out.layer = layer;
+    out.layer = material.layer;
     return out;
 }
 
@@ -276,29 +303,6 @@ fn fs_sky(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
     }
 
     return vec4<f32>(color, 1.0);
-}
-
-// ---------------- 模式 0：最终画面 ----------------
-@fragment
-fn fs_textured(in: VertexOutput) -> @location(0) vec4<f32> {
-    let texel = textureSample(block_textures, block_sampler, in.uv, in.layer);
-    if texel.a < 0.5 {
-        discard;
-    }
-    let dist = distance(globals.camera_pos_far.xyz, in.world_pos);
-
-    // 粗 LOD 没有 AO。近处缝隙压暗，远处平滑过渡到无遮挡。
-    let occlusion = (1.0 - in.ao * in.ao) * (1.0 - smoothstep(100.0, 210.0, dist));
-    let visibility = sun_visibility(in.world_pos, in.normal);
-    let ambient_shadow = mix(0.58, 1.0, visibility);
-    let light = in.sky_light * (1.0 - 0.78 * occlusion) * ambient_shadow
-              + in.sun_light * (1.0 - 0.62 * occlusion) * visibility;
-    let lit_color = texel.rgb * light;
-
-    // 在同一线性色彩空间中混合雾色和天空清屏色。
-    // 雾的起止由渲染距离决定，和 LOD 最外层一起收尾，避免远裁剪面出现硬边。
-    let fog = smoothstep(globals.fog.x, globals.fog.y, dist);
-    return vec4<f32>(mix(lit_color, globals.sky_color.rgb, fog * fog), 1.0);
 }
 
 // ---------------- 模式 1/2：纯几何 ----------------

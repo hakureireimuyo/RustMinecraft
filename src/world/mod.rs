@@ -34,6 +34,7 @@ mod streaming;
 #[cfg(feature = "rerun")]
 pub(crate) mod viz;
 pub mod surface;
+pub mod scene;
 pub mod terrain;
 
 use std::collections::HashMap;
@@ -42,7 +43,9 @@ use block::BlockId;
 use chunk::Chunk;
 use coords::{CHUNK_SIZE_Y, ChunkPos};
 use surface::{ColumnStep, SolidSpan, SurfaceChunk};
-use terrain::{MapKind, Terrain};
+mod source;
+pub use source::MapKind;
+use source::TerrainSource;
 
 /// 区块的两种精度。
 ///
@@ -106,7 +109,7 @@ impl ChunkSlot {
 
 pub struct World {
     chunks: HashMap<ChunkPos, ChunkSlot>,
-    terrain: Terrain,
+    terrain: TerrainSource,
     refined: Vec<ChunkPos>,
     memory_bytes: usize,
     /// 待生成的区块及目标精度，按由近到远排列。
@@ -140,7 +143,7 @@ impl World {
     pub fn with_map(seed: u32, kind: MapKind) -> Self {
         Self {
             chunks: HashMap::new(),
-            terrain: Terrain::new(seed, kind),
+            terrain: TerrainSource::new(seed, kind),
             refined: Vec::new(),
             memory_bytes: 0,
             queue: Vec::new(),

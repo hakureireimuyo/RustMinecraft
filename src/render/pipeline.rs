@@ -53,7 +53,9 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
         .device
         .create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("chunk-shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../../shaders/chunk.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(concat!(
+                include_str!("../../shaders/chunk.wgsl"), "\n", include_str!("../../shaders/material.wgsl")
+            ).into()),
         });
 
     // group 0 / binding 0：uniform buffer
@@ -73,30 +75,31 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
             }],
         });
 
-    // group 1：纹理数组 + 采样器
-    let atlas_layout = gpu
-        .device
-        .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("atlas-bind-group-layout"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2Array,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
-        });
+    let texture_entry = |binding| wgpu::BindGroupLayoutEntry {
+        binding, visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false,
+        }, count: None,
+    };
+    let atlas_layout = gpu.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("block-material-layout"),
+        entries: &[
+            texture_entry(0),
+            wgpu::BindGroupLayoutEntry {
+                binding: 1, visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None,
+            },
+            texture_entry(2), texture_entry(3),
+            wgpu::BindGroupLayoutEntry {
+                binding: 4, visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false, min_binding_size: None,
+                }, count: None,
+            },
+        ],
+    });
 
     // group 2：每个聚簇的原点（顶点着色器里 world = local + origin）
     let cluster_layout = gpu

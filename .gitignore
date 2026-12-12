@@ -3,4 +3,7 @@
 /settings.*.tmp
 /metrics/
 .VSCodeCounter/
-assets/textures/*.png
+/assets/textures/
+/assets/pbr/
+/dist/
+/tools/scenes/__pycache__/

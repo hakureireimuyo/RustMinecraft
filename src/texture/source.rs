@@ -1,178 +1,333 @@
-//! Resolve numeric material IDs through built-in and external resource maps.
-
-use std::collections::BTreeMap;
-use std::path::{Component, Path, PathBuf};
-
-use image::{RgbaImage, imageops};
+//! Read the v2 block/face bindings first, then decode only the packed images they use.
+use super::{FaceBinding, MaterialLibrary};
 use crate::world::block;
+use image::{Rgba, RgbaImage, imageops};
+use serde::Deserialize;
+use std::{
+    collections::HashMap,
+    path::{Component, Path, PathBuf},
+};
 
-const BUILTIN_ROOT: &str = "assets/textures";
-const BUILTIN_MAP: &str = include_str!("../../assets/textures/materials.json");
-const RESOURCE_MAP_FILE: &str = "materials.json";
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+const FACE_NAMES: [&str; 6] = ["right", "left", "top", "bottom", "front", "back"];
 
-/// 运行时统一的方块贴图边长（像素）。
-///
-/// 按 16×16 像素风定：源图小于它时用**最近邻**放大，色块边缘保持锐利；
-/// 源图大于它时用 **Lanczos3** 缩小，避免大面积降采样的走样。
-const TARGET_TILE_SIZE: u32 = 16;
-
-type MaterialMap = BTreeMap<u8, String>;
-
-/// Read all texture-array layers in material-ID order.
-///
-/// `MC_RESOURCE_PACK` may point to a directory with a `materials.json` file.
-/// Entries in that map override built-in paths for the same numeric IDs.
-pub fn load_tiles() -> Vec<RgbaImage> {
-    let builtin = parse_map(BUILTIN_MAP).expect("built-in material map is invalid");
-    let mut overrides = MaterialMap::new();
-    let mut override_root = None;
-
-    if let Some(path) = std::env::var_os("MC_RESOURCE_PACK") {
-        let root = PathBuf::from(path);
-        match std::fs::read_to_string(root.join(RESOURCE_MAP_FILE)) {
-            Ok(contents) => match parse_map(&contents) {
-                Ok(map) => {
-                    log::info!(
-                        "读取外置资源包映射：{}（{} 个材质）",
-                        root.display(),
-                        map.len()
-                    );
-                    overrides = map;
-                    override_root = Some(root);
-                }
-                Err(err) => log::warn!("外置资源包映射无效，使用内置映射：{err}"),
-            },
-            Err(err) => log::warn!(
-                "无法读取外置资源包映射 {}：{err}；使用内置映射",
-                root.join(RESOURCE_MAP_FILE).display()
-            ),
+#[derive(Deserialize)]
+struct Blocks {
+    format_version: u32,
+    blocks: Vec<Block>,
+}
+#[derive(Deserialize)]
+struct Block {
+    // Blender v2 originally used name as its stable key, before a separate display name.
+    id: Option<String>,
+    #[serde(default)]
+    name: String,
+    faces: HashMap<String, Option<String>>,
+    face_exports: HashMap<String, Option<String>>,
+}
+#[derive(Deserialize)]
+struct Manifest {
+    format_version: u32,
+    texture_sets: Vec<Material>,
+    exports: Vec<Export>,
+}
+#[derive(Deserialize)]
+struct Export {
+    file: String,
+    files: HashMap<String, PathBuf>,
+}
+#[derive(Deserialize)]
+struct Material {
+    name: String,
+    resolution: u32,
+    channel_data: Channels,
+}
+#[derive(Deserialize)]
+struct Channels {
+    color: Channel<[u8; 3]>,
+    opacity: Channel<u8>,
+    normal_xy: Channel<[u8; 2]>,
+    ao: Channel<u8>,
+    height: Channel<u8>,
+    smoothness: Channel<u8>,
+    metallic: Channel<u8>,
+    f0: Channel<u8>,
+    emissive: Channel<u8>,
+}
+#[derive(Deserialize)]
+#[serde(tag = "state", rename_all = "lowercase")]
+enum Channel<T> {
+    Texture,
+    #[serde(alias = "default")]
+    Constant {
+        value: T,
+    },
+}
+impl<T: Copy + PartialEq> Channel<T> {
+    fn textured(&self) -> bool {
+        matches!(self, Self::Texture)
+    }
+    fn value(&self, sample: T) -> T {
+        match self {
+            Self::Texture => sample,
+            Self::Constant { value } => *value,
         }
     }
+    fn differs(&self, neutral: T) -> bool {
+        self.textured() || self.value(neutral) != neutral
+    }
+}
 
-    let max_id = builtin
-        .keys()
-        .chain(overrides.keys())
-        .copied()
-        .max()
-        .unwrap_or(0);
-    let builtin_root = Path::new(BUILTIN_ROOT);
-    let mut tiles = Vec::with_capacity(max_id as usize + 1);
+struct Tile {
+    color: RgbaImage,
+    normal: RgbaImage,
+    surface: RgbaImage,
+    has_height: bool,
+    has_normal_ao: bool,
+}
 
-    for id in 0..=max_id {
-        let loaded_override = overrides.get(&id).and_then(|path| {
-            let root = override_root.as_deref()?;
-            match load_image(root, path) {
-                Ok(image) => Some(image),
-                Err(err) => {
-                    log::warn!("材质 {id} 的外置贴图 {path} 加载失败：{err}；尝试本地贴图");
-                    None
+impl Tile {
+    fn missing() -> Self {
+        let pixel = |rgba| RgbaImage::from_pixel(1, 1, Rgba(rgba));
+        Self {
+            color: pixel([128, 128, 128, 255]),
+            normal: pixel([128, 128, 255, 128]),
+            surface: pixel([75, 10, 0, 0]),
+            has_height: false,
+            has_normal_ao: false,
+        }
+    }
+    fn decode(root: &Path, export: &Export, material: &Material) -> Result<Self> {
+        let n = material.resolution;
+        if !matches!(n, 16 | 32 | 64 | 128) {
+            return Err(format!("unsupported tile resolution: {n}").into());
+        }
+        let c = &material.channel_data;
+        let read = |key: &str, needed: bool| -> Result<RgbaImage> {
+            if !needed {
+                return Ok(RgbaImage::new(n, n));
+            }
+            let rel = export
+                .files
+                .get(key)
+                .ok_or_else(|| format!("{}: missing {key}", export.file))?;
+            if rel
+                .components()
+                .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
+            {
+                return Err(format!("invalid pack path: {}", rel.display()).into());
+            }
+            let path = root.join(rel);
+            let img = image::open(&path)
+                .map_err(|e| format!("{}: {e}", path.display()))?
+                .to_rgba8();
+            if img.dimensions() != (n, n) {
+                return Err(format!("{}: expected {n}x{n}", path.display()).into());
+            }
+            Ok(img)
+        };
+        let mut color = read("color", c.color.textured() || c.opacity.textured())?;
+        let mut normal = read(
+            "normal",
+            c.normal_xy.textured() || c.ao.textured() || c.height.textured(),
+        )?;
+        let mut surface = read(
+            "pbr",
+            c.smoothness.textured()
+                || c.metallic.textured()
+                || c.f0.textured()
+                || c.emissive.textured(),
+        )?;
+        for p in color.pixels_mut() {
+            let [r, g, b] = c.color.value([p[0], p[1], p[2]]);
+            *p = Rgba([r, g, b, c.opacity.value(p[3])]);
+        }
+        for p in normal.pixels_mut() {
+            let [x, y] = c.normal_xy.value([p[0], p[1]]);
+            *p = Rgba([x, y, c.ao.value(p[2]), c.height.value(p[3])]);
+        }
+        for p in surface.pixels_mut() {
+            let metal = c.metallic.value(if p[1] == 255 { 255 } else { 0 }) == 255;
+            // Separate the categorical metal flag before filtering or building mipmaps.
+            let dielectric = if metal { 10 } else { c.f0.value(p[1]) };
+            *p = Rgba([
+                c.smoothness.value(p[0]),
+                dielectric,
+                if metal { 255 } else { 0 },
+                c.emissive.value(p[3]),
+            ]);
+        }
+        Ok(Self {
+            color,
+            normal,
+            surface,
+            has_height: c.height.differs(128),
+            has_normal_ao: c.normal_xy.differs([128, 128]) || c.ao.differs(255),
+        })
+    }
+}
+
+struct Pack {
+    root: PathBuf,
+    blocks: Vec<Block>,
+    materials: HashMap<String, Material>,
+    exports: HashMap<String, Export>,
+}
+impl Pack {
+    fn decode(&self, export: &str, material: &str) -> Result<Tile> {
+        let export = self
+            .exports
+            .get(export)
+            .ok_or_else(|| format!("missing export {export}"))?;
+        let material = self
+            .materials
+            .get(material)
+            .ok_or_else(|| format!("missing material {material}"))?;
+        Tile::decode(&self.root, export, material)
+    }
+
+    fn open(root: PathBuf) -> Result<Self> {
+        let blocks: Blocks = serde_json::from_slice(&std::fs::read(root.join("blocks.json"))?)?;
+        let manifest: Manifest =
+            serde_json::from_slice(&std::fs::read(root.join("manifest.json"))?)?;
+        if (blocks.format_version, manifest.format_version) != (2, 2) {
+            return Err("expected MC PBR v2".into());
+        }
+        Ok(Self {
+            root,
+            blocks: blocks.blocks,
+            materials: manifest
+                .texture_sets
+                .into_iter()
+                .map(|m| (m.name.clone(), m))
+                .collect(),
+            exports: manifest
+                .exports
+                .into_iter()
+                .map(|e| (e.file.clone(), e))
+                .collect(),
+        })
+    }
+}
+
+impl MaterialLibrary {
+    pub fn load() -> Result<Self> {
+        let directory = crate::assets::root().join("pbr");
+        let mut roots = Vec::new();
+        if directory.is_dir() {
+            for entry in std::fs::read_dir(directory)? {
+                let path = entry?.path();
+                if path.join("blocks.json").is_file() {
+                    roots.push(path);
                 }
             }
-        });
-        let image = loaded_override.or_else(|| {
-            builtin
-                .get(&id)
-                .and_then(|path| match load_image(builtin_root, path) {
-                    Ok(image) => Some(image),
-                    Err(image::ImageError::IoError(err)) if err.kind() == std::io::ErrorKind::NotFound => None,
-                    Err(err) => {
-                        log::warn!("材质 {id} 的本地贴图 {path} 加载失败：{err}");
-                        None
-                    }
-                })
-        });
-        tiles.push(image.unwrap_or_else(|| {
-            log::debug!("材质 {id} 没有可用贴图，使用内置纯色");
-            solid_tile(id)
-        }));
-    }
-
-    log::info!(
-        "材质映射完成：{} 个编号，贴图尺寸 {}px",
-        tiles.len(),
-        TARGET_TILE_SIZE
-    );
-    tiles
-}
-
-fn parse_map(contents: &str) -> Result<MaterialMap, String> {
-    let document: serde_json::Value =
-        serde_json::from_str(contents).map_err(|err| format!("JSON 解析失败：{err}"))?;
-    let entries = document
-        .get("materials")
-        .and_then(serde_json::Value::as_object)
-        .ok_or_else(|| "必须包含 materials 对象".to_owned())?;
-    let mut materials = MaterialMap::new();
-
-    for (key, value) in entries {
-        let id = key
-            .parse::<u8>()
-            .map_err(|_| format!("材质编号必须是 0..255：{key}"))?;
-        let path = value
-            .as_str()
-            .ok_or_else(|| format!("材质 {id} 的路径必须是字符串"))?;
-        let path = Path::new(path);
-        if path.as_os_str().is_empty()
-            || path.components().any(|component| {
-                matches!(
-                    component,
-                    Component::ParentDir | Component::RootDir | Component::Prefix(_)
-                )
-            })
-        {
-            return Err(format!("材质 {id} 的路径必须是非空相对路径"));
+            // Preserve the existing dev overlay order; arbitrary pack directories follow by name.
+            roots.sort_by_cached_key(|p| {
+                let priority = match p.file_name().and_then(|s| s.to_str()) {
+                    Some("base") => 0,
+                    Some("local") => 1,
+                    Some("exports") => 2,
+                    _ => 3,
+                };
+                (priority, p.clone())
+            });
         }
-        materials.insert(id, path.to_string_lossy().into_owned());
+        if let Some(root) = std::env::var_os("MC_RESOURCE_PACK") {
+            roots.push(root.into());
+        }
+        Ok(Self::from_roots(roots))
     }
 
-    if materials.is_empty() {
-        return Err("materials 对象不能为空".to_owned());
+    pub(super) fn from_roots(roots: Vec<PathBuf>) -> Self {
+        // First resolve overrides; a replaced material is never opened or uploaded.
+        let mut packs = Vec::new();
+        let mut slots = vec![Vec::new(); block::INFO.len() * 6];
+        for root in roots {
+            let pack = match Pack::open(root.clone()) {
+                Ok(pack) => pack,
+                Err(err) => {
+                    log::warn!("Skipping material pack {}: {err}", root.display());
+                    continue;
+                }
+            };
+            for b in &pack.blocks {
+                let key = b.id.as_deref().unwrap_or(&b.name);
+                let Some(id) = block::id_named(key) else {
+                    continue;
+                };
+                for (face, name) in FACE_NAMES.iter().enumerate() {
+                    let Some(binding) = b.face_exports.get(*name) else {
+                        continue;
+                    };
+                    let slot = &mut slots[id as usize * 6 + face];
+                    match binding {
+                        None => slot.clear(),
+                        Some(export) => {
+                            if let Some(Some(material)) = b.faces.get(*name) {
+                                slot.push((packs.len(), export.clone(), material.clone()));
+                            } else {
+                                log::warn!("{}.{}: no material name", key, name);
+                            }
+                        }
+                    }
+                }
+            }
+            packs.push(pack);
+        }
+
+        let mut tiles = vec![Tile::missing()];
+        let mut cache = HashMap::new();
+        let mut faces = Vec::new();
+        for candidates in slots {
+            // Try the highest-priority binding first; keep a lower layer if an optional PNG is broken.
+            let layer = candidates
+                .into_iter()
+                .rev()
+                .find_map(|key| {
+                    *cache.entry(key.clone()).or_insert_with(|| {
+                        let pack = &packs[key.0];
+                        match pack.decode(&key.1, &key.2) {
+                            Ok(tile) => {
+                                tiles.push(tile);
+                                Some(tiles.len() - 1)
+                            }
+                            Err(err) => {
+                                log::warn!("{} / {}: {err}", pack.root.display(), key.1);
+                                None
+                            }
+                        }
+                    })
+                })
+                .unwrap_or(0);
+            let tile = &tiles[layer];
+            faces.push(FaceBinding {
+                layer: layer as u32,
+                resolution: tile.color.width(),
+                height: tile.has_height as u32,
+                normal_ao: tile.has_normal_ao as u32,
+            });
+        }
+        let size = tiles.iter().map(|t| t.color.width()).max().unwrap();
+        let fit = |img: RgbaImage| {
+            if img.width() == size {
+                img
+            } else {
+                imageops::resize(&img, size, size, imageops::FilterType::Nearest)
+            }
+        };
+        let mut result = Self {
+            colors: vec![],
+            normals: vec![],
+            surfaces: vec![],
+            faces,
+        };
+        for t in tiles {
+            result.colors.push(fit(t.color));
+            result.normals.push(fit(t.normal));
+            result.surfaces.push(fit(t.surface));
+        }
+        result
     }
-    Ok(materials)
-}
-
-fn load_image(root: &Path, relative_path: &str) -> image::ImageResult<RgbaImage> {
-    let image = image::open(root.join(relative_path))?.to_rgba8();
-    Ok(fit_to_tile(image))
-}
-
-/// 把任意尺寸的源图变成一块 [`TARGET_TILE_SIZE`] 见方的贴图。
-///
-/// 放大用最近邻：像素风放大要变成整齐色块，不能被插值糊掉。
-/// 缩小用 Lanczos3：`image` 的缩放支持核会随缩放比例扩大，几十倍降采样也只按
-/// 目标像素数计费，比逐级减半更快，也不像双线性那样走样。
-fn fit_to_tile(image: RgbaImage) -> RgbaImage {
-    let (width, height) = image.dimensions();
-    let filter = if width <= TARGET_TILE_SIZE && height <= TARGET_TILE_SIZE {
-        imageops::FilterType::Nearest
-    } else {
-        imageops::FilterType::Lanczos3
-    };
-    imageops::resize(&image, TARGET_TILE_SIZE, TARGET_TILE_SIZE, filter)
-}
-
-fn solid_tile(id: u8) -> RgbaImage {
-    let [r, g, b] = match id {
-        block::MATERIAL_STONE => [131, 135, 140],
-        block::MATERIAL_DIRT => [128, 85, 58],
-        block::MATERIAL_GRASS_TOP => [131, 175, 82],
-        block::MATERIAL_GRASS_SIDE => [126, 139, 75],
-        block::MATERIAL_JUNGLE_LOG => [102, 75, 51],
-        block::MATERIAL_JUNGLE_LOG_TOP => [180, 145, 96],
-        block::MATERIAL_OAK_LEAVES => [70, 123, 66],
-        block::MATERIAL_GLASS => [174, 213, 225],
-        block::MATERIAL_SAND => [219, 207, 163],
-        block::MATERIAL_SANDSTONE => [213, 200, 154],
-        block::MATERIAL_GRAVEL => [128, 126, 124],
-        block::MATERIAL_CLAY => [164, 168, 184],
-        block::MATERIAL_SNOW => [240, 245, 245],
-        block::MATERIAL_ICE => [168, 200, 232],
-        block::MATERIAL_ANDESITE => [138, 141, 143],
-        block::MATERIAL_GRANITE => [154, 117, 99],
-        block::MATERIAL_BEDROCK => [86, 86, 86],
-        _ => [160, 160, 160],
-    };
-    RgbaImage::from_pixel(TARGET_TILE_SIZE, TARGET_TILE_SIZE, image::Rgba([r, g, b, 255]))
 }
 
 #[cfg(test)]
@@ -180,77 +335,100 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_preset_materials_have_distinct_uniform_fallbacks() {
-        let mut colors = std::collections::BTreeSet::new();
-        for id in parse_map(BUILTIN_MAP).unwrap().into_keys() {
-            let tile = solid_tile(id);
-            assert_eq!(tile.dimensions(), (TARGET_TILE_SIZE, TARGET_TILE_SIZE));
-            let color = tile.get_pixel(0, 0);
-            assert!(tile.pixels().all(|pixel| pixel == color));
-            assert_ne!(color, solid_tile(255).get_pixel(0, 0));
-            assert!(colors.insert(color.0));
+    fn overlay_resolves_export_ids_per_face_without_changing_other_blocks() {
+        use serde_json::json;
+        let path = std::env::temp_dir().join(format!(
+            "mc-pack-{}-{}",
+            std::process::id(),
+            getrandom::u32().unwrap()
+        ));
+        std::fs::create_dir(&path).unwrap();
+        let mut faces = HashMap::new();
+        let mut sets = Vec::new();
+        let mut exports = Vec::new();
+        for (i, face) in ["top", "bottom", "front", "back", "left", "right"]
+            .iter()
+            .enumerate()
+        {
+            let key = format!("export-{i}");
+            let material = format!("mat-{i}");
+            faces.insert(*face, (key.clone(), material.clone()));
+            sets.push(json!({ "name":material, "resolution":16, "channel_data":{
+                "color":{"state":"constant","value":[i,2,3]}, "opacity":{"state":"default","value":255},
+                "height":{"state":"texture"}, "ao":{"state":"default","value":255},
+                "normal_xy":{"state":"default","value":[128,128]}, "smoothness":{"state":"default","value":75},
+                "metallic":{"state":"default","value":0}, "f0":{"state":"default","value":10},
+                "emissive":{"state":"default","value":0}
+            }}));
+            exports.push(json!({"file":key, "files":{"normal":"height.png"}}));
         }
-    }
-
-    /// 内置清单必须覆盖所有给方块面用的材质编号，否则纹理数组会缺层。
-    ///
-    /// 这里只查清单与常量的对应关系，不去读盘：贴图是否存在取决于使用者的资源目录，
-    /// 端到端加载由运行程序验证。
-    #[test]
-    fn declared_map_covers_every_block_material() {
-        let declared = parse_map(BUILTIN_MAP).unwrap();
-        for id in 0..=block::MATERIAL_BEDROCK {
-            assert!(
-                declared.contains_key(&id),
-                "材质 {id} 没有在 materials.json 里声明"
+        let bindings: HashMap<_, _> = faces.iter().map(|(f, (k, _))| (f, k)).collect();
+        let names: HashMap<_, _> = faces.iter().map(|(f, (_, n))| (f, n)).collect();
+        let blocks = json!({"format_version":2, "blocks":[{"id":"grass","name":"Display name","faces":names, "face_exports":bindings}]});
+        let manifest = json!({"format_version":2, "texture_sets":sets, "exports":exports});
+        std::fs::write(path.join("manifest.json"), manifest.to_string()).unwrap();
+        std::fs::write(path.join("blocks.json"), blocks.to_string()).unwrap();
+        RgbaImage::from_pixel(16, 16, Rgba([0, 0, 0, 45]))
+            .save(path.join("height.png"))
+            .unwrap();
+        let library = MaterialLibrary::from_roots(vec![path.clone()]);
+        std::fs::remove_dir_all(path).unwrap();
+        let binding = |block, face: usize| library.faces[block as usize * 6 + face];
+        for (face, number) in [5, 4, 0, 1, 2, 3].into_iter().enumerate() {
+            let m = binding(block::GRASS, face);
+            assert_eq!(
+                library.colors[m.layer as usize][(0, 0)].0,
+                [number, 2, 3, 255]
             );
+            assert_eq!(
+                library.normals[m.layer as usize][(0, 0)].0,
+                [128, 128, 255, 45]
+            );
+            assert_eq!((m.height, m.normal_ao, m.resolution), (1, 0, 16));
         }
-    }
-
-    /// 像素风放大要保持色块锐利，大图缩小要被加权平均而不是直接抽点。
-    #[test]
-    fn upscale_keeps_hard_edges_and_downscale_blends() {
-        let mut small = RgbaImage::from_pixel(4, 4, image::Rgba([0, 0, 0, 255]));
-        small.put_pixel(0, 0, image::Rgba([255, 255, 255, 255]));
-        let upscaled = fit_to_tile(small);
-        assert_eq!(upscaled.dimensions(), (TARGET_TILE_SIZE, TARGET_TILE_SIZE));
-        assert!(
-            upscaled
-                .pixels()
-                .all(|pixel| { pixel.0 == [0, 0, 0, 255] || pixel.0 == [255, 255, 255, 255] }),
-            "最近邻放大不应该产生中间色"
+        assert_ne!(
+            binding(block::DIRT, 3).layer,
+            binding(block::GRASS, 3).layer
         );
-
-        let mut large = RgbaImage::from_pixel(64, 64, image::Rgba([0, 0, 0, 255]));
-        large.put_pixel(32, 32, image::Rgba([255, 255, 255, 255]));
-        let downscaled = fit_to_tile(large);
+        assert_eq!(binding(block::DIRT, 3).height, 0);
         assert_eq!(
-            downscaled.dimensions(),
-            (TARGET_TILE_SIZE, TARGET_TILE_SIZE)
+            binding(block::STONE, 0).layer,
+            binding(block::STONE, 5).layer
         );
+    }
+
+    #[test]
+    fn clean_checkout_needs_no_material_pack() {
+        let library = MaterialLibrary::from_roots(Vec::new());
+        assert_eq!(library.faces.len(), block::INFO.len() * 6);
         assert!(
-            downscaled
-                .pixels()
-                .any(|pixel| pixel.0[0] > 0 && pixel.0[0] < 255),
-            "Lanczos3 缩小应该把单点亮度摊到邻居上"
+            library
+                .faces
+                .iter()
+                .all(|face| face.layer == 0 && face.height == 0)
         );
+        assert_eq!(library.colors[0][(0, 0)].0, [128, 128, 128, 255]);
     }
 
     #[test]
-    fn external_map_overrides_only_matching_material_ids() {
-        let builtin = parse_map(r#"{"materials":{"0":"stone.png","1":"dirt.png"}}"#).unwrap();
-        let external =
-            parse_map(r#"{"materials":{"1":"custom/dirt.png","7":"glass.png"}}"#).unwrap();
-        let merged = builtin.into_iter().chain(external).collect::<MaterialMap>();
-
-        assert_eq!(merged.get(&0).map(String::as_str), Some("stone.png"));
-        assert_eq!(merged.get(&1).map(String::as_str), Some("custom/dirt.png"));
-        assert_eq!(merged.get(&7).map(String::as_str), Some("glass.png"));
-    }
-
-    #[test]
-    fn material_paths_cannot_escape_the_pack_directory() {
-        assert!(parse_map(r#"{"materials":{"0":"../outside.png"}}"#).is_err());
-        assert!(parse_map(r#"{"materials":{"0":"textures/stone.png"}}"#).is_ok());
+    fn constant_packed_channels_do_not_need_files() {
+        let material: Material = serde_json::from_value(serde_json::json!({
+            "name":"test", "resolution":32, "channel_data":{
+                "color":{"state":"constant","value":[1,2,3]}, "opacity":{"state":"constant","value":193},
+                "height":{"state":"constant","value":255}, "ao":{"state":"constant","value":0},
+                "normal_xy":{"state":"constant","value":[97,174]}, "smoothness":{"state":"constant","value":153},
+                "metallic":{"state":"constant","value":255}, "f0":{"state":"default","value":10},
+                "emissive":{"state":"constant","value":127}
+            }
+        })).unwrap();
+        let export = Export {
+            file: "test".into(),
+            files: HashMap::new(),
+        };
+        let tile = Tile::decode(Path::new("unused"), &export, &material).unwrap();
+        assert_eq!(tile.color[(1, 1)].0, [1, 2, 3, 193]);
+        assert_eq!(tile.normal[(1, 1)].0, [97, 174, 0, 255]);
+        assert_eq!(tile.surface[(1, 1)].0, [153, 10, 255, 127]);
+        assert!(tile.has_height && tile.has_normal_ao);
     }
 }

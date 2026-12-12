@@ -8,6 +8,8 @@ use crate::render::modes::RenderMode;
 #[serde(default)]
 pub struct Settings {
     pub hiz: bool,
+    pub parallax: bool,
+    pub surface_shading: bool,
     pub shadows: bool,
     pub vsync: bool,
     pub generation_lod: bool,
@@ -20,6 +22,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             hiz: true,
+            parallax: true,
+            surface_shading: true,
             shadows: true,
             vsync: true,
             generation_lod: false,
@@ -57,6 +61,8 @@ impl Settings {
 pub enum Action {
     Hiz,
     Shadows,
+    Parallax,
+    Surface,
     Vsync,
     Detail,
     Distance,
@@ -66,9 +72,11 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ROWS: [Self; 8] = [
+    pub const ROWS: [Self; 10] = [
         Self::Hiz,
         Self::Shadows,
+        Self::Parallax,
+        Self::Surface,
         Self::Vsync,
         Self::Detail,
         Self::Distance,
@@ -80,6 +88,8 @@ impl Action {
     pub fn label(self, s: &Settings, natural: bool) -> String {
         let on = |b| if b { "ON" } else { "OFF" };
         match self {
+            Self::Parallax => format!("HEIGHT PARALLAX: {}", on(s.parallax)),
+            Self::Surface => format!("PBR SURFACE: {}", on(s.surface_shading)),
             Self::Hiz => format!("HI-Z OCCLUSION: {}", on(s.hiz)),
             Self::Shadows => format!("SUN SHADOWS: {}", on(s.shadows)),
             Self::Vsync => format!("VSYNC: {}", on(s.vsync)),

@@ -11,6 +11,7 @@
 #![allow(dead_code)]
 
 mod app;
+mod assets;
 mod camera;
 mod gpu;
 mod input;
@@ -23,7 +24,7 @@ mod settings;
 mod texture;
 mod world;
 
-use world::terrain::MapKind;
+use world::MapKind;
 
 use std::path::PathBuf;
 
@@ -33,6 +34,8 @@ const HELP: &str = "用法：
   minecraft --preview [--size <倍数>x] [--map <地图>] [--generation-step <步长>] [--seed <整数>] [--metrics]
 
 地图与游戏：
+  <场景名>         从 assets/scenes/<场景名>.json 读取，例如 grass-parallax
+  P 切换视差，O 切换 PBR 表面光照；游戏和预览都生效。
   natural          自然地形
   generation-lod   远景以稀疏列生成地表和空岛，近景恢复完整细节
   occlusion-test   固定遮挡测试场：带窗石墙、露顶塔列和开阔通道
@@ -60,7 +63,7 @@ const HELP: &str = "用法：
   cargo run --release --features rerun -- --preview --size 4x --seed 42 --rerun";
 
 /// 启动参数。`--help` 单独处理。
-#[derive(Default, Debug, PartialEq, Eq)]
+#[derive(Default, Debug, PartialEq)]
 struct Startup {
     preview: Option<preview::Preview>,
     map: Option<MapKind>,
@@ -111,12 +114,7 @@ fn parse_args(args: &[std::ffi::OsString]) -> Result<Option<Startup>, String> {
             }
             Some("--map") => {
                 let value = iter.next().ok_or("--map 需要一个值")?;
-                startup.map = Some(match value.to_str() {
-                    Some("natural") => MapKind::Natural,
-                    Some("generation-lod") => MapKind::GenerationLod,
-                    Some("occlusion-test") => MapKind::OcclusionTest,
-                    _ => return Err(format!("未知地图: {value:?}")),
-                });
+                startup.map = Some(MapKind::named(value.to_str().ok_or("地图名称不是 UTF-8")?)?);
             }
             Some("--rerun") => {
                 preview_options = true;
@@ -156,7 +154,7 @@ fn parse_args(args: &[std::ffi::OsString]) -> Result<Option<Startup>, String> {
 #[cfg(feature = "rerun")]
 fn export_rerun(startup: &Startup, output: RerunOutput) {
     let mut profile = startup.preview.expect("--rerun 需要 --preview");
-    let kind = startup.map.unwrap_or(MapKind::Natural);
+    let kind = startup.map.clone().unwrap_or(MapKind::Natural);
     let seed = profile
         .seed
         .unwrap_or_else(|| getrandom::u32().expect("无法获取随机地图种子"));
@@ -239,7 +237,7 @@ mod tests {
         assert_eq!(startup.preview, Some(preview::Preview::default()));
         assert_eq!(startup.preview.unwrap().size.blocks(), 256);
         assert!(parse(&["--preview", "--generation-step", "3"]).is_err());
-        assert_eq!(startup.map, Some(MapKind::OcclusionTest));
+        assert_eq!(startup.map, Some(MapKind::named("occlusion-test").unwrap()));
     }
 
     #[test]
@@ -251,7 +249,7 @@ mod tests {
         let startup = parse(&["--map", "generation-lod", "--metrics"]).unwrap().unwrap();
         assert_eq!((startup.map, startup.metrics), (Some(MapKind::GenerationLod), true));
         let startup = parse(&["--metrics", "--map", "occlusion-test"]).unwrap().unwrap();
-        assert_eq!((startup.map, startup.metrics), (Some(MapKind::OcclusionTest), true));
+        assert_eq!((startup.map, startup.metrics), (Some(MapKind::named("occlusion-test").unwrap()), true));
     }
 
     #[test]

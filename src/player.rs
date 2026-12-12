@@ -274,7 +274,7 @@ impl Elytra {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world::{coords::ChunkPos, terrain::MapKind};
+    use crate::world::{coords::ChunkPos, MapKind};
 
     #[test]
     fn banked_pitch_steers_in_local_space_and_level_view_is_restored() {
@@ -344,7 +344,7 @@ mod tests {
 
     #[test]
     fn landing_walk_jump_and_double_space_flight() {
-        let mut world = World::with_map(0, MapKind::OcclusionTest);
+        let mut world = World::with_map(0, MapKind::named("occlusion-test").unwrap());
         let now = Instant::now();
         world.stream(
             ChunkPos::new(0, 0),
@@ -442,7 +442,7 @@ mod tests {
 
     #[test]
     fn airborne_wall_hit_enters_upright_walking_and_falls() {
-        let mut world = World::with_map(0, MapKind::OcclusionTest);
+        let mut world = World::with_map(0, MapKind::named("occlusion-test").unwrap());
         world.stream(
             ChunkPos::new(0, 0),
             1,

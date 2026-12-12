@@ -17,7 +17,7 @@
 //!
 //! ```text
 //! pos:    Uint16x4 = 8 B   簇内局部坐标（0..64, 0..512, 0..64）
-//! packed: Uint32   = 4 B   bit0-2 面序号 / bit3-5 AO 档 / bit8-15 贴图层 / bit16-23 面积
+//! packed: Uint32   = 4 B   bit0-2 面序号 / bit3-5 AO 档 / bit8-23 方块 ID / bit24-31 面积
 //! ```
 //!
 //! 12 字节，是原来的 **1/3.7**。
@@ -43,8 +43,8 @@ pub struct Vertex {
     /// 打包字段：
     /// - bit 0..3   : 面序号 0..5（+X,-X,+Y,-Y,+Z,-Z）
     /// - bit 3..6   : AO 档位 0..4
-    /// - bit 8..16  : 贴图层
-    /// - bit 16..24 : 四边形面积（调试模式用）
+    /// - bit 8..24  : 方块 ID
+    /// - bit 24..32 : 四边形面积（调试模式用）
     pub packed: u32,
 }
 
@@ -52,13 +52,13 @@ impl Vertex {
     /// 打包容器的偏移量
     pub const FACE_SHIFT: u32 = 0;
     pub const AO_SHIFT: u32 = 3;
-    pub const LAYER_SHIFT: u32 = 8;
-    pub const AREA_SHIFT: u32 = 16;
+    pub const BLOCK_SHIFT: u32 = 8;
+    pub const AREA_SHIFT: u32 = 24;
 
-    pub fn new(local: [u16; 3], face: u32, ao_level: u8, layer: u8, area: u8) -> Self {
+    pub fn new(local: [u16; 3], face: u32, ao_level: u8, block: u16, area: u8) -> Self {
         let packed = ((face & 0x7) << Self::FACE_SHIFT)
             | (((ao_level as u32) & 0x7) << Self::AO_SHIFT)
-            | (((layer as u32) & 0xFF) << Self::LAYER_SHIFT)
+            | ((block as u32) << Self::BLOCK_SHIFT)
             | (((area as u32) & 0xFF) << Self::AREA_SHIFT);
 
         Self {

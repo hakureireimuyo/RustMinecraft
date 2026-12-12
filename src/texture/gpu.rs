@@ -25,19 +25,12 @@ use image::RgbaImage;
 
 use crate::texture::mipmap;
 
-pub struct AtlasTexture {
-    pub view: wgpu::TextureView,
-    pub sampler: wgpu::Sampler,
-    pub layers: u32,
-    pub mip_levels: u32,
-    pub tile_size: u32,
-}
-
 pub fn upload(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     tiles: &[RgbaImage],
-) -> AtlasTexture {
+    format: wgpu::TextureFormat,
+) -> wgpu::TextureView {
     assert!(!tiles.is_empty(), "至少要有一张方块贴图");
 
     let tile_size = tiles[0].width().max(tiles[0].height());
@@ -59,8 +52,7 @@ pub fn upload(
         mip_level_count: mip_levels,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        // 贴图是 sRGB 数据；采样时硬件自动解码成线性值
-        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        format,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
@@ -101,7 +93,18 @@ pub fn upload(
         ..Default::default()
     });
 
-    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+    log::info!(
+        "纹理数组：{} 层 × {}px，{} 级 mipmap",
+        layers,
+        tile_size,
+        mip_levels
+    );
+
+    view
+}
+
+pub fn sampler(device: &wgpu::Device) -> wgpu::Sampler {
+    device.create_sampler(&wgpu::SamplerDescriptor {
         label: Some("block-sampler"),
         // Repeat：贪心合并出来的大矩形，UV 会超过 1（按方块平铺）
         address_mode_u: wgpu::AddressMode::Repeat,
@@ -113,24 +116,9 @@ pub fn upload(
         min_filter: wgpu::FilterMode::Linear,
         mipmap_filter: wgpu::MipmapFilterMode::Linear,
         lod_min_clamp: 0.0,
-        lod_max_clamp: mip_levels as f32,
+        lod_max_clamp: 32.0,
         compare: None,
         anisotropy_clamp: 1,
         border_color: None,
-    });
-
-    log::info!(
-        "纹理数组：{} 层 × {}px，{} 级 mipmap",
-        layers,
-        tile_size,
-        mip_levels
-    );
-
-    AtlasTexture {
-        view,
-        sampler,
-        layers,
-        mip_levels,
-        tile_size,
-    }
+    })
 }

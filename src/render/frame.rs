@@ -111,6 +111,7 @@ impl Renderer {
             inv_view_proj: view_proj.inverse().to_cols_array_2d(),
             sky_params: [width as f32, height as f32, time_seconds, daylight],
             fog: [fog_start, fog_end, 0.0, 0.0],
+            material_flags: [self.parallax as u32, self.surface_shading as u32, 0, 0],
         };
         gpu.queue
             .write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&globals));
