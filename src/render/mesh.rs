@@ -9,7 +9,7 @@
 
 use wgpu::util::DeviceExt;
 
-use crate::gpu::buffer::Vertex;
+use crate::vertex::Vertex;
 
 pub struct GpuMesh {
     pub vertex_buffer: wgpu::Buffer,

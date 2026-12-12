@@ -12,7 +12,7 @@
 //! 不是所有后端都支持（WebGL 就没有），所以启动时探测一次。
 
 use crate::gpu::GpuContext;
-use crate::gpu::buffer::Vertex;
+use crate::gpu::buffer::vertex_layout;
 use crate::render::modes::RenderMode;
 
 /// 深度缓冲格式。`Depth32Float` 精度高、带宽适中。
@@ -162,7 +162,7 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
                 module: &shader,
                 entry_point: Some("vs_shadow"),
                 compilation_options: Default::default(),
-                buffers: &[Some(Vertex::layout())],
+                buffers: &[Some(vertex_layout())],
             },
             primitive: wgpu::PrimitiveState {
                 cull_mode: Some(wgpu::Face::Back),
@@ -299,7 +299,7 @@ fn create_mode_pipeline(
             module: shader,
             entry_point: Some("vs_main"),
             compilation_options: Default::default(),
-            buffers: &[Some(Vertex::layout())],
+            buffers: &[Some(vertex_layout())],
         },
         primitive: wgpu::PrimitiveState {
             topology: wgpu::PrimitiveTopology::TriangleList,

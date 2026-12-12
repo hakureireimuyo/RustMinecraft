@@ -5,7 +5,7 @@ use glam::Vec3;
 use wgpu::util::DeviceExt;
 
 use crate::gpu::GpuContext;
-use crate::gpu::buffer::Vertex;
+use crate::vertex::Vertex;
 use crate::lod::{CLUSTER_CHUNKS, LodLayout, cluster_ring_distance};
 use crate::render::mesh::GpuMesh;
 use crate::world::World;

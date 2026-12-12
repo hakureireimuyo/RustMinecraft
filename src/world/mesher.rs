@@ -1,6 +1,6 @@
 //! 近景与远景都从实心区间提取外露面；近景仅对外露面计算逐体素 AO。
 
-use crate::gpu::buffer::Vertex;
+use crate::vertex::Vertex;
 use crate::world::World;
 use crate::world::block::{self, BlockId};
 use crate::world::coords::{CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z, ChunkPos};

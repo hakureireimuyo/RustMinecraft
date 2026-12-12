@@ -23,6 +23,7 @@ mod render;
 mod settings;
 mod texture;
 mod units;
+mod vertex;
 mod world;
 
 use world::MapKind;
