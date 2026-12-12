@@ -59,17 +59,72 @@ struct Graphics {
     renderer: Renderer,
 }
 
+/// 地形预览会话：预览档位 + 按住加速的飞行速度。
+///
+/// 两者必须同时存在，所以绑在一起——单独的 `Flight` 没有意义。
+struct PreviewSession {
+    profile: crate::preview::Preview,
+    flight: crate::preview::Flight,
+}
+
+/// 自由视角（F4）的三个状态。
+///
+/// - `Off`：跟随玩家相机
+/// - `Active`：用冻结快照看"正常视角提交了什么"
+/// - `Suspended`：关闭但保留相机，再按 F4 直接回到同一个观察点
+enum FreeView {
+    Off,
+    Active(Camera),
+    Suspended(Camera),
+}
+
+impl FreeView {
+    fn active(&self) -> bool {
+        matches!(self, Self::Active(_))
+    }
+
+    /// 当前应该用来渲染/剔除的相机（只有启用时才有）。
+    fn active_camera(&self) -> Option<&Camera> {
+        match self {
+            Self::Active(camera) => Some(camera),
+            Self::Suspended(_) | Self::Off => None,
+        }
+    }
+
+    fn camera_mut(&mut self) -> Option<&mut Camera> {
+        match self {
+            Self::Active(camera) | Self::Suspended(camera) => Some(camera),
+            Self::Off => None,
+        }
+    }
+
+    /// F4：在"启用/挂起"之间切换；首次启用时从当前相机复制一个水平视角。
+    /// 返回切换后是否处于启用状态。
+    fn toggle(&mut self, source: &Camera) -> bool {
+        let next = match self {
+            Self::Off => {
+                let mut observer = source.clone();
+                observer.level_view();
+                Self::Active(observer)
+            }
+            Self::Active(camera) => Self::Suspended(camera.clone()),
+            Self::Suspended(camera) => Self::Active(camera.clone()),
+        };
+        let active = next.active();
+        *self = next;
+        active
+    }
+}
+
 pub struct App {
     graphics: Option<Graphics>,
     world: World,
     camera: Camera,
     movement: Option<Movement>,
-    preview: Option<crate::preview::Preview>,
-    preview_flight: crate::preview::Flight,
+    preview: Option<PreviewSession>,
     seed: u32,
     map_kind: MapKind,
-    free_camera: Option<Camera>,
-    free_view: bool,
+    free: FreeView,
     input: InputState,
     /// 光标是否被抓住（抓住时才处理鼠标位移）
     grabbed: bool,
@@ -121,11 +176,12 @@ impl App {
             camera: initial_camera(&kind, preview, &world),
             map_kind: kind,
             world,
-            preview_flight: Default::default(),
-            free_camera: None,
-            preview,
+            free: FreeView::Off,
+            preview: preview.map(|profile| PreviewSession {
+                profile,
+                flight: Default::default(),
+            }),
             movement: preview.is_none().then_some(Movement::Free),
-            free_view: false,
             input: InputState::default(),
             grabbed: false,
             last_frame: Instant::now(),
@@ -274,9 +330,9 @@ impl ApplicationHandler for App {
                 greedy: crate::config::greedy(),
             },
         );
-        if let Some(p) = self.preview {
+        if let Some(session) = &self.preview {
             let start = Instant::now();
-            renderer.bake_preview(&gpu, &self.world, p.size, self.camera.position);
+            renderer.bake_preview(&gpu, &self.world, session.profile.size, self.camera.position);
             log::info!("预览就绪：{} 个区块，网格烘焙耗时 {:?}", self.world.loaded_count(), start.elapsed());
         }
 
@@ -345,7 +401,7 @@ impl ApplicationHandler for App {
                     return;
                 }
                 if self.menu_open { return; }
-                if !self.free_view && !event.repeat && event.state.is_pressed()
+                if !self.free.active() && !event.repeat && event.state.is_pressed()
                     && event.physical_key == PhysicalKey::Code(KeyCode::Space)
                     && let Some(player) = &mut self.movement
                 {
@@ -353,8 +409,10 @@ impl ApplicationHandler for App {
                 }
                 self.input
                     .on_key(event.physical_key, event.state == ElementState::Pressed);
-                if self.preview.is_some() && self.input.preview_axes() == glam::Vec3::ZERO {
-                    self.preview_flight.reset();
+                if let Some(session) = &mut self.preview
+                    && self.input.preview_axes() == glam::Vec3::ZERO
+                {
+                    session.flight.reset();
                 }
             }
 
@@ -376,7 +434,7 @@ impl ApplicationHandler for App {
                 state: ElementState::Pressed,
                 button: MouseButton::Right,
                 ..
-            } if self.grabbed && !self.free_view => {
+            } if self.grabbed && !self.free.active() => {
                 if let Some(player) = &mut self.movement { player.boost(); }
             }
 
@@ -384,7 +442,9 @@ impl ApplicationHandler for App {
             WindowEvent::Focused(false) => {
                 if let Some(player) = &mut self.movement { player.clear_taps(); }
                 self.input.clear_keys();
-                self.preview_flight.reset();
+                if let Some(session) = &mut self.preview {
+                    session.flight.reset();
+                }
                 if self.grabbed {
                     self.set_grab(false);
                 }
@@ -422,15 +482,16 @@ impl ApplicationHandler for App {
                 }
                 let preview = self.movement.is_none();
                 if self.map_kind.scene().is_none() && self.input.just_pressed(KeyCode::KeyR)
-                    && let Some(p) = self.preview
                     && let Some(graphics) = &mut self.graphics
+                    && let Some(session) = &mut self.preview
                 {
+                    let p = session.profile;
                     match getrandom::u32() {
                         Ok(seed) => {
                             self.seed = if seed == self.seed { seed.wrapping_add(1) } else { seed };
                             self.world = World::preview(self.seed, self.map_kind.clone(), p);
                             self.camera = initial_camera(&self.map_kind, Some(p), &self.world);
-                            self.preview_flight.reset();
+                            session.flight.reset();
                             graphics.renderer.bake_preview(&graphics.gpu, &self.world, p.size, self.camera.position);
                             log::info!("新预览种子: {}", self.seed);
                         }
@@ -439,25 +500,20 @@ impl ApplicationHandler for App {
                 }
                 if self.input.just_pressed(KeyCode::F4) && let Some(player) = &mut self.movement {
                     player.clear_taps();
-                    if self.free_camera.is_none() {
-                        let mut observer = self.camera.clone();
-                        observer.level_view();
-                        self.free_camera = Some(observer);
-                    }
-                    self.free_view = !self.free_view;
-                    if self.free_view && let Some(graphics) = &mut self.graphics {
+                    let frozen = self.free.toggle(&self.camera);
+                    if frozen && let Some(graphics) = &mut self.graphics {
                         graphics.renderer.begin_frozen();
                     }
                     log::info!(
                         "自由视角 {}",
-                        if self.free_view {
+                        if frozen {
                             "已启用：冻结当前世界、网格与剔除结果"
                         } else {
                             "已关闭"
                         }
                     );
                 }
-                if !preview && !self.free_view {
+                if !preview && !self.free.active() {
                     for (key, action, dir) in [(KeyCode::Minus, Action::Detail, -1), (KeyCode::Equal, Action::Detail, 1),
                         (KeyCode::BracketLeft, Action::Distance, -1), (KeyCode::BracketRight, Action::Distance, 1)] {
                         if self.input.just_pressed(key) { self.activate(action, dir); }
@@ -480,15 +536,13 @@ impl ApplicationHandler for App {
                     FLY_SPEED
                 };
                 let axes = self.input.movement_axes();
-                if !self.menu_open && self.free_view {
-                    let camera = self
-                        .free_camera
-                        .as_mut()
-                        .expect("free camera is initialized");
-                    if self.grabbed && (dx != 0.0 || dy != 0.0) {
-                        camera.apply_look_delta(dx, dy, MOUSE_SENSITIVITY);
+                if !self.menu_open && self.free.active() {
+                    if let Some(camera) = self.free.camera_mut() {
+                        if self.grabbed && (dx != 0.0 || dy != 0.0) {
+                            camera.apply_look_delta(dx, dy, MOUSE_SENSITIVITY);
+                        }
+                        camera.fly(axes, speed, dt);
                     }
-                    camera.fly(axes, speed, dt);
                 } else if !self.menu_open {
                     if self.grabbed && (dx != 0.0 || dy != 0.0) {
                         self.camera.apply_look_delta(dx, dy, MOUSE_SENSITIVITY);
@@ -497,13 +551,14 @@ impl ApplicationHandler for App {
                         if self.input.just_pressed(KeyCode::KeyG) { player.toggle_glide(&mut self.camera); }
                         player.advance(&mut self.camera, axes, speed,
                         self.input.just_pressed(KeyCode::Space), dt, &self.world);
-                    } else if let Some(p) = self.preview {
+                    } else if let Some(session) = &mut self.preview {
+                        let p = session.profile;
                         if self.input.just_pressed(KeyCode::Home) {
-                        self.camera = initial_camera(&self.map_kind, Some(p), &self.world);
-                            self.preview_flight.reset();
+                            self.camera = initial_camera(&self.map_kind, Some(p), &self.world);
+                            session.flight.reset();
                         } else {
                             let axes = self.input.preview_axes();
-                            let speed = self.preview_flight.speed(axes != glam::Vec3::ZERO, FLY_SPEED, dt);
+                            let speed = session.flight.speed(axes != glam::Vec3::ZERO, FLY_SPEED, dt);
                             self.camera.fly(axes, speed, dt);
                         }
                     }
@@ -516,22 +571,16 @@ impl ApplicationHandler for App {
                 let layout = crate::lod::LodLayout::new(self.settings.detail, self.settings.distance);
                 if !preview {
                     self.camera.zfar = layout.zfar_blocks();
-                    if let Some(free) = &mut self.free_camera {
+                    if let Some(free) = self.free.camera_mut() {
                         free.zfar = layout.zfar_blocks();
                     }
                 }
-                let camera = if self.free_view {
-                    self.free_camera
-                        .as_ref()
-                        .expect("free camera is initialized")
-                } else {
-                    &self.camera
-                };
+                let camera = self.free.active_camera().unwrap_or(&self.camera);
                 let cam_chunk = chunk_of(camera);
                 let stream_chunk = chunk_of(&self.camera);
                 let stream_start = Instant::now();
                 // 自由视角检查激活时的世界与 LOD 快照，不再加载或重建几何。
-                if !preview && !self.free_view {
+                if !preview && !self.free.active() {
                     self.world.stream(
                         stream_chunk,
                         self.settings.detail,
@@ -571,13 +620,13 @@ impl ApplicationHandler for App {
                             layout: &layout,
                             vsync,
                             mode: &mode_text,
-                            free_view: self.free_view,
+                            free_view: self.free.active(),
                             movement: player.label(),
                             cpu: &self.cpu,
                             gpu: &self.gpu_name,
                         })
                     } else {
-                        let p = self.preview.expect("observer has a preview profile");
+                        let p = self.preview.as_ref().expect("observer has a preview profile").profile;
                         crate::ui::debug_overlay::preview_hint(
                             self.seed,
                             p.size.blocks(),
@@ -610,7 +659,7 @@ impl ApplicationHandler for App {
                     let mesh_start = Instant::now();
                     if preview {
                         renderer.update_preview(gpu, world, camera.position);
-                    } else if !self.free_view {
+                    } else if !self.free.active() {
                         renderer.update(
                             gpu,
                             world,
@@ -627,7 +676,7 @@ impl ApplicationHandler for App {
                         gpu,
                         camera,
                         ui,
-                        self.free_view.then_some(&self.camera),
+                        self.free.active().then_some(&self.camera),
                     );
                     render_ms = render_start.elapsed().as_secs_f32() * 1000.0;
                 }
@@ -676,7 +725,7 @@ impl ApplicationHandler for App {
                         hiz: self.settings.hiz,
                         shadows: self.settings.shadows,
                         vsync: self.settings.vsync,
-                        generation_lod: self.preview.map_or(self.settings.generation_lod, |p| p.generation as usize > 1),
+                        generation_lod: self.preview.as_ref().map_or(self.settings.generation_lod, |s| s.profile.generation as usize > 1),
                         detail: self.settings.detail,
                         distance: self.settings.distance,
                         loaded: chunks,
@@ -759,3 +808,31 @@ fn chunk_of(camera: &Camera) -> ChunkPos {
         camera.position.z.floor() as i32,
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn free_view_toggles_between_active_and_suspended_and_keeps_the_observer() {
+        let source = Camera::new(glam::Vec3::new(4.0, 40.0, -8.0), 0.5, -0.7);
+        let mut free = FreeView::Off;
+
+        assert!(free.toggle(&source), "首次按 F4 应进入快照视角");
+        let observer = free.active_camera().expect("active view has a camera").clone();
+        assert_eq!(observer.pitch, source.pitch, "快照视角只清除滚转，不改俯仰");
+        assert_eq!(observer.yaw, source.yaw);
+
+        assert!(!free.toggle(&source), "第二次按 F4 应关闭");
+        assert!(free.active_camera().is_none(), "挂起时不再参与渲染");
+        assert_eq!(
+            free.camera_mut().expect("observer is retained").position,
+            observer.position,
+            "关闭后保留观察点"
+        );
+
+        assert!(free.toggle(&source), "第三次按 F4 直接回到同一个观察点");
+        assert_eq!(free.active_camera().unwrap().position, observer.position);
+    }
+}
+
