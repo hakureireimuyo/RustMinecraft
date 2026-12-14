@@ -1,0 +1,266 @@
+    use super::*;
+    use crate::world::block;
+
+    #[test]
+    #[ignore = "release-mode CPU generation experiment"]
+    fn generation_lod_benchmark() {
+        let terrain = Terrain::new(TerrainConfig::from_seed(20261205));
+        let mut positions: Vec<_> = (-8..=8)
+            .flat_map(|z| (-8..=8).map(move |x| ChunkPos::new(x * 23, z * 23)))
+            .collect();
+        // Include an actual island and its edges; uniform sampling can now miss every island.
+        let island = (-4096..4096).step_by(16).find_map(|z| {
+            (-4096..4096).step_by(16).find(|&x| terrain.island_envelope(x as f32, z as f32).is_some())
+                .map(|x| ChunkPos::from_block(x, z))
+        }).unwrap();
+        for dz in -3..=3 { for dx in -3..=3 { positions.push(ChunkPos::new(island.x + dx, island.z + dz)); } }
+        let measure = |step| {
+            let start = std::time::Instant::now();
+            for &pos in &positions {
+                std::hint::black_box(terrain.generate_far_surface(pos, step));
+            }
+            start.elapsed().as_secs_f64() * 1000.0
+        };
+        let steps = [
+            ColumnStep::Exact,
+            ColumnStep::Two,
+            ColumnStep::Four,
+            ColumnStep::Eight,
+        ];
+        let mut times = [[0.0; 5]; 4];
+        for round in 0..5 {
+            for i in 0..4 {
+                let level = (i + round) % 4;
+                times[level][round] = measure(steps[level]);
+            }
+        }
+        for row in &mut times {
+            row.sort_by(f64::total_cmp);
+        }
+        println!("{} chunks, exact {:.2} ms", positions.len(), times[0][2]);
+        for level in 1..4 {
+            let step = steps[level];
+            let (mut total, mut worst) = (0, 0);
+            let (mut island_union, mut island_intersection) = (0, 0);
+            for &pos in &positions {
+                let far = terrain.generate_far_surface(pos, step);
+                let exact = terrain.generate_surface(pos);
+                let (ox, oz) = pos.origin();
+                for z in 0..GENERATION_PAGE_Z {
+                    for x in 0..GENERATION_PAGE_X {
+                        let h =
+                            terrain.ground_height((ox + x as i32) as f32, (oz + z as i32) as f32);
+                        let error = h.abs_diff(far.column(x, z)[0].end as usize);
+                        let has_island = |surface: &SurfaceChunk| {
+                            surface.column(x, z).iter().any(|s| {
+                                s.base == block::STONE && s.start as usize >= h + ISLAND_GAP
+                            })
+                        };
+                        let (a, b) = (has_island(&exact), far.column(x, z).len() == 2);
+                        island_union += usize::from(a || b);
+                        island_intersection += usize::from(a && b);
+                        total += error;
+                        worst = worst.max(error);
+                    }
+                }
+            }
+            let mae = total as f64 / (positions.len() * GENERATION_PAGE_X * GENERATION_PAGE_Z) as f64;
+            let speedup = times[0][2] / times[level][2];
+            let island_iou = island_intersection as f64 / island_union as f64;
+            println!(
+                "step {step:?}: {:.2} ms, {speedup:.1}x; ground MAE {mae:.2}, max {worst} blocks; island footprint IoU {island_iou:.3}",
+                times[level][2]
+            );
+            assert!(island_iou > 0.70);
+            assert!(mae < 3.0 && worst <= 24);
+            assert!(speedup > 2.0);
+        }
+    }
+
+    #[test]
+    fn natural_columns_are_ordered_and_trees_are_reproducible() {
+        let terrain = Terrain::new(TerrainConfig::from_seed(WORLD_SEED));
+        let mut tree_logs = 0;
+        let mut tree_leaves = 0;
+        let mut verified_tree_determinism = false;
+        for cz in -5..=5 {
+            for cx in -5..=5 {
+                let pos = ChunkPos::new(cx, cz);
+                let surface = terrain.generate_surface(pos);
+                for z in 0..GENERATION_PAGE_Z {
+                    for x in 0..GENERATION_PAGE_X {
+                        let spans = surface.column(x, z);
+                        assert_eq!(spans[0].start, 0);
+                        assert!(
+                            spans.windows(2).all(|pair| pair[0].end <= pair[1].start),
+                            "overlapping spans at chunk {pos:?}, column ({x}, {z}): {spans:?}"
+                        );
+                        tree_logs += spans
+                            .iter()
+                            .filter(|span| span.base == block::JUNGLE_LOG)
+                            .count();
+                        tree_leaves += spans
+                            .iter()
+                            .filter(|span| span.base == block::OAK_LEAVES)
+                            .count();
+                    }
+                }
+                if !verified_tree_determinism
+                    && (0..GENERATION_PAGE_Z).any(|z| {
+                        (0..GENERATION_PAGE_X).any(|x| {
+                            surface.column(x, z).iter().any(|span| {
+                                matches!(span.base, block::JUNGLE_LOG | block::OAK_LEAVES)
+                            })
+                        })
+                    })
+                {
+                    let repeated = terrain.generate_surface(pos);
+                    for z in 0..GENERATION_PAGE_Z {
+                        for x in 0..GENERATION_PAGE_X {
+                            assert_eq!(surface.column(x, z), repeated.column(x, z));
+                        }
+                    }
+                    verified_tree_determinism = true;
+                }
+            }
+        }
+        assert!(tree_logs > 10 && tree_leaves > 100 && verified_tree_determinism);
+    }
+
+    #[test]
+    fn natural_terrain_folds_above_and_below_the_heightfield() {
+        let terrain = Terrain::new(TerrainConfig::from_seed(WORLD_SEED));
+        let (mut raised, mut lowered, mut columns) = (0, 0, 0);
+        for chunk_z in -2..=2 {
+            for chunk_x in -2..=2 {
+                let pos = ChunkPos::new(chunk_x * 7, chunk_z * 5);
+                let surface = terrain.generate_surface(pos);
+                let (ox, oz) = pos.origin();
+                for z in 0..GENERATION_PAGE_Z {
+                    for x in 0..GENERATION_PAGE_X {
+                        let h =
+                            terrain.ground_height((ox + x as i32) as f32, (oz + z as i32) as f32);
+                        let spans = surface.column(x, z);
+                        let top = spans.last().map_or(0, |span| span.end as usize);
+                        // 扰动只是折出少量悬垂，不应该把每列切成很多段。
+                        assert!(spans.len() <= 6, "{spans:?}");
+                        columns += 1;
+                        raised += usize::from(top > h + 2);
+                        lowered += usize::from(top + 2 < h);
+                    }
+                }
+            }
+        }
+        // 3D 扰动让表面在两个方向上都偏离高度场；抬高的列更多，因为最高实心
+        // 取的是整个扫描带里的局部极值，这是这种「表面位移」写法的固有偏置。
+        assert!(
+            raised + lowered > columns / 3,
+            "只有 {} / {columns} 列被扰动",
+            raised + lowered
+        );
+        assert!(
+            lowered > columns / 10,
+            "只有 {lowered}/{columns} 列被扰动压低"
+        );
+        assert!(
+            raised > columns / 10,
+            "只有 {raised}/{columns} 列被扰动抬高"
+        );
+    }
+
+    #[test]
+    fn sparse_caves_have_deep_roofs_and_rare_connected_openings() {
+        let terrain = Terrain::new(TerrainConfig::from_seed(42));
+        let mut caves = 0;
+        let mut entrances = 0;
+        let mut connected = false;
+        let mut checked_protected = 0;
+        let mut samples = 0;
+        let mut islands = 0;
+        for z in (-2048..2048).step_by(4) {
+            for x in (-2048..2048).step_by(4) {
+                let (wx, wz) = (x as f32, z as f32);
+                samples += 1;
+                islands += usize::from(terrain.island_envelope(wx, wz).is_some());
+                if features::cave(42, wx, wz, 160, true).is_none() { continue; }
+                let (h, allowed) = terrain.relief(wx, wz);
+                if !allowed {
+                    if checked_protected < 32 {
+                        // 3D 扰动让整张地形都可能出现小空腔，但只发生在 height ± BAND 以内；
+                        // 带以下仍然必然实心，这条不变量必须一直成立。
+                        let s = terrain.generate_surface(ChunkPos::from_block(x, z));
+                        let floor = h.saturating_sub(volume::BAND);
+                        let column = |y| s.get(ChunkPos::local_x(x), y, ChunkPos::local_z(z));
+                        assert!((0..floor).all(|y| column(y) != block::AIR));
+                        checked_protected += 1;
+                    }
+                    continue;
+                }
+                let gap = features::cave(42, wx, wz, h, true).unwrap();
+                caves += 1;
+                if gap.end < h {
+                    assert!(h - gap.end >= 30);
+                    continue;
+                }
+                entrances += 1;
+                if connected { continue; }
+                let pos = ChunkPos::from_block(x, z);
+                let surface = terrain.generate_surface(pos);
+                let column = |y| surface.get(ChunkPos::local_x(x), y, ChunkPos::local_z(z));
+                assert!((gap.start..h).all(|y| column(y) == block::AIR));
+                // Follow the shaft sideways into a column with an intact roof.
+                for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    let y = gap.start + 6;
+                    for i in 1..=6 {
+                        let (px, pz) = (x + dx*i, z + dz*i);
+                        let s = terrain.generate_surface(ChunkPos::from_block(px, pz));
+                        let at = |y| s.get(ChunkPos::local_x(px), y, ChunkPos::local_z(pz));
+                        if at(y) != block::AIR { break; }
+                        if at(y+20) != block::AIR { connected = true; break; }
+                    }
+                }
+            }
+        }
+        assert!(connected && entrances > 0 && entrances * 50 < caves);
+        assert_eq!(checked_protected, 32);
+        assert!(caves * 50 < samples);
+        assert!(islands > 0 && islands * 500 < samples);
+    }
+
+    #[test]
+    fn density_grid_agrees_at_negative_chunk_border() {
+        let noise = Perlin::new(19);
+        let mut left = DensityGrid::new(&noise, -16, -32);
+        let mut right = DensityGrid::new(&noise, 0, -32);
+        for level in [0, 7, 26, 45, 64] {
+            for z in 0..GENERATION_PAGE_Z {
+                assert_eq!(
+                    left.sample(GENERATION_PAGE_X, z, level),
+                    right.sample(0, z, level)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn surface_matches_full_and_world_seeds_are_independent() {
+        let pos = ChunkPos::new(-2, 1);
+        let a = Terrain::new(TerrainConfig::from_seed(1234));
+        let b = Terrain::new(TerrainConfig::from_seed(1235));
+        let surface = a.generate_surface(pos);
+        let other = b.generate_surface(pos);
+        let full = crate::world::chunk::Chunk::from_surface(a.generate_surface(pos));
+        assert!(
+            (0..GENERATION_PAGE_Z)
+                .any(|z| (0..GENERATION_PAGE_X).any(|x| surface.column(x, z) != other.column(x, z)))
+        );
+        assert!(surface.byte_size() < full.byte_size() / 8);
+        assert_eq!(surface.max_y(), full.max_y());
+        for y in 0..WORLD_HEIGHT {
+            for z in 0..GENERATION_PAGE_Z {
+                for x in 0..GENERATION_PAGE_X {
+                    assert_eq!(surface.get(x, y, z), full.get(x, y, z));
+                }
+            }
+        }
+    }

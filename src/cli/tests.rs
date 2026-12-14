@@ -1,0 +1,296 @@
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Request, String> {
+        let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+        super::parse(&args)
+    }
+
+    fn open(world: Option<&str>, overrides: Overrides) -> Open {
+        Open {
+            world: world.map(str::to_owned),
+            overrides,
+        }
+    }
+
+    #[test]
+    fn bare_invocation_plays_with_settings_driven_algorithm() {
+        assert_eq!(
+            parse(&[]).unwrap(),
+            Request::Play {
+                open: Open::default(),
+                metrics: false
+            }
+        );
+        let open = open(None, Overrides::default());
+        let (spec, kind) = resolve(&open).unwrap();
+        let launch = build(&open, spec, kind, LaunchMode::Play, false);
+        assert_eq!(launch.map, None, "没有指定来源时交给 settings.json");
+    }
+
+    #[test]
+    fn play_and_preview_accept_world_parameters() {
+        let parsed = parse(&["play", "--seed", "999", "--algorithm", "generation-lod"]).unwrap();
+        assert_eq!(
+            parsed,
+            Request::Play {
+                open: open(
+                    None,
+                    Overrides {
+                        seed: Seed::Fixed(999),
+                        algorithm: Some(Algorithm::GenerationLod),
+                        ..Default::default()
+                    }
+                ),
+                metrics: false,
+            }
+        );
+        let parsed = parse(&["preview", "hills", "--size", "10x", "--generation-step", "1"]).unwrap();
+        assert_eq!(
+            parsed,
+            Request::Preview {
+                open: open(
+                    Some("hills"),
+                    Overrides {
+                        size: Some(Size::parse("10x").unwrap()),
+                        generation_step: Some(ColumnStep::Exact),
+                        ..Default::default()
+                    }
+                ),
+                metrics: false,
+            }
+        );
+        let parsed = parse(&["preview", "--seed", "random", "--map", "none"]).unwrap();
+        let Request::Preview { open: request, .. } = parsed else {
+            panic!("expected preview");
+        };
+        assert_eq!(request.overrides.seed, Seed::Random);
+        assert_eq!(request.overrides.map, Map::None);
+    }
+
+    #[test]
+    fn new_and_set_persist_world_parameters() {
+        let parsed = parse(&[
+            "new", "hills", "--seed", "42", "--algorithm", "generation-lod", "--mode", "preview",
+            "--size", "4x", "--generation-step", "2", "--force",
+        ])
+        .unwrap();
+        assert_eq!(
+            parsed,
+            Request::New(Edit {
+                name: "hills".into(),
+                overrides: Overrides {
+                    seed: Seed::Fixed(42),
+                    algorithm: Some(Algorithm::GenerationLod),
+                    mode: Some(WorldMode::Preview),
+                    size: Some(Size::parse("4x").unwrap()),
+                    generation_step: Some(ColumnStep::Two),
+                    ..Default::default()
+                },
+                force: true,
+            })
+        );
+        assert_eq!(
+            parse(&["set", "hills", "--mode", "preview"]).unwrap(),
+            Request::Set(Edit {
+                name: "hills".into(),
+                overrides: Overrides {
+                    mode: Some(WorldMode::Preview),
+                    ..Default::default()
+                },
+                force: false,
+            })
+        );
+        assert!(parse(&["new"]).is_err());
+        assert!(parse(&["new", "a", "b"]).is_err());
+    }
+
+    #[test]
+    fn export_requires_rerun_and_accepts_output() {
+        let parsed = parse(&[
+            "export", "rerun", "hills", "--output", "hills.rrd", "--export-step", "8",
+        ])
+        .unwrap();
+        assert_eq!(
+            parsed,
+            Request::Export {
+                open: open(Some("hills"), Overrides::default()),
+                output: Some(PathBuf::from("hills.rrd")),
+                step: Some(8),
+            }
+        );
+        assert!(parse(&["export"]).is_err());
+        assert!(parse(&["export", "gltf"]).is_err());
+        assert!(parse(&["export", "rerun", "--export-step", "17"]).is_err());
+    }
+
+    #[test]
+    fn options_are_rejected_in_the_wrong_command() {
+        assert!(parse(&["new", "hills", "--metrics"]).is_err());
+        assert!(parse(&["play", "--mode", "preview"]).is_err());
+        assert!(parse(&["play", "--output", "x.rrd"]).is_err());
+        assert!(parse(&["open", "--mode", "play"]).is_err());
+        assert!(parse(&["list", "--metrics"]).is_err());
+        assert!(parse(&["open"]).is_err());
+        assert!(parse(&["show"]).is_err());
+    }
+
+    #[test]
+    fn old_flag_only_style_points_at_the_new_commands() {
+        let err = parse(&["--seed", "999"]).unwrap_err();
+        assert!(err.contains("未知参数") && err.contains("minecraft play --seed"));
+        let err = parse(&["--preview"]).unwrap_err();
+        assert!(err.contains("minecraft preview"));
+        let err = parse(&["--rerun"]).unwrap_err();
+        assert!(err.contains("minecraft export rerun"));
+        assert!(parse(&["--map", "natural"]).is_err());
+        assert!(parse(&["fly"]).unwrap_err().contains("未知命令"));
+        assert!(parse(&["--metrics=1"]).is_err());
+    }
+
+    #[test]
+    fn help_covers_every_command() {
+        assert!(overview().contains("minecraft preview"));
+        for command in COMMANDS {
+            let text = help(Some(command)).unwrap();
+            assert!(text.contains(command), "{command}");
+        }
+        assert!(help(Some("fly")).is_err());
+        assert_eq!(parse(&["--help"]).unwrap(), Request::Help(None));
+        assert_eq!(parse(&["play", "--help"]).unwrap(), Request::Help(Some("play".into())));
+        assert_eq!(
+            parse(&["preview", "hills", "--help"]).unwrap(),
+            Request::Help(Some("preview".into()))
+        );
+        assert!(parse(&["help", "a", "b"]).is_err());
+    }
+
+    #[test]
+    fn bake_parses_precision_overrides() {
+        let parsed = parse(&["bake", "hills", "--detail", "8", "--distance", "64"]).unwrap();
+        assert_eq!(
+            parsed,
+            Request::Bake {
+                open: open(Some("hills"), Overrides::default()),
+                detail: Some(8),
+                distance: Some(64),
+            }
+        );
+        assert!(parse(&["bake"]).is_err());
+        assert!(parse(&["bake", "hills", "--detail", "0"]).is_err());
+        assert!(parse(&["bake", "hills", "--distance", "1"]).is_err());
+        assert!(parse(&["play", "--detail", "8"]).is_err());
+        assert!(parse(&["bake", "hills", "--time", "noon"]).is_err());
+    }
+
+    #[test]
+    fn capture_parses_headless_options() {
+        let parsed = parse(&[
+            "capture",
+            "hills",
+            "--mode",
+            "preview",
+            "--camera",
+            "-10,80,-5,45,-20",
+            "--wait",
+            "1.5",
+            "--resolution",
+            "1920x1080",
+            "--output",
+            "shot.png",
+            "--no-post",
+        ])
+        .unwrap();
+        assert_eq!(
+            parsed,
+            Request::Capture {
+                open: open(
+                    Some("hills"),
+                    Overrides {
+                        mode: Some(WorldMode::Preview),
+                        ..Default::default()
+                    }
+                ),
+                output: PathBuf::from("shot.png"),
+                wait: 1.5,
+                time: None,
+                resolution: (1920, 1080),
+                camera: Some(CameraSpec {
+                    position: [-10.0, 80.0, -5.0],
+                    yaw_degrees: 45.0,
+                    pitch_degrees: -20.0,
+                }),
+                post: false,
+            }
+        );
+
+        let parsed = parse(&["capture"]).unwrap();
+        let Request::Capture {
+            output,
+            wait,
+            resolution,
+            camera,
+            post,
+            ..
+        } = parsed
+        else {
+            panic!("expected capture");
+        };
+        assert_eq!(
+            (output, wait, resolution, camera, post),
+            (PathBuf::from("captures/capture.png"), 2.0, (1280, 720), None, true)
+        );
+        assert!(parse(&["capture", "--resolution", "0x720"]).is_err());
+        assert!(parse(&["capture", "--camera", "1,2,3"]).is_err());
+        assert!(parse(&["play", "--camera", "1,2,3,4,5"]).is_err());
+        assert!(parse(&["play", "--wait", "1"]).is_err());
+        assert!(parse(&["play", "--time", "noon"]).is_err());
+        assert!(parse(&["capture", "--time", "1800"]).is_err());
+        let Request::Capture { time, .. } = parse(&["capture", "--time", "noon"]).unwrap() else {
+            panic!("expected capture");
+        };
+        assert_eq!(time, Some(crate::render::time_at_elevation(90.0, true)));
+        assert!(parse(&["capture", "--metrics"]).is_err());
+    }
+
+    #[test]
+    fn scene_preview_flag_infers_the_default_open_mode() {
+        let mut spec = WorldSpec::default();
+        spec.map = Some("grass-parallax".into());
+        let kind = spec.map_kind().unwrap();
+        assert_eq!(WorldSpec::default_mode(&kind), WorldMode::Preview);
+        assert_eq!(
+            WorldSpec::default_mode(&MapKind::Natural),
+            WorldMode::Play
+        );
+    }
+
+    #[test]
+    fn previewing_a_handmade_scene_keeps_exact_columns() {
+        let request = open(
+            None,
+            Overrides {
+                map: Map::Named("grass-parallax".into()),
+                ..Default::default()
+            },
+        );
+        let (spec, kind) = resolve(&request).unwrap();
+        assert_eq!(
+            preview_profile(&spec, &kind, &request).generation,
+            ColumnStep::Exact
+        );
+
+        let coarse = open(
+            None,
+            Overrides {
+                map: Map::Named("grass-parallax".into()),
+                generation_step: Some(ColumnStep::Four),
+                ..Default::default()
+            },
+        );
+        let (spec, kind) = resolve(&coarse).unwrap();
+        assert_eq!(
+            preview_profile(&spec, &kind, &coarse).generation,
+            ColumnStep::Four,
+            "显式步长优先"
+        );
+    }
