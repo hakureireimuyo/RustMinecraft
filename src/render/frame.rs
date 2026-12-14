@@ -495,6 +495,20 @@ impl Renderer {
             binds = page_binds;
             cull_ms = cull_start.elapsed().as_secs_f32() * 1000.0;
 
+            if !self.vegetation_draws.is_empty() {
+                pass.set_pipeline(&self.pipelines.vegetation_pipeline);
+                pass.set_bind_group(0, &self.globals_bind_group, &[]);
+                pass.set_bind_group(1, &self.vegetation_bind_group, &[]);
+                for draw in &self.vegetation_draws {
+                    if draw.count == 0 {
+                        continue;
+                    }
+                    pass.draw(0..draw.vertices, draw.start..draw.start + draw.count);
+                    triangles += (draw.vertices / 3 * draw.count) as usize;
+                    draws += 1;
+                }
+            }
+
         }
 
         // 场景先写进 HDR，再统一曝光、泛光和色调映射；调试模式只做直通拷贝。
@@ -534,6 +548,11 @@ impl Renderer {
             triangles,
             draws,
             binds,
+            vegetation_instances: self.vegetation_instances,
+            vegetation_draws: self.vegetation_draws.len(),
+            vegetation_upload_bytes: self.vegetation_upload_bytes,
+            vegetation_coverage_tiles: self.vegetation_coverage_tiles,
+            vegetation_macro_tiles: self.vegetation_macro_tiles,
         };
 
         if capture {

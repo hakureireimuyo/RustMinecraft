@@ -163,7 +163,27 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
                 layout.distance_blocks() as f32,
                 far_radius,
             );
+            world.vegetation_mut().advance_view(
+                crate::world::vegetation::WorldXZ::new(camera.position.x, camera.position.z),
+                (layout.distance_blocks() as f32)
+                    .min(crate::render::vegetation::PROXY_MAX_DISTANCE),
+                far_radius.clamp(2048.0, 8192.0),
+                Instant::now() + Duration::from_millis(6),
+            );
         }
+        let vegetation_plan = crate::render::vegetation::plan_view(
+            camera.position,
+            world
+                .vegetation()
+                .published_instances()
+                .flat_map(|(_, instances)| instances.iter()),
+            world
+                .vegetation()
+                .summaries()
+                .map(|(_, summary)| summary),
+            |x, z| world.ground_height_at(x, z),
+        );
+        renderer.update_vegetation(&gpu, &vegetation_plan);
         let submit_started = Instant::now();
         renderer.render(&mut gpu, &camera, UiFrame::default(), None);
         submit_samples.push(submit_started.elapsed().as_secs_f32() * 1000.0);
@@ -197,6 +217,18 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
         stats.binds,
         stats.cull_ms,
         submit_p95,
+    );
+    log::info!(
+        "capture veg: instances={} draws={} upload_bytes={} coverage_tiles={} macro_tiles={} pending={} active={} summaries={} instance_tiles={}",
+        stats.vegetation_instances,
+        stats.vegetation_draws,
+        stats.vegetation_upload_bytes,
+        stats.vegetation_coverage_tiles,
+        stats.vegetation_macro_tiles,
+        world.vegetation().pending_count(),
+        world.vegetation().active_count(),
+        world.vegetation().summaries().count(),
+        world.vegetation().published_instances().count(),
     );
     let (cluster_pool, tile_pool) = renderer.pool_stats();
     log::info!(

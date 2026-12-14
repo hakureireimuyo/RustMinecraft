@@ -29,8 +29,10 @@ pub struct ChunkPipelines {
     pub cluster_layout: wgpu::BindGroupLayout,
     pub cascade_layout: wgpu::BindGroupLayout,
     pub shadow_layout: wgpu::BindGroupLayout,
+    pub vegetation_layout: wgpu::BindGroupLayout,
     pub sky_pipeline: wgpu::RenderPipeline,
     pub shadow_pipeline: wgpu::RenderPipeline,
+    pub vegetation_pipeline: wgpu::RenderPipeline,
     /// 下标 = `RenderMode as usize`
     pipelines: Vec<wgpu::RenderPipeline>,
     snapshot_pipelines: Vec<wgpu::RenderPipeline>,
@@ -77,6 +79,68 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
                 count: None,
             }],
         });
+
+    let vegetation_shader = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("vegetation-shader"),
+        source: wgpu::ShaderSource::Wgsl(include_str!("../../shaders/vegetation.wgsl").into()),
+    });
+    let vegetation_layout = gpu.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("vegetation-instance-layout"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        }],
+    });
+    let vegetation_pipeline_layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("vegetation-pipeline-layout"),
+        bind_group_layouts: &[Some(&globals_layout), Some(&vegetation_layout)],
+        immediate_size: 0,
+    });
+    let vegetation_pipeline = gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("vegetation-pipeline"),
+        layout: Some(&vegetation_pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: &vegetation_shader,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            strip_index_format: None,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: None,
+            unclipped_depth: false,
+            polygon_mode: wgpu::PolygonMode::Fill,
+            conservative: false,
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &vegetation_shader,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: SCENE_FORMAT,
+                blend: Some(wgpu::BlendState::REPLACE),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
 
     let texture_entry = |binding| wgpu::BindGroupLayoutEntry {
         binding, visibility: wgpu::ShaderStages::FRAGMENT,
@@ -301,8 +365,10 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
         cluster_layout,
         cascade_layout,
         shadow_layout,
+        vegetation_layout,
         sky_pipeline,
         shadow_pipeline,
+        vegetation_pipeline,
         pipelines,
         snapshot_pipelines,
         culls_backfaces,

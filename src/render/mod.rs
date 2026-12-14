@@ -37,6 +37,13 @@ use cluster::{ClusterMesh, ClusterMeshResult, ClusterPos, PartialCluster, Pendin
 use mesh::SharedMeshPool;
 use tile::TileRenderMesh;
 
+#[derive(Clone, Copy)]
+pub(super) struct VegetationDraw {
+    pub start: u32,
+    pub count: u32,
+    pub vertices: u32,
+}
+
 pub(crate) use clock::DAY_CYCLE_SECONDS;
 pub(crate) use shadow::time_at_elevation;
 
@@ -85,6 +92,11 @@ pub struct RenderStats {
     pub draws: usize,
     /// 主 pass 因按页排序而发生的顶点/索引页绑定次数
     pub binds: usize,
+    pub vegetation_instances: usize,
+    pub vegetation_draws: usize,
+    pub vegetation_upload_bytes: usize,
+    pub vegetation_coverage_tiles: usize,
+    pub vegetation_macro_tiles: usize,
 }
 
 /// 已烘焙几何的统计。`faces` 是贪心合并前的单位面数，`quads` 是合并后的四边形数，
@@ -240,6 +252,14 @@ pub struct Renderer {
     origin_buffer: wgpu::Buffer,
     origin_bind_group: wgpu::BindGroup,
     origin_capacity: usize,
+    vegetation_buffer: wgpu::Buffer,
+    vegetation_bind_group: wgpu::BindGroup,
+    vegetation_capacity: usize,
+    vegetation_draws: Vec<VegetationDraw>,
+    vegetation_instances: usize,
+    vegetation_upload_bytes: usize,
+    vegetation_coverage_tiles: usize,
+    vegetation_macro_tiles: usize,
     mesh_tx: Sender<ClusterMeshResult>,
     mesh_rx: Mutex<Receiver<ClusterMeshResult>>,
     mesh_reserved_bytes: usize,
@@ -313,6 +333,21 @@ impl Renderer {
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
                 resource: origin_buffer.as_entire_binding(),
+            }],
+        });
+        let vegetation_capacity = 64usize;
+        let vegetation_buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("vegetation-instances"),
+            size: (vegetation_capacity * std::mem::size_of::<vegetation::PlantGpu>()) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let vegetation_bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("vegetation-instances-bind-group"),
+            layout: &pipelines.vegetation_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: vegetation_buffer.as_entire_binding(),
             }],
         });
 
@@ -431,6 +466,14 @@ impl Renderer {
             origin_buffer,
             origin_bind_group,
             origin_capacity,
+            vegetation_buffer,
+            vegetation_bind_group,
+            vegetation_capacity,
+            vegetation_draws: Vec::new(),
+            vegetation_instances: 0,
+            vegetation_upload_bytes: 0,
+            vegetation_coverage_tiles: 0,
+            vegetation_macro_tiles: 0,
             mesh_tx,
             mesh_rx: Mutex::new(mesh_rx),
             mesh_reserved_bytes: 0,

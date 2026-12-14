@@ -360,6 +360,13 @@ impl World {
         })
     }
 
+    /// 已加载地表的最高实心面高度；未加载或无实心区间时返回 None。
+    pub fn ground_height_at(&self, x: f32, z: f32) -> Option<f32> {
+        let wx = x.floor() as i32;
+        let wz = z.floor() as i32;
+        self.column(wx, wz).last().map(|span| f32::from(span.end))
+    }
+
     /// 8 个邻居是否都已加载。网格生成必须等这个条件成立，
     /// 否则区块边缘的遮挡判断和 AO 都会算错。
     pub fn has_neighbors(&self, pos: ChunkPos) -> bool {

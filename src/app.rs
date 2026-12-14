@@ -838,7 +838,29 @@ impl ApplicationHandler for App {
                     self.world
                         .tile_scheduler_mut()
                         .advance_view(tile_config, Instant::now() + Duration::from_millis(2));
+                    self.world.vegetation_mut().advance_view(
+                        crate::world::vegetation::WorldXZ::new(
+                            camera.position.x,
+                            camera.position.z,
+                        ),
+                        (layout.distance_blocks() as f32)
+                            .min(crate::render::vegetation::PROXY_MAX_DISTANCE),
+                        far_radius.clamp(2048.0, 8192.0),
+                        Instant::now() + Duration::from_millis(6),
+                    );
                 }
+                let vegetation_plan = crate::render::vegetation::plan_view(
+                    camera.position,
+                    self.world
+                        .vegetation()
+                        .published_instances()
+                        .flat_map(|(_, instances)| instances.iter()),
+                    self.world
+                        .vegetation()
+                        .summaries()
+                        .map(|(_, summary)| summary),
+                    |x, z| self.world.ground_height_at(x, z),
+                );
 
                 // ---- 6. 渲染 ----
                 let stats = self.graphics.as_ref().map(|g| g.renderer.stats).unwrap_or_default();
@@ -937,6 +959,7 @@ impl ApplicationHandler for App {
                             far_radius,
                         );
                     }
+                    renderer.update_vegetation(gpu, &vegetation_plan);
                     mesh_ms = mesh_start.elapsed().as_secs_f32() * 1000.0;
                     mesh_build_ms = renderer.stats.mesh_build_ms;
                     upload_ms = renderer.stats.upload_ms;
