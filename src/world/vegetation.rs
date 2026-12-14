@@ -155,6 +155,11 @@ impl PlantKey {
         feed(&mut hash, u64::from(self.slot));
         mix64(hash ^ u64::from(channel).wrapping_mul(0x9E37_79B9_7F4A_7C15))
     }
+
+    /// 与线程数、分区顺序和批次排序无关的稳定实例 ID。
+    pub fn stable_id(&self) -> u64 {
+        self.stream(0)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

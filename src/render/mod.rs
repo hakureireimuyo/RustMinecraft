@@ -51,6 +51,7 @@ pub mod pipeline;
 mod post;
 mod shadow;
 mod tile;
+pub(crate) mod vegetation;
 pub(crate) mod sky;
 pub mod timing;
 pub mod uniforms;
