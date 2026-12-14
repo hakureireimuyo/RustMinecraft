@@ -213,6 +213,7 @@
             "--output",
             "shot.png",
             "--no-post",
+            "--converge",
         ])
         .unwrap();
         assert_eq!(
@@ -235,6 +236,7 @@
                     pitch_degrees: -20.0,
                 }),
                 post: false,
+                converge: true,
             }
         );
 
@@ -245,14 +247,22 @@
             resolution,
             camera,
             post,
+            converge,
             ..
         } = parsed
         else {
             panic!("expected capture");
         };
         assert_eq!(
-            (output, wait, resolution, camera, post),
-            (PathBuf::from("captures/capture.png"), 2.0, (1280, 720), None, true)
+            (output, wait, resolution, camera, post, converge),
+            (
+                PathBuf::from("captures/capture.png"),
+                2.0,
+                (1280, 720),
+                None,
+                true,
+                false
+            )
         );
         assert!(parse(&["capture", "--resolution", "0x720"]).is_err());
         assert!(parse(&["capture", "--camera", "1,2,3"]).is_err());
@@ -265,6 +275,7 @@
         };
         assert_eq!(time, Some(crate::render::time_at_elevation(90.0, true)));
         assert!(parse(&["capture", "--metrics"]).is_err());
+        assert!(parse(&["play", "--converge"]).is_err());
     }
 
     #[test]

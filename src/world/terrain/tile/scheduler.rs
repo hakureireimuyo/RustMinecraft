@@ -89,6 +89,22 @@ impl TileJob {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct TileConvergence {
+    pub converged: bool,
+    pub pending: usize,
+    pub active: usize,
+    pub desired: usize,
+    pub ready: usize,
+    pub coarse_coverage: f32,
+    pub target_coverage: f32,
+    pub max_error_blocks: u16,
+    pub missing_summary: usize,
+    pub missing_children: usize,
+    pub rejected_budget: usize,
+    pub unfinished: Vec<TileKey>,
+}
+
 pub struct TileScheduler {
     source: Arc<TerrainSource>,
     identity: TileIdentity,
@@ -208,6 +224,76 @@ impl TileScheduler {
         self.config.map_or_else(TileSelection::default, |config| {
             select_visible_tiles(config, &self.published)
         })
+    }
+
+    pub fn convergence_status(&self, unfinished_limit: usize) -> TileConvergence {
+        let selection = self.visible_selection();
+        let pending = self.pending_count();
+        let active = self.active_count();
+        let desired = self.requested.len();
+        let ready = self
+            .requested
+            .iter()
+            .filter(|key| self.published.contains_key(key))
+            .count();
+        let (coarse_coverage, target_coverage) = match self.config {
+            Some(config) => {
+                let roots = root_tile_keys(&config);
+                let coarse = if roots.is_empty() {
+                    1.0
+                } else {
+                    roots
+                        .iter()
+                        .filter(|key| self.published.contains_key(key))
+                        .count() as f32
+                        / roots.len() as f32
+                };
+                let target = if desired == 0 {
+                    1.0
+                } else {
+                    ready as f32 / desired as f32
+                };
+                (coarse, target)
+            }
+            None => (0.0, 0.0),
+        };
+        let max_error_blocks = selection
+            .leaves
+            .iter()
+            .filter_map(|key| self.published.get(key))
+            .map(|summary| summary.error.max_height_delta)
+            .max()
+            .unwrap_or(0);
+        let mut unfinished: Vec<TileKey> = self
+            .requested
+            .iter()
+            .filter(|key| !self.published.contains_key(key))
+            .copied()
+            .collect();
+        unfinished.sort_unstable();
+        unfinished.truncate(unfinished_limit);
+        let converged = self.config.is_some()
+            && desired > 0
+            && pending == 0
+            && active == 0
+            && self.published_len() > 0
+            && selection.missing_summary == 0
+            && selection.missing_children == 0
+            && selection.rejected_budget == 0;
+        TileConvergence {
+            converged,
+            pending,
+            active,
+            desired,
+            ready,
+            coarse_coverage,
+            target_coverage,
+            max_error_blocks,
+            missing_summary: selection.missing_summary,
+            missing_children: selection.missing_children,
+            rejected_budget: selection.rejected_budget,
+            unfinished,
+        }
     }
 
     pub fn set_view(&mut self, config: TileSelectionConfig) {

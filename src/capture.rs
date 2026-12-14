@@ -118,6 +118,7 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
     let layout = settings.layout();
     let deadline = Instant::now() + Duration::from_secs_f32(capture.wait.max(0.0));
     let mut frames = 0u32;
+    let mut converged = preview.is_some();
     loop {
         if preview.is_some() {
             renderer.update_preview(&gpu, &world, camera.position);
@@ -160,7 +161,15 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
         }
         renderer.render(&mut gpu, &camera, UiFrame::default(), None);
         frames += 1;
-        if frames >= 2 && Instant::now() >= deadline {
+        if capture.converge && preview.is_none() {
+            if frames >= 2 && world.tile_scheduler().convergence_status(0).converged {
+                converged = true;
+                break;
+            }
+            if frames >= 2 && Instant::now() >= deadline {
+                break;
+            }
+        } else if frames >= 2 && Instant::now() >= deadline {
             break;
         }
     }
@@ -179,6 +188,28 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
         tiles.active_count(),
         tiles.dropped_stale(),
     );
+    let convergence = if preview.is_none() {
+        let status = tiles.convergence_status(16);
+        converged = status.converged;
+        log::info!(
+            "capture 收敛: converged={} desired={} ready={} pending={} active={} coarse={:.3} target={:.3} max_error_blocks={} missing_summary={} missing_children={} rejected_budget={} unfinished={:?}",
+            status.converged,
+            status.desired,
+            status.ready,
+            status.pending,
+            status.active,
+            status.coarse_coverage,
+            status.target_coverage,
+            status.max_error_blocks,
+            status.missing_summary,
+            status.missing_children,
+            status.rejected_budget,
+            status.unfinished,
+        );
+        Some(status)
+    } else {
+        None
+    };
     let (width, height, pixels) = renderer.read_capture(&gpu)?;
     if let Some(dir) = capture.path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
@@ -195,6 +226,25 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
         "已写出 {}（{width}x{height}，{frames} 帧）",
         capture.path.display()
     );
+    if capture.converge && !converged {
+        let summary = convergence.map_or_else(
+            || "无远景瓦片状态".to_string(),
+            |status| {
+                format!(
+                    "pending={} active={} coarse={:.3} target={:.3} unfinished={:?}",
+                    status.pending,
+                    status.active,
+                    status.coarse_coverage,
+                    status.target_coverage,
+                    status.unfinished
+                )
+            },
+        );
+        return Err(format!(
+            "capture 在 {:.1}s 内未收敛：{summary}",
+            capture.wait.max(0.0)
+        ));
+    }
     Ok(())
 }
 

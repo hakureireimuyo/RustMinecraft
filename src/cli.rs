@@ -51,6 +51,7 @@ const USAGE: &str = "\
 截图（capture，全部无窗口）：
   --output <文件.png>         默认 captures/capture.png
   --wait <秒>                 先渲染/流式加载多久再取帧，默认 2
+  --converge                  等待远景瓦片收敛，--wait 作为超时时间并输出收敛报告
   --time <秒|别名>            固定太阳时刻（day/noon/sunset/night/midnight/sunrise），默认用上午光照
   --resolution <宽>x<高>      输出尺寸，默认 1280x720
   --camera <x,y,z,yaw,pitch>  观察位置与朝向，角度用度；省略则用地图/预览默认相机
@@ -170,6 +171,7 @@ pub enum Request {
         resolution: (u32, u32),
         camera: Option<CameraSpec>,
         post: bool,
+        converge: bool,
     },
     Export {
         open: Open,
@@ -276,6 +278,7 @@ struct Flags {
     distance: Option<i32>,
     resolution: Option<(u32, u32)>,
     no_post: bool,
+    converge: bool,
 }
 
 pub fn parse(args: &[OsString]) -> Result<Request, String> {
@@ -381,6 +384,7 @@ pub fn parse(args: &[OsString]) -> Result<Request, String> {
                 resolution: flags.resolution.unwrap_or((1280, 720)),
                 camera: flags.camera,
                 post: !flags.no_post,
+                converge: flags.converge,
             })
         }
         "bake" => {
@@ -540,6 +544,7 @@ fn parse_flag(rest: &[OsString], i: usize, flags: &mut Flags) -> Result<usize, S
             next += 1;
         }
         "--no-post" => flags.no_post = true,
+        "--converge" => flags.converge = true,
         _ => return Err(unknown_argument(arg)),
     }
     Ok(next)
@@ -645,6 +650,7 @@ fn check(flags: &Flags, command: &str) -> Result<(), String> {
         &["capture"],
     )?;
     only(flags.no_post, "--no-post", "capture", &["capture"])?;
+    only(flags.converge, "--converge", "capture", &["capture"])?;
     only(flags.detail.is_some(), "--detail", "bake", &["bake"])?;
     only(flags.distance.is_some(), "--distance", "bake", &["bake"])?;
     Ok(())
@@ -770,6 +776,7 @@ pub fn run(request: Request) -> Result<Option<Launch>, String> {
             resolution,
             camera,
             post,
+            converge,
         } => {
             let (mut spec, kind) = resolve(&open)?;
             if open.overrides.mode.is_none() && kind.scene().is_some() {
@@ -787,6 +794,7 @@ pub fn run(request: Request) -> Result<Option<Launch>, String> {
                 size: resolution,
                 camera,
                 post,
+                converge,
             };
             launch.capture = Some(capture.clone());
             crate::capture::render(launch, capture)?;

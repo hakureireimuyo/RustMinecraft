@@ -50,6 +50,8 @@ pub struct Capture {
     pub camera: Option<CameraSpec>,
     /// 是否启用 HDR 后处理；`false` 时只做直通合成，便于对比原始光照。
     pub post: bool,
+    /// 是否等待远景瓦片收敛；`wait` 同时作为超时时间。
+    pub converge: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

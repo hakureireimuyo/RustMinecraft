@@ -118,6 +118,38 @@ fn late_results_after_source_switch_never_publish() {
 }
 
 #[test]
+fn convergence_status_reports_pending_coverage_and_unfinished_keys() {
+    let mut scheduler = TileScheduler::new(source(42), identity(42));
+    scheduler.use_manual();
+    scheduler.set_limits(TileLimits {
+        max_in_flight: 512,
+        max_reserved_bytes: 32 * 1024 * 1024,
+        max_apply_per_frame: 512,
+        max_tasks_per_frame: 512,
+    });
+    scheduler.advance_view(config([32.0, 24.0, 32.0], 257.0), deadline());
+    let status = scheduler.convergence_status(4);
+    assert!(!status.converged);
+    assert!(status.pending > 0);
+    assert_eq!(status.ready, 0);
+    assert_eq!(status.coarse_coverage, 0.0);
+    assert_eq!(status.target_coverage, 0.0);
+    assert!(status.unfinished.len() <= 4);
+    assert!(!status.unfinished.is_empty());
+
+    let job = scheduler.take_manual_job().expect("根瓦片任务");
+    let key = job.key;
+    scheduler.deliver_manual_result(execute_result(job));
+    scheduler.advance(deadline());
+    let status = scheduler.convergence_status(4);
+    assert!(scheduler.published(key).is_some());
+    assert!(status.ready >= 1);
+    assert!(status.coarse_coverage > 0.0);
+    assert!(status.target_coverage > 0.0);
+    assert!(!status.converged);
+}
+
+#[test]
 fn repeated_view_jumps_keep_queues_reservations_and_cache_bounded() {
     let mut scheduler = TileScheduler::new(source(42), identity(42));
     scheduler.use_manual();
