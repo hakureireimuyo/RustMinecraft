@@ -3,6 +3,8 @@
 //! 每块瓦片有 `33 × 33` 个共享边顶点，中央与边中点作为误差探针。
 //! 瓦片坐标使用全局整数格点，因此同级相邻瓦片在公共边上得到相同高度。
 
+pub mod scheduler;
+
 use std::collections::HashMap;
 use std::mem::size_of;
 
@@ -17,6 +19,7 @@ use crate::world::surface::SolidSpan;
 use super::{ISLAND_GAP, Terrain};
 
 const GRID: usize = TILE_SAMPLE_CELLS + 1;
+pub const TILE_SUMMARY_VERSION: u16 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TileKey {
@@ -135,7 +138,7 @@ pub struct TileSelection {
     pub rejected_budget: usize,
 }
 
-fn tile_aabb_distance(camera: [f32; 3], key: TileKey, summary: &TileSummary) -> f32 {
+pub(crate) fn tile_aabb_distance(camera: [f32; 3], key: TileKey, summary: &TileSummary) -> f32 {
     let [ox, oz] = key.origin();
     let width = key.width_blocks() as f32;
     let min = [ox as f32, f32::from(summary.min_solid), oz as f32];
@@ -158,6 +161,51 @@ fn tile_aabb_distance(camera: [f32; 3], key: TileKey, summary: &TileSummary) -> 
     sum.sqrt()
 }
 
+pub(crate) fn tile_needs_refine(
+    config: &TileSelectionConfig,
+    focal: f32,
+    key: TileKey,
+    summary: &TileSummary,
+) -> bool {
+    let distance = tile_aabb_distance(config.camera, key, summary);
+    let target_level = tile_level_for_distance(distance);
+    let error_px = projected_error_px(
+        f32::from(summary.error.max_height_delta),
+        focal,
+        distance,
+        config.near_plane_blocks,
+    );
+    key.level > target_level
+        || tile_decision(error_px, false) == TileDecision::Refine
+}
+
+pub(crate) fn root_tile_keys(config: &TileSelectionConfig) -> Vec<TileKey> {
+    if config.view_radius_blocks <= 0.0 {
+        return Vec::new();
+    }
+    let root_level = tile_level_for_distance(config.view_radius_blocks);
+    let width = tile_width_blocks(root_level) as f32;
+    let radius = config.view_radius_blocks.max(0.0);
+    let min_x = ((config.camera[0] - radius) / width).floor() as i32;
+    let max_x = ((config.camera[0] + radius) / width).floor() as i32;
+    let min_z = ((config.camera[2] - radius) / width).floor() as i32;
+    let max_z = ((config.camera[2] + radius) / width).floor() as i32;
+    let mut roots = Vec::new();
+    for z in min_z..=max_z {
+        for x in min_x..=max_x {
+            let key = TileKey::new(root_level, x, z);
+            let [ox, oz] = key.origin();
+            let cx = ox as f32 + width * 0.5;
+            let cz = oz as f32 + width * 0.5;
+            let dx = cx - config.camera[0];
+            let dz = cz - config.camera[2];
+            roots.push((dx * dx + dz * dz, key));
+        }
+    }
+    roots.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    roots.into_iter().map(|(_, key)| key).collect()
+}
+
 fn visit_tile(
     key: TileKey,
     config: &TileSelectionConfig,
@@ -173,17 +221,7 @@ fn visit_tile(
         out.missing_summary += 1;
         return;
     };
-    let distance = tile_aabb_distance(config.camera, key, summary);
-    let target_level = tile_level_for_distance(distance);
-    let error_px = projected_error_px(
-        f32::from(summary.error.max_height_delta),
-        focal,
-        distance,
-        config.near_plane_blocks,
-    );
-    let want_refine = key.level > target_level
-        || tile_decision(error_px, false) == TileDecision::Refine;
-    if want_refine
+    if tile_needs_refine(config, focal, key, summary)
         && key.level > 0
         && let Some(children) = key.children()
     {
@@ -218,27 +256,7 @@ pub fn select_visible_tiles(
         return out;
     }
     let focal = focal_px(config.viewport_height_px, config.vertical_fov_rad);
-    let root_level = tile_level_for_distance(config.view_radius_blocks);
-    let width = tile_width_blocks(root_level) as f32;
-    let radius = config.view_radius_blocks.max(0.0);
-    let min_x = ((config.camera[0] - radius) / width).floor() as i32;
-    let max_x = ((config.camera[0] + radius) / width).floor() as i32;
-    let min_z = ((config.camera[2] - radius) / width).floor() as i32;
-    let max_z = ((config.camera[2] + radius) / width).floor() as i32;
-    let mut roots = Vec::new();
-    for z in min_z..=max_z {
-        for x in min_x..=max_x {
-            let key = TileKey::new(root_level, x, z);
-            let [ox, oz] = key.origin();
-            let cx = ox as f32 + width * 0.5;
-            let cz = oz as f32 + width * 0.5;
-            let dx = cx - config.camera[0];
-            let dz = cz - config.camera[2];
-            roots.push((dx * dx + dz * dz, key));
-        }
-    }
-    roots.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-    for (_, key) in roots {
+    for key in root_tile_keys(&config) {
         visit_tile(key, &config, focal, summaries, &mut out);
     }
     out

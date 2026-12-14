@@ -56,6 +56,10 @@ pub use source::{Algorithm, MapKind};
 pub use store::{CacheKey, ChunkStore};
 use source::TerrainSource;
 use terrain::TerrainConfig;
+use terrain::tile::{
+    TILE_SUMMARY_VERSION,
+    scheduler::{TileIdentity, TileScheduler},
+};
 use streaming::StreamState;
 use vegetation::{
     LavenderSource, VEGETATION_VERSION,
@@ -171,6 +175,7 @@ pub struct World {
     store: Option<Arc<ChunkStore>>,
     memory_bytes: usize,
     stream: StreamState,
+    tiles: TileScheduler,
     vegetation: VegetationScheduler,
     full_count: usize,
     surface_count: usize,
@@ -194,6 +199,7 @@ impl World {
 
     pub fn with_map(config: TerrainConfig, kind: MapKind) -> Self {
         let height = config.height;
+        let world_id = vegetation_world_id(config.seed, height, &kind);
         let vegetation_source: SharedVegetationSource = match &kind {
             MapKind::Fixed(_) => Arc::new(LavenderSource::empty(config.seed)),
             _ => Arc::new(LavenderSource::natural(config.seed)),
@@ -201,18 +207,28 @@ impl World {
         let vegetation = VegetationScheduler::new(
             vegetation_source,
             VegetationIdentity {
-                world: vegetation_world_id(config.seed, height, &kind),
+                world: world_id,
                 seed: config.seed,
                 version: VEGETATION_VERSION,
             },
         );
+        let terrain = Arc::new(TerrainSource::new(config, kind));
+        let tiles = TileScheduler::new(
+            terrain.clone(),
+            TileIdentity {
+                world: world_id,
+                height,
+                version: TILE_SUMMARY_VERSION,
+            },
+        );
         Self {
             chunks: HashMap::new(),
-            terrain: Arc::new(TerrainSource::new(config, kind)),
+            terrain,
             height,
             store: None,
             memory_bytes: 0,
             stream: StreamState::new(),
+            tiles,
             vegetation,
             full_count: 0,
             surface_count: 0,
@@ -225,6 +241,14 @@ impl World {
 
     pub fn vegetation_mut(&mut self) -> &mut VegetationScheduler {
         &mut self.vegetation
+    }
+
+    pub fn tile_scheduler(&self) -> &TileScheduler {
+        &self.tiles
+    }
+
+    pub fn tile_scheduler_mut(&mut self) -> &mut TileScheduler {
+        &mut self.tiles
     }
 
     pub fn set_vegetation_source(

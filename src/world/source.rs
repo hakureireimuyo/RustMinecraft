@@ -102,7 +102,7 @@ impl MapKind {
 }
 
 #[derive(Clone)]
-pub(super) enum TerrainSource {
+pub(crate) enum TerrainSource {
     Generated {
         terrain: Terrain,
         sparse_far: bool,

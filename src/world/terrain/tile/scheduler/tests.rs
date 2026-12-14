@@ -1,0 +1,147 @@
+use super::*;
+use crate::world::source::TerrainSource;
+use crate::world::terrain::TerrainConfig;
+use crate::world::{MapKind, terrain::tile::TILE_SUMMARY_VERSION};
+use std::time::{Duration, Instant};
+
+fn source(seed: u32) -> Arc<TerrainSource> {
+    Arc::new(TerrainSource::new(
+        TerrainConfig::from_seed(seed),
+        MapKind::Natural,
+    ))
+}
+
+fn identity(seed: u32) -> TileIdentity {
+    TileIdentity {
+        world: u64::from(seed) ^ 7,
+        height: 512,
+        version: TILE_SUMMARY_VERSION,
+    }
+}
+
+fn deadline() -> Instant {
+    Instant::now() + Duration::from_secs(10)
+}
+
+fn config(camera: [f32; 3], view_radius: f32) -> TileSelectionConfig {
+    TileSelectionConfig {
+        camera,
+        viewport_height_px: 1080.0,
+        vertical_fov_rad: 70.0f32.to_radians(),
+        view_radius_blocks: view_radius,
+        world_height: 512,
+        max_tiles: 128,
+        near_plane_blocks: 0.5,
+    }
+}
+
+fn execute_result(job: TileJob) -> TileResult {
+    TileScheduler::execute_manual_job(job)
+}
+
+#[test]
+fn parent_stays_drawable_until_all_children_publish() {
+    let mut scheduler = TileScheduler::new(source(42), identity(42));
+    scheduler.use_manual();
+    scheduler.set_limits(TileLimits {
+        max_in_flight: 512,
+        max_reserved_bytes: 32 * 1024 * 1024,
+        max_apply_per_frame: 512,
+        max_tasks_per_frame: 512,
+    });
+    let view = config([32.0, 24.0, 32.0], 257.0);
+    scheduler.advance_view(view, deadline());
+    let jobs: Vec<_> = std::iter::from_fn(|| scheduler.take_manual_job()).collect();
+    assert!(!jobs.is_empty());
+    for job in jobs {
+        let result = execute_result(job);
+        scheduler.deliver_manual_result(result);
+    }
+    scheduler.advance(deadline());
+
+    let root = TileKey::new(1, 0, 0);
+    assert!(scheduler.published(root).is_some());
+    assert!(scheduler.visible_selection().leaves.contains(&root));
+    let children = root.children().unwrap();
+
+    // 只完成目标根的四个子瓦片，其余根继续作为父级兜底。
+    scheduler.advance(deadline());
+    let jobs: Vec<_> = std::iter::from_fn(|| scheduler.take_manual_job()).collect();
+    for job in jobs {
+        if children.contains(&job.key) {
+            let result = execute_result(job);
+            scheduler.deliver_manual_result(result);
+        }
+    }
+    scheduler.advance(deadline());
+    for child in children {
+        assert!(scheduler.published(child).is_some());
+    }
+    let selection = scheduler.visible_selection();
+    assert!(!selection.leaves.contains(&root));
+    for child in children {
+        assert!(selection.leaves.contains(&child));
+    }
+    assert!(scheduler.published_count() >= 1);
+}
+
+#[test]
+fn late_results_after_source_switch_never_publish() {
+    let mut scheduler = TileScheduler::new(source(42), identity(42));
+    scheduler.use_manual();
+    scheduler.set_limits(TileLimits {
+        max_in_flight: 1,
+        max_reserved_bytes: 1024 * 1024,
+        max_apply_per_frame: 8,
+        max_tasks_per_frame: 1,
+    });
+    let view = config([32.0, 24.0, 32.0], 257.0);
+    scheduler.advance_view(view, deadline());
+    let old_job = scheduler.take_manual_job().expect("首个根瓦片任务");
+    let old_key = old_job.key;
+    let old_result = execute_result(old_job);
+
+    scheduler.switch_source(source(43), identity(43));
+    scheduler.deliver_manual_result(old_result);
+    scheduler.advance(deadline());
+    assert_eq!(scheduler.dropped_stale(), 1);
+    assert_eq!(scheduler.published_count(), 0);
+    assert_eq!(scheduler.published_len(), 0);
+    assert!(scheduler.published(old_key).is_none());
+
+    scheduler.advance(deadline());
+    let new_job = scheduler.take_manual_job().expect("切换后的新任务");
+    scheduler.deliver_manual_result(execute_result(new_job));
+    scheduler.advance(deadline());
+    assert!(scheduler.published_count() > 0);
+    assert_eq!(scheduler.identity(), identity(43));
+}
+
+#[test]
+fn repeated_view_jumps_keep_queues_reservations_and_cache_bounded() {
+    let mut scheduler = TileScheduler::new(source(42), identity(42));
+    scheduler.use_manual();
+    let limits = TileLimits {
+        max_in_flight: 2,
+        max_reserved_bytes: 2 * TILE_RESERVE_BYTES,
+        max_apply_per_frame: 8,
+        max_tasks_per_frame: 4,
+    };
+    scheduler.set_limits(limits);
+    let cameras = [
+        [32.0, 24.0, 32.0],
+        [-4096.0, 24.0, 8192.0],
+        [9000.0, 24.0, -7000.0],
+    ];
+    for i in 0..100 {
+        scheduler.set_view(config(cameras[i % cameras.len()], 257.0));
+        scheduler.advance(deadline());
+        assert!(scheduler.active_count() <= limits.max_in_flight);
+        assert!(scheduler.reserved_bytes() <= limits.max_reserved_bytes);
+        assert!(scheduler.reserved_bytes() <= scheduler.max_reserved_bytes_seen());
+        assert!(scheduler.ready_len() <= 256);
+        assert!(scheduler.pending_count() <= 256);
+        assert_eq!(scheduler.published_len(), 0);
+    }
+    assert!(scheduler.deferred_backpressure() > 0);
+}
