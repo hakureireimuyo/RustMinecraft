@@ -10,7 +10,6 @@ use crate::lod::{LodLayout, cluster_ring_distance_blocks};
 use crate::render::mesh::GpuMesh;
 use crate::units::{
     GENERATION_PAGE_X, GENERATION_PAGE_Z, RENDER_CLUSTER_BLOCKS, RENDER_CLUSTER_CHUNKS,
-    WORLD_HEIGHT,
 };
 use crate::world::World;
 use crate::world::coords::ChunkPos;
@@ -192,11 +191,11 @@ impl PartialCluster {
         self.left -= 1;
     }
 
-    fn new(step: i32) -> Self {
+    fn new(step: i32, height: usize) -> Self {
         let edge = cull_edge(step);
         Self {
             vertices: Vec::with_capacity(16 * 1024),
-            cell_indices: vec![Vec::new(); CLUSTER_WIDTH.div_ceil(edge) * CLUSTER_DEPTH.div_ceil(edge) * WORLD_HEIGHT.div_ceil(edge)],
+            cell_indices: vec![Vec::new(); CLUSTER_WIDTH.div_ceil(edge) * CLUSTER_DEPTH.div_ceil(edge) * height.div_ceil(edge)],
             min_local: Vec3::splat(f32::MAX),
             max_local: Vec3::splat(f32::MIN),
             meshed: [false; (CLUSTER_CHUNKS * CLUSTER_CHUNKS) as usize],
@@ -373,7 +372,10 @@ impl Renderer {
             };
 
             self.partial.entry(cp).or_insert_with(|| {
-                PartialCluster::new(layout.step_hysteretic_blocks(None, chunk_dist(&cp)))
+                PartialCluster::new(
+                    layout.step_hysteretic_blocks(None, chunk_dist(&cp)),
+                    world.height(),
+                )
             });
 
             let idx = {
@@ -504,7 +506,7 @@ mod tests {
             for cx in -2..0 {
                 for cz in -2..0 {
                     let origin = ClusterPos { x: cx, z: cz }.origin();
-                    let mut p = PartialCluster::new(step);
+                    let mut p = PartialCluster::new(step, crate::units::DEFAULT_WORLD_HEIGHT);
                     for chunk in 0..16 {
                         for layer in 0..32 {
                             let (x, y, z) = ((chunk % 4 * 16) as u16, (layer * 16) as u16, (chunk / 4 * 16) as u16);

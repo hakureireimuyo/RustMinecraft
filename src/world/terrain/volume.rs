@@ -23,7 +23,7 @@
 
 use std::ops::Range;
 
-use crate::world::coords::{GENERATION_PAGE_X, WORLD_HEIGHT, GENERATION_PAGE_Z};
+use crate::world::coords::{GENERATION_PAGE_X, GENERATION_PAGE_Z};
 use crate::world::noise::Perlin;
 
 /// 采样网格间距（方块）。
@@ -34,7 +34,6 @@ const CELL_X: usize = 8;
 const CELL_Y: usize = 4;
 const CELL_Z: usize = 8;
 const GRID_X: usize = GENERATION_PAGE_X / CELL_X + 1;
-const GRID_Y: usize = WORLD_HEIGHT / CELL_Y + 1;
 const GRID_Z: usize = GENERATION_PAGE_Z / CELL_Z + 1;
 
 /// 地表位移的幅度系数（方块）。3D 梯度噪声的实际取值约为 ±0.55，所以真实位移约 ±14。
@@ -66,11 +65,11 @@ pub(super) struct Volume<'a> {
 }
 
 impl<'a> Volume<'a> {
-    pub(super) fn new(noise: &'a Perlin, ox: i32, oz: i32) -> Self {
+    pub(super) fn new(noise: &'a Perlin, ox: i32, oz: i32, height: usize) -> Self {
         Self {
             noise,
             origin: (ox, oz),
-            layers: vec![None; GRID_Y],
+            layers: vec![None; height / CELL_Y + 1],
         }
     }
 
@@ -163,7 +162,7 @@ impl<'a> Volume<'a> {
     }
 
     fn layer(&mut self, level: usize) -> &Layer {
-        let level = level.min(GRID_Y - 1);
+        let level = level.min(self.layers.len() - 1);
         let noise = self.noise;
         let (ox, oz) = self.origin;
         self.layers[level].get_or_insert_with(|| {
@@ -195,6 +194,7 @@ fn displacement(noise: &Perlin, x: f32, y: f32, z: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::units::DEFAULT_WORLD_HEIGHT;
 
     const SURFACE: f32 = 120.0;
 
@@ -214,8 +214,8 @@ mod tests {
     #[test]
     fn grid_agrees_at_negative_chunk_border() {
         let noise = Perlin::new(19);
-        let mut left = Volume::new(&noise, -16, -32);
-        let mut right = Volume::new(&noise, 0, -32);
+        let mut left = Volume::new(&noise, -16, -32, DEFAULT_WORLD_HEIGHT);
+        let mut right = Volume::new(&noise, 0, -32, DEFAULT_WORLD_HEIGHT);
         for level in [0, 7, 26, 45, 64] {
             for z in 0..GENERATION_PAGE_Z {
                 assert_eq!(
@@ -234,7 +234,7 @@ mod tests {
         for chunk_z in -8..8 {
             for chunk_x in -8..8 {
                 let (ox, oz) = (chunk_x * 16, chunk_z * 16);
-                let mut volume = Volume::new(&noise, ox, oz);
+                let mut volume = Volume::new(&noise, ox, oz, DEFAULT_WORLD_HEIGHT);
                 let mut ranges = Vec::new();
                 let lo = (SURFACE as usize).saturating_sub(BAND);
                 let hi = (SURFACE as usize) + BAND;
@@ -257,7 +257,7 @@ mod tests {
     #[test]
     fn ranges_stay_ordered_inside_the_band() {
         let noise = Perlin::new(3);
-        let mut volume = Volume::new(&noise, 0, 0);
+        let mut volume = Volume::new(&noise, 0, 0, DEFAULT_WORLD_HEIGHT);
         let mut ranges = Vec::new();
         let lo = (SURFACE as usize) - BAND;
         let hi = (SURFACE as usize) + BAND;

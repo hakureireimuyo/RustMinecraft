@@ -777,9 +777,10 @@ impl ApplicationHandler for App {
                 // 远裁剪面由同一份 LOD 分层推导：渲染距离拉远时，地形不会先被裁掉。
                 let layout = self.settings.layout();
                 if !preview {
-                    self.camera.zfar = layout.zfar_blocks();
+                    let zfar = layout.zfar_blocks(self.world.height());
+                    self.camera.zfar = zfar;
                     if let Some(free) = self.free.camera_mut() {
-                        free.zfar = layout.zfar_blocks();
+                        free.zfar = zfar;
                     }
                 }
                 let camera = self.free.active_camera().unwrap_or(&self.camera);

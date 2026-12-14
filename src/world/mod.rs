@@ -140,6 +140,7 @@ impl ChunkSlot {
 pub struct World {
     chunks: HashMap<ChunkPos, ChunkSlot>,
     terrain: TerrainSource,
+    height: usize,
     /// 地形缓存；预览、导出和匿名的临时世界没有。
     store: Option<ChunkStore>,
     memory_bytes: usize,
@@ -177,9 +178,11 @@ impl World {
     }
 
     pub fn with_map(config: TerrainConfig, kind: MapKind) -> Self {
+        let height = config.height;
         Self {
             chunks: HashMap::new(),
             terrain: TerrainSource::new(config, kind),
+            height,
             store: None,
             memory_bytes: 0,
             queue: Vec::new(),
@@ -204,6 +207,10 @@ impl World {
             store: Some(store),
             ..Self::with_map(config, kind)
         }
+    }
+
+    pub fn height(&self) -> usize {
+        self.height
     }
 
     pub fn slot(&self, pos: ChunkPos) -> Option<&ChunkSlot> {
@@ -273,7 +280,7 @@ impl World {
     /// 视觉上被之后加载的邻区块挡住，属于安全的方向
     /// （反过来返回石头就会在接缝处留下空洞）。
     pub fn block_at(&self, wx: i32, wy: i32, wz: i32) -> BlockId {
-        if !WorldBounds::CUBIC_WORLD.contains(wy) {
+        if !WorldBounds::for_height(self.height).contains(wy) {
             return block::AIR;
         }
         let pos = ChunkPos::from_block(wx, wz);

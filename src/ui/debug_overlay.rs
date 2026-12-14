@@ -94,7 +94,7 @@ pub fn build(info: DebugInfo<'_>) -> String {
         layout.detail_blocks(),
         layout.distance_chunks(),
         layout.distance_blocks(),
-        layout.zfar_blocks(),
+        layout.zfar_blocks(world.height()),
         layout.summary(),
         layout.fog_blocks().0,
         layout.fog_blocks().1,

@@ -2,7 +2,7 @@
 use crate::gpu::GpuContext;
 use crate::lod::LodLayout;
 use crate::preview::Size;
-use crate::units::{GENERATION_PAGE_X, WORLD_HEIGHT};
+use crate::units::GENERATION_PAGE_X;
 use crate::world::{World, mesher};
 use glam::Vec3;
 
@@ -11,15 +11,15 @@ fn preview_layout() -> LodLayout {
     LodLayout::from_block_radii(8 * GENERATION_PAGE_X as i32, 128 * GENERATION_PAGE_X as i32)
 }
 
-fn distance_blocks(cp: ClusterPos, eye: Vec3) -> f32 {
+fn distance_blocks(cp: ClusterPos, eye: Vec3, height: usize) -> f32 {
     let [x, _, z] = cp.origin();
     let lo = Vec3::new(x as f32, 0.0, z as f32);
-    let hi = lo + Vec3::new(CLUSTER_WIDTH as f32, WORLD_HEIGHT as f32, CLUSTER_WIDTH as f32);
+    let hi = lo + Vec3::new(CLUSTER_WIDTH as f32, height as f32, CLUSTER_WIDTH as f32);
     eye.distance(eye.clamp(lo, hi))
 }
 
 fn bake(world: &World, cp: ClusterPos, greedy: bool, step: i32) -> PartialCluster {
-    let mut cluster = PartialCluster::new(step);
+    let mut cluster = PartialCluster::new(step, world.height());
     for idx in 0..cluster.meshed.len() {
         let data = mesher::build_loaded_mesh(world, cp.chunk_at(idx), greedy, cp.origin(), step)
             .expect("preview extent must be generated before baking");
@@ -51,7 +51,7 @@ impl Renderer {
                 scope.spawn(move || {
                     for i in (worker..side * side).step_by(workers as usize) {
                         let cp = ClusterPos { x: i % side - half, z: i / side - half };
-                        let step = layout.step_at_blocks(distance_blocks(cp, eye));
+                        let step = layout.step_at_blocks(distance_blocks(cp, eye, world.height()));
                         tx.send((cp, bake(world, cp, greedy, step))).expect("preview upload receiver");
                     }
                 });
@@ -65,7 +65,7 @@ impl Renderer {
         let layout = preview_layout();
         let next = self.clusters.iter().filter_map(|(&cp, mesh)| {
             let current = mesh.as_ref()?.step;
-            let d = distance_blocks(cp, eye);
+            let d = distance_blocks(cp, eye, world.height());
             let step = layout.step_hysteretic_blocks(Some(current), d);
             (current != step).then_some((cp, step, d))
         }).min_by(|a, b| a.2.total_cmp(&b.2));
@@ -85,10 +85,11 @@ mod tests {
     fn overview_coarsens_and_descent_restores_detail() {
         let cp = ClusterPos { x: -1, z: 0 };
         let layout = preview_layout();
-        let far = distance_blocks(cp, Vec3::new(0.0, 2400.0, 1400.0));
+        let height = crate::units::DEFAULT_WORLD_HEIGHT;
+        let far = distance_blocks(cp, Vec3::new(0.0, 2400.0, 1400.0), height);
         let coarse = layout.step_at_blocks(far);
         assert!(coarse > 1);
-        let close = distance_blocks(cp, Vec3::new(-24.0, 200.0, 24.0));
+        let close = distance_blocks(cp, Vec3::new(-24.0, 200.0, 24.0), height);
         assert_eq!(layout.step_hysteretic_blocks(Some(coarse), close), 1);
     }
 }

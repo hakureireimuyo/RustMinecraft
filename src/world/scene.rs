@@ -25,9 +25,10 @@
 use super::{
     binary::{Reader, Writer},
     block,
-    coords::{GENERATION_PAGE_X, WORLD_HEIGHT, GENERATION_PAGE_Z, ChunkPos},
+    coords::{GENERATION_PAGE_X, GENERATION_PAGE_Z, ChunkPos},
     surface::{ColumnStep, SolidSpan, SurfaceChunk},
 };
+use crate::units::MAX_WORLD_HEIGHT;
 
 const MAGIC: &[u8; 4] = b"MCSN";
 const VERSION: u16 = 1;
@@ -129,7 +130,7 @@ impl Scene {
                     block::id_named(name).ok_or_else(|| format!("未知方块: {name}"))?;
                 if start < previous_end
                     || start >= end
-                    || usize::from(end) > WORLD_HEIGHT
+                    || usize::from(end) > MAX_WORLD_HEIGHT
                     || base == block::AIR
                 {
                     return Err(format!("非法实心区间 {start}..{end}（{name}）"));

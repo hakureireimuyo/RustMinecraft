@@ -5,7 +5,7 @@
 
 use crate::units::VOXEL_SECTION_HEIGHT;
 use crate::world::block::{self, BlockId};
-use crate::world::coords::{GENERATION_PAGE_X, GENERATION_PAGE_Z, WORLD_HEIGHT};
+use crate::world::coords::{GENERATION_PAGE_X, GENERATION_PAGE_Z};
 use crate::world::surface::SurfaceChunk;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -415,10 +415,10 @@ pub struct Chunk {
 }
 
 impl Chunk {
-    pub(super) fn from_surface(surface: SurfaceChunk) -> Self {
-        let layers = WORLD_HEIGHT.div_ceil(VOXEL_SECTION_HEIGHT);
+    pub(super) fn from_surface(surface: SurfaceChunk, height: usize) -> Self {
+        let layers = height.div_ceil(VOXEL_SECTION_HEIGHT);
         let mut sections = SectionColumn::new(GENERATION_PAGE_X, layers)
-            .expect("16×512 世界列参数固定合法");
+            .expect("世界高度必须是 16 的正倍数");
         for z in 0..GENERATION_PAGE_Z {
             for x in 0..GENERATION_PAGE_X {
                 for &span in surface.column(x, z) {
@@ -442,8 +442,8 @@ impl Chunk {
     }
 
     /// 近景工作集使用的完整区块：已知非空层立即物化，空层与均匀层仍不分配稠密数组。
-    pub(crate) fn from_surface_ready(surface: SurfaceChunk) -> Self {
-        let mut chunk = Self::from_surface(surface);
+    pub(crate) fn from_surface_ready(surface: SurfaceChunk, height: usize) -> Self {
+        let mut chunk = Self::from_surface(surface, height);
         chunk
             .materialize_all_occupied()
             .expect("精确区块的所有已知非空层都可物化");

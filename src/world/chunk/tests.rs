@@ -1,4 +1,5 @@
 use super::*;
+use crate::units::DEFAULT_WORLD_HEIGHT;
 use crate::world::coords::ChunkPos;
 use crate::world::surface::SolidSpan;
 
@@ -187,7 +188,7 @@ fn chunk_queries_match_surface_before_and_after_cheap_materialization() {
         })
     };
     let expected = make();
-    let mut chunk = Chunk::from_surface(make());
+    let mut chunk = Chunk::from_surface(make(), DEFAULT_WORLD_HEIGHT);
     assert_eq!(chunk.sections().known_count(), 32);
     assert_eq!(chunk.sections().occupied_count(), 7); // 草柱 0..80 五层 + 空岛 192..224 两层
     assert_eq!(chunk.sections().materialized_count(), 0);
@@ -195,7 +196,7 @@ fn chunk_queries_match_surface_before_and_after_cheap_materialization() {
 
     for z in 0..GENERATION_PAGE_Z {
         for x in 0..GENERATION_PAGE_X {
-            for y in 0..WORLD_HEIGHT {
+            for y in 0..DEFAULT_WORLD_HEIGHT {
                 assert_eq!(chunk.get(x, y, z), expected.get(x, y, z), "({x},{y},{z})");
             }
         }
@@ -213,7 +214,7 @@ fn chunk_queries_match_surface_before_and_after_cheap_materialization() {
     }
     for z in 0..GENERATION_PAGE_Z {
         for x in 0..GENERATION_PAGE_X {
-            for y in 0..WORLD_HEIGHT {
+            for y in 0..DEFAULT_WORLD_HEIGHT {
                 assert_eq!(chunk.get(x, y, z), expected.get(x, y, z), "物化后 ({x},{y},{z})");
             }
         }
@@ -221,13 +222,41 @@ fn chunk_queries_match_surface_before_and_after_cheap_materialization() {
 }
 
 #[test]
+fn expanded_world_height_tracks_high_sections_without_dense_allocation() {
+    let make = || {
+        make_surface(|_, _| {
+            vec![
+                span(0, 64, block::STONE, false),
+                span(1520, 1536, block::STONE, false),
+                span(1888, 1904, block::OAK_LEAVES, false),
+            ]
+        })
+    };
+    let mut chunk = Chunk::from_surface(make(), 2048);
+    assert_eq!(chunk.sections().layers(), 128);
+    assert_eq!(chunk.sections().known_count(), 128);
+    assert_eq!(chunk.sections().occupied_count(), 4 + 1 + 1);
+    assert_eq!(chunk.sections().cube_bytes(), 0);
+    assert_eq!(chunk.get(15, 1520, 15), block::STONE);
+    assert_eq!(chunk.get(7, 1902, 7), block::OAK_LEAVES);
+    assert_eq!(chunk.get(0, 2047, 0), block::AIR);
+    assert_eq!(chunk.materialize_all_occupied().unwrap(), 6);
+    assert_eq!(chunk.sections().cube_bytes(), 0);
+    assert_eq!(chunk.sections().cube(0).unwrap(), &CubeBlocks::Uniform(block::STONE));
+    assert_eq!(chunk.sections().cube(95).unwrap(), &CubeBlocks::Uniform(block::STONE));
+    assert_eq!(chunk.sections().cube(118).unwrap(), &CubeBlocks::Uniform(block::OAK_LEAVES));
+    assert!(chunk.sections().cube(100).is_none());
+    assert_eq!(chunk.get(7, 1902, 7), block::OAK_LEAVES);
+}
+
+#[test]
 fn uniform_and_empty_sections_do_not_allocate_dense_blocks() {
-    let empty = Chunk::from_surface(make_surface(|_, _| Vec::new()));
+    let empty = Chunk::from_surface(make_surface(|_, _| Vec::new()), DEFAULT_WORLD_HEIGHT);
     assert_eq!(empty.sections().occupied_count(), 0);
     assert_eq!(empty.sections().materialized_count(), 0);
     assert_eq!(empty.sections().cube_bytes(), 0);
 
-    let mut stone = Chunk::from_surface(make_surface(|_, _| vec![span(0, 512, block::STONE, false)]));
+    let mut stone = Chunk::from_surface(make_surface(|_, _| vec![span(0, 512, block::STONE, false)]), DEFAULT_WORLD_HEIGHT);
     assert_eq!(stone.sections().occupied_count(), 32);
     assert_eq!(stone.materialize_all_occupied().unwrap(), 32);
     assert_eq!(stone.sections().materialized_count(), 32);
@@ -235,14 +264,14 @@ fn uniform_and_empty_sections_do_not_allocate_dense_blocks() {
     assert!(stone.sections().cube(0).is_some_and(|cube| matches!(cube, CubeBlocks::Uniform(block::STONE))));
     assert_eq!(stone.get(15, 511, 15), block::STONE);
 
-    let grass = Chunk::from_surface(make_surface(|_, _| vec![span(0, 66, block::STONE, true)]));
+    let grass = Chunk::from_surface(make_surface(|_, _| vec![span(0, 66, block::STONE, true)]), DEFAULT_WORLD_HEIGHT);
     assert_eq!(grass.sections().state(3).unwrap(), LayerState::Occupied);
     assert_eq!(grass.sections().cube_bytes(), 0);
 }
 
 #[test]
 fn materializing_section_uses_original_span_end_for_grass_layers() {
-    let mut chunk = Chunk::from_surface(make_surface(|_, _| vec![span(0, 66, block::STONE, true)]));
+    let mut chunk = Chunk::from_surface(make_surface(|_, _| vec![span(0, 66, block::STONE, true)]), DEFAULT_WORLD_HEIGHT);
     assert_eq!(chunk.get(0, 63, 0), block::DIRT);
     chunk.materialize_section(3).unwrap();
     assert_eq!(chunk.get(0, 63, 0), block::DIRT, "裁剪到 [48,64) 不能把 63 重算成草顶");
@@ -268,7 +297,7 @@ fn cube_origin(side: usize, hx: usize, hz: usize, layer: usize) -> [i32; 3] {
 }
 
 fn exact_block(pages: &PageMap, wx: i32, wy: i32, wz: i32) -> BlockId {
-    if !(0..WORLD_HEIGHT as i32).contains(&wy) {
+    if !(0..crate::units::DEFAULT_WORLD_HEIGHT as i32).contains(&wy) {
         return block::AIR;
     }
     let pos = ChunkPos::from_block(wx, wz);
@@ -555,7 +584,7 @@ fn section_size_benchmark() {
         * CONTENT_PAGES as usize
         * GENERATION_PAGE_X
         * GENERATION_PAGE_Z
-        * WORLD_HEIGHT
+        * DEFAULT_WORLD_HEIGHT
         * std::mem::size_of::<BlockId>();
     eprintln!(
         "section benchmark region: {} pages, {} blocks, faces={} hash={face_hash:#018x}, legacy_dense={} KiB, pages={} KiB",
@@ -571,7 +600,7 @@ fn section_size_benchmark() {
     for pz in CONTENT_MIN_PAGE..CONTENT_MIN_PAGE + CONTENT_PAGES {
         for px in CONTENT_MIN_PAGE..CONTENT_MIN_PAGE + CONTENT_PAGES {
             let surface = &pages[&ChunkPos::new(px, pz)];
-            let mut blocks = vec![block::AIR; GENERATION_PAGE_X * WORLD_HEIGHT * GENERATION_PAGE_Z];
+            let mut blocks = vec![block::AIR; GENERATION_PAGE_X * DEFAULT_WORLD_HEIGHT * GENERATION_PAGE_Z];
             for z in 0..GENERATION_PAGE_Z {
                 for x in 0..GENERATION_PAGE_X {
                     for &span in surface.column(x, z) {

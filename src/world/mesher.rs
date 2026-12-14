@@ -3,16 +3,15 @@
 use crate::vertex::Vertex;
 use crate::world::World;
 use crate::world::block::{self, BlockId};
-use crate::world::coords::{GENERATION_PAGE_X, WORLD_HEIGHT, GENERATION_PAGE_Z, ChunkPos};
+use crate::world::coords::{GENERATION_PAGE_X, GENERATION_PAGE_Z, ChunkPos};
 use crate::world::surface::{SolidSpan, SurfaceChunk};
 
 pub const SECTION_HEIGHT: usize = crate::units::VOXEL_SECTION_HEIGHT;
-const SECTION_COUNT: usize = WORLD_HEIGHT.div_ceil(SECTION_HEIGHT);
 
 pub struct MeshData {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
-    pub section_counts: [u32; SECTION_COUNT],
+    pub section_counts: Vec<u32>,
     pub quads: u32,
     /// 贪心合并前的单位面数。
     pub faces: u32,
@@ -28,13 +27,15 @@ pub struct YRange {
 }
 
 impl YRange {
-    pub const FULL: Self = Self {
-        start: 0,
-        end: WORLD_HEIGHT,
-    };
+    pub fn full(height: usize) -> Self {
+        Self {
+            start: 0,
+            end: height,
+        }
+    }
 
     pub const fn new(start: usize, end: usize) -> Option<Self> {
-        if start < end && end <= WORLD_HEIGHT {
+        if start < end {
             Some(Self { start, end })
         } else {
             None
@@ -120,26 +121,33 @@ impl QuadKey {
 
 struct MeshBuilder {
     data: MeshData,
-    section_indices: [Vec<u32>; SECTION_COUNT],
+    section_indices: Vec<Vec<u32>>,
     base: [i32; 3],
     greedy: bool,
+    height: usize,
 }
 
 impl MeshBuilder {
-    fn new(base: [i32; 3], greedy: bool) -> Self {
+    fn new(base: [i32; 3], greedy: bool, height: usize) -> Self {
+        let sections = height.div_ceil(SECTION_HEIGHT);
         Self {
             data: MeshData {
                 vertices: Vec::with_capacity(1024),
                 indices: Vec::with_capacity(1536),
-                section_counts: [0; SECTION_COUNT],
+                section_counts: vec![0; sections],
                 quads: 0,
                 faces: 0,
                 holes: 0,
             },
+            section_indices: vec![Vec::new(); sections],
             base,
-            section_indices: Default::default(),
             greedy,
+            height,
         }
+    }
+
+    fn height(&self) -> usize {
+        self.height
     }
 
     fn emit_plane(
@@ -230,7 +238,7 @@ pub fn build_mesh(
     origin: [i32; 3],
     step: i32,
 ) -> Option<MeshData> {
-    build_mesh_range(world, pos, greedy, origin, step, YRange::FULL)
+    build_mesh_range(world, pos, greedy, origin, step, YRange::full(world.height()))
 }
 
 pub fn build_mesh_range(
@@ -255,7 +263,7 @@ pub(crate) fn build_loaded_mesh(
     origin: [i32; 3],
     step: i32,
 ) -> Option<MeshData> {
-    build_loaded_mesh_range(world, pos, greedy, origin, step, YRange::FULL)
+    build_loaded_mesh_range(world, pos, greedy, origin, step, YRange::full(world.height()))
 }
 
 pub(crate) fn build_loaded_mesh_range(
@@ -294,7 +302,9 @@ pub(crate) fn build_loaded_mesh_range(
             column_cache[X_EDGE_COLUMNS + x as usize * 2 + 1]
         }
     };
-    let mut mesh = MeshBuilder::new([ox - origin[0], -origin[1], oz - origin[2]], greedy);
+    let height = world.height();
+    debug_assert!(range.end <= height, "建网范围超出世界高度");
+    let mut mesh = MeshBuilder::new([ox - origin[0], -origin[1], oz - origin[2]], greedy, height);
     let step = step.max(1) as usize;
     if step == 1
         && let Some(chunk) = world.chunk(pos)
@@ -307,7 +317,7 @@ pub(crate) fn build_loaded_mesh_range(
             }
         }
         let opaque = |[x, y, z]: [i32; 3]| {
-            if !(0..WORLD_HEIGHT as i32).contains(&y) {
+            if !(0..height as i32).contains(&y) {
                 return false;
             }
             if (0..GENERATION_PAGE_X as i32).contains(&x)
@@ -392,7 +402,7 @@ fn is_border(x: usize, z: usize) -> bool {
 }
 
 struct CoarseColumns {
-    offsets: Vec<u16>,
+    offsets: Vec<u32>,
     spans: Vec<SolidSpan>,
 }
 
@@ -449,7 +459,9 @@ fn coarse_columns(surface: &SurfaceChunk, step: usize) -> CoarseColumns {
             }
             pending.truncate(write);
             spans.extend_from_slice(&pending);
-            offsets.push(spans.len() as u16);
+            offsets.push(
+                u32::try_from(spans.len()).expect("粗列累计实心区间数超出 u32 范围"),
+            );
         }
     }
     CoarseColumns { offsets, spans }
@@ -462,7 +474,8 @@ fn mesh_spans<'a>(
     neighbor: impl Fn(i32, i32) -> &'a [SolidSpan],
     opaque: Option<&dyn Fn([i32; 3]) -> bool>,
 ) {
-    mesh_spans_range(mesh, surface, step, neighbor, opaque, YRange::FULL);
+    let range = YRange::full(mesh.height());
+    mesh_spans_range(mesh, surface, step, neighbor, opaque, range);
 }
 
 fn mesh_spans_range<'a>(
@@ -474,7 +487,8 @@ fn mesh_spans_range<'a>(
     range: YRange,
 ) {
     let coarse = coarse_columns(surface, step);
-    let full_range = range == YRange::FULL;
+    let height = mesh.height();
+    let full_range = range.start == 0 && range.end == height;
     let range_lo = u16::try_from(range.start).expect("世界高度不超过 u16");
     let range_hi = u16::try_from(range.end).expect("世界高度不超过 u16");
     let stride = GENERATION_PAGE_X.div_ceil(step);
@@ -493,7 +507,7 @@ fn mesh_spans_range<'a>(
     };
 
     let mut required = 0;
-    let mut mask = vec![None; GENERATION_PAGE_X.max(GENERATION_PAGE_Z) * WORLD_HEIGHT];
+    let mut mask = vec![None; GENERATION_PAGE_X.max(GENERATION_PAGE_Z) * height];
     let mut ends = Vec::new();
     for direction in [2, 3] {
         ends.clear();
@@ -541,7 +555,7 @@ fn mesh_spans_range<'a>(
         };
         for n in 0..planes {
             let plane = n as i32 + face.dir[face.normal_axis].max(0);
-            let (mut min_y, mut max_y) = (WORLD_HEIGHT, 0);
+            let (mut min_y, mut max_y) = (height, 0);
             for u in 0..width {
                 let (x, z) = if along_x { (n, u) } else { (u, n) };
                 let (x, z) = (x as i32, z as i32);

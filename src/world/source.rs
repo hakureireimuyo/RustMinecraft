@@ -94,18 +94,32 @@ impl MapKind {
 }
 
 pub(super) enum TerrainSource {
-    Generated { terrain: Terrain, sparse_far: bool },
-    Stored(Arc<Scene>),
+    Generated {
+        terrain: Terrain,
+        sparse_far: bool,
+    },
+    Stored {
+        scene: Arc<Scene>,
+        height: usize,
+    },
 }
 
 impl TerrainSource {
     pub fn new(config: TerrainConfig, kind: MapKind) -> Self {
+        let height = config.height;
         match kind {
-            MapKind::Fixed(scene) => Self::Stored(scene),
+            MapKind::Fixed(scene) => Self::Stored { scene, height },
             _ => Self::Generated {
                 terrain: Terrain::new(config),
                 sparse_far: kind == MapKind::GenerationLod,
             },
+        }
+    }
+
+    pub fn height(&self) -> usize {
+        match self {
+            Self::Generated { terrain, .. } => terrain.height(),
+            Self::Stored { height, .. } => *height,
         }
     }
 
@@ -128,7 +142,7 @@ impl TerrainSource {
     pub fn generate_far_surface(&self, pos: ChunkPos, step: ColumnStep) -> SurfaceChunk {
         match self {
             Self::Generated { terrain, .. } => terrain.generate_far_surface(pos, step),
-            Self::Stored(scene) => scene.surface(pos, step),
+            Self::Stored { scene, .. } => scene.surface(pos, step),
         }
     }
 
@@ -137,6 +151,6 @@ impl TerrainSource {
     }
 
     pub fn generate_chunk(&self, pos: ChunkPos) -> Chunk {
-        Chunk::from_surface_ready(self.generate_surface(pos))
+        Chunk::from_surface_ready(self.generate_surface(pos), self.height())
     }
 }

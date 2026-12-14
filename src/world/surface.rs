@@ -4,7 +4,7 @@
 use std::mem::size_of;
 
 use crate::world::block::{self, BlockId};
-use crate::world::coords::{GENERATION_PAGE_X, WORLD_HEIGHT, GENERATION_PAGE_Z};
+use crate::world::coords::{GENERATION_PAGE_X, GENERATION_PAGE_Z};
 
 use super::binary::{Reader, Writer};
 
@@ -84,7 +84,9 @@ impl SurfaceChunk {
     /// 按 z、x 的顺序追加列；整区块的累计区间数可能超过 65535。
     pub(super) fn push_column(&mut self, spans: &[SolidSpan]) {
         self.spans.extend_from_slice(spans);
-        self.offsets.push(self.spans.len() as u32);
+        self.offsets.push(
+            u32::try_from(self.spans.len()).expect("区块累计实心区间数超出 u32 范围"),
+        );
         if let Some(top) = spans.last() {
             self.max_y = self.max_y.max(top.end as usize);
         }
@@ -157,7 +159,7 @@ impl SurfaceChunk {
         writer.u8(self.step.step());
         for i in 0..columns {
             let spans = &self.spans[self.offsets[i] as usize..self.offsets[i + 1] as usize];
-            writer.u16(spans.len() as u16);
+            writer.u16(u16::try_from(spans.len()).expect("单列实心区间数超出 u16 范围"));
             for span in spans {
                 writer.u16(span.start);
                 writer.u16(span.end);
@@ -168,7 +170,7 @@ impl SurfaceChunk {
         writer.finish()
     }
 
-    pub(crate) fn from_record(bytes: &[u8]) -> Result<Self, String> {
+    pub(crate) fn from_record(bytes: &[u8], height: usize) -> Result<Self, String> {
         let mut reader = Reader::new(bytes);
         let raw_step = reader.u8()?;
         let step = ColumnStep::from_step(raw_step)
@@ -178,7 +180,7 @@ impl SurfaceChunk {
         let mut spans = Vec::new();
         for _ in 0..columns {
             let count = reader.u16()? as usize;
-            if count > WORLD_HEIGHT as usize {
+            if count > height {
                 return Err(format!("列内实心区间过多: {count}"));
             }
             spans.clear();
@@ -188,7 +190,7 @@ impl SurfaceChunk {
                 let end = reader.u16()?;
                 let base = BlockId::from(reader.u8()?);
                 let flags = reader.u8()?;
-                if start >= end || end as usize > WORLD_HEIGHT {
+                if start >= end || end as usize > height {
                     return Err(format!("非法实心区间: {start}..{end}"));
                 }
                 if start < previous_end {

@@ -1,4 +1,5 @@
     use super::*;
+    use crate::units::DEFAULT_WORLD_HEIGHT;
     use std::collections::BTreeSet;
     use std::hint::black_box;
     use std::time::{Duration, Instant};
@@ -122,9 +123,9 @@
                 block::AIR
             }
         };
-        let mut exact = MeshBuilder::new([0; 3], true);
+        let mut exact = MeshBuilder::new([0; 3], true, DEFAULT_WORLD_HEIGHT);
         mesh_full(&mut exact, surface.max_y(), sample);
-        let mut fast = MeshBuilder::new([0; 3], true);
+        let mut fast = MeshBuilder::new([0; 3], true, DEFAULT_WORLD_HEIGHT);
         mesh_spans(
             &mut fast,
             &surface,
@@ -149,7 +150,7 @@
     fn section_indices_cover_each_outer_face_without_crossing_layers() {
         let surface = make_surface(|_, _| vec![span(0, 32), span(496, 512)]);
         for step in [1, 4, 16] {
-            let mut mesh = MeshBuilder::new([0; 3], true);
+            let mut mesh = MeshBuilder::new([0; 3], true, DEFAULT_WORLD_HEIGHT);
             mesh_spans(&mut mesh, &surface, step, |_, _| &[], None);
             let mesh = mesh.finish();
             assert_eq!(mesh.faces, 4 * 16 * 48 + 4 * 16 * 16);
@@ -199,7 +200,7 @@
             spans
         });
         for step in [2, 4, 8, 16] {
-            let mut mesh = MeshBuilder::new([0; 3], true);
+            let mut mesh = MeshBuilder::new([0; 3], true, DEFAULT_WORLD_HEIGHT);
             mesh_spans(&mut mesh, &surface, step, |_, _| &[], None);
             for (face, y) in [(2, 9), (3, 17), (2, 25), (3, 71), (2, 81)] {
                 assert!(
@@ -234,9 +235,9 @@
                 &[]
             }
         };
-        let mut exact = MeshBuilder::new([0; 3], false);
+        let mut exact = MeshBuilder::new([0; 3], false, DEFAULT_WORLD_HEIGHT);
         mesh_full(&mut exact, left.max_y(), |[x, y, z]| {
-            if y < 0 || y >= WORLD_HEIGHT as i32 || z < 0 || z >= GENERATION_PAGE_Z as i32 {
+            if y < 0 || y >= DEFAULT_WORLD_HEIGHT as i32 || z < 0 || z >= GENERATION_PAGE_Z as i32 {
                 return block::AIR;
             }
             if (0..GENERATION_PAGE_X as i32).contains(&x) {
@@ -250,7 +251,7 @@
         let expected = plane_cells(&exact.data, 0, GENERATION_PAGE_X as u16);
         assert!(expected.contains(&(0, 100)) && !expected.contains(&(0, 105)));
         for step in [1, 2, 4, 8, 16] {
-            let mut lod = MeshBuilder::new([0; 3], true);
+            let mut lod = MeshBuilder::new([0; 3], true, DEFAULT_WORLD_HEIGHT);
             mesh_spans(&mut lod, &left, step, neighbor, None);
             assert_eq!(plane_cells(&lod.data, 0, GENERATION_PAGE_X as u16), expected);
         }
@@ -268,7 +269,7 @@ fn range_mesh_matches_full_mesh_owned_quads_at_section_boundaries() {
         }
         spans
     });
-    let mut full = MeshBuilder::new([0; 3], true);
+    let mut full = MeshBuilder::new([0; 3], true, DEFAULT_WORLD_HEIGHT);
     mesh_spans(&mut full, &surface, 1, |_, _| &[], None);
     let full = full.finish();
     let quad_signature = |data: &MeshData| {
@@ -305,7 +306,7 @@ fn range_mesh_matches_full_mesh_owned_quads_at_section_boundaries() {
         YRange::new(64, 80).unwrap(),
         YRange::new(96, 128).unwrap(),
     ] {
-        let mut mesh = MeshBuilder::new([0; 3], true);
+        let mut mesh = MeshBuilder::new([0; 3], true, DEFAULT_WORLD_HEIGHT);
         mesh_spans_range(&mut mesh, &surface, 1, |_, _| &[], None, range);
         let mesh = mesh.finish();
         let mut expected: Vec<_> = full_quads
@@ -324,9 +325,50 @@ fn range_mesh_matches_full_mesh_owned_quads_at_section_boundaries() {
 }
 
 #[test]
+fn tall_world_mesh_range_keeps_high_faces_without_scanning_lower_sections() {
+    let surface = make_surface(|x, z| {
+        let mut spans = vec![span(0, 32)];
+        if (x + z) % 2 == 0 {
+            spans.push(span(1500, 1536));
+        }
+        if x == 5 && z == 5 {
+            spans.push(span(2032, 2048));
+        }
+        spans
+    });
+    let mut mesh = MeshBuilder::new([0; 3], true, 2048);
+    mesh_spans_range(
+        &mut mesh,
+        &surface,
+        1,
+        |_, _| &[],
+        None,
+        YRange::new(1488, 1552).unwrap(),
+    );
+    let mesh = mesh.finish();
+    assert_eq!(mesh.section_counts.len(), 128);
+    assert!(mesh.section_counts[..93].iter().all(|&count| count == 0));
+    assert!(mesh.section_counts[93..97].iter().any(|&count| count > 0));
+    assert!(mesh.section_counts[97..].iter().all(|&count| count == 0));
+
+    let mut top = MeshBuilder::new([0; 3], true, 2048);
+    mesh_spans_range(
+        &mut top,
+        &surface,
+        1,
+        |_, _| &[],
+        None,
+        YRange::new(2032, 2048).unwrap(),
+    );
+    let top = top.finish();
+    assert!(top.section_counts[127] > 0);
+    assert!(top.section_counts[..127].iter().all(|&count| count == 0));
+}
+
+#[test]
 fn uniform_solid_section_keeps_all_exterior_faces() {
     let surface = make_surface(|_, _| vec![span(0, 16)]);
-    let mut mesh = MeshBuilder::new([0; 3], true);
+    let mut mesh = MeshBuilder::new([0; 3], true, DEFAULT_WORLD_HEIGHT);
     mesh_spans_range(
         &mut mesh,
         &surface,

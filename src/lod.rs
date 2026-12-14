@@ -28,7 +28,6 @@
 
 use crate::units::{
     GENERATION_PAGE_X, GENERATION_PAGE_Z, RENDER_CLUSTER_BLOCKS, RENDER_CLUSTER_CHUNKS,
-    WORLD_HEIGHT,
 };
 
 /// 网格步长上限。再粗的方块会在屏幕上有明显空洞。
@@ -163,8 +162,8 @@ impl LodLayout {
     }
 
     /// 远裁剪面覆盖水平半径与整个世界垂直高差组成的视线距离。
-    pub fn zfar_blocks(&self) -> f32 {
-        self.extent_blocks().hypot(WORLD_HEIGHT as f32) + ZFAR_MARGIN_BLOCKS
+    pub fn zfar_blocks(&self, world_height: usize) -> f32 {
+        self.extent_blocks().hypot(world_height as f32) + ZFAR_MARGIN_BLOCKS
     }
 
     /// 雾的起止距离（方块），终点严格小于远裁剪面。
@@ -256,8 +255,10 @@ mod tests {
         assert_eq!(from_chunks.extent_blocks(), 1536.0);
         assert_eq!(from_chunks.detail_blocks(), 256);
         assert_eq!(from_chunks.fog_blocks(), (1024.0, 1459.2));
-        assert!(from_chunks.zfar_blocks() > from_chunks.extent_blocks().hypot(WORLD_HEIGHT as f32));
-        assert!(from_chunks.fog_blocks().1 < from_chunks.zfar_blocks());
+        let height = crate::units::DEFAULT_WORLD_HEIGHT;
+        assert!(from_chunks.zfar_blocks(height) > from_chunks.extent_blocks().hypot(height as f32));
+        assert!(from_chunks.fog_blocks().1 < from_chunks.zfar_blocks(height));
+        assert!(from_chunks.zfar_blocks(2048) > from_chunks.zfar_blocks(height));
         assert_eq!((from_chunks.detail_chunks(), from_chunks.distance_chunks()), (16, 96));
     }
 
@@ -300,8 +301,9 @@ mod tests {
             let (start, end) = layout.fog_blocks();
             assert!(start >= 0.0 && start < end, "fog {start}..{end}");
             assert!(end <= layout.extent_blocks());
-            assert!(layout.zfar_blocks() > layout.extent_blocks());
-            assert!(end < layout.zfar_blocks());
+            let height = crate::units::DEFAULT_WORLD_HEIGHT;
+            assert!(layout.zfar_blocks(height) > layout.extent_blocks());
+            assert!(end < layout.zfar_blocks(height));
         }
     }
 

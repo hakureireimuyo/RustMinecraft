@@ -19,10 +19,10 @@ fn surface_satisfies(surface: &SurfaceChunk, target: GenerationTarget) -> bool {
     }
 }
 
-fn slot_for(surface: SurfaceChunk, target: GenerationTarget) -> Option<ChunkSlot> {
+fn slot_for(surface: SurfaceChunk, target: GenerationTarget, height: usize) -> Option<ChunkSlot> {
     surface_satisfies(&surface, target).then(|| match target {
         GenerationTarget::Full => {
-            ChunkSlot::Full(Box::new(Chunk::from_surface_ready(surface)))
+            ChunkSlot::Full(Box::new(Chunk::from_surface_ready(surface, height)))
         }
         GenerationTarget::Surface(_) => ChunkSlot::Surface(Box::new(surface)),
     })
@@ -211,7 +211,7 @@ impl World {
                         self.surface_count -= 1;
                         self.memory_bytes = self.memory_bytes.saturating_sub(surface.byte_size());
                         cached_step = Some(surface.step());
-                        if let Some(slot) = slot_for(*surface, target) {
+                        if let Some(slot) = slot_for(*surface, target, self.height) {
                             ready.push((pos, slot));
                             continue;
                         }
@@ -235,6 +235,7 @@ impl World {
         }
 
         // 磁盘读取和地形生成都放在工作线程里：缓存命中时不需要等整个批次串行读盘。
+        let height = self.height;
         let generated: Vec<_> = jobs
             .into_par_iter()
             .map(|job| {
@@ -245,7 +246,7 @@ impl World {
                     match store.load(job.pos) {
                         Ok(Some(surface)) => {
                             let step = surface.step();
-                            if let Some(slot) = slot_for(surface, job.target) {
+                            if let Some(slot) = slot_for(surface, job.target, height) {
                                 return (job.pos, slot, cached_step, true, CacheOutcome::Hit);
                             }
                             cached_step = Some(step);

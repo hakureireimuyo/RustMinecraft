@@ -18,10 +18,27 @@ pub const RENDER_CLUSTER_BLOCKS: usize = RENDER_CLUSTER_CHUNKS * GENERATION_PAGE
 
 /// 世界 Y 下界（包含）。
 pub const WORLD_MIN_Y: i32 = 0;
-/// 当前世界高度（方块）。上界是半开区间 `[0, WORLD_HEIGHT)`。
-pub const WORLD_HEIGHT: usize = 512;
-/// 世界 Y 上界（不包含）。
-pub const WORLD_MAX_Y: i32 = WORLD_MIN_Y + WORLD_HEIGHT as i32;
+/// 默认世界高度（方块）。世界实际上界是半开区间 `[0, height)`。
+pub const DEFAULT_WORLD_HEIGHT: usize = 512;
+/// 允许的最大世界高度（方块）。
+pub const MAX_WORLD_HEIGHT: usize = 2048;
+/// 玩家可选的世界高度。
+pub const WORLD_HEIGHTS: [usize; 3] = [512, 1024, 2048];
+
+pub fn valid_world_height(height: usize) -> bool {
+    WORLD_HEIGHTS.contains(&height)
+}
+
+pub fn parse_world_height(text: &str) -> Result<usize, String> {
+    let height: usize = text
+        .parse()
+        .map_err(|_| format!("--height 需要 512、1024 或 2048：{text}"))?;
+    if valid_world_height(height) {
+        Ok(height)
+    } else {
+        Err(format!("--height 需要 512、1024 或 2048：{text}"))
+    }
+}
 
 /// 默认全细节半径（生成页计）。
 pub const DEFAULT_DETAIL_CHUNKS: i32 = 16;
@@ -40,10 +57,12 @@ pub struct WorldBounds {
 }
 
 impl WorldBounds {
-    pub const CUBIC_WORLD: Self = Self {
-        min_y: WORLD_MIN_Y,
-        max_y: WORLD_MAX_Y,
-    };
+    pub fn for_height(height: usize) -> Self {
+        Self {
+            min_y: WORLD_MIN_Y,
+            max_y: WORLD_MIN_Y + height as i32,
+        }
+    }
 
     pub const fn new(min_y: i32, max_y: i32) -> Option<Self> {
         if min_y < max_y {
@@ -96,10 +115,16 @@ mod tests {
 
     #[test]
     fn bounds_are_half_open_and_radius_rejects_negative_values() {
-        let bounds = WorldBounds::CUBIC_WORLD;
-        assert!(bounds.contains(WORLD_MIN_Y));
-        assert!(!bounds.contains(WORLD_MAX_Y));
-        assert_eq!(bounds.height(), WORLD_HEIGHT);
+        for height in WORLD_HEIGHTS {
+            let bounds = WorldBounds::for_height(height);
+            assert!(bounds.contains(WORLD_MIN_Y));
+            assert!(!bounds.contains(bounds.max_y));
+            assert_eq!(bounds.height(), height);
+        }
+        assert_eq!(parse_world_height("512"), Ok(512));
+        assert_eq!(parse_world_height("2048"), Ok(2048));
+        assert!(parse_world_height("500").is_err());
+        assert!(parse_world_height("4096").is_err());
         assert_eq!(WorldBounds::new(5, 5), None);
         assert_eq!(BlockRadius::new(-1), None);
         assert_eq!(BlockRadius::from_chunks(16).unwrap().blocks(), 256);

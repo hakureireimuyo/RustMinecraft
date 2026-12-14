@@ -228,10 +228,36 @@
     }
 
     #[test]
+    fn expanded_world_heights_keep_512_content_and_leave_upper_sky_empty() {
+        let positions = [ChunkPos::new(0, 0), ChunkPos::new(-3, 5), ChunkPos::new(11, -7)];
+        let baseline = Terrain::new(TerrainConfig::from_seed(42));
+        for height in [1024, 2048] {
+            let terrain = Terrain::new(TerrainConfig::from_seed(42).with_height(height));
+            assert_eq!(terrain.height(), height);
+            for pos in positions {
+                let exact = terrain.generate_surface(pos);
+                let reference = baseline.generate_surface(pos);
+                for z in 0..GENERATION_PAGE_Z {
+                    for x in 0..GENERATION_PAGE_X {
+                        assert_eq!(exact.column(x, z), reference.column(x, z), "height {height} {pos:?}");
+                        assert!(exact.column(x, z).iter().all(|span| usize::from(span.end) <= height));
+                    }
+                }
+                assert!(exact.max_y() <= 512);
+                for far_step in [ColumnStep::Two, ColumnStep::Four, ColumnStep::Eight] {
+                    let far = terrain.generate_far_surface(pos, far_step);
+                    assert!(far.column(0, 0).iter().all(|span| usize::from(span.end) <= height));
+                }
+                assert_eq!(exact.get(0, height - 1, 0), block::AIR);
+            }
+        }
+    }
+
+    #[test]
     fn density_grid_agrees_at_negative_chunk_border() {
         let noise = Perlin::new(19);
-        let mut left = DensityGrid::new(&noise, -16, -32);
-        let mut right = DensityGrid::new(&noise, 0, -32);
+        let mut left = DensityGrid::new(&noise, -16, -32, crate::units::DEFAULT_WORLD_HEIGHT);
+        let mut right = DensityGrid::new(&noise, 0, -32, crate::units::DEFAULT_WORLD_HEIGHT);
         for level in [0, 7, 26, 45, 64] {
             for z in 0..GENERATION_PAGE_Z {
                 assert_eq!(
@@ -249,14 +275,17 @@
         let b = Terrain::new(TerrainConfig::from_seed(1235));
         let surface = a.generate_surface(pos);
         let other = b.generate_surface(pos);
-        let full = crate::world::chunk::Chunk::from_surface(a.generate_surface(pos));
+        let full = crate::world::chunk::Chunk::from_surface(
+            a.generate_surface(pos),
+            crate::units::DEFAULT_WORLD_HEIGHT,
+        );
         assert!(
             (0..GENERATION_PAGE_Z)
                 .any(|z| (0..GENERATION_PAGE_X).any(|x| surface.column(x, z) != other.column(x, z)))
         );
         assert_eq!(full.sections().cube_bytes(), 0, "未物化前不分配稠密立方块");
         assert_eq!(surface.max_y(), full.max_y());
-        for y in 0..WORLD_HEIGHT {
+        for y in 0..crate::units::DEFAULT_WORLD_HEIGHT {
             for z in 0..GENERATION_PAGE_Z {
                 for x in 0..GENERATION_PAGE_X {
                     assert_eq!(surface.get(x, y, z), full.get(x, y, z));

@@ -117,7 +117,7 @@ impl ChunkStore {
             .map_err(|err| format!("{}: {err}", path.display()))?;
         file.read_exact(&mut bytes)
             .map_err(|err| format!("{}: {err}", path.display()))?;
-        SurfaceChunk::from_record(&bytes)
+        SurfaceChunk::from_record(&bytes, crate::units::DEFAULT_WORLD_HEIGHT)
             .map(Some)
             .map_err(|err| format!("{}: {err}", path.display()))
     }
@@ -379,13 +379,21 @@ mod tests {
     fn corrupt_records_are_rejected() {
         let bytes = sample_surface().write_record();
         for cut in [0, 1, 4, bytes.len() - 1] {
-            assert!(SurfaceChunk::from_record(&bytes[..cut]).is_err(), "cut={cut}");
+            assert!(
+                SurfaceChunk::from_record(&bytes[..cut], crate::units::DEFAULT_WORLD_HEIGHT)
+                    .is_err(),
+                "cut={cut}"
+            );
         }
         let mut trailing = bytes.clone();
         trailing.push(0);
-        assert!(SurfaceChunk::from_record(&trailing).is_err());
+        assert!(
+            SurfaceChunk::from_record(&trailing, crate::units::DEFAULT_WORLD_HEIGHT).is_err()
+        );
         let mut bad_base = bytes.clone();
         bad_base[3] = 0xFF;
-        assert!(SurfaceChunk::from_record(&bad_base).is_err());
+        assert!(
+            SurfaceChunk::from_record(&bad_base, crate::units::DEFAULT_WORLD_HEIGHT).is_err()
+        );
     }
 }

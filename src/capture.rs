@@ -90,7 +90,7 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
     if let Some(profile) = preview {
         renderer.bake_preview(&gpu, &world, profile.size, camera.position);
     } else {
-        camera.zfar = renderer.layout().zfar_blocks();
+        camera.zfar = renderer.layout().zfar_blocks(world.height());
     }
 
     log::info!(

@@ -1,8 +1,9 @@
 //! 地表由平原、高原、山脊和谷线共同塑形；稀疏洞室按地貌筛选，空岛单独选址。
 //! 默认近远景共用精确区间；生成 LOD 实验以稀疏列保留地面与空岛主体。
 
+use crate::units::DEFAULT_WORLD_HEIGHT;
 use crate::world::block::{self, BlockId};
-use crate::world::coords::{GENERATION_PAGE_X, WORLD_HEIGHT, GENERATION_PAGE_Z, ChunkPos};
+use crate::world::coords::{GENERATION_PAGE_X, GENERATION_PAGE_Z, ChunkPos};
 use crate::world::noise::Perlin;
 use crate::world::surface::{ColumnStep, SolidSpan, SurfaceChunk};
 use volume::Volume;
@@ -27,11 +28,26 @@ pub struct TerrainConfig {
     pub seed: u32,
     pub persistence: f32,
     pub wobble: bool,
+    pub height: usize,
 }
 
 impl TerrainConfig {
     pub fn from_seed(seed: u32) -> Self {
-        Self { seed, persistence: 0.5, wobble: true }
+        Self {
+            seed,
+            persistence: 0.5,
+            wobble: true,
+            height: DEFAULT_WORLD_HEIGHT,
+        }
+    }
+
+    pub fn with_height(mut self, height: usize) -> Self {
+        assert!(
+            crate::units::valid_world_height(height),
+            "不支持的世界高度: {height}"
+        );
+        self.height = height;
+        self
     }
 }
 
@@ -42,10 +58,19 @@ pub(super) struct Terrain {
 
 impl Terrain {
     pub(super) fn new(config: TerrainConfig) -> Self {
+        assert!(
+            crate::units::valid_world_height(config.height),
+            "不支持的世界高度: {}",
+            config.height
+        );
         Self {
             config,
             noise: Perlin::new(config.seed),
         }
+    }
+
+    pub(super) fn height(&self) -> usize {
+        self.config.height
     }
 
     fn ground_height(&self, x: f32, z: f32) -> usize {
@@ -54,7 +79,10 @@ impl Terrain {
 
     fn relief(&self, x: f32, z: f32) -> (usize, bool) {
         let r = landforms::sample(&self.noise, self.config.persistence, x, z);
-        ((r.height.round() as usize).clamp(1, WORLD_HEIGHT - 1), r.caves_allowed)
+        (
+            (r.height.round() as usize).clamp(1, self.config.height - 1),
+            r.caves_allowed,
+        )
     }
 
     pub(super) fn generate_far_surface(&self, pos: ChunkPos, step: ColumnStep) -> SurfaceChunk {
@@ -75,7 +103,7 @@ impl Terrain {
                 if let Some((center, thickness)) = self.island_envelope(wx, wz) {
                     let lo =
                         ((center - thickness / 0.72).floor() as usize + 1).max(height + ISLAND_GAP);
-                    let hi = ((center + thickness / 1.5).ceil() as usize).min(WORLD_HEIGHT);
+                    let hi = ((center + thickness / 1.5).ceil() as usize).min(self.config.height);
                     push_span(&mut spans, lo, hi, true);
                 }
                 surface.push_column(&spans);
@@ -90,8 +118,11 @@ impl Terrain {
 
     pub(super) fn generate_surface(&self, pos: ChunkPos) -> SurfaceChunk {
         let (ox, oz) = pos.origin();
-        let mut field = DensityGrid::new(&self.noise, ox, oz);
-        let mut volume = self.config.wobble.then(|| Volume::new(&self.noise, ox, oz));
+        let mut field = DensityGrid::new(&self.noise, ox, oz, self.config.height);
+        let mut volume = self
+            .config
+            .wobble
+            .then(|| Volume::new(&self.noise, ox, oz, self.config.height));
         let trees = self.trees_for_chunk(volume.as_mut(), ox, oz);
         let mut surface = SurfaceChunk::new();
         let mut spans = Vec::new();
@@ -106,7 +137,7 @@ impl Terrain {
                     // 高度场 ± BAND 之外必然实心/必然空气，只有这个带里按密度逐格判断。
                     Some(volume) => {
                         let lo = height.saturating_sub(volume::BAND);
-                        let hi = (height + volume::BAND).min(WORLD_HEIGHT);
+                        let hi = (height + volume::BAND).min(self.config.height);
                         volume.solid_ranges(x, z, height as f32, lo, hi, &mut ranges);
                         push_span(&mut spans, 0, lo, false);
                         let top = ranges.len().saturating_sub(1);
@@ -129,6 +160,7 @@ impl Terrain {
                         height + ISLAND_GAP,
                         center,
                         thickness,
+                        self.config.height,
                         &mut spans,
                     );
                 }
@@ -165,7 +197,7 @@ impl Terrain {
 
                 let (height, caves_allowed) = self.relief(wx, wz);
                 let trunk_height = 4 + ((hash >> 24) % 3) as usize;
-                if height < 12 || height + trunk_height + 2 >= WORLD_HEIGHT {
+                if height < 12 || height + trunk_height + 2 >= self.config.height {
                     continue;
                 }
                 let nearby = [
@@ -188,7 +220,7 @@ impl Terrain {
                 let Some(base_y) = self.tree_base(volume.as_deref_mut(), x, z, height) else {
                     continue;
                 };
-                if base_y + trunk_height + 2 >= WORLD_HEIGHT {
+                if base_y + trunk_height + 2 >= self.config.height {
                     continue;
                 }
 
@@ -215,7 +247,7 @@ impl Terrain {
             return Some(height);
         };
         let lo = height.saturating_sub(volume::BAND);
-        let hi = (height + volume::BAND).min(WORLD_HEIGHT);
+        let hi = (height + volume::BAND).min(self.config.height);
         let (ox, oz) = volume.origin();
         let (lx, lz) = (wx - ox, wz - oz);
         if (0..GENERATION_PAGE_X as i32).contains(&lx) && (0..GENERATION_PAGE_Z as i32).contains(&lz) {
@@ -224,7 +256,7 @@ impl Terrain {
         // 树冠会伸进邻区块，那些树干按它自己所在区块的网格求值。
         let pos = ChunkPos::from_block(wx, wz);
         let (ox, oz) = pos.origin();
-        let mut neighbor = Volume::new(&self.noise, ox, oz);
+        let mut neighbor = Volume::new(&self.noise, ox, oz, self.config.height);
         neighbor.top_solid(
             (wx - ox) as usize,
             (wz - oz) as usize,
@@ -301,8 +333,8 @@ fn push_material_span(
 ) {
     if start < end {
         spans.push(SolidSpan {
-            start: start as u16,
-            end: end as u16,
+            start: u16::try_from(start).expect("世界高度不超过 u16"),
+            end: u16::try_from(end).expect("世界高度不超过 u16"),
             base,
             grassy,
         });
@@ -363,12 +395,13 @@ fn island_spans(
     min_y: usize,
     center: f32,
     thickness: f32,
+    world_height: usize,
     spans: &mut Vec<SolidSpan>,
 ) {
     // 上缘平缓、下缘向中心收拢；只采样密度可能为正的高度带。
     let reach = thickness + ISLAND_DETAIL;
     let lo = min_y.max((center - reach / 0.72).floor() as usize);
-    let hi = WORLD_HEIGHT.min((center + reach / 1.5).ceil() as usize + 1);
+    let hi = world_height.min((center + reach / 1.5).ceil() as usize + 1);
     let mut start = None;
     field.segments(x, z, lo, hi, |ys, a, b, y0| {
         for y in ys {
@@ -392,15 +425,15 @@ type Layer = [[[f32; 2]; GRID_X]; GRID_Z];
 struct DensityGrid<'a> {
     noise: &'a Perlin,
     origin: (i32, i32),
-    layers: [Option<Layer>; WORLD_HEIGHT / GRID + 1],
+    layers: Vec<Option<Layer>>,
 }
 
 impl<'a> DensityGrid<'a> {
-    fn new(noise: &'a Perlin, ox: i32, oz: i32) -> Self {
+    fn new(noise: &'a Perlin, ox: i32, oz: i32, height: usize) -> Self {
         Self {
             noise,
             origin: (ox, oz),
-            layers: [None; WORLD_HEIGHT / GRID + 1],
+            layers: vec![None; height / GRID + 1],
         }
     }
 

@@ -6,7 +6,7 @@
 //! |----------|-----------|-------------------------------|
 //! | 世界坐标 | `i32` 三元组 | 全局方块坐标，可正可负        |
 //! | 区块坐标 | `ChunkPos`   | 世界坐标 `div_euclid 16`      |
-//! | 局部坐标 | `usize` 三元组 | 区块内部 0..16 / 0..WORLD_HEIGHT |
+//! | 局部坐标 | `usize` 三元组 | 区块内部 0..16 / 0..world_height |
 //!
 //! ⚠️ 两个必须记住的坑：
 //!
@@ -19,14 +19,13 @@
 //!    这里用 `idx = (y * 16 + z) * 16 + x`，即 x 最内层、y 最外层。
 //!    「同一层 y 的 256 个方块在内存里连续」对逐层生成的 mesher 更友好。
 //!
-//! 区块高度为 512：单区块 16×512×16 = 131072 个方块（256 KiB），
-//! 垂直方向分为 32 个 16³ 渲染子区块。
+//! 区块高度由世界配置决定（默认 512），垂直方向按 16 高分段。
 
 use crate::units::WorldBounds;
 
 /// 尺寸常量本身定义在 [`crate::units`]；这里重导出给世界层使用。
 pub use crate::units::{
-    GENERATION_PAGE_X, GENERATION_PAGE_Z, VOXEL_SECTION_SIZE, WORLD_HEIGHT,
+    GENERATION_PAGE_X, GENERATION_PAGE_Z, VOXEL_SECTION_SIZE,
 };
 
 /// 生成页（二维区块）坐标；垂直方向整根柱子属于同一个页。
@@ -86,9 +85,9 @@ impl SectionPos {
         Self { x, y, z }
     }
 
-    /// 世界方块坐标 → 体素段坐标；Y 不在世界范围内时返回 `None`。
-    pub fn from_block(wx: i32, wy: i32, wz: i32) -> Option<Self> {
-        if !WorldBounds::CUBIC_WORLD.contains(wy) {
+    /// 世界方块坐标 → 体素段坐标；Y 不在 `[0, height)` 内时返回 `None`。
+    pub fn from_block(wx: i32, wy: i32, wz: i32, height: usize) -> Option<Self> {
+        if !WorldBounds::for_height(height).contains(wy) {
             return None;
         }
         Some(Self {
@@ -156,7 +155,7 @@ impl TileKey {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::units::{WORLD_MAX_Y, WORLD_MIN_Y};
+    use crate::units::{DEFAULT_WORLD_HEIGHT, WORLD_MIN_Y};
 
     const SAMPLES: [i32; 9] = [-65, -33, -32, -1, 0, 31, 32, 63, 64];
 
@@ -181,19 +180,24 @@ mod tests {
 
     #[test]
     fn section_and_tile_keys_use_euclidean_conversions_and_half_open_y() {
-        for &y in &[0, 15, 16, 255, 511] {
-            for &x in &SAMPLES {
-                let section = SectionPos::from_block(x, y, -x).unwrap();
-                let [ox, oy, oz] = section.origin();
-                let [lx, ly, lz] = SectionPos::local(x, y, -x);
-                assert_eq!((ox + lx as i32, oy + ly as i32, oz + lz as i32), (x, y, -x));
-                assert_eq!(SectionPos::from_block(ox, oy, oz), Some(section));
+        for &height in &crate::units::WORLD_HEIGHTS {
+            for y in [0i32, 15, 16, 255, 511] {
+                if y as usize >= height {
+                    continue;
+                }
+                for &x in &SAMPLES {
+                    let section = SectionPos::from_block(x, y, -x, height).unwrap();
+                    let [ox, oy, oz] = section.origin();
+                    let [lx, ly, lz] = SectionPos::local(x, y, -x);
+                    assert_eq!((ox + lx as i32, oy + ly as i32, oz + lz as i32), (x, y, -x));
+                    assert_eq!(SectionPos::from_block(ox, oy, oz, height), Some(section));
+                }
             }
+            assert_eq!(SectionPos::from_block(0, -1, 0, height), None);
+            assert_eq!(SectionPos::from_block(0, height as i32, 0, height), None);
+            assert_eq!(SectionPos::from_block(0, height as i32 - 1, 0, height).is_some(), true);
         }
-        assert_eq!(SectionPos::from_block(0, -1, 0), None);
-        assert_eq!(SectionPos::from_block(0, WORLD_HEIGHT as i32, 0), None);
-        assert_eq!(SectionPos::from_block(0, WORLD_MAX_Y - 1, 0).is_some(), true);
-        assert_eq!(SectionPos::from_block(0, WORLD_MAX_Y, 0), None);
+        assert_eq!(SectionPos::from_block(0, DEFAULT_WORLD_HEIGHT as i32, 0, DEFAULT_WORLD_HEIGHT), None);
 
         for level in 0..=8 {
             let side = TileKey::tile_size(level).unwrap();

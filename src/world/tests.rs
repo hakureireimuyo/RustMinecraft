@@ -1,4 +1,4 @@
-use crate::units::WORLD_HEIGHT;
+use crate::units::DEFAULT_WORLD_HEIGHT;
 use std::time::Instant;
 
 #[test]
@@ -68,6 +68,20 @@ fn initial_stream_loads_nearby_chunks_within_the_frame_budget() {
     assert!(world.has_neighbors(center));
     assert_eq!(world.full_count(), 10);
     assert!(world.pending_count() > 100_000);
+}
+
+#[test]
+fn world_height_bounds_queries_and_streaming_slots() {
+    let config = TerrainConfig::from_seed(42).with_height(2048);
+    let mut world = World::with_map(config, MapKind::Natural);
+    assert_eq!(world.height(), 2048);
+    assert_eq!(world.block_at(0, 2047, 0), block::AIR);
+    assert_eq!(world.block_at(0, 2048, 0), block::AIR);
+    assert_eq!(world.block_at(0, -1, 0), block::AIR);
+    world.generate_batch([(ChunkPos::new(0, 0), GenerationTarget::Full)], &mut Vec::new());
+    let chunk = world.chunk(ChunkPos::new(0, 0)).expect("full chunk");
+    assert_eq!(chunk.sections().layers(), 128);
+    assert_eq!(chunk.get(0, 2047, 0), block::AIR);
 }
 
 #[test]
@@ -233,7 +247,7 @@ fn generation_lod_stream_refines_to_the_original_world() {
     let near = world.chunk(pos).unwrap();
     for z in 0..GENERATION_PAGE_Z {
         for x in 0..GENERATION_PAGE_X {
-            for y in 0..WORLD_HEIGHT {
+            for y in 0..DEFAULT_WORLD_HEIGHT {
                 assert_eq!(near.get(x, y, z), exact.get(x, y, z));
             }
         }
@@ -276,7 +290,7 @@ fn upgrading_a_surface_keeps_its_spans_and_occupancy() {
     let spans = surface.column(0, 0).to_vec();
     world.chunks.insert(pos, ChunkSlot::Surface(Box::new(surface)));
     world.surface_count = 1;
-    let before: Vec<_> = (0..WORLD_HEIGHT as i32).map(|y| world.block_at(x, y, z)).collect();
+    let before: Vec<_> = (0..DEFAULT_WORLD_HEIGHT as i32).map(|y| world.block_at(x, y, z)).collect();
 
     let mut refined = Vec::new();
     world.generate_batch([(pos, GenerationTarget::Full)], &mut refined);
@@ -301,7 +315,7 @@ fn world_with_wall(
             if x == 6 && opening_z != Some(z) {
                 surface.push_column(&[SolidSpan {
                     start: 0,
-                    end: WORLD_HEIGHT as u16,
+                    end: DEFAULT_WORLD_HEIGHT as u16,
                     base: block_id,
                     grassy: false,
                 }]);
@@ -480,7 +494,7 @@ fn terrain_truth_512(seed: u32) -> (u64, u64) {
                             let nx = wx + dx;
                             let ny = i32::from(y) + dy;
                             let nz = wz + dz;
-                            let neighbor = if !(0..super::coords::WORLD_HEIGHT as i32).contains(&ny) {
+                            let neighbor = if !(0..DEFAULT_WORLD_HEIGHT as i32).contains(&ny) {
                                 block::AIR
                             } else {
                                 let npos = ChunkPos::from_block(nx, nz);
