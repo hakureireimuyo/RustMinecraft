@@ -433,3 +433,38 @@ fn mesh_full(mesh: &mut MeshBuilder, height: usize, sample: impl Fn([i32; 3]) ->
         }
     }
 }
+
+#[test]
+fn snapshot_build_matches_direct_mesh_build() {
+    let pos = ChunkPos::new(-2, 3);
+    let mut world = World::new(20261205);
+    world.stream(
+        pos,
+        16,
+        128,
+        9,
+        0,
+        Instant::now() + Duration::from_secs(30),
+    );
+    assert!(world.has_neighbors(pos));
+
+    for step in [1, 4] {
+        let origin = [32, -16, 48];
+        let direct = build_mesh(&world, pos, true, origin, step).unwrap();
+        let snapshot = snapshot(&world, pos, origin, step).unwrap();
+        assert!(snapshot_bytes(&snapshot) > 0);
+        let copied = build_snapshot(&snapshot, true);
+        assert_eq!(direct.faces, copied.faces);
+        assert_eq!(direct.quads, copied.quads);
+        assert_eq!(direct.holes, copied.holes);
+        assert_eq!(direct.indices, copied.indices);
+        assert_eq!(direct.section_counts, copied.section_counts);
+        let vertices = |mesh: &MeshData| {
+            mesh.vertices
+                .iter()
+                .map(|v| (v.pos, v.packed))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(vertices(&direct), vertices(&copied));
+    }
+}

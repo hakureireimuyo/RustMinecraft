@@ -119,7 +119,7 @@ impl ChunkSlot {
     }
 
     #[inline]
-    fn surface(&self) -> &SurfaceChunk {
+    pub(crate) fn surface(&self) -> &SurfaceChunk {
         match self {
             ChunkSlot::Full(c) => c.surface(),
             ChunkSlot::Surface(c) => c,

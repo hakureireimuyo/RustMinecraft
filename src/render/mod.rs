@@ -17,7 +17,9 @@
 //!
 //! `cluster` 负责选择 LOD、拼装和上传网格；`frame` 负责逐帧剔除与绘制。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::sync::Mutex;
+use std::sync::mpsc::{Receiver, Sender};
 use std::time::Instant;
 
 use glam::Mat4;
@@ -31,7 +33,7 @@ use crate::render::uniforms::Globals;
 use crate::texture::MaterialLibrary;
 use crate::settings::Settings;
 
-use cluster::{ClusterMesh, ClusterPos, PartialCluster};
+use cluster::{ClusterMesh, ClusterMeshResult, ClusterPos, PartialCluster, PendingUpload};
 
 pub(crate) use clock::DAY_CYCLE_SECONDS;
 pub(crate) use shadow::time_at_elevation;
@@ -164,6 +166,11 @@ pub struct MemoryUsage {
     pub cpu_partial_bytes: u64,
     pub gpu_cluster_bytes: u64,
     pub gpu_bytes_estimate: u64,
+    pub pending_uploads: usize,
+    pub pending_upload_bytes: u64,
+    pub mesh_in_flight: usize,
+    pub mesh_reserved_bytes: u64,
+    pub mesh_reserved_peak_bytes: u64,
 }
 
 pub struct Renderer {
@@ -180,6 +187,13 @@ pub struct Renderer {
     clusters: HashMap<ClusterPos, Option<ClusterMesh>>,
     partial: HashMap<ClusterPos, PartialCluster>,
     stale_clusters: Vec<ClusterPos>,
+    mesh_tx: Sender<ClusterMeshResult>,
+    mesh_rx: Mutex<Receiver<ClusterMeshResult>>,
+    mesh_reserved_bytes: usize,
+    mesh_reserved_peak_bytes: usize,
+    mesh_in_flight: usize,
+    pending_uploads: VecDeque<PendingUpload>,
+    next_epoch: u64,
     /// 本帧网格构建 / 上传耗时（在 `update` 里重置并累加）
     mesh_build_ms: f32,
     upload_ms: f32,
@@ -309,6 +323,7 @@ impl Renderer {
             });
         let post = post::Post::new(&gpu.device, &gpu.queue, gpu.config.format, (width, height));
         let hud = Hud::new(&gpu.device, &gpu.queue, gpu.config.format);
+        let (mesh_tx, mesh_rx) = std::sync::mpsc::channel();
 
         Self {
             settings: RenderSettings::from(settings),
@@ -333,6 +348,13 @@ impl Renderer {
             clusters: HashMap::new(),
             partial: HashMap::new(),
             stale_clusters: Vec::with_capacity(64),
+            mesh_tx,
+            mesh_rx: Mutex::new(mesh_rx),
+            mesh_reserved_bytes: 0,
+            mesh_reserved_peak_bytes: 0,
+            mesh_in_flight: 0,
+            pending_uploads: VecDeque::new(),
+            next_epoch: 0,
             mesh_build_ms: 0.0,
             upload_ms: 0.0,
             upload_bytes: 0,
@@ -522,6 +544,11 @@ impl Renderer {
             .values()
             .map(|p| p.byte_size() as u64)
             .sum();
+        let pending_upload_bytes: u64 = self
+            .pending_uploads
+            .iter()
+            .map(|upload| upload.partial.byte_size() as u64)
+            .sum();
         let mut gpu_cluster_bytes = 0u64;
         for cluster in self
             .clusters
@@ -553,6 +580,11 @@ impl Renderer {
             cpu_partial_bytes,
             gpu_cluster_bytes,
             gpu_bytes_estimate: self.material_gpu_bytes + gpu_cluster_bytes + fixed_bytes,
+            pending_uploads: self.pending_uploads.len(),
+            pending_upload_bytes,
+            mesh_in_flight: self.mesh_in_flight,
+            mesh_reserved_bytes: self.mesh_reserved_bytes as u64,
+            mesh_reserved_peak_bytes: self.mesh_reserved_peak_bytes as u64,
         }
     }
 

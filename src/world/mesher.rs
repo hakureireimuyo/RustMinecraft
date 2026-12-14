@@ -3,6 +3,7 @@
 use crate::vertex::Vertex;
 use crate::world::World;
 use crate::world::block::{self, BlockId};
+use crate::world::chunk::Chunk;
 use crate::world::coords::{GENERATION_PAGE_X, GENERATION_PAGE_Z, ChunkPos};
 use crate::world::surface::{SolidSpan, SurfaceChunk};
 
@@ -274,20 +275,154 @@ pub(crate) fn build_loaded_mesh_range(
     step: i32,
     range: YRange,
 ) -> Option<MeshData> {
-    let slot = world.slot(pos)?;
+    build_mesh_input(world, pos, greedy, origin, step, range)
+}
+
+trait MeshInput {
+    fn height(&self) -> usize;
+    fn surface(&self, pos: ChunkPos) -> Option<&SurfaceChunk>;
+    fn chunk(&self, pos: ChunkPos) -> Option<&Chunk>;
+    fn column(&self, wx: i32, wz: i32) -> &[SolidSpan];
+    fn block_at_local(&self, pos: ChunkPos, x: usize, y: usize, z: usize) -> BlockId;
+}
+
+impl MeshInput for World {
+    fn height(&self) -> usize {
+        self.height()
+    }
+
+    fn surface(&self, pos: ChunkPos) -> Option<&SurfaceChunk> {
+        self.slot(pos).map(|slot| slot.surface())
+    }
+
+    fn chunk(&self, pos: ChunkPos) -> Option<&Chunk> {
+        World::chunk(self, pos)
+    }
+
+    fn column(&self, wx: i32, wz: i32) -> &[SolidSpan] {
+        World::column(self, wx, wz)
+    }
+
+    fn block_at_local(&self, pos: ChunkPos, x: usize, y: usize, z: usize) -> BlockId {
+        self.slot(pos).map_or(block::AIR, |slot| slot.get(x, y, z))
+    }
+}
+
+pub(crate) struct MeshSnapshot {
+    pos: ChunkPos,
+    origin: [i32; 3],
+    step: i32,
+    height: usize,
+    surfaces: [SurfaceChunk; 9],
+    center_chunk: Option<Chunk>,
+}
+
+fn snapshot_index(pos: ChunkPos, center: ChunkPos) -> Option<usize> {
+    let dx = pos.x - center.x;
+    let dz = pos.z - center.z;
+    ((-1..=1).contains(&dx) && (-1..=1).contains(&dz))
+        .then_some(((dz + 1) * 3 + dx + 1) as usize)
+}
+
+impl MeshInput for MeshSnapshot {
+    fn height(&self) -> usize {
+        self.height
+    }
+
+    fn surface(&self, pos: ChunkPos) -> Option<&SurfaceChunk> {
+        snapshot_index(pos, self.pos).map(|index| &self.surfaces[index])
+    }
+
+    fn chunk(&self, pos: ChunkPos) -> Option<&Chunk> {
+        (pos == self.pos).then_some(self.center_chunk.as_ref()).flatten()
+    }
+
+    fn column(&self, wx: i32, wz: i32) -> &[SolidSpan] {
+        let pos = ChunkPos::from_block(wx, wz);
+        self.surface(pos).map_or(&[], |surface| {
+            surface.column(ChunkPos::local_x(wx), ChunkPos::local_z(wz))
+        })
+    }
+
+    fn block_at_local(&self, pos: ChunkPos, x: usize, y: usize, z: usize) -> BlockId {
+        self.surface(pos).map_or(block::AIR, |surface| surface.get(x, y, z))
+    }
+}
+
+/// 复制建网所需的最小世界切片，让 CPU 建网可以离开主线程。
+pub(crate) fn snapshot(
+    world: &World,
+    pos: ChunkPos,
+    origin: [i32; 3],
+    step: i32,
+) -> Option<MeshSnapshot> {
+    let height = world.height();
+    let mut surfaces = Vec::with_capacity(9);
+    for dz in -1..=1 {
+        for dx in -1..=1 {
+            let slot = world.slot(ChunkPos::new(pos.x + dx, pos.z + dz))?;
+            surfaces.push(slot.surface().clone());
+        }
+    }
+    let Ok(surfaces) = surfaces.try_into() else {
+        return None;
+    };
+    Some(MeshSnapshot {
+        pos,
+        origin,
+        step,
+        height,
+        surfaces,
+        center_chunk: world.chunk(pos).cloned(),
+    })
+}
+
+pub(crate) fn snapshot_bytes(snapshot: &MeshSnapshot) -> usize {
+    snapshot
+        .surfaces
+        .iter()
+        .map(SurfaceChunk::byte_size)
+        .sum::<usize>()
+        + snapshot
+            .center_chunk
+            .as_ref()
+            .map_or(0, Chunk::byte_size)
+}
+
+pub(crate) fn build_snapshot(snapshot: &MeshSnapshot, greedy: bool) -> MeshData {
+    build_mesh_input(
+        snapshot,
+        snapshot.pos,
+        greedy,
+        snapshot.origin,
+        snapshot.step,
+        YRange::full(snapshot.height),
+    )
+    .expect("snapshot 已复制完整邻域")
+}
+
+fn build_mesh_input<T: MeshInput + ?Sized>(
+    input: &T,
+    pos: ChunkPos,
+    greedy: bool,
+    origin: [i32; 3],
+    step: i32,
+    range: YRange,
+) -> Option<MeshData> {
+    let surface = input.surface(pos)?;
     let (ox, oz) = pos.origin();
     const X_EDGE_COLUMNS: usize = 2 * (GENERATION_PAGE_Z + 2);
     const COLUMN_CACHE_LEN: usize = X_EDGE_COLUMNS + 2 * GENERATION_PAGE_X;
     let mut column_cache = [&[][..]; COLUMN_CACHE_LEN];
     for z in -1..=GENERATION_PAGE_Z as i32 {
         let edge = (z + 1) as usize * 2;
-        column_cache[edge] = world.column(ox - 1, oz + z);
-        column_cache[edge + 1] = world.column(ox + GENERATION_PAGE_X as i32, oz + z);
+        column_cache[edge] = input.column(ox - 1, oz + z);
+        column_cache[edge + 1] = input.column(ox + GENERATION_PAGE_X as i32, oz + z);
     }
     for x in 0..GENERATION_PAGE_X {
         let edge = X_EDGE_COLUMNS + x * 2;
-        column_cache[edge] = world.column(ox + x as i32, oz - 1);
-        column_cache[edge + 1] = world.column(ox + x as i32, oz + GENERATION_PAGE_Z as i32);
+        column_cache[edge] = input.column(ox + x as i32, oz - 1);
+        column_cache[edge + 1] = input.column(ox + x as i32, oz + GENERATION_PAGE_Z as i32);
     }
     let column = |x: i32, z: i32| {
         debug_assert!((-1..=GENERATION_PAGE_X as i32).contains(&x));
@@ -302,20 +437,13 @@ pub(crate) fn build_loaded_mesh_range(
             column_cache[X_EDGE_COLUMNS + x as usize * 2 + 1]
         }
     };
-    let height = world.height();
+    let height = input.height();
     debug_assert!(range.end <= height, "建网范围超出世界高度");
     let mut mesh = MeshBuilder::new([ox - origin[0], -origin[1], oz - origin[2]], greedy, height);
     let step = step.max(1) as usize;
     if step == 1
-        && let Some(chunk) = world.chunk(pos)
+        && let Some(chunk) = input.chunk(pos)
     {
-        let mut neighbor_slots = [None; 9];
-        for dz in -1..=1 {
-            for dx in -1..=1 {
-                let index = (dz + 1) as usize * 3 + (dx + 1) as usize;
-                neighbor_slots[index] = world.slot(ChunkPos::new(pos.x + dx, pos.z + dz));
-            }
-        }
         let opaque = |[x, y, z]: [i32; 3]| {
             if !(0..height as i32).contains(&y) {
                 return false;
@@ -339,26 +467,17 @@ pub(crate) fn build_loaded_mesh_range(
             } else {
                 0
             };
-            let index = ((dz + 1) * 3 + dx + 1) as usize;
-            let id = neighbor_slots[index].map_or(block::AIR, |slot| {
-                slot.get(
-                    x.rem_euclid(GENERATION_PAGE_X as i32) as usize,
-                    y as usize,
-                    z.rem_euclid(GENERATION_PAGE_Z as i32) as usize,
-                )
-            });
+            let id = input.block_at_local(
+                ChunkPos::new(pos.x + dx, pos.z + dz),
+                x.rem_euclid(GENERATION_PAGE_X as i32) as usize,
+                y as usize,
+                z.rem_euclid(GENERATION_PAGE_Z as i32) as usize,
+            );
             block::info(id).is_opaque
         };
-        mesh_spans_range(
-            &mut mesh,
-            slot.surface(),
-            step,
-            column,
-            Some(&opaque),
-            range,
-        );
+        mesh_spans_range(&mut mesh, surface, step, column, Some(&opaque), range);
     } else {
-        mesh_spans_range(&mut mesh, slot.surface(), step, column, None, range);
+        mesh_spans_range(&mut mesh, surface, step, column, None, range);
     }
     Some(mesh.finish())
 }

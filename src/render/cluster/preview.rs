@@ -19,7 +19,7 @@ fn distance_blocks(cp: ClusterPos, eye: Vec3, height: usize) -> f32 {
 }
 
 fn bake(world: &World, cp: ClusterPos, greedy: bool, step: i32) -> PartialCluster {
-    let mut cluster = PartialCluster::new(step, world.height());
+    let mut cluster = PartialCluster::new(step, world.height(), 0);
     for idx in 0..cluster.meshed.len() {
         let data = mesher::build_loaded_mesh(world, cp.chunk_at(idx), greedy, cp.origin(), step)
             .expect("preview extent must be generated before baking");

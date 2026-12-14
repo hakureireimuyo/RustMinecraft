@@ -95,6 +95,11 @@
                         cpu_partial_bytes: 1024,
                         gpu_cluster_bytes: 4096,
                         gpu_bytes_estimate: 16 * 1024 * 1024,
+                        pending_uploads: 1,
+                        pending_upload_bytes: 2048,
+                        mesh_in_flight: 2,
+                        mesh_reserved_bytes: 4096,
+                        mesh_reserved_peak_bytes: 8192,
                     },
                 },
             )
@@ -111,17 +116,18 @@
         // 3 帧 × 20 ms → FPS 50
         assert_eq!((cols[10], cols[11]), ("50.0", "3"));
         // GPU 列：六个 pass + 合计
-        let gpu_start = cols.len() - 7 - 29;
+        let gpu_start = cols.len() - 7 - 34;
         assert_eq!(
             &cols[gpu_start..gpu_start + 7],
             &["0.50", "0.10", "3.00", "0.40", "0.05", "0.20", "4.25"]
         );
-        let tail = &cols[cols.len() - 29..];
+        let tail = &cols[cols.len() - 34..];
         assert_eq!(&tail[..3], &["20.00", "20.00", "20.00"]);
         assert_eq!(tail[7], "300");
         assert_eq!(&tail[8..11], &["7", "12.50", "2"]);
         assert_eq!(&tail[14..16], &["0.750", "2"]);
         assert_eq!(tail[20], "16.00");
+        assert_eq!(&tail[29..34], &["2", "4096", "8192", "1", "2048"]);
         metrics.writer.flush().unwrap();
         fs::remove_dir_all(dir).ok();
     }

@@ -409,6 +409,7 @@ impl SectionColumn {
     }
 }
 
+#[derive(Clone)]
 pub struct Chunk {
     surface: SurfaceChunk,
     sections: SectionColumn,

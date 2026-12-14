@@ -31,6 +31,9 @@ fn cull_edge(step: i32) -> usize {
 /// 姣忓抚鏈€澶氱儤鐒欏灏戜釜鍖哄潡鐨勭綉鏍?
 const MESH_BUDGET_CHUNKS: usize = 4;
 const MESH_TIME_BUDGET: Duration = Duration::from_millis(3);
+const MESH_RESERVED_BYTES_LIMIT: usize = 8 * 1024 * 1024;
+const UPLOAD_BUDGET_BYTES: usize = 4 * 1024 * 1024;
+const UPLOAD_TIME_BUDGET: Duration = Duration::from_millis(3);
 
 /// 姣忕皣鍘熺偣 uniform锛坓roup 2锛?
 #[repr(C)]
@@ -163,12 +166,28 @@ pub(super) struct PartialCluster {
     min_local: Vec3,
     max_local: Vec3,
     meshed: [bool; (CLUSTER_CHUNKS * CLUSTER_CHUNKS) as usize],
+    pending: [bool; (CLUSTER_CHUNKS * CLUSTER_CHUNKS) as usize],
     left: usize,
     quads: u32,
     faces: u32,
     /// 鏈鎷艰浣跨敤鐨?LOD 姝ラ暱
     step: i32,
+    epoch: u64,
     holes: u32,
+}
+
+pub(super) struct PendingUpload {
+    pub(super) cp: ClusterPos,
+    pub(super) partial: PartialCluster,
+}
+
+pub(super) struct ClusterMeshResult {
+    cp: ClusterPos,
+    epoch: u64,
+    idx: usize,
+    data: mesher::MeshData,
+    reserved_bytes: usize,
+    build_ms: f32,
 }
 
 impl PartialCluster {
@@ -191,7 +210,7 @@ impl PartialCluster {
         self.left -= 1;
     }
 
-    fn new(step: i32, height: usize) -> Self {
+    fn new(step: i32, height: usize, epoch: u64) -> Self {
         let edge = cull_edge(step);
         Self {
             vertices: Vec::with_capacity(16 * 1024),
@@ -199,10 +218,12 @@ impl PartialCluster {
             min_local: Vec3::splat(f32::MAX),
             max_local: Vec3::splat(f32::MIN),
             meshed: [false; (CLUSTER_CHUNKS * CLUSTER_CHUNKS) as usize],
+            pending: [false; (CLUSTER_CHUNKS * CLUSTER_CHUNKS) as usize],
             left: (CLUSTER_CHUNKS * CLUSTER_CHUNKS) as usize,
             quads: 0,
             faces: 0,
             step,
+            epoch,
             holes: 0,
         }
     }
@@ -284,26 +305,19 @@ impl Renderer {
         self.mesh_build_ms = 0.0;
         self.upload_ms = 0.0;
         self.upload_bytes = 0;
+        self.drain_mesh_results();
         let center = ClusterPos::from_chunk(camera_chunk);
         let layout = LodLayout::from_block_radii(detail_radius_blocks, load_radius_blocks);
-        // 聚簇环距离按方块计算；渲染与生成共用同一套 LOD 布局。
         let chunk_dist = |cp: &ClusterPos| {
             cluster_ring_distance_blocks((cp.x, cp.z), (center.x, center.z))
         };
 
-        // 聚簇边长 64 方块，中心到最远角约 45 方块；再给加载多铺的一圈留余量。
         let margin = 3.0 * GENERATION_PAGE_X as f32;
         let keep_dist = (load_radius_blocks as f32 - margin)
             .max(RENDER_CLUSTER_BLOCKS as f32);
         let in_range = |cp: &ClusterPos| chunk_dist(cp) <= keep_dist;
 
-        // 鍗歌浇杩滃锛涚浉鏈虹Щ鍔ㄥ鑷?LOD 姝ラ暱鍙樺寲鐨勮仛绨囦篃瑕侀噸寤恒€?
-        //
-        // 閲嶅缓鏃朵笉鑳界洿鎺ヤ涪鈥斺€斾竴涓仛绨囪 16 涓尯鍧椼€佹瘡甯у彧鐑?4 涓紝
-        // 涓棿鑷冲皯 4 甯ч偅鐗囧湴褰㈡槸绌虹殑銆傛墍浠ュ厛鎶婃棫鍑犱綍鏀捐繘 `retired`锛?
-        // 鏂板嚑浣曚笂浼犳椂鍐嶄涪鎺夈€?
         self.stale_clusters.clear();
-        // A refined column can change boundary faces and AO in neighboring clusters.
         for pos in refined {
             for dz in -1..=1 {
                 for dx in -1..=1 {
@@ -330,6 +344,7 @@ impl Renderer {
             }));
         let mut shadows_stale = false;
         for cp in self.stale_clusters.drain(..) {
+            self.pending_uploads.retain(|upload| upload.cp != cp);
             if let Some(Some(m)) = self.clusters.remove(&cp) {
                 if in_range(&cp) {
                     self.retired.insert(cp, m);
@@ -350,65 +365,171 @@ impl Renderer {
             in_range(cp)
                 && p.step == layout.step_hysteretic_blocks(Some(p.step), chunk_dist(cp))
         });
+        self.pending_uploads.retain(|upload| {
+            in_range(&upload.cp)
+                && upload.partial.step
+                    == layout.step_hysteretic_blocks(
+                        Some(upload.partial.step),
+                        chunk_dist(&upload.cp),
+                    )
+        });
 
         for i in 0..MESH_BUDGET_CHUNKS {
             if i > 0 && Instant::now() >= deadline {
                 break;
             }
             let Some(cp) = nearest_ready_cluster(center, keep_dist, |cp| {
-                if self.clusters.contains_key(&cp) {
+                if self.clusters.contains_key(&cp)
+                    || self.pending_uploads.iter().any(|upload| upload.cp == cp)
+                {
                     return false;
                 }
-                let idx = self
-                    .partial
-                    .get(&cp)
-                    .map_or(Some(0), |p| p.meshed.iter().position(|done| !done));
-                idx.is_some_and(|idx| {
-                    let pos = cp.chunk_at(idx);
-                    world.slot(pos).is_some() && world.has_neighbors(pos)
-                })
+                let idx = match self.partial.get(&cp) {
+                    Some(p) => match p
+                        .meshed
+                        .iter()
+                        .zip(p.pending.iter())
+                        .position(|(&done, &pending)| !done && !pending)
+                    {
+                        Some(idx) => idx,
+                        None => return false,
+                    },
+                    None => 0,
+                };
+                let pos = cp.chunk_at(idx);
+                world.slot(pos).is_some() && world.has_neighbors(pos)
             }) else {
                 break;
             };
 
-            self.partial.entry(cp).or_insert_with(|| {
-                PartialCluster::new(
-                    layout.step_hysteretic_blocks(None, chunk_dist(&cp)),
-                    world.height(),
-                )
-            });
+            let step = match self.partial.get(&cp) {
+                Some(p) => p.step,
+                None => {
+                    let step = layout.step_hysteretic_blocks(None, chunk_dist(&cp));
+                    self.next_epoch = self.next_epoch.wrapping_add(1);
+                    self.partial.insert(
+                        cp,
+                        PartialCluster::new(step, world.height(), self.next_epoch),
+                    );
+                    step
+                }
+            };
 
             let idx = {
-                let p = &self.partial[&cp];
-                match p.meshed.iter().position(|done| !done) {
-                    Some(i) => i,
+                let Some(p) = self.partial.get(&cp) else { break };
+                match p
+                    .meshed
+                    .iter()
+                    .zip(p.pending.iter())
+                    .position(|(&done, &pending)| !done && !pending)
+                {
+                    Some(idx) => idx,
                     None => break,
                 }
             };
 
             let pos = cp.chunk_at(idx);
             let origin = cp.origin();
-            let step = self.partial[&cp].step;
-
-            let build_start = Instant::now();
-            let Some(data) = mesher::build_mesh(world, pos, self.greedy, origin, step) else {
-                log::warn!("宸插氨缁尯鍧?{:?} 鏈兘鐢熸垚缃戞牸", pos);
+            let snapshot_start = Instant::now();
+            let Some(snapshot) = mesher::snapshot(world, pos, origin, step) else {
+                log::warn!("????? {:?} ??????", pos);
                 break;
             };
-            self.mesh_build_ms += build_start.elapsed().as_secs_f32() * 1000.0;
+            self.mesh_build_ms += snapshot_start.elapsed().as_secs_f32() * 1000.0;
+            let reserved_bytes = mesher::snapshot_bytes(&snapshot);
+            if self.mesh_reserved_bytes > 0
+                && self.mesh_reserved_bytes + reserved_bytes > MESH_RESERVED_BYTES_LIMIT
+            {
+                break;
+            }
+            let epoch = self.partial.get(&cp).map_or(0, |p| p.epoch);
+            self.partial.get_mut(&cp).unwrap().pending[idx] = true;
+            self.mesh_reserved_bytes += reserved_bytes;
+            self.mesh_reserved_peak_bytes = self
+                .mesh_reserved_peak_bytes
+                .max(self.mesh_reserved_bytes);
+            self.mesh_in_flight += 1;
 
-            let complete = {
-                let p = self.partial.get_mut(&cp).unwrap();
+            let tx = self.mesh_tx.clone();
+            let greedy = self.greedy;
+            rayon::spawn(move || {
+                let build_start = Instant::now();
+                let data = mesher::build_snapshot(&snapshot, greedy);
+                let build_ms = build_start.elapsed().as_secs_f32() * 1000.0;
+                let _ = tx.send(ClusterMeshResult {
+                    cp,
+                    epoch,
+                    idx,
+                    data,
+                    reserved_bytes,
+                    build_ms,
+                });
+            });
+        }
 
-                p.append_mesh(idx, data);
-                p.left == 0
+        let upload_start = Instant::now();
+        let mut uploaded_any = false;
+        loop {
+            if uploaded_any {
+                if upload_start.elapsed() >= UPLOAD_TIME_BUDGET {
+                    break;
+                }
+                if self.upload_bytes >= UPLOAD_BUDGET_BYTES {
+                    break;
+                }
+            }
+            let Some((index, _)) = self
+                .pending_uploads
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| {
+                    chunk_dist(&a.cp).total_cmp(&chunk_dist(&b.cp))
+                })
+            else {
+                break;
             };
+            let estimated = self.pending_uploads[index].partial.byte_size();
+            if self.upload_bytes > 0 && self.upload_bytes + estimated > UPLOAD_BUDGET_BYTES {
+                break;
+            }
+            let pending = self.pending_uploads.remove(index).unwrap();
+            let start = Instant::now();
+            self.upload_cluster(gpu, pending.cp, pending.partial);
+            self.upload_ms += start.elapsed().as_secs_f32() * 1000.0;
+            uploaded_any = true;
+        }
+    }
 
-            if complete {
-                let p = self.partial.remove(&cp).unwrap();
-                let upload_start = Instant::now();
-                self.upload_cluster(gpu, cp, p);
-                self.upload_ms += upload_start.elapsed().as_secs_f32() * 1000.0;
+    fn drain_mesh_results(&mut self) {
+        let mut results = Vec::new();
+        {
+            let rx = self.mesh_rx.lock().expect("mesh result channel poisoned");
+            while let Ok(result) = rx.try_recv() {
+                results.push(result);
+            }
+        }
+        let mut completed = Vec::new();
+        for result in results {
+            self.mesh_in_flight = self.mesh_in_flight.saturating_sub(1);
+            self.mesh_reserved_bytes = self
+                .mesh_reserved_bytes
+                .saturating_sub(result.reserved_bytes);
+            self.mesh_build_ms += result.build_ms;
+            let Some(p) = self.partial.get_mut(&result.cp) else {
+                continue;
+            };
+            if p.epoch != result.epoch || !p.pending[result.idx] {
+                continue;
+            }
+            p.pending[result.idx] = false;
+            p.append_mesh(result.idx, result.data);
+            if p.left == 0 {
+                completed.push(result.cp);
+            }
+        }
+        for cp in completed {
+            if let Some(partial) = self.partial.remove(&cp) {
+                self.pending_uploads.push_back(PendingUpload { cp, partial });
             }
         }
     }
@@ -506,7 +627,7 @@ mod tests {
             for cx in -2..0 {
                 for cz in -2..0 {
                     let origin = ClusterPos { x: cx, z: cz }.origin();
-                    let mut p = PartialCluster::new(step, crate::units::DEFAULT_WORLD_HEIGHT);
+                    let mut p = PartialCluster::new(step, crate::units::DEFAULT_WORLD_HEIGHT, 0);
                     for chunk in 0..16 {
                         for layer in 0..32 {
                             let (x, y, z) = ((chunk % 4 * 16) as u16, (layer * 16) as u16, (chunk / 4 * 16) as u16);
