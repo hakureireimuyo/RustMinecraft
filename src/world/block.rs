@@ -14,6 +14,7 @@ pub const DIRT: BlockId = 2;
 pub const GRASS: BlockId = 3;
 pub const JUNGLE_LOG: BlockId = 4;
 pub const OAK_LEAVES: BlockId = 5;
+pub const GLOWSTONE: BlockId = 6;
 
 pub struct BlockInfo {
     pub name: &'static str,
@@ -21,38 +22,61 @@ pub struct BlockInfo {
     pub is_opaque: bool,
     /// 是否能阻断从相机到目标点的视线。
     pub blocks_sight: bool,
+    /// 光照穿过该方块时的额外衰减；15 视为不透光。
+    pub light_attenuation: u8,
+    /// 方块自身发出的光照等级 0..15。
+    pub light_emission: u8,
 }
 
-pub static INFO: [BlockInfo; 6] = [
+pub static INFO: [BlockInfo; 7] = [
     BlockInfo {
         name: "air",
         is_opaque: false,
         blocks_sight: false,
+        light_attenuation: 0,
+        light_emission: 0,
     },
     BlockInfo {
         name: "stone",
         is_opaque: true,
         blocks_sight: true,
+        light_attenuation: 15,
+        light_emission: 0,
     },
     BlockInfo {
         name: "dirt",
         is_opaque: true,
         blocks_sight: true,
+        light_attenuation: 15,
+        light_emission: 0,
     },
     BlockInfo {
         name: "grass",
         is_opaque: true,
         blocks_sight: true,
+        light_attenuation: 15,
+        light_emission: 0,
     },
     BlockInfo {
         name: "jungle_log",
         is_opaque: true,
         blocks_sight: true,
+        light_attenuation: 15,
+        light_emission: 0,
     },
     BlockInfo {
         name: "oak_leaves",
         is_opaque: true,
         blocks_sight: false,
+        light_attenuation: 1,
+        light_emission: 0,
+    },
+    BlockInfo {
+        name: "glowstone",
+        is_opaque: true,
+        blocks_sight: true,
+        light_attenuation: 15,
+        light_emission: 15,
     },
 ];
 

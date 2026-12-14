@@ -29,6 +29,7 @@ mod bake;
 mod binary;
 pub mod block;
 pub mod chunk;
+pub mod light;
 pub mod coords;
 pub mod mesher;
 pub mod noise;
