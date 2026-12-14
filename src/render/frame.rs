@@ -52,11 +52,12 @@ impl Renderer {
                 cluster.mesh.draw(&mut pass);
             }
         }
+        let pool = &self.tile_pool;
         for tile in self.tile_meshes.values() {
             let offset = tile.relative_offset([anchor.x, anchor.y, anchor.z]);
             if light_frustum.intersects_aabb(offset + tile.min_local, offset + tile.max_local) {
                 pass.set_bind_group(2, &tile.bind_group, &[]);
-                tile.mesh.draw(&mut pass);
+                pool.draw(&mut pass, &tile.mesh);
             }
         }
     }
@@ -356,6 +357,7 @@ impl Renderer {
                 draws += runs;
                 drawn += usize::from(runs > 0);
             }
+            let pool = &self.tile_pool;
             for tile in self.tile_meshes.values() {
                 let offset = tile.relative_offset([anchor.x, anchor.y, anchor.z]);
                 let min = offset + tile.min_local;
@@ -369,7 +371,7 @@ impl Renderer {
                     continue;
                 }
                 pass.set_bind_group(2, &tile.bind_group, &[]);
-                tile.mesh.draw(&mut pass);
+                pool.draw(&mut pass, &tile.mesh);
                 triangles += tile.mesh.index_count as usize / 3;
                 draws += 1;
                 drawn += 1;

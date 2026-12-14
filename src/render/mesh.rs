@@ -9,7 +9,173 @@
 
 use wgpu::util::DeviceExt;
 
+use crate::gpu::buffer::{PoolAlloc, PoolStats, RangePool};
 use crate::vertex::Vertex;
+
+const SHARED_VERTEX_PAGE_BYTES: u64 = 1024 * 1024;
+const SHARED_INDEX_PAGE_BYTES: u64 = 1024 * 1024;
+const SHARED_ALIGNMENT: u64 = 16;
+pub const SHARED_RETIRE_DELAY_FRAMES: u64 = 2;
+
+#[derive(Clone, Copy, Debug)]
+pub struct SharedMesh {
+    pub vertex: PoolAlloc,
+    pub index: PoolAlloc,
+    pub index_count: u32,
+    pub byte_size: u64,
+}
+
+/// 分页共享顶点/索引池：大缓冲按范围复用，替换旧网格先延迟退休再回收。
+pub struct SharedMeshPool {
+    vertices: RangePool,
+    indices: RangePool,
+    vertex_pages: Vec<wgpu::Buffer>,
+    index_pages: Vec<wgpu::Buffer>,
+    writes: u64,
+    writes_bytes: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SharedMeshPoolStats {
+    pub vertices: PoolStats,
+    pub indices: PoolStats,
+    pub writes: u64,
+    pub writes_bytes: u64,
+}
+
+impl SharedMeshPool {
+    pub fn new() -> Self {
+        Self {
+            vertices: RangePool::new(SHARED_VERTEX_PAGE_BYTES, SHARED_ALIGNMENT),
+            indices: RangePool::new(SHARED_INDEX_PAGE_BYTES, SHARED_ALIGNMENT),
+            vertex_pages: Vec::new(),
+            index_pages: Vec::new(),
+            writes: 0,
+            writes_bytes: 0,
+        }
+    }
+
+    fn ensure_pages(&mut self, device: &wgpu::Device) {
+        while self.vertex_pages.len() < self.vertices.page_count() {
+            let index = self.vertex_pages.len();
+            self.vertex_pages.push(device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(&format!("shared-vertex-page-{index}")),
+                size: SHARED_VERTEX_PAGE_BYTES,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+        while self.index_pages.len() < self.indices.page_count() {
+            let index = self.index_pages.len();
+            self.index_pages.push(device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(&format!("shared-index-page-{index}")),
+                size: SHARED_INDEX_PAGE_BYTES,
+                usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+    }
+
+    pub fn allocate_mesh(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        vertices: &[Vertex],
+        indices: &[u32],
+    ) -> Option<SharedMesh> {
+        let vertex_bytes = (vertices.len() * std::mem::size_of::<Vertex>()) as u64;
+        let index_bytes = (indices.len() * std::mem::size_of::<u32>()) as u64;
+        if vertex_bytes == 0 || index_bytes == 0 {
+            return Some(SharedMesh {
+                vertex: PoolAlloc {
+                    page: 0,
+                    offset: 0,
+                    len: 0,
+                    generation: 0,
+                },
+                index: PoolAlloc {
+                    page: 0,
+                    offset: 0,
+                    len: 0,
+                    generation: 0,
+                },
+                index_count: 0,
+                byte_size: 0,
+            });
+        }
+        if vertex_bytes > SHARED_VERTEX_PAGE_BYTES || index_bytes > SHARED_INDEX_PAGE_BYTES {
+            return None;
+        }
+        let vertex = self.vertices.alloc(vertex_bytes)?;
+        let Some(index) = self.indices.alloc(index_bytes) else {
+            self.vertices.free(vertex);
+            return None;
+        };
+        self.ensure_pages(device);
+        queue.write_buffer(
+            &self.vertex_pages[vertex.page as usize],
+            vertex.offset,
+            bytemuck::cast_slice(vertices),
+        );
+        queue.write_buffer(
+            &self.index_pages[index.page as usize],
+            index.offset,
+            bytemuck::cast_slice(indices),
+        );
+        self.writes += 1;
+        self.writes_bytes += vertex_bytes + index_bytes;
+        Some(SharedMesh {
+            vertex,
+            index,
+            index_count: indices.len() as u32,
+            byte_size: vertex.len + index.len,
+        })
+    }
+
+    pub fn retire_mesh(&mut self, mesh: SharedMesh, frame: u64) {
+        if mesh.byte_size == 0 {
+            return;
+        }
+        self.vertices.release_after(mesh.vertex, frame);
+        self.indices.release_after(mesh.index, frame);
+    }
+
+    pub fn reclaim(&mut self, frame: u64) {
+        self.vertices.reclaim(frame, SHARED_RETIRE_DELAY_FRAMES);
+        self.indices.reclaim(frame, SHARED_RETIRE_DELAY_FRAMES);
+    }
+
+    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, mesh: &SharedMesh) {
+        if mesh.index_count == 0 || mesh.byte_size == 0 {
+            return;
+        }
+        let vertices = &self.vertex_pages[mesh.vertex.page as usize];
+        let indices = &self.index_pages[mesh.index.page as usize];
+        pass.set_vertex_buffer(
+            0,
+            vertices.slice(mesh.vertex.offset..mesh.vertex.offset + mesh.vertex.len),
+        );
+        pass.set_index_buffer(
+            indices.slice(mesh.index.offset..mesh.index.offset + mesh.index.len),
+            wgpu::IndexFormat::Uint32,
+        );
+        pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+    }
+
+    pub fn stats(&self) -> SharedMeshPoolStats {
+        SharedMeshPoolStats {
+            vertices: self.vertices.stats(),
+            indices: self.indices.stats(),
+            writes: self.writes,
+            writes_bytes: self.writes_bytes,
+        }
+    }
+
+    pub fn byte_size(&self) -> u64 {
+        let stats = self.stats();
+        stats.vertices.capacity_bytes + stats.indices.capacity_bytes
+    }
+}
 
 pub struct GpuMesh {
     pub vertex_buffer: wgpu::Buffer,

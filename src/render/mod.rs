@@ -34,6 +34,7 @@ use crate::texture::MaterialLibrary;
 use crate::settings::Settings;
 
 use cluster::{ClusterMesh, ClusterMeshResult, ClusterPos, PartialCluster, PendingUpload};
+use mesh::SharedMeshPool;
 use tile::TileRenderMesh;
 
 pub(crate) use clock::DAY_CYCLE_SECONDS;
@@ -193,8 +194,10 @@ pub struct Renderer {
     partial: HashMap<ClusterPos, PartialCluster>,
     stale_clusters: Vec<ClusterPos>,
     tile_meshes: HashMap<crate::world::terrain::tile::TileKey, TileRenderMesh>,
+    tile_pool: SharedMeshPool,
     tile_keys: Vec<crate::world::terrain::tile::TileKey>,
     tile_revision: u64,
+    tile_frame: u64,
     tile_near_radius: f32,
     tile_far_radius: f32,
     mesh_tx: Sender<ClusterMeshResult>,
@@ -359,8 +362,10 @@ impl Renderer {
             partial: HashMap::new(),
             stale_clusters: Vec::with_capacity(64),
             tile_meshes: HashMap::new(),
+            tile_pool: SharedMeshPool::new(),
             tile_keys: Vec::new(),
             tile_revision: u64::MAX,
+            tile_frame: 0,
             tile_near_radius: 0.0,
             tile_far_radius: 0.0,
             mesh_tx,
@@ -576,7 +581,7 @@ impl Renderer {
         let gpu_tile_bytes: u64 = self
             .tile_meshes
             .values()
-            .map(|tile| tile.mesh.byte_size() + 16)
+            .map(|tile| tile.mesh.byte_size + 16)
             .sum();
         let (width, height) = (
             u64::from(self.size.0.max(1)),

@@ -16,3 +16,278 @@ pub fn vertex_layout() -> wgpu::VertexBufferLayout<'static> {
         attributes: &ATTRS,
     }
 }
+
+/// 共享页池里的分配句柄：页号、页内范围与页代次。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PoolAlloc {
+    pub page: u32,
+    pub offset: u64,
+    pub len: u64,
+    pub generation: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PoolStats {
+    pub page_count: usize,
+    pub page_size: u64,
+    pub capacity_bytes: u64,
+    pub used_bytes: u64,
+    pub peak_used_bytes: u64,
+    pub free_bytes: u64,
+    pub fragmentation: f32,
+    pub allocations: u64,
+    pub retired_pending: usize,
+}
+
+impl PoolStats {
+    pub fn byte_size(&self) -> u64 {
+        self.capacity_bytes
+    }
+}
+
+struct RangePage {
+    generation: u64,
+    free: Vec<(u64, u64)>,
+}
+
+struct PendingRetire {
+    frame: u64,
+    alloc: PoolAlloc,
+}
+
+/// 纯 CPU 的页内范围分配器；异步延迟回收同一句柄。
+pub struct RangePool {
+    page_size: u64,
+    alignment: u64,
+    pages: Vec<RangePage>,
+    pending_retire: Vec<PendingRetire>,
+    next_generation: u64,
+    used_bytes: u64,
+    peak_used_bytes: u64,
+    allocations: u64,
+}
+
+impl RangePool {
+    pub fn new(page_size: u64, alignment: u64) -> Self {
+        assert!(page_size > 0 && alignment > 0);
+        Self {
+            page_size,
+            alignment,
+            pages: Vec::new(),
+            pending_retire: Vec::new(),
+            next_generation: 1,
+            used_bytes: 0,
+            peak_used_bytes: 0,
+            allocations: 0,
+        }
+    }
+
+    fn align_up(value: u64, alignment: u64) -> u64 {
+        value.div_ceil(alignment) * alignment
+    }
+
+    pub fn page_size(&self) -> u64 {
+        self.page_size
+    }
+
+    pub fn page_count(&self) -> usize {
+        self.pages.len()
+    }
+
+    pub fn alloc(&mut self, len: u64) -> Option<PoolAlloc> {
+        if len == 0 {
+            return None;
+        }
+        let size = Self::align_up(len, self.alignment);
+        if size > self.page_size {
+            return None;
+        }
+        let mut found = None;
+        for (index, page) in self.pages.iter().enumerate() {
+            let best = page
+                .free
+                .iter()
+                .enumerate()
+                .filter(|(_, range)| range.1 >= size)
+                .min_by_key(|(_, range)| range.1)
+                .map(|(free_index, _)| free_index);
+            if let Some(free_index) = best {
+                found = Some((index, free_index));
+                break;
+            }
+        }
+        if let Some((index, free_index)) = found {
+            let (offset, range_len, generation) = {
+                let page = &mut self.pages[index];
+                let (offset, range_len) = page.free.remove(free_index);
+                (offset, range_len, page.generation)
+            };
+            if range_len > size {
+                self.insert_free_range(index, offset + size, range_len - size, false);
+            }
+            self.used_bytes += size;
+            self.peak_used_bytes = self.peak_used_bytes.max(self.used_bytes);
+            self.allocations += 1;
+            return Some(PoolAlloc {
+                page: index as u32,
+                offset,
+                len: size,
+                generation,
+            });
+        }
+        let generation = self.next_generation;
+        self.next_generation = self.next_generation.wrapping_add(1);
+        let mut free = Vec::new();
+        if self.page_size > size {
+            free.push((size, self.page_size - size));
+        }
+        self.pages.push(RangePage { generation, free });
+        self.used_bytes += size;
+        self.peak_used_bytes = self.peak_used_bytes.max(self.used_bytes);
+        self.allocations += 1;
+        Some(PoolAlloc {
+            page: (self.pages.len() - 1) as u32,
+            offset: 0,
+            len: size,
+            generation,
+        })
+    }
+
+    fn insert_free_range(
+        &mut self,
+        page_index: usize,
+        offset: u64,
+        len: u64,
+        coalesce: bool,
+    ) {
+        if len == 0 {
+            return;
+        }
+        let page = &mut self.pages[page_index];
+        if !coalesce {
+            page.free.push((offset, len));
+            return;
+        }
+        page.free.push((offset, len));
+        page.free.sort_unstable();
+        let mut merged: Vec<(u64, u64)> = Vec::with_capacity(page.free.len());
+        for (start, length) in page.free.drain(..) {
+            if let Some(last) = merged.last_mut()
+                && start <= last.0 + last.1
+            {
+                last.1 = last.1.max(start + length - last.0);
+            } else {
+                merged.push((start, length));
+            }
+        }
+        page.free = merged;
+    }
+
+    fn free_alloc(&mut self, alloc: PoolAlloc) -> bool {
+        let valid = self
+            .pages
+            .get(alloc.page as usize)
+            .is_some_and(|page| page.generation == alloc.generation);
+        if !valid {
+            return false;
+        }
+        self.used_bytes = self.used_bytes.saturating_sub(alloc.len);
+        self.insert_free_range(alloc.page as usize, alloc.offset, alloc.len, true);
+        true
+    }
+
+    pub fn free(&mut self, alloc: PoolAlloc) -> bool {
+        self.free_alloc(alloc)
+    }
+
+    pub fn release_after(&mut self, alloc: PoolAlloc, frame: u64) {
+        self.pending_retire.push(PendingRetire { frame, alloc });
+    }
+
+    pub fn reclaim(&mut self, current_frame: u64, delay_frames: u64) -> usize {
+        let mut reclaimed = 0usize;
+        let pending = std::mem::take(&mut self.pending_retire);
+        let mut keep = Vec::with_capacity(pending.len());
+        for pending in pending {
+            if current_frame >= pending.frame.saturating_add(delay_frames) {
+                if self.free_alloc(pending.alloc) {
+                    reclaimed += 1;
+                }
+            } else {
+                keep.push(pending);
+            }
+        }
+        self.pending_retire = keep;
+        reclaimed
+    }
+
+    pub fn stats(&self) -> PoolStats {
+        let capacity_bytes = self.page_size * self.pages.len() as u64;
+        let free_bytes = capacity_bytes.saturating_sub(self.used_bytes);
+        let largest_free = self
+            .pages
+            .iter()
+            .flat_map(|page| page.free.iter().map(|&(_, len)| len))
+            .max()
+            .unwrap_or(0);
+        let fragmentation = if free_bytes == 0 {
+            0.0
+        } else {
+            1.0 - largest_free as f32 / free_bytes as f32
+        };
+        PoolStats {
+            page_count: self.pages.len(),
+            page_size: self.page_size,
+            capacity_bytes,
+            used_bytes: self.used_bytes,
+            peak_used_bytes: self.peak_used_bytes,
+            free_bytes,
+            fragmentation,
+            allocations: self.allocations,
+            retired_pending: self.pending_retire.len(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allocations_reuse_freed_ranges_and_coalesce() {
+        let mut pool = RangePool::new(1024, 16);
+        let a = pool.alloc(400).unwrap();
+        let b = pool.alloc(400).unwrap();
+        assert_eq!((a.offset, b.offset), (0, 400));
+        assert_eq!(pool.stats().page_count, 1);
+        assert_eq!(pool.stats().used_bytes, 800);
+        pool.release_after(a, 1);
+        pool.release_after(b, 1);
+        assert_eq!(pool.stats().retired_pending, 2);
+        assert_eq!(pool.reclaim(1, 2), 0);
+        assert_eq!(pool.stats().used_bytes, 800);
+        assert_eq!(pool.reclaim(3, 2), 2);
+        assert_eq!(pool.stats().used_bytes, 0);
+        assert_eq!(pool.stats().fragmentation, 0.0);
+        let c = pool.alloc(1000).unwrap();
+        assert_eq!(c.offset, 0);
+        assert_eq!(c.len, 1008);
+    }
+
+    #[test]
+    fn pools_grow_pages_and_track_fragmentation_peak() {
+        let mut pool = RangePool::new(256, 16);
+        let a = pool.alloc(200).unwrap();
+        let b = pool.alloc(200).unwrap();
+        assert_ne!(a.page, b.page);
+        assert_eq!(pool.stats().page_count, 2);
+        assert_eq!(pool.stats().peak_used_bytes, 416);
+        pool.release_after(a, 0);
+        pool.release_after(b, 0);
+        pool.reclaim(2, 2);
+        let c = pool.alloc(128).unwrap();
+        assert_eq!(c.page, 0);
+        assert_eq!(pool.stats().used_bytes, 128);
+        assert_eq!(pool.stats().free_bytes, 384);
+    }
+}
