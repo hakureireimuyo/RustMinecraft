@@ -1,7 +1,7 @@
 //! 完整区块：按 y、z、x 存放体素，用于近景遮挡与 AO。
 
 use crate::world::block::{self, BlockId};
-use crate::world::coords::{CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z};
+use crate::world::coords::{GENERATION_PAGE_X, WORLD_HEIGHT, GENERATION_PAGE_Z};
 use crate::world::surface::SurfaceChunk;
 
 pub struct Chunk {
@@ -11,9 +11,9 @@ pub struct Chunk {
 
 impl Chunk {
     pub(super) fn from_surface(surface: SurfaceChunk) -> Self {
-        let mut blocks = vec![block::AIR; CHUNK_SIZE_X * CHUNK_SIZE_Y * CHUNK_SIZE_Z];
-        for z in 0..CHUNK_SIZE_Z {
-            for x in 0..CHUNK_SIZE_X {
+        let mut blocks = vec![block::AIR; GENERATION_PAGE_X * WORLD_HEIGHT * GENERATION_PAGE_Z];
+        for z in 0..GENERATION_PAGE_Z {
+            for x in 0..GENERATION_PAGE_X {
                 for &span in surface.column(x, z) {
                     for y in span.start..span.end {
                         blocks[Self::index(x, y as usize, z)] = span.material(y);
@@ -26,7 +26,7 @@ impl Chunk {
 
     #[inline]
     fn index(x: usize, y: usize, z: usize) -> usize {
-        (y * CHUNK_SIZE_Z + z) * CHUNK_SIZE_X + x
+        (y * GENERATION_PAGE_Z + z) * GENERATION_PAGE_X + x
     }
 
     #[inline]

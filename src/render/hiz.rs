@@ -154,12 +154,12 @@ impl HiZ {
         encoder: &mut wgpu::CommandEncoder,
         vp: Mat4,
         camera: &Camera,
+        eye: Vec3,
         timestamp_writes: Option<wgpu::ComputePassTimestampWrites<'_>>,
         candidates: Vec<(Id, Vec3, Vec3)>,
     ) {
         let (w, h) = self.size;
         let cone = SightCone::new(camera, h);
-        let eye = camera.position;
         let (tw, th) = (w.div_ceil(TILE), h.div_ceil(TILE));
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -531,6 +531,7 @@ mod tests {
             &mut encoder,
             projection,
             &camera,
+            Vec3::ZERO,
             None,
             vec![
                 (

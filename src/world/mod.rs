@@ -46,7 +46,8 @@ use std::time::Instant;
 
 use block::BlockId;
 use chunk::Chunk;
-use coords::{CHUNK_SIZE_Y, ChunkPos};
+use coords::ChunkPos;
+use crate::units::WorldBounds;
 use surface::{ColumnStep, SolidSpan, SurfaceChunk};
 mod source;
 pub use source::{Algorithm, MapKind};
@@ -146,8 +147,8 @@ pub struct World {
     queue: Vec<(ChunkPos, GenerationTarget)>,
     cursor: usize,
     queue_center: Option<ChunkPos>,
-    queue_detail: i32,
-    queue_load: i32,
+    queue_detail_blocks: i32,
+    queue_load_blocks: i32,
     queue_built_at: Option<Instant>,
     dropped_camera_move: u64,
     dropped_radius_change: u64,
@@ -184,8 +185,8 @@ impl World {
             queue: Vec::new(),
             cursor: 0,
             queue_center: None,
-            queue_detail: -1,
-            queue_load: -1,
+            queue_detail_blocks: -1,
+            queue_load_blocks: -1,
             queue_built_at: None,
             dropped_camera_move: 0,
             dropped_radius_change: 0,
@@ -272,7 +273,7 @@ impl World {
     /// 视觉上被之后加载的邻区块挡住，属于安全的方向
     /// （反过来返回石头就会在接缝处留下空洞）。
     pub fn block_at(&self, wx: i32, wy: i32, wz: i32) -> BlockId {
-        if wy < 0 || wy >= CHUNK_SIZE_Y as i32 {
+        if !WorldBounds::CUBIC_WORLD.contains(wy) {
             return block::AIR;
         }
         let pos = ChunkPos::from_block(wx, wz);

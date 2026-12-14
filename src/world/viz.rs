@@ -19,7 +19,7 @@ use rerun::{Image, Mesh3D, Points3D, TextDocument, ViewCoordinates};
 use crate::preview::Preview;
 use crate::world::World;
 use crate::world::block::{self, BlockId};
-use crate::world::coords::CHUNK_SIZE_X;
+use crate::world::coords::GENERATION_PAGE_X;
 
 pub(crate) enum VizOutput {
     /// 启动 Rerun Viewer 并通过 gRPC 推送（需要 `rerun` 命令在 PATH 中）。
@@ -65,12 +65,12 @@ pub(crate) fn log_preview(
     let blocks = profile.size.blocks();
     let origin = -blocks / 2;
     // 可视化不能比生成时的采样更细；再向上取 2 的幂，保证采样列正好落在网格单元上。
-    let generation = (profile.generation as usize).clamp(1, CHUNK_SIZE_X);
+    let generation = (profile.generation as usize).clamp(1, GENERATION_PAGE_X);
     let step = mesh_step
         .unwrap_or(generation)
         .max(generation)
         .next_power_of_two()
-        .min(CHUNK_SIZE_X);
+        .min(GENERATION_PAGE_X);
     let grid = (blocks as usize).div_ceil(step);
 
     let mut heights = vec![0u16; grid * grid];

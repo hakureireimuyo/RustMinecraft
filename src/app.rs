@@ -485,6 +485,8 @@ impl ApplicationHandler for App {
                 ("shadows", self.settings.shadows.to_string()),
                 ("detail", self.settings.detail.to_string()),
                 ("distance", self.settings.distance.to_string()),
+                ("detail_blocks", self.settings.detail_blocks().to_string()),
+                ("distance_blocks", self.settings.distance_blocks().to_string()),
                 ("mode", self.settings.mode.name().to_string()),
                 ("generation_lod", self.settings.generation_lod.to_string()),
                 ("post", crate::config::post().to_string()),
@@ -773,7 +775,7 @@ impl ApplicationHandler for App {
                 // 每帧只花固定预算，所以移动时不会卡；队列由 `World` 内部维护，
                 // 相机移动超过 QUEUE_SLACK 个区块才会重建。
                 // 远裁剪面由同一份 LOD 分层推导：渲染距离拉远时，地形不会先被裁掉。
-                let layout = crate::lod::LodLayout::new(self.settings.detail, self.settings.distance);
+                let layout = self.settings.layout();
                 if !preview {
                     self.camera.zfar = layout.zfar_blocks();
                     if let Some(free) = self.free.camera_mut() {
@@ -788,8 +790,8 @@ impl ApplicationHandler for App {
                 let refined = if !preview && !self.free.active() {
                     self.world.stream(
                         stream_chunk,
-                        self.settings.detail,
-                        self.settings.distance,
+                        layout.detail_blocks(),
+                        layout.distance_blocks(),
                         BUDGET_FULL,
                         BUDGET_SURFACE,
                         stream_start + STREAM_TIME_BUDGET,
@@ -886,8 +888,8 @@ impl ApplicationHandler for App {
                             world,
                             &refined,
                             stream_chunk,
-                            self.settings.detail,
-                            self.settings.distance,
+                            layout.detail_blocks(),
+                            layout.distance_blocks(),
                         );
                     }
                     mesh_ms = mesh_start.elapsed().as_secs_f32() * 1000.0;

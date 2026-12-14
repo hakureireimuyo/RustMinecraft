@@ -299,7 +299,7 @@ mod tests {
     use super::super::surface::{ColumnStep, SolidSpan};
     use super::*;
     use crate::world::block;
-    use crate::world::coords::{CHUNK_SIZE_X, CHUNK_SIZE_Z};
+    use crate::world::coords::{GENERATION_PAGE_X, GENERATION_PAGE_Z};
 
     fn temp_store(seed: u32) -> (ChunkStore, PathBuf, String) {
         let name = format!("cache-test-{}-{seed}", std::process::id());
@@ -310,7 +310,7 @@ mod tests {
 
     fn sample_surface() -> SurfaceChunk {
         let mut surface = SurfaceChunk::at_step(ColumnStep::Exact);
-        for _ in 0..CHUNK_SIZE_X * CHUNK_SIZE_Z {
+        for _ in 0..GENERATION_PAGE_X * GENERATION_PAGE_Z {
             surface.push_column(&[SolidSpan {
                 start: 40,
                 end: 64,
@@ -360,7 +360,7 @@ mod tests {
         let pos = ChunkPos::new(31, -1);
         store.save(pos, &sample_surface()).unwrap();
         let mut coarse = SurfaceChunk::at_step(ColumnStep::Eight);
-        for _ in 0..(CHUNK_SIZE_X / 8) * (CHUNK_SIZE_Z / 8) {
+        for _ in 0..(GENERATION_PAGE_X / 8) * (GENERATION_PAGE_Z / 8) {
             coarse.push_column(&[SolidSpan {
                 start: 0,
                 end: 8,

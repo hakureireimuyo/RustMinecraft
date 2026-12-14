@@ -348,8 +348,8 @@ mod tests {
         let now = Instant::now();
         world.stream(
             ChunkPos::new(0, 0),
-            1,
-            2,
+            16,
+            32,
             1,
             0,
             now + Duration::from_secs(5),
@@ -445,8 +445,8 @@ mod tests {
         let mut world = World::with_map(TerrainConfig::from_seed(0), MapKind::named("occlusion-test").unwrap());
         world.stream(
             ChunkPos::new(0, 0),
-            1,
-            2,
+            16,
+            32,
             1,
             0,
             Instant::now() + Duration::from_secs(5),

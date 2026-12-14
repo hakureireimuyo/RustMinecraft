@@ -1,7 +1,7 @@
 use rayon::prelude::*;
 use std::time::Instant;
 
-use crate::lod::{LodLayout, chunk_cluster_distance};
+use crate::lod::{LodLayout, chunk_cluster_distance_blocks};
 
 use super::{
     Chunk, ChunkKind, ChunkPos, ChunkSlot, ColumnStep, GenerationTarget, World,
@@ -33,20 +33,26 @@ fn batch_width() -> usize {
     rayon::current_num_threads().min(12)
 }
 
-/// 全细节精度要多铺出去的区块数。
+/// 全细节精度要多铺出去的生成页数及其方块换算。
 ///
-/// 渲染层是按**聚簇中心距离**决定 step 的，而一个聚簇是 4×4 区块：
-/// 中心到最远角是 `√2 × 2 ≈ 2.83` 区块，再加邻居查询要的一圈。
-/// 所以 `detail_radius` 边上那些聚簇内部，离相机最远的 chunk 实际在
-/// `detail_radius + 3.83` 处。它们也必须是完整区块，
+/// 渲染层是按**聚簇中心距离**决定 step 的，而一个聚簇是 4×4 生成页：
+/// 中心到最远角是 `√2 × 2 ≈ 2.83` 页，再加邻居查询要的一圈。
+/// 所以 `detail_radius` 边上那些聚簇内部，离相机最远的页实际在
+/// `detail_radius + 3.83` 页处。它们也必须是完整区块，
 /// 否则 step=1 拿不到方块数组。
-const FULL_MARGIN: i32 = 4;
+const FULL_MARGIN_CHUNKS: i32 = 4;
+const FULL_MARGIN_BLOCKS: i32 = FULL_MARGIN_CHUNKS * super::coords::GENERATION_PAGE_X as i32;
+
+fn ceil_div(n: i32, d: i32) -> i32 {
+    n.div_euclid(d) + i32::from(n.rem_euclid(d) != 0)
+}
 
 impl World {
     /// 流式生成：按由近到远的顺序，补上缺失的区块。
     ///
-    /// - `detail_radius` 以内（+1 圈邻居）生成 **完整** 区块
-    /// - `detail_radius` 到 `load_radius` 之间生成 **表面** 区块
+    /// 半径都以**方块**计：
+    /// - `detail_radius_blocks` 以内（+邻居余量）生成 **完整** 区块
+    /// - `detail_radius_blocks` 到 `load_radius_blocks` 之间生成 **表面** 区块
     ///
     /// 启动和移动都使用相同的逐帧预算，优先处理相机附近的区块。
     /// 在并行小批次之间检查截止时间，不打断已开始的区块生成。
@@ -54,8 +60,8 @@ impl World {
     pub fn stream(
         &mut self,
         center: ChunkPos,
-        detail_radius: i32,
-        load_radius: i32,
+        detail_radius_blocks: i32,
+        load_radius_blocks: i32,
         budget_full: usize,
         budget_surface: usize,
         deadline: Instant,
@@ -65,8 +71,8 @@ impl World {
             Some(c) => (c.x - center.x).abs() > QUEUE_SLACK || (c.z - center.z).abs() > QUEUE_SLACK,
             None => true,
         };
-        let radius_changed =
-            self.queue_detail != detail_radius || self.queue_load != load_radius;
+        let radius_changed = self.queue_detail_blocks != detail_radius_blocks
+            || self.queue_load_blocks != load_radius_blocks;
 
         if center_moved || radius_changed {
             if self.queue_center.is_some() {
@@ -77,8 +83,8 @@ impl World {
                     self.dropped_radius_change += dropped;
                 }
             }
-            self.rebuild_queue(center, detail_radius, load_radius);
-            self.unload_outside(center, load_radius + 2);
+            self.rebuild_queue(center, detail_radius_blocks, load_radius_blocks);
+            self.unload_outside(center, load_radius_blocks + 2 * super::coords::GENERATION_PAGE_X as i32);
             self.full_center = None;
         }
 
@@ -125,7 +131,13 @@ impl World {
         let remaining = budget_full - made_full;
         if remaining > 0 && self.full_center != Some(center) && Instant::now() < deadline {
             self.full_center = Some(center);
-            self.upgrade_full_region(center, detail_radius + FULL_MARGIN, remaining, deadline, &mut refined);
+            self.upgrade_full_region(
+                center,
+                detail_radius_blocks + FULL_MARGIN_BLOCKS,
+                remaining,
+                deadline,
+                &mut refined,
+            );
         }
         refined
     }
@@ -136,19 +148,24 @@ impl World {
     fn upgrade_full_region(
         &mut self,
         center: ChunkPos,
-        radius: i32,
+        radius_blocks: i32,
         budget: usize,
         deadline: Instant,
         refined: &mut Vec<ChunkPos>,
     ) {
-        let r2 = (radius as i64) * (radius as i64);
+        let page = super::coords::GENERATION_PAGE_X as i64;
+        let r2 = i64::from(radius_blocks) * i64::from(radius_blocks);
+        let max_ring = ceil_div(radius_blocks, page as i32);
         let mut made = 0usize;
 
         let width = batch_width();
         let mut batch = Vec::with_capacity(width);
-        'region: for dz in -radius..=radius {
-            for dx in -radius..=radius {
-                if (dx as i64) * (dx as i64) + (dz as i64) * (dz as i64) > r2 {
+        'region: for dz in -max_ring..=max_ring {
+            for dx in -max_ring..=max_ring {
+                let d2 = ((dx as i64) * (dx as i64) + (dz as i64) * (dz as i64))
+                    .checked_mul(page * page)
+                    .expect("全细节区域距离溢出");
+                if d2 > r2 {
                     continue;
                 }
                 let pos = ChunkPos::new(center.x + dx, center.z + dz);
@@ -287,34 +304,45 @@ impl World {
     /// 只收录**圆内**的区块（`dx² + dz² ≤ r²`）。
     /// 用方形的话，对角方向的加载半径会是正方向的 1.41 倍，
     /// 转头时远角的地形会突然出现 —— 就是「转角装卸」那个观感问题。
-    pub(super) fn rebuild_queue(&mut self, center: ChunkPos, detail_radius: i32, load_radius: i32) {
-        let outer = load_radius + 1;
-        let detail = detail_radius + FULL_MARGIN;
-        let outer2 = (outer as i64) * (outer as i64);
-        let detail2 = (detail as i64) * (detail as i64);
+    pub(super) fn rebuild_queue(
+        &mut self,
+        center: ChunkPos,
+        detail_radius_blocks: i32,
+        load_radius_blocks: i32,
+    ) {
+        let page = super::coords::GENERATION_PAGE_X as i64;
+        let outer_blocks = load_radius_blocks.saturating_add(page as i32);
+        let detail_blocks = detail_radius_blocks.saturating_add(FULL_MARGIN_BLOCKS);
+        let outer2 = i64::from(outer_blocks) * i64::from(outer_blocks);
+        let detail2 = i64::from(detail_blocks) * i64::from(detail_blocks);
         // 远景生成精度直接取渲染同一簇的步长：网格永远不会比底层列数据更细。
-        let layout = LodLayout::new(detail_radius, load_radius);
-        let side = (2 * outer + 1) as usize;
+        let layout = LodLayout::from_block_radii(detail_radius_blocks, load_radius_blocks);
+        let outer_rings = ceil_div(outer_blocks, page as i32);
+        let side = (2 * outer_rings + 1) as usize;
         let mut queue = Vec::with_capacity(side * side);
 
-        for ring in 0..=outer {
+        for ring in 0..=outer_rings {
             for dz in -ring..=ring {
                 let stride = if dz.abs() == ring { 1 } else { 2 * ring };
                 for dx in (-ring..=ring).step_by(stride as usize) {
-                    let d2 = (dx as i64) * (dx as i64) + (dz as i64) * (dz as i64);
-                    if d2 > outer2 {
+                    let d2_pages =
+                        (dx as i64) * (dx as i64) + (dz as i64) * (dz as i64);
+                    let d2_blocks = d2_pages.checked_mul(page * page).expect("加载半径平方溢出");
+                    if d2_blocks > outer2 {
                         continue;
                     }
                     let pos = ChunkPos::new(center.x + dx, center.z + dz);
-                    let target = if d2 <= detail2 {
+                    let target = if d2_blocks <= detail2 {
                         GenerationTarget::Full
                     } else {
                         GenerationTarget::Surface(if !self.terrain.approximate_far() {
                             ColumnStep::Exact
                         } else {
-                            let distance =
-                                chunk_cluster_distance((center.x, center.z), (pos.x, pos.z));
-                            match layout.generation_step(distance) {
+                            let distance = chunk_cluster_distance_blocks(
+                                (center.x, center.z),
+                                (pos.x, pos.z),
+                            );
+                            match layout.generation_step_blocks(distance) {
                                 1 => ColumnStep::Exact,
                                 2 => ColumnStep::Two,
                                 4 => ColumnStep::Four,
@@ -331,19 +359,23 @@ impl World {
         self.cursor = 0;
         self.queue_built_at = Some(Instant::now());
         self.queue_center = Some(center);
-        self.queue_detail = detail_radius;
-        self.queue_load = load_radius;
+        self.queue_detail_blocks = detail_radius_blocks;
+        self.queue_load_blocks = load_radius_blocks;
     }
 
     /// 卸载超出半径的区块（圆形，半径比加载半径大一些，避免来回抖动）。
-    pub fn unload_outside(&mut self, center: ChunkPos, radius: i32) {
-        let r2 = (radius as i64) * (radius as i64);
+    pub fn unload_outside(&mut self, center: ChunkPos, radius_blocks: i32) {
+        let page = super::coords::GENERATION_PAGE_X as i64;
+        let r2 = i64::from(radius_blocks) * i64::from(radius_blocks);
         let mut removed_full = 0usize;
         let mut removed_surface = 0usize;
         self.chunks.retain(|pos, slot| {
             let dx = (pos.x - center.x) as i64;
             let dz = (pos.z - center.z) as i64;
-            let keep = dx * dx + dz * dz <= r2;
+            let d2_blocks = (dx * dx + dz * dz)
+                .checked_mul(page * page)
+                .expect("卸载半径平方溢出");
+            let keep = d2_blocks <= r2;
             if !keep {
                 match slot.kind() {
                     ChunkKind::Full => removed_full += 1,

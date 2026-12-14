@@ -15,9 +15,11 @@ use bytemuck::{Pod, Zeroable};
 pub struct Globals {
     /// 投影 × 视图（每帧变）
     pub view_proj: [[f32; 4]; 4],
-    /// xyz = 相机世界坐标，w = 远裁剪距离。
+    /// xyz = 相机相对整数锚点的位置，w = 远裁剪距离。
     pub camera_pos_far: [f32; 4],
-    /// xyz = 快照源相机位置，w = 是否固定该相机的背面判定。
+    /// 相机世界整数锚点。顶点、阴影与天空都在相对锚点的坐标中计算。
+    pub camera_anchor: [i32; 4],
+    /// xyz = 快照源相机相对锚点的位置，w = 是否固定该相机的背面判定。
     pub snapshot_face_camera: [f32; 4],
     /// 线性空间的清屏色，供地形雾效使用。
     pub sky_color: [f32; 4],

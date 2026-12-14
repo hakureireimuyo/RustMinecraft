@@ -326,9 +326,9 @@ impl Renderer {
             greedy: options.greedy,
             preview: options.preview,
             layout: if options.preview {
-                LodLayout::new(8, 128)
+                LodLayout::from_chunk_radii(8, 128)
             } else {
-                LodLayout::new(settings.detail, settings.distance)
+                settings.layout()
             },
             clusters: HashMap::new(),
             partial: HashMap::new(),
@@ -492,7 +492,7 @@ impl Renderer {
                 .then(|| hiz::HiZ::new(&gpu.device, &self.depth_view, gpu.size()));
         }
         if !self.preview {
-            let layout = LodLayout::new(settings.detail, settings.distance);
+            let layout = settings.layout();
             if layout != self.layout {
                 self.layout = layout;
                 // Hi-Z 用远裁剪面把深度还原成距离；视距变了，旧快照的容差不再成立。

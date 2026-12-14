@@ -6,18 +6,23 @@ use wgpu::util::DeviceExt;
 
 use crate::gpu::GpuContext;
 use crate::vertex::Vertex;
-use crate::lod::{CLUSTER_CHUNKS, LodLayout, cluster_ring_distance};
+use crate::lod::{LodLayout, cluster_ring_distance_blocks};
 use crate::render::mesh::GpuMesh;
+use crate::units::{
+    GENERATION_PAGE_X, GENERATION_PAGE_Z, RENDER_CLUSTER_BLOCKS, RENDER_CLUSTER_CHUNKS,
+    WORLD_HEIGHT,
+};
 use crate::world::World;
-use crate::world::coords::{CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z, ChunkPos};
+use crate::world::coords::ChunkPos;
 use crate::world::mesher;
 
 use super::{GeometryTotals, Renderer, hiz};
 
 mod preview;
 
-const CLUSTER_WIDTH: usize = CLUSTER_CHUNKS as usize * CHUNK_SIZE_X;
-const CLUSTER_DEPTH: usize = CLUSTER_CHUNKS as usize * CHUNK_SIZE_Z;
+const CLUSTER_WIDTH: usize = RENDER_CLUSTER_BLOCKS;
+const CLUSTER_DEPTH: usize = RENDER_CLUSTER_BLOCKS;
+const CLUSTER_CHUNKS: i32 = RENDER_CLUSTER_CHUNKS as i32;
 
 /// Follow the mesh LOD so distant regions need fewer depth queries, but cap the
 /// box at 64 blocks: coarser cells also keep more hidden geometry on screen.
@@ -32,7 +37,7 @@ const MESH_TIME_BUDGET: Duration = Duration::from_millis(3);
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 struct ClusterOrigin {
-    origin: [f32; 4],
+    origin: [i32; 4],
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -64,9 +69,9 @@ impl ClusterPos {
     /// 鑱氱皣鍘熺偣锛堜笘鐣屽潗鏍囷級
     fn origin(self) -> [i32; 3] {
         [
-            self.x * CLUSTER_CHUNKS * CHUNK_SIZE_X as i32,
+            self.x * CLUSTER_CHUNKS * GENERATION_PAGE_X as i32,
             0,
-            self.z * CLUSTER_CHUNKS * CHUNK_SIZE_Z as i32,
+            self.z * CLUSTER_CHUNKS * GENERATION_PAGE_Z as i32,
         ]
     }
 }
@@ -74,11 +79,12 @@ impl ClusterPos {
 // 鍗曟鎵弿鍙€冭檻鍙儤鐒欑殑鑱氱皣锛岄伩鍏嶆湭鍔犺浇鏃跺弽澶嶆悳绱㈠悓涓€鐗囧尯鍩熴€?
 fn nearest_ready_cluster(
     center: ClusterPos,
-    keep_dist: f32,
+    keep_dist_blocks: f32,
     mut is_ready: impl FnMut(ClusterPos) -> bool,
 ) -> Option<ClusterPos> {
-    let radius = (keep_dist / CLUSTER_CHUNKS as f32) as i32;
-    let max_d2 = (keep_dist / CLUSTER_CHUNKS as f32).powi(2);
+    let rings = keep_dist_blocks / RENDER_CLUSTER_BLOCKS as f32;
+    let radius = rings as i32;
+    let max_d2 = rings * rings;
     for ring in 0..=radius {
         for dz in -ring..=ring {
             for dx in -ring..=ring {
@@ -105,8 +111,11 @@ fn nearest_ready_cluster(
 pub(super) struct ClusterMesh {
     pub(super) mesh: GpuMesh,
     pub(super) bind_group: wgpu::BindGroup,
-    pub(super) min: Vec3,
-    pub(super) max: Vec3,
+    /// 聚簇原点（世界整数坐标）。
+    pub(super) origin: [i32; 3],
+    /// 相对聚簇原点的包围盒；渲染时再减去相机整数锚点，避免大坐标 f32 抖动。
+    pub(super) min_local: Vec3,
+    pub(super) max_local: Vec3,
     quads: u32,
     faces: u32,
     /// 鏋勫缓鏃剁敤鐨?LOD 姝ラ暱锛堢浉鏈虹Щ鍔ㄥ悗鍙兘杩囨湡锛?
@@ -120,9 +129,19 @@ pub(super) struct ClusterMesh {
 pub(super) struct SectionDraw {
     pub(super) index_start: u32,
     pub(super) index_count: u32,
-    pub(super) min: Vec3,
-    pub(super) max: Vec3,
+    pub(super) min_local: Vec3,
+    pub(super) max_local: Vec3,
     pub(super) id: hiz::Id,
+}
+
+impl ClusterMesh {
+    pub(super) fn relative_offset(&self, anchor: [i32; 3]) -> Vec3 {
+        Vec3::new(
+            (i64::from(self.origin[0]) - i64::from(anchor[0])) as f32,
+            (i64::from(self.origin[1]) - i64::from(anchor[1])) as f32,
+            (i64::from(self.origin[2]) - i64::from(anchor[2])) as f32,
+        )
+    }
 }
 
 fn section_bounds(vertices: &[Vertex], indices: &[u32], origin: [i32; 3]) -> hiz::Id {
@@ -142,8 +161,8 @@ fn section_bounds(vertices: &[Vertex], indices: &[u32], origin: [i32; 3]) -> hiz
 pub(super) struct PartialCluster {
     vertices: Vec<Vertex>,
     cell_indices: Vec<Vec<u32>>,
-    min: Vec3,
-    max: Vec3,
+    min_local: Vec3,
+    max_local: Vec3,
     meshed: [bool; (CLUSTER_CHUNKS * CLUSTER_CHUNKS) as usize],
     left: usize,
     quads: u32,
@@ -177,9 +196,9 @@ impl PartialCluster {
         let edge = cull_edge(step);
         Self {
             vertices: Vec::with_capacity(16 * 1024),
-            cell_indices: vec![Vec::new(); CLUSTER_WIDTH.div_ceil(edge) * CLUSTER_DEPTH.div_ceil(edge) * CHUNK_SIZE_Y.div_ceil(edge)],
-            min: Vec3::splat(f32::MAX),
-            max: Vec3::splat(f32::MIN),
+            cell_indices: vec![Vec::new(); CLUSTER_WIDTH.div_ceil(edge) * CLUSTER_DEPTH.div_ceil(edge) * WORLD_HEIGHT.div_ceil(edge)],
+            min_local: Vec3::splat(f32::MAX),
+            max_local: Vec3::splat(f32::MIN),
             meshed: [false; (CLUSTER_CHUNKS * CLUSTER_CHUNKS) as usize],
             left: (CLUSTER_CHUNKS * CLUSTER_CHUNKS) as usize,
             quads: 0,
@@ -202,8 +221,8 @@ impl PartialCluster {
         // Use the owning voxel section, not vertex positions: boundary faces may lie
         // exactly on the next cell's plane. Chunk indices are local even at negative origins.
         let edge = cull_edge(self.step);
-        let x = chunk_idx % CLUSTER_CHUNKS as usize * CHUNK_SIZE_X / edge;
-        let z = chunk_idx / CLUSTER_CHUNKS as usize * CHUNK_SIZE_Z / edge;
+        let x = chunk_idx % CLUSTER_CHUNKS as usize * GENERATION_PAGE_X / edge;
+        let z = chunk_idx / CLUSTER_CHUNKS as usize * GENERATION_PAGE_Z / edge;
         let y = layer * mesher::SECTION_HEIGHT / edge;
         let cell = (y * CLUSTER_DEPTH.div_ceil(edge) + z) * CLUSTER_WIDTH.div_ceil(edge) + x;
         self.cell_indices[cell].extend(indices.iter().map(|i| i + base));
@@ -214,10 +233,18 @@ impl PartialCluster {
         let mut sections = Vec::new();
         for mut cell in self.cell_indices.drain(..).filter(|v| !v.is_empty()) {
             let id = section_bounds(&self.vertices, &cell, origin);
-            let [min, max] = id.map(|p| Vec3::from_array(p.map(|v| v as f32)));
-            self.min = self.min.min(min);
-            self.max = self.max.max(max);
-            sections.push(SectionDraw { index_start: indices.len() as u32, index_count: cell.len() as u32, min, max, id });
+            let [min_local, max_local] = id.map(|p| {
+                Vec3::from_array(std::array::from_fn(|axis| (p[axis] - origin[axis]) as f32))
+            });
+            self.min_local = self.min_local.min(min_local);
+            self.max_local = self.max_local.max(max_local);
+            sections.push(SectionDraw {
+                index_start: indices.len() as u32,
+                index_count: cell.len() as u32,
+                min_local,
+                max_local,
+                id,
+            });
             indices.append(&mut cell);
         }
         (indices, sections)
@@ -251,22 +278,24 @@ impl Renderer {
         world: &World,
         refined: &[ChunkPos],
         camera_chunk: ChunkPos,
-        detail_radius: i32,
-        load_radius: i32,
+        detail_radius_blocks: i32,
+        load_radius_blocks: i32,
     ) {
         let deadline = Instant::now() + MESH_TIME_BUDGET;
         self.mesh_build_ms = 0.0;
         self.upload_ms = 0.0;
         self.upload_bytes = 0;
         let center = ClusterPos::from_chunk(camera_chunk);
-        let layout = LodLayout::new(detail_radius, load_radius);
-        // 鑱氱皣璺濈 鈫?鍖哄潡璺濈锛堟姘忥級
-        let chunk_dist =
-            |cp: &ClusterPos| cluster_ring_distance((cp.x, cp.z), (center.x, center.z));
+        let layout = LodLayout::from_block_radii(detail_radius_blocks, load_radius_blocks);
+        // 聚簇环距离按方块计算；渲染与生成共用同一套 LOD 布局。
+        let chunk_dist = |cp: &ClusterPos| {
+            cluster_ring_distance_blocks((cp.x, cp.z), (center.x, center.z))
+        };
 
-        // 鑱氱皣杈归暱 4 鍖哄潡锛屼腑蹇冨埌鏈€杩滆绾?2.83 鍖哄潡锛?
-        // 鍐嶇粰涓栫晫澶氬姞杞界殑涓€鍦堥偦灞呯暀鍑轰綑閲忥紝鎵€浠ユ渶鍚庢敹涓€鍦堛€?
-        let keep_dist = (load_radius - 3).max(CLUSTER_CHUNKS) as f32;
+        // 聚簇边长 64 方块，中心到最远角约 45 方块；再给加载多铺的一圈留余量。
+        let margin = 3.0 * GENERATION_PAGE_X as f32;
+        let keep_dist = (load_radius_blocks as f32 - margin)
+            .max(RENDER_CLUSTER_BLOCKS as f32);
         let in_range = |cp: &ClusterPos| chunk_dist(cp) <= keep_dist;
 
         // 鍗歌浇杩滃锛涚浉鏈虹Щ鍔ㄥ鑷?LOD 姝ラ暱鍙樺寲鐨勮仛绨囦篃瑕侀噸寤恒€?
@@ -292,7 +321,8 @@ impl Renderer {
                 }
                 match v {
                     Some(m)
-                        if m.step != layout.step_hysteretic(Some(m.step), chunk_dist(cp)) =>
+                        if m.step
+                            != layout.step_hysteretic_blocks(Some(m.step), chunk_dist(cp)) =>
                     {
                         Some(*cp)
                     }
@@ -318,7 +348,8 @@ impl Renderer {
             self.invalidate_shadows();
         }
         self.partial.retain(|cp, p| {
-            in_range(cp) && p.step == layout.step_hysteretic(Some(p.step), chunk_dist(cp))
+            in_range(cp)
+                && p.step == layout.step_hysteretic_blocks(Some(p.step), chunk_dist(cp))
         });
 
         for i in 0..MESH_BUDGET_CHUNKS {
@@ -342,7 +373,7 @@ impl Renderer {
             };
 
             self.partial.entry(cp).or_insert_with(|| {
-                PartialCluster::new(layout.step_hysteretic(None, chunk_dist(&cp)))
+                PartialCluster::new(layout.step_hysteretic_blocks(None, chunk_dist(&cp)))
             });
 
             let idx = {
@@ -401,7 +432,7 @@ impl Renderer {
         // 姣忕皣涓€涓師鐐?uniform锛?6 瀛楄妭锛?
         let origin = cp.origin();
         let uniform = ClusterOrigin {
-            origin: [origin[0] as f32, origin[1] as f32, origin[2] as f32, 0.0],
+            origin: [origin[0], origin[1], origin[2], 0],
         };
         let buffer_label = format!("{label}-origin");
         let origin_buffer = gpu
@@ -426,8 +457,9 @@ impl Renderer {
             Some(ClusterMesh {
                 mesh,
                 bind_group,
-                min: p.min,
-                max: p.max,
+                origin,
+                min_local: p.min_local,
+                max_local: p.max_local,
                 quads: p.quads,
                 faces: p.faces,
                 step: p.step,
@@ -455,10 +487,10 @@ mod tests {
         let center = ClusterPos { x: 0, z: 0 };
         let ready = ClusterPos { x: 0, z: -2 };
         let outside = ClusterPos { x: 2, z: 2 };
-        assert_eq!(nearest_ready_cluster(center, 8.0, |_| false), None);
-        assert_eq!(nearest_ready_cluster(center, 8.0, |cp| cp == outside), None);
+        assert_eq!(nearest_ready_cluster(center, 128.0, |_| false), None);
+        assert_eq!(nearest_ready_cluster(center, 128.0, |cp| cp == outside), None);
         assert_eq!(
-            nearest_ready_cluster(center, 8.0, |cp| cp == ready || cp == outside),
+            nearest_ready_cluster(center, 128.0, |cp| cp == ready || cp == outside),
             Some(ready)
         );
     }

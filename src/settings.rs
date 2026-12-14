@@ -7,6 +7,9 @@ use std::{fs, io, path::Path};
 use serde::{Deserialize, Serialize};
 
 use crate::render_mode::RenderMode;
+use crate::units::{
+    DEFAULT_DETAIL_CHUNKS, DEFAULT_DISTANCE_CHUNKS, GENERATION_PAGE_X, GENERATION_PAGE_Z,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -31,8 +34,8 @@ impl Default for Settings {
             shadows: true,
             vsync: true,
             generation_lod: false,
-            detail: 16,
-            distance: 96,
+            detail: DEFAULT_DETAIL_CHUNKS,
+            distance: DEFAULT_DISTANCE_CHUNKS,
             mode: RenderMode::Textured,
         }
     }
@@ -42,6 +45,20 @@ impl Settings {
     pub fn normalize(&mut self) {
         self.detail = self.detail.clamp(2, 32);
         self.distance = self.distance.clamp(16.max(self.detail + 8), 192);
+    }
+
+    /// 全细节方块半径。设置文件继续保存生成页半径，换算只在进入布局层时做一次。
+    pub fn detail_blocks(&self) -> i32 {
+        self.detail.saturating_mul(GENERATION_PAGE_X as i32)
+    }
+
+    /// 加载/可见方块半径。
+    pub fn distance_blocks(&self) -> i32 {
+        self.distance.saturating_mul(GENERATION_PAGE_Z as i32)
+    }
+
+    pub fn layout(&self) -> crate::lod::LodLayout {
+        crate::lod::LodLayout::from_block_radii(self.detail_blocks(), self.distance_blocks())
     }
 
     pub fn load(path: &Path) -> io::Result<Self> {
@@ -90,5 +107,8 @@ mod tests {
         let loaded = Settings::load(&path).unwrap();
         fs::remove_file(path).unwrap();
         assert_eq!((loaded.detail, loaded.distance), (32, 40));
+        assert_eq!(loaded.detail_blocks(), 32 * 16);
+        assert_eq!(loaded.distance_blocks(), 40 * 16);
+        assert_eq!(loaded.layout().detail_blocks(), loaded.detail_blocks());
     }
 }

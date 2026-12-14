@@ -44,8 +44,8 @@ const USAGE: &str = "\
   --export-step <1..16>       导出网格采样步长，默认跟随 --generation-step
 
 预生成（bake）：
-  --detail <区块>             近处全细节半径，默认取 settings.json 的 detail
-  --distance <区块>           预生成半径（包含 LOD），默认取 settings.json 的 distance
+  --detail <区块>             近处全细节半径（区块 ×16 方块），默认取 settings.json 的 detail
+  --distance <区块>           预生成半径（区块 ×16 方块），默认取 settings.json 的 distance
 
 截图（capture，全部无窗口）：
   --output <文件.png>         默认 captures/capture.png
@@ -897,6 +897,7 @@ fn bake(open: Open, detail: Option<i32>, distance: Option<i32>) -> Result<(), St
             "预生成范围无效：detail={detail}, distance={distance}（需要 1 ≤ detail < distance ≤ 256）"
         ));
     }
+    let layout = crate::lod::LodLayout::from_chunk_radii(detail, distance);
 
     let store = ChunkStore::open(&name, seed)?;
     let cache = ChunkStore::dir(&name, seed)?.join("regions");
@@ -908,12 +909,18 @@ fn bake(open: Open, detail: Option<i32>, distance: Option<i32>) -> Result<(), St
         camera.position.z as i32,
     );
     println!(
-        "开始预生成 {name}：种子 {seed}，全细节 {detail} 区块，总半径 {distance} 区块，出生区块 ({}, {})",
+        "开始预生成 {name}：种子 {seed}，全细节 {detail} 区块（{} 方块），总半径 {distance} 区块（{} 方块），出生区块 ({}, {})",
+        layout.detail_blocks(),
+        layout.distance_blocks(),
         center.x, center.z
     );
     let started = Instant::now();
     let mut last_report = 0usize;
-    let stats = world.bake(center, detail, distance, |done, total| {
+    let stats = world.bake(
+        center,
+        layout.detail_blocks(),
+        layout.distance_blocks(),
+        |done, total| {
         if done == total || done - last_report >= 1024 {
             last_report = done;
             println!(
@@ -921,7 +928,8 @@ fn bake(open: Open, detail: Option<i32>, distance: Option<i32>) -> Result<(), St
                 started.elapsed().as_secs_f32()
             );
         }
-    });
+    },
+    );
     println!(
         "预生成完成：{} 区块（完整 {} / 远处列数据 {}），耗时 {:.1}s",
         stats.chunks,

@@ -2,7 +2,7 @@
 //! 默认近远景共用精确区间；生成 LOD 实验以稀疏列保留地面与空岛主体。
 
 use crate::world::block::{self, BlockId};
-use crate::world::coords::{CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z, ChunkPos};
+use crate::world::coords::{GENERATION_PAGE_X, WORLD_HEIGHT, GENERATION_PAGE_Z, ChunkPos};
 use crate::world::noise::Perlin;
 use crate::world::surface::{ColumnStep, SolidSpan, SurfaceChunk};
 use volume::Volume;
@@ -14,8 +14,8 @@ mod volume;
 
 const GRID: usize = 4;
 pub const WORLD_SEED: u32 = 20261208;
-const GRID_X: usize = CHUNK_SIZE_X / GRID + 1;
-const GRID_Z: usize = CHUNK_SIZE_Z / GRID + 1;
+const GRID_X: usize = GENERATION_PAGE_X / GRID + 1;
+const GRID_Z: usize = GENERATION_PAGE_Z / GRID + 1;
 const ISLAND_GAP: usize = 14;
 const ISLAND_DETAIL: f32 = 8.0;
 const TREE_GRID: i32 = 9;
@@ -54,7 +54,7 @@ impl Terrain {
 
     fn relief(&self, x: f32, z: f32) -> (usize, bool) {
         let r = landforms::sample(&self.noise, self.config.persistence, x, z);
-        ((r.height.round() as usize).clamp(1, CHUNK_SIZE_Y - 1), r.caves_allowed)
+        ((r.height.round() as usize).clamp(1, WORLD_HEIGHT - 1), r.caves_allowed)
     }
 
     pub(super) fn generate_far_surface(&self, pos: ChunkPos, step: ColumnStep) -> SurfaceChunk {
@@ -65,8 +65,8 @@ impl Terrain {
         let mut surface = SurfaceChunk::at_step(step);
         let step = step as usize;
         let mut spans = Vec::with_capacity(2);
-        for z in (0..CHUNK_SIZE_Z).step_by(step) {
-            for x in (0..CHUNK_SIZE_X).step_by(step) {
+        for z in (0..GENERATION_PAGE_Z).step_by(step) {
+            for x in (0..GENERATION_PAGE_X).step_by(step) {
                 let wx = (ox + x as i32) as f32 + (step - 1) as f32 * 0.5;
                 let wz = (oz + z as i32) as f32 + (step - 1) as f32 * 0.5;
                 let height = self.ground_height(wx, wz);
@@ -75,7 +75,7 @@ impl Terrain {
                 if let Some((center, thickness)) = self.island_envelope(wx, wz) {
                     let lo =
                         ((center - thickness / 0.72).floor() as usize + 1).max(height + ISLAND_GAP);
-                    let hi = ((center + thickness / 1.5).ceil() as usize).min(CHUNK_SIZE_Y);
+                    let hi = ((center + thickness / 1.5).ceil() as usize).min(WORLD_HEIGHT);
                     push_span(&mut spans, lo, hi, true);
                 }
                 surface.push_column(&spans);
@@ -96,8 +96,8 @@ impl Terrain {
         let mut surface = SurfaceChunk::new();
         let mut spans = Vec::new();
         let mut ranges = Vec::new();
-        for z in 0..CHUNK_SIZE_Z {
-            for x in 0..CHUNK_SIZE_X {
+        for z in 0..GENERATION_PAGE_Z {
+            for x in 0..GENERATION_PAGE_X {
                 let (wx, wz) = ((ox + x as i32) as f32, (oz + z as i32) as f32);
                 let (height, caves_allowed) = self.relief(wx, wz);
                 spans.clear();
@@ -106,7 +106,7 @@ impl Terrain {
                     // 高度场 ± BAND 之外必然实心/必然空气，只有这个带里按密度逐格判断。
                     Some(volume) => {
                         let lo = height.saturating_sub(volume::BAND);
-                        let hi = (height + volume::BAND).min(CHUNK_SIZE_Y);
+                        let hi = (height + volume::BAND).min(WORLD_HEIGHT);
                         volume.solid_ranges(x, z, height as f32, lo, hi, &mut ranges);
                         push_span(&mut spans, 0, lo, false);
                         let top = ranges.len().saturating_sub(1);
@@ -142,9 +142,9 @@ impl Terrain {
 
     fn trees_for_chunk(&self, mut volume: Option<&mut Volume<'_>>, ox: i32, oz: i32) -> Vec<Tree> {
         let min_x = (ox - TREE_MARGIN).div_euclid(TREE_GRID);
-        let max_x = (ox + CHUNK_SIZE_X as i32 - 1 + TREE_MARGIN).div_euclid(TREE_GRID);
+        let max_x = (ox + GENERATION_PAGE_X as i32 - 1 + TREE_MARGIN).div_euclid(TREE_GRID);
         let min_z = (oz - TREE_MARGIN).div_euclid(TREE_GRID);
-        let max_z = (oz + CHUNK_SIZE_Z as i32 - 1 + TREE_MARGIN).div_euclid(TREE_GRID);
+        let max_z = (oz + GENERATION_PAGE_Z as i32 - 1 + TREE_MARGIN).div_euclid(TREE_GRID);
         let mut trees = Vec::new();
 
         for grid_z in min_z..=max_z {
@@ -165,7 +165,7 @@ impl Terrain {
 
                 let (height, caves_allowed) = self.relief(wx, wz);
                 let trunk_height = 4 + ((hash >> 24) % 3) as usize;
-                if height < 12 || height + trunk_height + 2 >= CHUNK_SIZE_Y {
+                if height < 12 || height + trunk_height + 2 >= WORLD_HEIGHT {
                     continue;
                 }
                 let nearby = [
@@ -188,7 +188,7 @@ impl Terrain {
                 let Some(base_y) = self.tree_base(volume.as_deref_mut(), x, z, height) else {
                     continue;
                 };
-                if base_y + trunk_height + 2 >= CHUNK_SIZE_Y {
+                if base_y + trunk_height + 2 >= WORLD_HEIGHT {
                     continue;
                 }
 
@@ -215,10 +215,10 @@ impl Terrain {
             return Some(height);
         };
         let lo = height.saturating_sub(volume::BAND);
-        let hi = (height + volume::BAND).min(CHUNK_SIZE_Y);
+        let hi = (height + volume::BAND).min(WORLD_HEIGHT);
         let (ox, oz) = volume.origin();
         let (lx, lz) = (wx - ox, wz - oz);
-        if (0..CHUNK_SIZE_X as i32).contains(&lx) && (0..CHUNK_SIZE_Z as i32).contains(&lz) {
+        if (0..GENERATION_PAGE_X as i32).contains(&lx) && (0..GENERATION_PAGE_Z as i32).contains(&lz) {
             return volume.top_solid(lx as usize, lz as usize, height as f32, lo, hi);
         }
         // 树冠会伸进邻区块，那些树干按它自己所在区块的网格求值。
@@ -368,7 +368,7 @@ fn island_spans(
     // 上缘平缓、下缘向中心收拢；只采样密度可能为正的高度带。
     let reach = thickness + ISLAND_DETAIL;
     let lo = min_y.max((center - reach / 0.72).floor() as usize);
-    let hi = CHUNK_SIZE_Y.min((center + reach / 1.5).ceil() as usize + 1);
+    let hi = WORLD_HEIGHT.min((center + reach / 1.5).ceil() as usize + 1);
     let mut start = None;
     field.segments(x, z, lo, hi, |ys, a, b, y0| {
         for y in ys {
@@ -392,7 +392,7 @@ type Layer = [[[f32; 2]; GRID_X]; GRID_Z];
 struct DensityGrid<'a> {
     noise: &'a Perlin,
     origin: (i32, i32),
-    layers: [Option<Layer>; CHUNK_SIZE_Y / GRID + 1],
+    layers: [Option<Layer>; WORLD_HEIGHT / GRID + 1],
 }
 
 impl<'a> DensityGrid<'a> {
@@ -400,7 +400,7 @@ impl<'a> DensityGrid<'a> {
         Self {
             noise,
             origin: (ox, oz),
-            layers: [None; CHUNK_SIZE_Y / GRID + 1],
+            layers: [None; WORLD_HEIGHT / GRID + 1],
         }
     }
 
@@ -511,8 +511,8 @@ mod tests {
                 let far = terrain.generate_far_surface(pos, step);
                 let exact = terrain.generate_surface(pos);
                 let (ox, oz) = pos.origin();
-                for z in 0..CHUNK_SIZE_Z {
-                    for x in 0..CHUNK_SIZE_X {
+                for z in 0..GENERATION_PAGE_Z {
+                    for x in 0..GENERATION_PAGE_X {
                         let h =
                             terrain.ground_height((ox + x as i32) as f32, (oz + z as i32) as f32);
                         let error = h.abs_diff(far.column(x, z)[0].end as usize);
@@ -529,7 +529,7 @@ mod tests {
                     }
                 }
             }
-            let mae = total as f64 / (positions.len() * CHUNK_SIZE_X * CHUNK_SIZE_Z) as f64;
+            let mae = total as f64 / (positions.len() * GENERATION_PAGE_X * GENERATION_PAGE_Z) as f64;
             let speedup = times[0][2] / times[level][2];
             let island_iou = island_intersection as f64 / island_union as f64;
             println!(
@@ -552,8 +552,8 @@ mod tests {
             for cx in -5..=5 {
                 let pos = ChunkPos::new(cx, cz);
                 let surface = terrain.generate_surface(pos);
-                for z in 0..CHUNK_SIZE_Z {
-                    for x in 0..CHUNK_SIZE_X {
+                for z in 0..GENERATION_PAGE_Z {
+                    for x in 0..GENERATION_PAGE_X {
                         let spans = surface.column(x, z);
                         assert_eq!(spans[0].start, 0);
                         assert!(
@@ -571,8 +571,8 @@ mod tests {
                     }
                 }
                 if !verified_tree_determinism
-                    && (0..CHUNK_SIZE_Z).any(|z| {
-                        (0..CHUNK_SIZE_X).any(|x| {
+                    && (0..GENERATION_PAGE_Z).any(|z| {
+                        (0..GENERATION_PAGE_X).any(|x| {
                             surface.column(x, z).iter().any(|span| {
                                 matches!(span.base, block::JUNGLE_LOG | block::OAK_LEAVES)
                             })
@@ -580,8 +580,8 @@ mod tests {
                     })
                 {
                     let repeated = terrain.generate_surface(pos);
-                    for z in 0..CHUNK_SIZE_Z {
-                        for x in 0..CHUNK_SIZE_X {
+                    for z in 0..GENERATION_PAGE_Z {
+                        for x in 0..GENERATION_PAGE_X {
                             assert_eq!(surface.column(x, z), repeated.column(x, z));
                         }
                     }
@@ -601,8 +601,8 @@ mod tests {
                 let pos = ChunkPos::new(chunk_x * 7, chunk_z * 5);
                 let surface = terrain.generate_surface(pos);
                 let (ox, oz) = pos.origin();
-                for z in 0..CHUNK_SIZE_Z {
-                    for x in 0..CHUNK_SIZE_X {
+                for z in 0..GENERATION_PAGE_Z {
+                    for x in 0..GENERATION_PAGE_X {
                         let h =
                             terrain.ground_height((ox + x as i32) as f32, (oz + z as i32) as f32);
                         let spans = surface.column(x, z);
@@ -698,9 +698,9 @@ mod tests {
         let mut left = DensityGrid::new(&noise, -16, -32);
         let mut right = DensityGrid::new(&noise, 0, -32);
         for level in [0, 7, 26, 45, 64] {
-            for z in 0..CHUNK_SIZE_Z {
+            for z in 0..GENERATION_PAGE_Z {
                 assert_eq!(
-                    left.sample(CHUNK_SIZE_X, z, level),
+                    left.sample(GENERATION_PAGE_X, z, level),
                     right.sample(0, z, level)
                 );
             }
@@ -716,14 +716,14 @@ mod tests {
         let other = b.generate_surface(pos);
         let full = crate::world::chunk::Chunk::from_surface(a.generate_surface(pos));
         assert!(
-            (0..CHUNK_SIZE_Z)
-                .any(|z| (0..CHUNK_SIZE_X).any(|x| surface.column(x, z) != other.column(x, z)))
+            (0..GENERATION_PAGE_Z)
+                .any(|z| (0..GENERATION_PAGE_X).any(|x| surface.column(x, z) != other.column(x, z)))
         );
         assert!(surface.byte_size() < full.byte_size() / 8);
         assert_eq!(surface.max_y(), full.max_y());
-        for y in 0..CHUNK_SIZE_Y {
-            for z in 0..CHUNK_SIZE_Z {
-                for x in 0..CHUNK_SIZE_X {
+        for y in 0..WORLD_HEIGHT {
+            for z in 0..GENERATION_PAGE_Z {
+                for x in 0..GENERATION_PAGE_X {
                     assert_eq!(surface.get(x, y, z), full.get(x, y, z));
                 }
             }

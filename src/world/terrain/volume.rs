@@ -23,7 +23,7 @@
 
 use std::ops::Range;
 
-use crate::world::coords::{CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z};
+use crate::world::coords::{GENERATION_PAGE_X, WORLD_HEIGHT, GENERATION_PAGE_Z};
 use crate::world::noise::Perlin;
 
 /// 采样网格间距（方块）。
@@ -33,9 +33,9 @@ use crate::world::noise::Perlin;
 const CELL_X: usize = 8;
 const CELL_Y: usize = 4;
 const CELL_Z: usize = 8;
-const GRID_X: usize = CHUNK_SIZE_X / CELL_X + 1;
-const GRID_Y: usize = CHUNK_SIZE_Y / CELL_Y + 1;
-const GRID_Z: usize = CHUNK_SIZE_Z / CELL_Z + 1;
+const GRID_X: usize = GENERATION_PAGE_X / CELL_X + 1;
+const GRID_Y: usize = WORLD_HEIGHT / CELL_Y + 1;
+const GRID_Z: usize = GENERATION_PAGE_Z / CELL_Z + 1;
 
 /// 地表位移的幅度系数（方块）。3D 梯度噪声的实际取值约为 ±0.55，所以真实位移约 ±14。
 const AMPLITUDE: f32 = 26.0;
@@ -217,9 +217,9 @@ mod tests {
         let mut left = Volume::new(&noise, -16, -32);
         let mut right = Volume::new(&noise, 0, -32);
         for level in [0, 7, 26, 45, 64] {
-            for z in 0..CHUNK_SIZE_Z {
+            for z in 0..GENERATION_PAGE_Z {
                 assert_eq!(
-                    left.bilinear(CHUNK_SIZE_X, z, level),
+                    left.bilinear(GENERATION_PAGE_X, z, level),
                     right.bilinear(0, z, level)
                 );
             }
@@ -238,8 +238,8 @@ mod tests {
                 let mut ranges = Vec::new();
                 let lo = (SURFACE as usize).saturating_sub(BAND);
                 let hi = (SURFACE as usize) + BAND;
-                for z in 0..CHUNK_SIZE_Z {
-                    for x in 0..CHUNK_SIZE_X {
+                for z in 0..GENERATION_PAGE_Z {
+                    for x in 0..GENERATION_PAGE_X {
                         volume.solid_ranges(x, z, SURFACE, lo, hi, &mut ranges);
                         columns += 1;
                         overhangs += usize::from(ranges.len() > 1);
@@ -261,8 +261,8 @@ mod tests {
         let mut ranges = Vec::new();
         let lo = (SURFACE as usize) - BAND;
         let hi = (SURFACE as usize) + BAND;
-        for z in 0..CHUNK_SIZE_Z {
-            for x in 0..CHUNK_SIZE_X {
+        for z in 0..GENERATION_PAGE_Z {
+            for x in 0..GENERATION_PAGE_X {
                 volume.solid_ranges(x, z, SURFACE, lo, hi, &mut ranges);
                 assert!(ranges.windows(2).all(|pair| pair[0].end <= pair[1].start));
                 assert!(

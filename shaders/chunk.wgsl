@@ -10,6 +10,7 @@
 struct Globals {
     view_proj: mat4x4<f32>,
     camera_pos_far: vec4<f32>,
+    camera_anchor: vec4<i32>,
     snapshot_face_camera: vec4<f32>,
     sky_color: vec4<f32>,
     sky_light: vec4<f32>,
@@ -31,9 +32,9 @@ struct Globals {
 @group(1) @binding(0) var block_textures: texture_2d_array<f32>;
 @group(1) @binding(1) var block_sampler: sampler;
 
-// 每个聚簇一个（xyz = 聚簇原点，w 保留）
+// 每个聚簇一个（xyz = 聚簇世界整数原点，w 保留）
 struct ClusterOrigin {
-    origin: vec4<f32>,
+    origin: vec4<i32>,
 };
 
 @group(2) @binding(0) var<uniform> cluster: ClusterOrigin;
@@ -76,6 +77,7 @@ struct VertexOutput {
     @location(6) @interpolate(flat) sky_light: vec3<f32>,
     @location(7) @interpolate(flat) sun_light: vec3<f32>,
     @location(8) @interpolate(flat) face_info: vec4<u32>, // face, native size, height present, normal/AO present
+    @location(9) @interpolate(flat) world_i: vec3<i32>,
 };
 
 // 面序号 → 法线（顺序必须和 Rust 侧 FACES 一致）
@@ -88,6 +90,11 @@ fn face_normal(f: u32) -> vec3<f32> {
         case 4u: { return vec3<f32>(0.0, 0.0, 1.0); }
         default: { return vec3<f32>(0.0, 0.0, -1.0); }
     }
+}
+
+// 面序号 + 世界整数坐标 → 贴图 UV；相移不随相机锚点变化。
+fn face_uv_int(f: u32, p: vec3<i32>) -> vec2<f32> {
+    return face_uv(f, vec3<f32>(f32(p.x), f32(p.y), f32(p.z)));
 }
 
 // 面序号 + 世界坐标 → 贴图 UV（按方块平铺，配合 Repeat）
@@ -131,9 +138,10 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     let material = material_for(in.packed, face);
     let area = (in.packed >> 24u) & 0xFFu;
 
-    // 局部坐标（整数）→ 世界坐标
-    let local = vec3<f32>(f32(in.local_pos.x), f32(in.local_pos.y), f32(in.local_pos.z));
-    let world = local + cluster.origin.xyz;
+    // 局部整数坐标 → 世界整数坐标 → 相对相机锚点的渲染坐标。
+    let local_i = vec3<i32>(i32(in.local_pos.x), i32(in.local_pos.y), i32(in.local_pos.z));
+    let world_i = local_i + cluster.origin.xyz;
+    let world = vec3<f32>(world_i - globals.camera_anchor.xyz);
 
     let normal = face_normal(face);
     out.clip_position = globals.view_proj * vec4<f32>(world, 1.0);
@@ -144,10 +152,11 @@ fn vs_main(in: VertexInput) -> VertexOutput {
         out.clip_position = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     }
     out.normal = normal;
-    out.uv = face_uv(face, world);
+    out.uv = face_uv_int(face, world_i);
     out.ao = f32(ao_level) * 0.25;
     out.layer = material.layer;
     out.world_pos = world;
+    out.world_i = world_i;
     out.area = f32(area);
     out.face_info = vec4<u32>(face, material.resolution, material.height, material.normal_ao);
     out.sky_light = ambient_light(normal);
@@ -168,11 +177,12 @@ fn face_shade(n: vec3<f32>) -> f32 {
 fn vs_shadow(in: VertexInput) -> ShadowVertexOutput {
     let face = (in.packed >> 0u) & 0x7u;
     let material = material_for(in.packed, face);
-    let local = vec3<f32>(f32(in.local_pos.x), f32(in.local_pos.y), f32(in.local_pos.z));
-    let world = local + cluster.origin.xyz;
+    let local_i = vec3<i32>(i32(in.local_pos.x), i32(in.local_pos.y), i32(in.local_pos.z));
+    let world_i = local_i + cluster.origin.xyz;
+    let world = vec3<f32>(world_i - globals.camera_anchor.xyz);
     var out: ShadowVertexOutput;
     out.position = cascade_matrix.view_proj * vec4<f32>(world, 1.0);
-    out.uv = face_uv(face, world);
+    out.uv = face_uv_int(face, world_i);
     out.layer = material.layer;
     return out;
 }
@@ -399,7 +409,12 @@ fn fs_quad_area(in: VertexOutput) -> @location(0) vec4<f32> {
 // ---------------- 模式 6：区块随机色 ----------------
 @fragment
 fn fs_chunk_color(in: VertexOutput) -> @location(0) vec4<f32> {
-    let cell = floor(in.world_pos.xz / 16.0);
+    let p = in.world_i.xz;
+    let side = vec2<i32>(16);
+    let quotient = p / side;
+    let remainder = p - quotient * side;
+    let cell_i = select(quotient, quotient - vec2<i32>(1), remainder < vec2<i32>(0));
+    let cell = vec2<f32>(f32(cell_i.x), f32(cell_i.y));
     let h = fract(sin(dot(cell, vec2<f32>(12.9898, 78.233))) * 43758.5453);
     let rgb = vec3<f32>(h, fract(h * 7.31), fract(h * 3.17));
     return vec4<f32>(rgb * 0.55 + 0.2, 1.0);

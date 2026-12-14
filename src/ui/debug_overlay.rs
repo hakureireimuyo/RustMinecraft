@@ -57,14 +57,14 @@ pub fn build(info: DebugInfo<'_>) -> String {
         "FPS {:.0} ({:.1} MS)  VSYNC {}\n\
          CPU {cpu}\n\
          GPU {gpu}\n\
-         GPU SHADOW {} SKY {} MAIN {} HIZ {} HUD {} MS\n\
+         GPU SHADOW {} SKY {} MAIN {} POST {} HIZ {} HUD {} MS\n\
          MODE {}\n\
          {}\n\
          VIEW {}   SPACE JUMP / DEPLOY   DOUBLE SPACE FLY   A/D ROLL   RMB BOOST\n\
          XYZ {:.1} / {:.1} / {:.1}\n\
          CHUNK {} / {}\n\
          YAW {:.0} PITCH {:.0}\n\
-         DETAIL {}  LOAD {} CH  ZFAR {:.0}\n\
+         DETAIL {}CH/{}B  LOAD {}CH/{}B  ZFAR {:.0}\n\
          LOD {}  FOG {:.0}-{:.0} M\n\
          CHUNKS {} (FULL {} / SURF {}) {:.0} MB\n\
          PENDING {}  CLUSTERS {}  DRAWN {}  CULLED {}\n\
@@ -79,6 +79,7 @@ pub fn build(info: DebugInfo<'_>) -> String {
         gpu_ms(2),
         gpu_ms(3),
         gpu_ms(4),
+        gpu_ms(5),
         mode,
         sky,
         if free_view { "FREE / SNAPSHOT" } else { movement },
@@ -89,8 +90,10 @@ pub fn build(info: DebugInfo<'_>) -> String {
         cam_chunk.z,
         camera.yaw.to_degrees(),
         camera.pitch.to_degrees(),
-        layout.detail(),
-        layout.distance(),
+        layout.detail_chunks(),
+        layout.detail_blocks(),
+        layout.distance_chunks(),
+        layout.distance_blocks(),
         layout.zfar_blocks(),
         layout.summary(),
         layout.fog_blocks().0,

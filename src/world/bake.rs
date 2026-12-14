@@ -20,11 +20,11 @@ impl World {
     pub fn bake(
         &mut self,
         center: ChunkPos,
-        detail_radius: i32,
-        load_radius: i32,
+        detail_radius_blocks: i32,
+        load_radius_blocks: i32,
         mut progress: impl FnMut(usize, usize),
     ) -> BakeStats {
-        self.rebuild_queue(center, detail_radius, load_radius);
+        self.rebuild_queue(center, detail_radius_blocks, load_radius_blocks);
         let total = self.queue.len();
         let mut stats = BakeStats::default();
         while self.cursor < self.queue.len() {
@@ -67,7 +67,7 @@ mod tests {
         let mut world =
             World::with_store(crate::config::terrain(7), MapKind::GenerationLod, store);
         let center = ChunkPos::new(0, 0);
-        let (detail, load) = (1, 8);
+        let (detail, load) = (16, 128);
         let stats = world.bake(center, detail, load, |_, _| {});
 
         // 中心区块是完整精度，远处按渲染 LOD 的步长；不是整张地图全精度。

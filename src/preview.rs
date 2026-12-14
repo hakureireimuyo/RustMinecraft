@@ -2,7 +2,7 @@ use crate::camera::Camera;
 use crate::world::surface::ColumnStep;
 use crate::world::{
     World,
-    coords::{CHUNK_SIZE_X, ChunkPos},
+    coords::{GENERATION_PAGE_X, ChunkPos},
 };
 use glam::Vec3;
 
@@ -40,7 +40,7 @@ impl Size {
     }
 
     pub fn blocks(self) -> i32 {
-        self.0 * CHUNK_SIZE_X as i32
+        self.0 * GENERATION_PAGE_X as i32
     }
 
     pub fn half_chunks(self) -> i32 {
@@ -98,6 +98,14 @@ impl Flight {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_preview_keeps_its_256_block_edge() {
+        let size = Size::default();
+        assert_eq!(size.blocks(), 256);
+        assert_eq!(size.half_chunks(), 8);
+        assert_eq!(Size::parse("10x").unwrap().blocks(), 2560);
+    }
 
     #[test]
     fn flight_starts_slow_caps_at_ten_times_and_resets_on_release() {

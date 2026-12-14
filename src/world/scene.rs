@@ -25,7 +25,7 @@
 use super::{
     binary::{Reader, Writer},
     block,
-    coords::{CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z, ChunkPos},
+    coords::{GENERATION_PAGE_X, WORLD_HEIGHT, GENERATION_PAGE_Z, ChunkPos},
     surface::{ColumnStep, SolidSpan, SurfaceChunk},
 };
 
@@ -129,7 +129,7 @@ impl Scene {
                     block::id_named(name).ok_or_else(|| format!("未知方块: {name}"))?;
                 if start < previous_end
                     || start >= end
-                    || usize::from(end) > CHUNK_SIZE_Y
+                    || usize::from(end) > WORLD_HEIGHT
                     || base == block::AIR
                 {
                     return Err(format!("非法实心区间 {start}..{end}（{name}）"));
@@ -246,8 +246,8 @@ impl Scene {
         let (ox, oz) = pos.origin();
         let mut surface = SurfaceChunk::at_step(step);
         let stride = step as usize;
-        for z in (0..CHUNK_SIZE_Z).step_by(stride) {
-            for x in (0..CHUNK_SIZE_X).step_by(stride) {
+        for z in (0..GENERATION_PAGE_Z).step_by(stride) {
+            for x in (0..GENERATION_PAGE_X).step_by(stride) {
                 surface.push_column(
                     self.column(ox + (x + stride / 2) as i32, oz + (z + stride / 2) as i32),
                 );

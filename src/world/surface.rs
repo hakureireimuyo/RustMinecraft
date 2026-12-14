@@ -4,7 +4,7 @@
 use std::mem::size_of;
 
 use crate::world::block::{self, BlockId};
-use crate::world::coords::{CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z};
+use crate::world::coords::{GENERATION_PAGE_X, WORLD_HEIGHT, GENERATION_PAGE_Z};
 
 use super::binary::{Reader, Writer};
 
@@ -70,7 +70,7 @@ impl SurfaceChunk {
     }
 
     pub(super) fn at_step(step: ColumnStep) -> Self {
-        let columns = (CHUNK_SIZE_X / step as usize) * (CHUNK_SIZE_Z / step as usize);
+        let columns = (GENERATION_PAGE_X / step as usize) * (GENERATION_PAGE_Z / step as usize);
         let mut offsets = Vec::with_capacity(columns + 1);
         offsets.push(0);
         Self {
@@ -93,7 +93,7 @@ impl SurfaceChunk {
     #[inline]
     pub(super) fn column(&self, x: usize, z: usize) -> &[SolidSpan] {
         let step = self.step as usize;
-        let i = (z / step) * (CHUNK_SIZE_X / step) + x / step;
+        let i = (z / step) * (GENERATION_PAGE_X / step) + x / step;
         &self.spans[self.offsets[i] as usize..self.offsets[i + 1] as usize]
     }
 
@@ -104,7 +104,7 @@ impl SurfaceChunk {
         &self,
     ) -> impl Iterator<Item = (usize, usize, usize, &[SolidSpan])> + '_ {
         let width = self.step as usize;
-        let columns = CHUNK_SIZE_X / width;
+        let columns = GENERATION_PAGE_X / width;
         (0..columns).flat_map(move |z| {
             (0..columns).map(move |x| {
                 let i = z * columns + x;
@@ -158,12 +158,12 @@ impl SurfaceChunk {
         let raw_step = reader.u8()?;
         let step = ColumnStep::from_step(raw_step)
             .ok_or_else(|| format!("非法采样步长: {raw_step}；可用：1、2、4、8"))?;
-        let columns = (CHUNK_SIZE_X / step as usize) * (CHUNK_SIZE_Z / step as usize);
+        let columns = (GENERATION_PAGE_X / step as usize) * (GENERATION_PAGE_Z / step as usize);
         let mut surface = Self::at_step(step);
         let mut spans = Vec::new();
         for _ in 0..columns {
             let count = reader.u16()? as usize;
-            if count > CHUNK_SIZE_Y as usize {
+            if count > WORLD_HEIGHT as usize {
                 return Err(format!("列内实心区间过多: {count}"));
             }
             spans.clear();
@@ -173,7 +173,7 @@ impl SurfaceChunk {
                 let end = reader.u16()?;
                 let base = BlockId::from(reader.u8()?);
                 let flags = reader.u8()?;
-                if start >= end || end as usize > CHUNK_SIZE_Y {
+                if start >= end || end as usize > WORLD_HEIGHT {
                     return Err(format!("非法实心区间: {start}..{end}"));
                 }
                 if start < previous_end {
@@ -210,7 +210,7 @@ mod tests {
             start: y, end: y + 1, base: block::STONE, grassy: false,
         }).collect();
         let mut surface = SurfaceChunk::new();
-        for _ in 0..CHUNK_SIZE_X * CHUNK_SIZE_Z { surface.push_column(&spans); }
+        for _ in 0..GENERATION_PAGE_X * GENERATION_PAGE_Z { surface.push_column(&spans); }
         assert_eq!(surface.column(15, 15), spans);
         assert_eq!(surface.get(15, 511, 15), block::STONE);
     }

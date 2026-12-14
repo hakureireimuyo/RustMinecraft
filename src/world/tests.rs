@@ -1,3 +1,4 @@
+use crate::units::WORLD_HEIGHT;
 use std::time::Instant;
 
 #[test]
@@ -29,7 +30,7 @@ fn finite_preview_is_complete_and_its_outer_faces_can_be_meshed() {
 }
 
 use super::*;
-use crate::world::coords::{CHUNK_SIZE_X, CHUNK_SIZE_Z};
+use crate::world::coords::{GENERATION_PAGE_X, GENERATION_PAGE_Z};
 
 #[test]
 fn occlusion_map_has_hidden_and_visible_targets_from_spawn() {
@@ -55,14 +56,14 @@ fn initial_stream_loads_nearby_chunks_within_the_frame_budget() {
     let center = ChunkPos::new(-1, 0);
     let deadline = Instant::now() + std::time::Duration::from_secs(10);
 
-    world.stream(center, 16, 192, 2, 12, Instant::now());
+    world.stream(center, 256, 3072, 2, 12, Instant::now());
     assert_eq!(world.loaded_count(), 0);
-    world.stream(center, 16, 192, 2, 12, deadline);
+    world.stream(center, 256, 3072, 2, 12, deadline);
     assert!(world.chunk(center).is_some());
     assert_eq!((world.loaded_count(), world.full_count()), (2, 2));
 
     for _ in 0..4 {
-        world.stream(center, 16, 192, 2, 12, deadline);
+        world.stream(center, 256, 3072, 2, 12, deadline);
     }
     assert!(world.has_neighbors(center));
     assert_eq!(world.full_count(), 10);
@@ -75,8 +76,8 @@ fn terrain_parameters_are_local_to_each_world() {
     let make = |config| World::with_map(config, MapKind::Natural);
     let sample = |world: &World| {
         let surface = world.terrain.generate_surface(ChunkPos::new(-3, 5));
-        (0..CHUNK_SIZE_Z).flat_map(|z| {
-            (0..CHUNK_SIZE_X).map(move |x| (x, z))
+        (0..GENERATION_PAGE_Z).flat_map(|z| {
+            (0..GENERATION_PAGE_X).map(move |x| (x, z))
         }).map(|(x, z)| surface.column(x, z).to_vec()).collect::<Vec<_>>()
     };
     let original = make(base);
@@ -101,8 +102,8 @@ fn parallel_preview_matches_single_thread_generation() {
     assert_eq!(parallel.memory_bytes(), serial.memory_bytes());
     for (pos, slot) in serial.chunks() {
         let other = parallel.slot(*pos).unwrap();
-        for z in 0..CHUNK_SIZE_Z {
-            for x in 0..CHUNK_SIZE_X {
+        for z in 0..GENERATION_PAGE_Z {
+            for x in 0..GENERATION_PAGE_X {
                 assert_eq!(other.surface().column(x, z), slot.surface().column(x, z));
             }
         }
@@ -115,13 +116,13 @@ fn switching_generation_settings_reuses_finer_columns_without_regenerating() {
     let far = ChunkPos::new(6, 0);
     let mut world = World::new(20261205);
     world.set_generation_lod(false);
-    world.stream(center, 0, 6, 200, 200, Instant::now() + std::time::Duration::from_secs(30));
+    world.stream(center, 0, 96, 200, 200, Instant::now() + std::time::Duration::from_secs(30));
     let Some(ChunkSlot::Surface(s)) = world.slot(far) else { panic!("missing far chunk"); };
     assert_eq!(s.step, ColumnStep::Exact);
 
     // 切到 generation-lod：已有精确列已经比目标更细，直接复用，不重算。
     world.set_generation_lod(true);
-    let refined = world.stream(center, 0, 6, 200, 200, Instant::now() + std::time::Duration::from_secs(30));
+    let refined = world.stream(center, 0, 96, 200, 200, Instant::now() + std::time::Duration::from_secs(30));
     let Some(ChunkSlot::Surface(s)) = world.slot(far) else { panic!("missing far chunk"); };
     assert_eq!(s.step, ColumnStep::Exact);
     assert!(refined.is_empty());
@@ -133,17 +134,17 @@ fn stream_stats_report_queue_drops_and_cache_outcomes() {
     let deadline = || Instant::now() + std::time::Duration::from_secs(10);
     let center = ChunkPos::new(0, 0);
     let mut world = World::with_map(TerrainConfig::from_seed(77), MapKind::Natural);
-    world.stream(center, 0, 4, 0, 0, deadline());
+    world.stream(center, 0, 64, 0, 0, deadline());
     let first_pending = world.pending_count();
     assert!(first_pending > 0);
     let stats = world.stream_stats();
     assert_eq!(stats.queue_depth, first_pending);
     assert!(stats.oldest_task_ms >= 0.0);
 
-    world.stream(ChunkPos::new(10, 0), 0, 4, 0, 0, deadline());
+    world.stream(ChunkPos::new(10, 0), 0, 64, 0, 0, deadline());
     assert_eq!(world.stream_stats().dropped_camera_move, first_pending as u64);
     let before_radius_change = world.pending_count();
-    world.stream(ChunkPos::new(10, 0), 0, 5, 0, 0, deadline());
+    world.stream(ChunkPos::new(10, 0), 0, 80, 0, 0, deadline());
     assert_eq!(
         world.stream_stats().dropped_radius_change,
         before_radius_change as u64
@@ -182,7 +183,7 @@ fn full_chunks_load_from_the_cache_instead_of_regenerating() {
     let _ = std::fs::remove_dir_all(&dir);
     let pos = ChunkPos::new(0, 0);
     let mut surface = SurfaceChunk::at_step(ColumnStep::Exact);
-    for _ in 0..CHUNK_SIZE_X * CHUNK_SIZE_Z {
+    for _ in 0..GENERATION_PAGE_X * GENERATION_PAGE_Z {
         surface.push_column(&[SolidSpan {
             start: 0,
             end: 2,
@@ -216,23 +217,23 @@ fn generation_lod_stream_refines_to_the_original_world() {
     let exact = TerrainSource::new(TerrainConfig::from_seed(seed), MapKind::Natural).generate_chunk(pos);
     let deadline = || Instant::now() + std::time::Duration::from_secs(30);
     for (cx, step) in [(0, ColumnStep::Eight), (-6, ColumnStep::Four), (-13, ColumnStep::Two)] {
-        world.stream(ChunkPos::new(cx, 0), 4, 24, 200, 3000, deadline());
+        world.stream(ChunkPos::new(cx, 0), 64, 384, 200, 3000, deadline());
         let Some(ChunkSlot::Surface(far)) = world.slot(pos) else {
             panic!("missing distant surface");
         };
         assert_eq!(far.step, step);
-        assert!((0..CHUNK_SIZE_Z).any(|z| {
-            (0..CHUNK_SIZE_X).any(|x| far.column(x, z) != exact.surface().column(x, z))
+        assert!((0..GENERATION_PAGE_Z).any(|z| {
+            (0..GENERATION_PAGE_X).any(|x| far.column(x, z) != exact.surface().column(x, z))
         }));
     }
-    let refined = world.stream(pos, 4, 24, 1, 0, deadline());
-    let no_changes = world.stream(pos, 4, 24, 0, 0, deadline());
+    let refined = world.stream(pos, 64, 384, 1, 0, deadline());
+    let no_changes = world.stream(pos, 64, 384, 0, 0, deadline());
     assert!(no_changes.is_empty());
     assert!(refined.contains(&pos));
     let near = world.chunk(pos).unwrap();
-    for z in 0..CHUNK_SIZE_Z {
-        for x in 0..CHUNK_SIZE_X {
-            for y in 0..CHUNK_SIZE_Y {
+    for z in 0..GENERATION_PAGE_Z {
+        for x in 0..GENERATION_PAGE_X {
+            for y in 0..WORLD_HEIGHT {
                 assert_eq!(near.get(x, y, z), exact.get(x, y, z));
             }
         }
@@ -244,19 +245,26 @@ fn surface_steps_follow_the_render_layout_at_any_load_radius() {
     let center = ChunkPos::new(0, 0);
     let detail = 8;
     let load = 40;
-    let layout = crate::lod::LodLayout::new(detail, load);
+    let layout = crate::lod::LodLayout::from_chunk_radii(detail, load);
     let mut world = World::with_map(TerrainConfig::from_seed(20261205), MapKind::GenerationLod);
-    world.stream(center, detail, load, 500, 200_000, Instant::now() + std::time::Duration::from_secs(30));
+    world.stream(
+        center,
+        layout.detail_blocks(),
+        layout.distance_blocks(),
+        500,
+        200_000,
+        Instant::now() + std::time::Duration::from_secs(30),
+    );
     for pos in [ChunkPos::new(13, 0), ChunkPos::new(20, 0), ChunkPos::new(36, 0)] {
         let Some(ChunkSlot::Surface(surface)) = world.slot(pos) else {
             panic!("missing surface chunk {pos:?}");
         };
-        let ring = crate::lod::chunk_cluster_distance((center.x, center.z), (pos.x, pos.z));
-        assert_eq!(surface.step as i32, layout.generation_step(ring), "chunk {pos:?}");
+        let ring = crate::lod::chunk_cluster_distance_blocks((center.x, center.z), (pos.x, pos.z));
+        assert_eq!(surface.step as i32, layout.generation_step_blocks(ring), "chunk {pos:?}");
     }
-    assert_eq!(layout.generation_step(12.0), 2);
-    assert_eq!(layout.generation_step(20.0), 4);
-    assert_eq!(layout.generation_step(36.0), 8);
+    assert_eq!(layout.generation_step_blocks(12.0 * 16.0), 2);
+    assert_eq!(layout.generation_step_blocks(20.0 * 16.0), 4);
+    assert_eq!(layout.generation_step_blocks(36.0 * 16.0), 8);
 }
 
 #[test]
@@ -268,7 +276,7 @@ fn upgrading_a_surface_keeps_its_spans_and_occupancy() {
     let spans = surface.column(0, 0).to_vec();
     world.chunks.insert(pos, ChunkSlot::Surface(Box::new(surface)));
     world.surface_count = 1;
-    let before: Vec<_> = (0..CHUNK_SIZE_Y as i32).map(|y| world.block_at(x, y, z)).collect();
+    let before: Vec<_> = (0..WORLD_HEIGHT as i32).map(|y| world.block_at(x, y, z)).collect();
 
     let mut refined = Vec::new();
     world.generate_batch([(pos, GenerationTarget::Full)], &mut refined);
@@ -288,12 +296,12 @@ fn world_with_wall(
 ) -> World {
     let mut world = World::new(0);
     let mut surface = SurfaceChunk::new();
-    for z in 0..CHUNK_SIZE_Z as i32 {
-        for x in 0..CHUNK_SIZE_X as i32 {
+    for z in 0..GENERATION_PAGE_Z as i32 {
+        for x in 0..GENERATION_PAGE_X as i32 {
             if x == 6 && opening_z != Some(z) {
                 surface.push_column(&[SolidSpan {
                     start: 0,
-                    end: CHUNK_SIZE_Y as u16,
+                    end: WORLD_HEIGHT as u16,
                     base: block_id,
                     grassy: false,
                 }]);
@@ -360,7 +368,7 @@ fn occlusion_samples_include_cave_floor_and_ceiling_surfaces() {
             grassy: false,
         },
     ];
-    for _ in 0..CHUNK_SIZE_X * CHUNK_SIZE_Z {
+    for _ in 0..GENERATION_PAGE_X * GENERATION_PAGE_Z {
         surface.push_column(&spans);
     }
     world
@@ -459,8 +467,8 @@ fn terrain_truth_512(seed: u32) -> (u64, u64) {
     for pos in TRUTH_SAMPLE_CHUNKS {
         let (ox, oz) = pos.origin();
         let surface = &surfaces[&pos];
-        for z in 0..super::coords::CHUNK_SIZE_Z {
-            for x in 0..super::coords::CHUNK_SIZE_X {
+        for z in 0..super::coords::GENERATION_PAGE_Z {
+            for x in 0..super::coords::GENERATION_PAGE_X {
                 let wx = ox + x as i32;
                 let wz = oz + z as i32;
                 for span in surface.column(x, z) {
@@ -472,7 +480,7 @@ fn terrain_truth_512(seed: u32) -> (u64, u64) {
                             let nx = wx + dx;
                             let ny = i32::from(y) + dy;
                             let nz = wz + dz;
-                            let neighbor = if !(0..super::coords::CHUNK_SIZE_Y as i32).contains(&ny) {
+                            let neighbor = if !(0..super::coords::WORLD_HEIGHT as i32).contains(&ny) {
                                 block::AIR
                             } else {
                                 let npos = ChunkPos::from_block(nx, nz);
@@ -560,8 +568,8 @@ fn fixed_occlusion_workload_benchmark() {
         .iter()
         .map(|(pos, points, _)| {
             let center = glam::Vec2::new(
-                pos.x as f32 * CHUNK_SIZE_X as f32 + CHUNK_SIZE_X as f32 * 0.5,
-                pos.z as f32 * CHUNK_SIZE_Z as f32 + CHUNK_SIZE_Z as f32 * 0.5,
+                pos.x as f32 * GENERATION_PAGE_X as f32 + GENERATION_PAGE_X as f32 * 0.5,
+                pos.z as f32 * GENERATION_PAGE_Z as f32 + GENERATION_PAGE_Z as f32 * 0.5,
             );
             camera_xz.distance(center) > 32.0
                 && points.iter().all(|point| world.ray_occluded(from, *point))
@@ -583,8 +591,8 @@ fn fixed_occlusion_workload_benchmark() {
         let mut triangles = 0usize;
         for ((pos, points, chunk_triangles), expected) in targets.iter().zip(&occluded) {
             let center = glam::Vec2::new(
-                pos.x as f32 * CHUNK_SIZE_X as f32 + CHUNK_SIZE_X as f32 * 0.5,
-                pos.z as f32 * CHUNK_SIZE_Z as f32 + CHUNK_SIZE_Z as f32 * 0.5,
+                pos.x as f32 * GENERATION_PAGE_X as f32 + GENERATION_PAGE_X as f32 * 0.5,
+                pos.z as f32 * GENERATION_PAGE_Z as f32 + GENERATION_PAGE_Z as f32 * 0.5,
             );
             let hidden = camera_xz.distance(center) > 32.0
                 && points.iter().all(|point| world.ray_occluded(from, *point));
@@ -618,8 +626,8 @@ fn fixed_occlusion_workload_benchmark() {
                 targets.iter().zip(&occluded)
             {
                 let center = glam::Vec2::new(
-                    pos.x as f32 * CHUNK_SIZE_X as f32 + CHUNK_SIZE_X as f32 * 0.5,
-                    pos.z as f32 * CHUNK_SIZE_Z as f32 + CHUNK_SIZE_Z as f32 * 0.5,
+                    pos.x as f32 * GENERATION_PAGE_X as f32 + GENERATION_PAGE_X as f32 * 0.5,
+                    pos.z as f32 * GENERATION_PAGE_Z as f32 + GENERATION_PAGE_Z as f32 * 0.5,
                 );
                 let hidden = camera_xz.distance(center) > 32.0
                     && points.iter().all(|point| world.ray_occluded(from, *point));

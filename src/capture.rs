@@ -102,6 +102,7 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
         capture.wait
     );
 
+    let layout = settings.layout();
     let deadline = Instant::now() + Duration::from_secs_f32(capture.wait.max(0.0));
     let mut frames = 0u32;
     loop {
@@ -112,8 +113,8 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
             let started = Instant::now();
             let refined = world.stream(
                 center,
-                settings.detail,
-                settings.distance,
+                layout.detail_blocks(),
+                layout.distance_blocks(),
                 BUDGET_FULL,
                 BUDGET_SURFACE,
                 started + STREAM_TIME_BUDGET,
@@ -123,8 +124,8 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
                 &world,
                 &refined,
                 center,
-                settings.detail,
-                settings.distance,
+                layout.detail_blocks(),
+                layout.distance_blocks(),
             );
         }
         renderer.render(&mut gpu, &camera, UiFrame::default(), None);

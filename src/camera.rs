@@ -17,7 +17,7 @@
 //! 关于深度精度：透视投影下深度值是非线性分布的，绝大部分精度被 near 平面附近吃掉。
 //! near 设得太小（比如 0.001）会导致远处 z-fighting。MC 里 near 用 0.1 就够了。
 
-use glam::{Mat4, Quat, Vec3};
+use glam::{IVec3, Mat4, Quat, Vec3};
 
 #[derive(Clone)]
 pub struct Camera {
@@ -106,6 +106,23 @@ impl Camera {
         self.projection(aspect) * self.view()
     }
 
+    /// 相机所在的世界整数锚点；渲染顶点和阴影矩阵都在锚点相对坐标中计算。
+    pub fn anchor(&self) -> IVec3 {
+        self.position.floor().as_ivec3()
+    }
+
+    /// 相机位置相对自身锚点的小数偏移。
+    pub fn local_position(&self) -> Vec3 {
+        self.position - self.anchor().as_vec3()
+    }
+
+    /// 以指定世界锚点为原点的视图投影矩阵。
+    pub fn view_proj_relative(&self, anchor: IVec3, aspect: f32) -> Mat4 {
+        let eye = self.position - anchor.as_vec3();
+        let view = glam::camera::rh::view::look_to_mat4(eye, self.forward(), self.up());
+        self.projection(aspect) * view
+    }
+
     /// 鼠标位移 → 视角。sensitivity 单位是「弧度 / 像素」，0.0022 左右接近 MC 手感。
     ///
     /// 注意符号：屏幕坐标 y 朝**下**，而 pitch 正方向是抬头，
@@ -168,5 +185,73 @@ impl Default for Camera {
     fn default() -> Self {
         // 从高处俯瞰自然地图的山脊与空岛。
         Self::new(Vec3::new(0.0, 440.0, 210.0), 0.0, -0.52)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn anchor_relative_projection_is_invariant_and_continuous_across_boundaries() {
+        let aspect = 16.0 / 9.0;
+        for base in [0.0f32, -64.0, 10_000.0, 1_000_000.0] {
+            let camera = Camera::new(Vec3::new(base + 15.75, 80.0, base - 3.0), 0.4, -0.2);
+            let point = Vec3::new(base + 4.25, 90.0, base - 7.5);
+            let anchor = camera.anchor();
+            assert_eq!(
+                (anchor.x, anchor.y, anchor.z),
+                (
+                    (base + 15.75).floor() as i32,
+                    80,
+                    (base - 3.0).floor() as i32
+                )
+            );
+            let a = camera
+                .view_proj_relative(anchor, aspect)
+                .project_point3(point - anchor.as_vec3());
+            let other = anchor + IVec3::new(1, 0, 0);
+            let b = camera
+                .view_proj_relative(other, aspect)
+                .project_point3(point - other.as_vec3());
+            assert!((a - b).length() < 2e-4, "anchor shift changes projection: {a:?} vs {b:?}");
+
+            if base > 1e5 {
+                continue;
+            }
+            let left = Camera::new(Vec3::new(base + 15.999, 80.0, base - 3.0), 0.4, -0.2);
+            let right = Camera::new(Vec3::new(base + 16.001, 80.0, base - 3.0), 0.4, -0.2);
+            assert_eq!(left.anchor().x + 1, right.anchor().x);
+            let lp = left
+                .view_proj_relative(left.anchor(), aspect)
+                .project_point3(point - left.anchor().as_vec3());
+            let rp = right
+                .view_proj_relative(right.anchor(), aspect)
+                .project_point3(point - right.anchor().as_vec3());
+            assert!((lp - rp).length() < 5e-3, "crossing anchor jumps: {lp:?} vs {rp:?}");
+        }
+    }
+
+    #[test]
+    fn near_geometry_stays_inside_frustum_after_turning_around() {
+        use crate::render::frustum::Frustum;
+        let aspect = 16.0 / 9.0;
+        let camera = Camera::new(Vec3::new(10_000.0, 80.0, -10_000.0), 0.0, 0.0);
+        let anchor = camera.anchor();
+        for yaw_deg in [0.0f32, 90.0, 180.0, 270.0] {
+            let mut view = camera.clone();
+            view.yaw = yaw_deg.to_radians();
+            let anchor = anchor;
+            let frustum = Frustum::from_view_proj(view.view_proj_relative(anchor, aspect));
+            let forward = Vec3::from_array([view.forward().x, 0.0, view.forward().z]).normalize();
+            let near_point = view.position + forward * 2.0;
+            let rel = near_point - anchor.as_vec3();
+            assert!(
+                frustum.intersects_aabb(rel - Vec3::splat(0.5), rel + Vec3::splat(0.5)),
+                "near point missing at yaw {yaw_deg}"
+            );
+            let behind = view.position - forward * 2.0 - anchor.as_vec3();
+            assert!(!frustum.intersects_aabb(behind - Vec3::splat(0.25), behind + Vec3::splat(0.25)));
+        }
     }
 }

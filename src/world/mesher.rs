@@ -3,11 +3,11 @@
 use crate::vertex::Vertex;
 use crate::world::World;
 use crate::world::block::{self, BlockId};
-use crate::world::coords::{CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z, ChunkPos};
+use crate::world::coords::{GENERATION_PAGE_X, WORLD_HEIGHT, GENERATION_PAGE_Z, ChunkPos};
 use crate::world::surface::{SolidSpan, SurfaceChunk};
 
 pub const SECTION_HEIGHT: usize = 16;
-const SECTION_COUNT: usize = CHUNK_SIZE_Y.div_ceil(SECTION_HEIGHT);
+const SECTION_COUNT: usize = WORLD_HEIGHT.div_ceil(SECTION_HEIGHT);
 
 pub struct MeshData {
     pub vertices: Vec<Vertex>,
@@ -216,25 +216,25 @@ pub(crate) fn build_loaded_mesh(
 ) -> Option<MeshData> {
     let slot = world.slot(pos)?;
     let (ox, oz) = pos.origin();
-    const X_EDGE_COLUMNS: usize = 2 * (CHUNK_SIZE_Z + 2);
-    const COLUMN_CACHE_LEN: usize = X_EDGE_COLUMNS + 2 * CHUNK_SIZE_X;
+    const X_EDGE_COLUMNS: usize = 2 * (GENERATION_PAGE_Z + 2);
+    const COLUMN_CACHE_LEN: usize = X_EDGE_COLUMNS + 2 * GENERATION_PAGE_X;
     let mut column_cache = [&[][..]; COLUMN_CACHE_LEN];
-    for z in -1..=CHUNK_SIZE_Z as i32 {
+    for z in -1..=GENERATION_PAGE_Z as i32 {
         let edge = (z + 1) as usize * 2;
         column_cache[edge] = world.column(ox - 1, oz + z);
-        column_cache[edge + 1] = world.column(ox + CHUNK_SIZE_X as i32, oz + z);
+        column_cache[edge + 1] = world.column(ox + GENERATION_PAGE_X as i32, oz + z);
     }
-    for x in 0..CHUNK_SIZE_X {
+    for x in 0..GENERATION_PAGE_X {
         let edge = X_EDGE_COLUMNS + x * 2;
         column_cache[edge] = world.column(ox + x as i32, oz - 1);
-        column_cache[edge + 1] = world.column(ox + x as i32, oz + CHUNK_SIZE_Z as i32);
+        column_cache[edge + 1] = world.column(ox + x as i32, oz + GENERATION_PAGE_Z as i32);
     }
     let column = |x: i32, z: i32| {
-        debug_assert!((-1..=CHUNK_SIZE_X as i32).contains(&x));
-        debug_assert!((-1..=CHUNK_SIZE_Z as i32).contains(&z));
+        debug_assert!((-1..=GENERATION_PAGE_X as i32).contains(&x));
+        debug_assert!((-1..=GENERATION_PAGE_Z as i32).contains(&z));
         if x < 0 {
             column_cache[(z + 1) as usize * 2]
-        } else if x >= CHUNK_SIZE_X as i32 {
+        } else if x >= GENERATION_PAGE_X as i32 {
             column_cache[(z + 1) as usize * 2 + 1]
         } else if z < 0 {
             column_cache[X_EDGE_COLUMNS + x as usize * 2]
@@ -255,24 +255,24 @@ pub(crate) fn build_loaded_mesh(
             }
         }
         let opaque = |[x, y, z]: [i32; 3]| {
-            if !(0..CHUNK_SIZE_Y as i32).contains(&y) {
+            if !(0..WORLD_HEIGHT as i32).contains(&y) {
                 return false;
             }
-            if (0..CHUNK_SIZE_X as i32).contains(&x)
-                && (0..CHUNK_SIZE_Z as i32).contains(&z)
+            if (0..GENERATION_PAGE_X as i32).contains(&x)
+                && (0..GENERATION_PAGE_Z as i32).contains(&z)
             {
                 return block::info(chunk.get(x as usize, y as usize, z as usize)).is_opaque;
             }
             let dx: i32 = if x < 0 {
                 -1
-            } else if x >= CHUNK_SIZE_X as i32 {
+            } else if x >= GENERATION_PAGE_X as i32 {
                 1
             } else {
                 0
             };
             let dz: i32 = if z < 0 {
                 -1
-            } else if z >= CHUNK_SIZE_Z as i32 {
+            } else if z >= GENERATION_PAGE_Z as i32 {
                 1
             } else {
                 0
@@ -280,9 +280,9 @@ pub(crate) fn build_loaded_mesh(
             let index = ((dz + 1) * 3 + dx + 1) as usize;
             let id = neighbor_slots[index].map_or(block::AIR, |slot| {
                 slot.get(
-                    x.rem_euclid(CHUNK_SIZE_X as i32) as usize,
+                    x.rem_euclid(GENERATION_PAGE_X as i32) as usize,
                     y as usize,
-                    z.rem_euclid(CHUNK_SIZE_Z as i32) as usize,
+                    z.rem_euclid(GENERATION_PAGE_Z as i32) as usize,
                 )
             });
             block::info(id).is_opaque
@@ -302,7 +302,7 @@ pub(crate) fn build_loaded_mesh(
 
 #[cfg(test)]
 fn mesh_full(mesh: &mut MeshBuilder, height: usize, sample: impl Fn([i32; 3]) -> BlockId) {
-    let extents = [CHUNK_SIZE_X, height, CHUNK_SIZE_Z];
+    let extents = [GENERATION_PAGE_X, height, GENERATION_PAGE_Z];
     let opaque = |p| block::info(sample(p)).is_opaque;
     for (direction, face) in FACES.iter().enumerate() {
         let an = face.normal_axis;
@@ -385,7 +385,7 @@ fn exposed_key(
 }
 
 fn is_border(x: usize, z: usize) -> bool {
-    x == 0 || z == 0 || x + 1 == CHUNK_SIZE_X || z + 1 == CHUNK_SIZE_Z
+    x == 0 || z == 0 || x + 1 == GENERATION_PAGE_X || z + 1 == GENERATION_PAGE_Z
 }
 
 struct CoarseColumns {
@@ -400,17 +400,17 @@ fn coarse_columns(surface: &SurfaceChunk, step: usize) -> CoarseColumns {
             spans: Vec::new(),
         };
     }
-    let stride = CHUNK_SIZE_X.div_ceil(step);
-    let block_count = stride * CHUNK_SIZE_Z.div_ceil(step);
+    let stride = GENERATION_PAGE_X.div_ceil(step);
+    let block_count = stride * GENERATION_PAGE_Z.div_ceil(step);
     let mut offsets = Vec::with_capacity(block_count + 1);
     let mut spans = Vec::with_capacity(block_count * 16);
-    let mut pending = Vec::with_capacity(CHUNK_SIZE_X * CHUNK_SIZE_Z);
+    let mut pending = Vec::with_capacity(GENERATION_PAGE_X * GENERATION_PAGE_Z);
     offsets.push(0);
-    for z0 in (0..CHUNK_SIZE_Z).step_by(step) {
-        for x0 in (0..CHUNK_SIZE_X).step_by(step) {
+    for z0 in (0..GENERATION_PAGE_Z).step_by(step) {
+        for x0 in (0..GENERATION_PAGE_X).step_by(step) {
             pending.clear();
-            for z in z0.max(1)..(z0 + step).min(CHUNK_SIZE_Z - 1) {
-                for x in x0.max(1)..(x0 + step).min(CHUNK_SIZE_X - 1) {
+            for z in z0.max(1)..(z0 + step).min(GENERATION_PAGE_Z - 1) {
+                for x in x0.max(1)..(x0 + step).min(GENERATION_PAGE_X - 1) {
                     pending.extend_from_slice(surface.column(x, z));
                 }
             }
@@ -460,9 +460,9 @@ fn mesh_spans<'a>(
     opaque: Option<&dyn Fn([i32; 3]) -> bool>,
 ) {
     let coarse = coarse_columns(surface, step);
-    let stride = CHUNK_SIZE_X.div_ceil(step);
+    let stride = GENERATION_PAGE_X.div_ceil(step);
     let column = |x: i32, z: i32| {
-        if !(0..CHUNK_SIZE_X as i32).contains(&x) || !(0..CHUNK_SIZE_Z as i32).contains(&z) {
+        if !(0..GENERATION_PAGE_X as i32).contains(&x) || !(0..GENERATION_PAGE_Z as i32).contains(&z) {
             return neighbor(x, z);
         }
         let (x, z) = (x as usize, z as usize);
@@ -476,38 +476,38 @@ fn mesh_spans<'a>(
     };
 
     let mut required = 0;
-    let mut mask = vec![None; CHUNK_SIZE_X.max(CHUNK_SIZE_Z) * CHUNK_SIZE_Y];
+    let mut mask = vec![None; GENERATION_PAGE_X.max(GENERATION_PAGE_Z) * WORLD_HEIGHT];
     let mut ends = Vec::new();
     for direction in [2, 3] {
         ends.clear();
         let top = direction == 2;
-        for z in 0..CHUNK_SIZE_Z {
-            for x in 0..CHUNK_SIZE_X {
+        for z in 0..GENERATION_PAGE_Z {
+            for x in 0..GENERATION_PAGE_X {
                 for &span in column(x as i32, z as i32) {
                     let (plane, y) = if top {
                         (span.end, span.end - 1)
                     } else {
                         (span.start, span.start)
                     };
-                    ends.push((plane, z * CHUNK_SIZE_X + x, span.material(y)));
+                    ends.push((plane, z * GENERATION_PAGE_X + x, span.material(y)));
                 }
             }
         }
         ends.sort_unstable_by_key(|&(plane, _, _)| plane);
         required += ends.len() as u32;
-        let mask = &mut mask[..CHUNK_SIZE_X * CHUNK_SIZE_Z];
+        let mask = &mut mask[..GENERATION_PAGE_X * GENERATION_PAGE_Z];
         for group in ends.chunk_by(|a, b| a.0 == b.0) {
             for &(plane, index, id) in group {
                 mask[index] = Some(exposed_key(
                     direction,
                     id,
                     plane as i32,
-                    index % CHUNK_SIZE_X,
-                    index / CHUNK_SIZE_X,
+                    index % GENERATION_PAGE_X,
+                    index / GENERATION_PAGE_X,
                     opaque,
                 ));
             }
-            mesh.emit_plane(direction, group[0].0 as i32, 0, CHUNK_SIZE_X, mask);
+            mesh.emit_plane(direction, group[0].0 as i32, 0, GENERATION_PAGE_X, mask);
         }
     }
 
@@ -516,13 +516,13 @@ fn mesh_spans<'a>(
         let [dx, _, dz] = face.dir;
         let along_x = dx != 0;
         let (planes, width) = if along_x {
-            (CHUNK_SIZE_X, CHUNK_SIZE_Z)
+            (GENERATION_PAGE_X, GENERATION_PAGE_Z)
         } else {
-            (CHUNK_SIZE_Z, CHUNK_SIZE_X)
+            (GENERATION_PAGE_Z, GENERATION_PAGE_X)
         };
         for n in 0..planes {
             let plane = n as i32 + face.dir[face.normal_axis].max(0);
-            let (mut min_y, mut max_y) = (CHUNK_SIZE_Y, 0);
+            let (mut min_y, mut max_y) = (WORLD_HEIGHT, 0);
             for u in 0..width {
                 let (x, z) = if along_x { (n, u) } else { (u, n) };
                 let (x, z) = (x as i32, z as i32);
@@ -601,8 +601,8 @@ mod tests {
 
     fn make_surface(mut column: impl FnMut(usize, usize) -> Vec<SolidSpan>) -> SurfaceChunk {
         let mut surface = SurfaceChunk::new();
-        for z in 0..CHUNK_SIZE_Z {
-            for x in 0..CHUNK_SIZE_X {
+        for z in 0..GENERATION_PAGE_Z {
+            for x in 0..GENERATION_PAGE_X {
                 surface.push_column(&column(x, z));
             }
         }
@@ -628,8 +628,8 @@ mod tests {
         let mut world = World::new(20261205);
         world.stream(
             pos,
-            1,
-            8,
+            16,
+            128,
             9,
             0,
             Instant::now() + Duration::from_secs(30),
@@ -709,8 +709,8 @@ mod tests {
             spans
         });
         let sample = |[x, y, z]: [i32; 3]| {
-            if (0..CHUNK_SIZE_X as i32).contains(&x)
-                && (0..CHUNK_SIZE_Z as i32).contains(&z)
+            if (0..GENERATION_PAGE_X as i32).contains(&x)
+                && (0..GENERATION_PAGE_Z as i32).contains(&z)
                 && y >= 0
             {
                 surface.get(x as usize, y as usize, z as usize)
@@ -824,7 +824,7 @@ mod tests {
             }
         });
         let neighbor = |x: i32, z: i32| {
-            if x == CHUNK_SIZE_X as i32 && (0..CHUNK_SIZE_Z as i32).contains(&z) {
+            if x == GENERATION_PAGE_X as i32 && (0..GENERATION_PAGE_Z as i32).contains(&z) {
                 right.column(0, z as usize)
             } else {
                 &[]
@@ -832,23 +832,23 @@ mod tests {
         };
         let mut exact = MeshBuilder::new([0; 3], false);
         mesh_full(&mut exact, left.max_y(), |[x, y, z]| {
-            if y < 0 || y >= CHUNK_SIZE_Y as i32 || z < 0 || z >= CHUNK_SIZE_Z as i32 {
+            if y < 0 || y >= WORLD_HEIGHT as i32 || z < 0 || z >= GENERATION_PAGE_Z as i32 {
                 return block::AIR;
             }
-            if (0..CHUNK_SIZE_X as i32).contains(&x) {
+            if (0..GENERATION_PAGE_X as i32).contains(&x) {
                 left.get(x as usize, y as usize, z as usize)
-            } else if x == CHUNK_SIZE_X as i32 {
+            } else if x == GENERATION_PAGE_X as i32 {
                 right.get(0, y as usize, z as usize)
             } else {
                 block::AIR
             }
         });
-        let expected = plane_cells(&exact.data, 0, CHUNK_SIZE_X as u16);
+        let expected = plane_cells(&exact.data, 0, GENERATION_PAGE_X as u16);
         assert!(expected.contains(&(0, 100)) && !expected.contains(&(0, 105)));
         for step in [1, 2, 4, 8, 16] {
             let mut lod = MeshBuilder::new([0; 3], true);
             mesh_spans(&mut lod, &left, step, neighbor, None);
-            assert_eq!(plane_cells(&lod.data, 0, CHUNK_SIZE_X as u16), expected);
+            assert_eq!(plane_cells(&lod.data, 0, GENERATION_PAGE_X as u16), expected);
         }
     }
 }

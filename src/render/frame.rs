@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use glam::Mat4;
+use glam::{IVec3, Mat4};
 
 use crate::camera::Camera;
 use crate::gpu::GpuContext;
@@ -17,6 +17,7 @@ impl Renderer {
         encoder: &mut wgpu::CommandEncoder,
         cascade: usize,
         matrix: Mat4,
+        anchor: IVec3,
         timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
     ) {
         let light_frustum = Frustum::from_view_proj(matrix);
@@ -45,7 +46,8 @@ impl Renderer {
             .chain(self.retired.values())
         {
             // 投影物可能在相机视锥之外，只按太阳视锥剔除。
-            if light_frustum.intersects_aabb(cluster.min, cluster.max) {
+            let offset = cluster.relative_offset([anchor.x, anchor.y, anchor.z]);
+            if light_frustum.intersects_aabb(offset + cluster.min_local, offset + cluster.max_local) {
                 pass.set_bind_group(2, &cluster.bind_group, &[]);
                 cluster.mesh.draw(&mut pass);
             }
@@ -60,11 +62,15 @@ impl Renderer {
         // 自由视角：冻结上一次正常视角的剔除结果与光照，只换渲染相机。
         frozen_view: Option<&Camera>,
     ) {
-        let view_proj = camera.view_proj(gpu.aspect_ratio());
+        // 渲染坐标统一减去相机整数锚点，相机跨大坐标时矩阵与顶点仍保持小数精度。
+        let anchor = camera.anchor();
+        let anchor_f = anchor.as_vec3();
+        let view_proj = camera.view_proj_relative(anchor, gpu.aspect_ratio());
         let snapshot_view = frozen_view.is_some();
         // 冻结模式下沿用冻结相机的视锥与 Hi-Z，才能看到「正常视角实际提交了什么」。
         let culling_camera = frozen_view.unwrap_or(camera);
-        let culling_view_proj = culling_camera.view_proj(gpu.aspect_ratio());
+        let culling_view_proj = culling_camera.view_proj_relative(anchor, gpu.aspect_ratio());
+        let culling_eye = culling_camera.position - anchor_f;
         // Time zero is daylight with an oblique sun, so terrain relief stays visible in previews.
         let elapsed = self.clock.now();
         let time_seconds = if snapshot_view {
@@ -83,11 +89,7 @@ impl Renderer {
         let shadow_sun = shadow::sun_direction((time_seconds * 2.0).floor() * 0.5);
         let shadow_matrices = if shadows {
             std::array::from_fn(|index| {
-                shadow::light_matrix(
-                    culling_camera.position,
-                    shadow_sun,
-                    shadow::RADII[index],
-                )
+                shadow::light_matrix(culling_eye, shadow_sun, shadow::RADII[index])
             })
         } else {
             [Mat4::IDENTITY; shadow::CASCADES]
@@ -101,11 +103,12 @@ impl Renderer {
         } else {
             self.layout.fog_blocks()
         };
+        let camera_local = camera.position - anchor_f;
         let globals = Globals {
             view_proj: view_proj.to_cols_array_2d(),
-            camera_pos_far: camera.position.extend(camera.zfar).to_array(),
-            snapshot_face_camera: culling_camera
-                .position
+            camera_pos_far: camera_local.extend(camera.zfar).to_array(),
+            camera_anchor: [anchor.x, anchor.y, anchor.z, 0],
+            snapshot_face_camera: culling_eye
                 .extend(if snapshot_backface_culling { 1.0 } else { 0.0 })
                 .to_array(),
             sky_color: atmosphere.horizon.extend(1.0).to_array(),
@@ -193,7 +196,7 @@ impl Renderer {
         let displacement = if snapshot_view {
             0.0
         } else {
-            hidden.map_or(0.0, |s| s.displacement_squared(culling_camera.position))
+            hidden.map_or(0.0, |s| s.displacement_squared(culling_eye))
         };
         let mut candidates = Vec::new();
 
@@ -216,7 +219,7 @@ impl Renderer {
                 );
                 let writes =
                     render_stamp(timers, record_gpu, &mut stamp_mask, timing::Span::Shadow);
-                self.draw_shadow_map(&mut encoder, index, *matrix, writes);
+                self.draw_shadow_map(&mut encoder, index, *matrix, anchor, writes);
             }
             self.shadow_matrix = shadow_matrices.map(Some);
         }
@@ -291,7 +294,11 @@ impl Renderer {
 
             let cull_start = Instant::now();
             for cluster in self.clusters.values().flatten().chain(self.retired.values()) {
-                if !culling_frustum.intersects_aabb(cluster.min, cluster.max) {
+                let offset = cluster.relative_offset([anchor.x, anchor.y, anchor.z]);
+                if !culling_frustum.intersects_aabb(
+                    offset + cluster.min_local,
+                    offset + cluster.max_local,
+                ) {
                     culled += 1;
                     continue;
                 }
@@ -305,10 +312,12 @@ impl Renderer {
                 let mut runs = 0usize;
 
                 for c in &cluster.sections {
-                    let in_frustum = culling_frustum.intersects_aabb(c.min, c.max);
+                    let min = offset + c.min_local;
+                    let max = offset + c.max_local;
+                    let in_frustum = culling_frustum.intersects_aabb(min, max);
                     in_view_cells += usize::from(in_frustum);
                     if capture && in_frustum {
-                        candidates.push((c.id, c.min, c.max));
+                        candidates.push((c.id, min, max));
                     }
                     let occluded = in_frustum
                         && hidden.is_some_and(|s| s.hides(&c.id, displacement));
@@ -379,7 +388,7 @@ impl Renderer {
             self.hiz
                 .as_mut()
                 .unwrap()
-                .capture(&mut encoder, culling_view_proj, camera, writes, candidates);
+                .capture(&mut encoder, culling_view_proj, camera, culling_eye, writes, candidates);
         }
 
         if !ui.is_empty() {

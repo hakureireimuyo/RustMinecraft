@@ -43,8 +43,12 @@ impl Action {
             Self::Hiz => format!("HI-Z OCCLUSION: {}", on(s.hiz)),
             Self::Shadows => format!("SUN SHADOWS: {}", on(s.shadows)),
             Self::Vsync => format!("VSYNC: {}", on(s.vsync)),
-            Self::Detail => format!("<  DETAIL: {}  >", s.detail),
-            Self::Distance => format!("<  DISTANCE: {}  >", s.distance),
+            Self::Detail => {
+                format!("< DETAIL: {}CH/{}B >", s.detail, s.detail_blocks())
+            }
+            Self::Distance => {
+                format!("< DIST: {}CH/{}B >", s.distance, s.distance_blocks())
+            }
             Self::Mode => format!("<  MODE: {}  >", s.mode.name()),
             Self::Generation if !natural => "GENERATION LOD: TEST MAP".into(),
             Self::Generation => format!("GENERATION LOD: {}", on(s.generation_lod)),
