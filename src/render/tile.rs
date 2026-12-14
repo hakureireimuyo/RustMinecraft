@@ -83,28 +83,46 @@ impl super::Renderer {
         self.tile_frame = self.tile_frame.wrapping_add(1);
         self.tile_pool.reclaim(self.tile_frame);
         let selection = scheduler.visible_selection();
-        if selection.leaves == self.tile_keys && scheduler.revision() == self.tile_revision {
+        let revision = scheduler.revision();
+        if selection.leaves == self.tile_keys && revision == self.tile_revision {
             return;
         }
-        self.tile_keys = selection.leaves.clone();
-        self.tile_revision = scheduler.revision();
         let (_, adjusted, _) =
             mesh::adjusted_tile_summaries(&selection, scheduler.summaries());
         let start = Instant::now();
+        let mut previous = std::mem::take(&mut self.tile_meshes);
         let mut next = HashMap::with_capacity(adjusted.len());
+        let mut fresh_keys = Vec::new();
+        let mut replaced = Vec::new();
         let mut built = 0usize;
-        let mut geometry_changed = false;
+        let mut failed = false;
         for summary in adjusted {
             let key = summary.key;
             let fingerprint = mesh::summary_mesh_fingerprint(&summary);
-            if let Some(existing) = self.tile_meshes.remove(&key) {
+            if let Some(existing) = previous.remove(&key) {
                 if existing.fingerprint == fingerprint {
                     next.insert(key, existing);
                     continue;
                 }
-                self.tile_pool.retire_mesh(existing.mesh, self.tile_frame);
-                self.origin_slots.free(existing.origin_slot);
-                geometry_changed = true;
+                let tile = mesh::build_tile_mesh(&summary);
+                let Some((uploaded, bytes)) = TileRenderMesh::upload(
+                    gpu,
+                    &mut self.tile_pool,
+                    &mut self.origin_slots,
+                    tile,
+                    fingerprint,
+                ) else {
+                    previous.insert(key, existing);
+                    log::warn!("远景瓦片超出共享页大小，保留旧瓦片: {key:?}");
+                    failed = true;
+                    break;
+                };
+                self.upload_bytes += bytes as usize;
+                replaced.push((key, existing));
+                next.insert(key, uploaded);
+                fresh_keys.push(key);
+                built += 1;
+                continue;
             }
             let tile = mesh::build_tile_mesh(&summary);
             let Some((uploaded, bytes)) = TileRenderMesh::upload(
@@ -114,27 +132,49 @@ impl super::Renderer {
                 tile,
                 fingerprint,
             ) else {
-                log::warn!("远景瓦片超出共享页大小，跳过: {key:?}");
-                continue;
+                log::warn!("远景瓦片超出共享页大小，暂停精化: {key:?}");
+                failed = true;
+                break;
             };
             self.upload_bytes += bytes as usize;
-            built += 1;
-            geometry_changed = true;
             next.insert(key, uploaded);
+            fresh_keys.push(key);
+            built += 1;
         }
-        let obsolete = std::mem::replace(&mut self.tile_meshes, next);
-        if !obsolete.is_empty() {
-            geometry_changed = true;
-        }
-        for (_, mesh) in obsolete {
-            self.tile_pool.retire_mesh(mesh.mesh, self.tile_frame);
-            self.origin_slots.free(mesh.origin_slot);
-        }
-        if geometry_changed {
-            self.mark_geometry_changed();
-        }
-        if built > 0 {
-            log::debug!("远景瓦片上传: 新建/替换 {built} 块，当前 {}", self.tile_meshes.len());
+        if failed {
+            for key in fresh_keys {
+                if let Some(mesh) = next.remove(&key) {
+                    self.tile_pool.retire_mesh(mesh.mesh, self.tile_frame);
+                    self.origin_slots.free(mesh.origin_slot);
+                }
+            }
+            for (key, old) in replaced {
+                previous.insert(key, old);
+            }
+            previous.extend(next);
+            self.tile_meshes = previous;
+            // 同一视角与版本不再反复尝试失败的上传，继续绘制已就绪的父级/旧瓦片。
+            self.tile_keys = selection.leaves.clone();
+            self.tile_revision = revision;
+        } else {
+            for (_, old) in replaced {
+                self.tile_pool.retire_mesh(old.mesh, self.tile_frame);
+                self.origin_slots.free(old.origin_slot);
+            }
+            let changed = built > 0 || !previous.is_empty();
+            for (_, mesh) in previous {
+                self.tile_pool.retire_mesh(mesh.mesh, self.tile_frame);
+                self.origin_slots.free(mesh.origin_slot);
+            }
+            self.tile_meshes = next;
+            self.tile_keys = selection.leaves.clone();
+            self.tile_revision = revision;
+            if changed {
+                self.mark_geometry_changed();
+            }
+            if built > 0 {
+                log::debug!("远景瓦片上传: 新建/替换 {built} 块，当前 {}", self.tile_meshes.len());
+            }
         }
         self.upload_ms += start.elapsed().as_secs_f32() * 1000.0;
     }
