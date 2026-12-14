@@ -30,6 +30,7 @@ pub fn upload(
     queue: &wgpu::Queue,
     tiles: &[RgbaImage],
     format: wgpu::TextureFormat,
+    kind: mipmap::Kind,
 ) -> wgpu::TextureView {
     assert!(!tiles.is_empty(), "至少要有一张方块贴图");
 
@@ -37,7 +38,10 @@ pub fn upload(
     let layers = tiles.len() as u32;
 
     // 每层单独生成 mip 链（这一步就是「不渗色」的关键）
-    let mips: Vec<Vec<RgbaImage>> = tiles.iter().map(mipmap::generate).collect();
+    let mips: Vec<Vec<RgbaImage>> = tiles
+        .iter()
+        .map(|tile| mipmap::generate_kind(tile, kind))
+        .collect();
     let mip_levels = mips[0].len() as u32;
 
     let size = wgpu::Extent3d {

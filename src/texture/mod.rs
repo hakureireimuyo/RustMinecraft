@@ -98,18 +98,21 @@ impl MaterialLibrary {
             queue,
             &self.colors,
             wgpu::TextureFormat::Rgba8UnormSrgb,
+            mipmap::Kind::Color,
         );
         let normal = gpu::upload(
             device,
             queue,
             &self.normals,
             wgpu::TextureFormat::Rgba8Unorm,
+            mipmap::Kind::NormalHeight,
         );
         let surface = gpu::upload(
             device,
             queue,
             &self.surfaces,
             wgpu::TextureFormat::Rgba8Unorm,
+            mipmap::Kind::Surface,
         );
         let faces = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("block-face-materials"),
