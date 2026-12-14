@@ -830,7 +830,8 @@ impl ApplicationHandler for App {
                         far_radius,
                         self.world.height(),
                         4096,
-                    );
+                    )
+                    .with_inner_radius(layout.distance_blocks() as f32);
                     self.world
                         .tile_scheduler_mut()
                         .advance_view(tile_config, Instant::now() + Duration::from_millis(2));

@@ -11,7 +11,7 @@ use crate::world::source::TerrainSource;
 
 use super::{
     TileKey, TileSelection, TileSelectionConfig, TileSummary, root_tile_keys,
-    select_visible_tiles, tile_needs_refine,
+    select_visible_tiles, tile_inside_inner, tile_needs_refine,
 };
 
 pub const TILE_RESERVE_BYTES: usize = 8 * 1024;
@@ -349,7 +349,7 @@ impl TileScheduler {
                 && let Some(children) = key.children()
             {
                 for child in children {
-                    if !desired.contains(&child) {
+                    if !desired.contains(&child) && !tile_inside_inner(&config, child) {
                         stack.push(child);
                     }
                 }

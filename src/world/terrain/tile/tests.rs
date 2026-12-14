@@ -120,6 +120,7 @@ fn tile_selection_refines_to_ready_children_and_honors_budget() {
         viewport_height_px: 1080.0,
         vertical_fov_rad: 70.0f32.to_radians(),
         view_radius_blocks: 512.0,
+        inner_radius_blocks: 0.0,
         world_height: 512,
         max_tiles: 64,
         near_plane_blocks: 0.5,
@@ -146,12 +147,42 @@ fn tile_selection_refines_to_ready_children_and_honors_budget() {
 }
 
 #[test]
+fn tile_selection_skips_tiles_fully_inside_the_inner_radius() {
+    let config = TileSelectionConfig {
+        camera: [32.0, 24.0, 32.0],
+        viewport_height_px: 1080.0,
+        vertical_fov_rad: 70.0f32.to_radians(),
+        view_radius_blocks: 512.0,
+        inner_radius_blocks: 200.0,
+        world_height: 512,
+        max_tiles: 64,
+        near_plane_blocks: 0.5,
+    };
+    let root = TileKey::new(1, 0, 0);
+    let children = root.children().unwrap();
+    let mut summaries = HashMap::new();
+    summaries.insert(root, synthetic_summary(root, 0));
+    for child in children {
+        summaries.insert(child, synthetic_summary(child, 0));
+    }
+    let selection = select_visible_tiles(config, &summaries);
+    assert!(!selection.leaves.contains(&root));
+    assert!(
+        selection
+            .leaves
+            .iter()
+            .all(|key| !tile_inside_inner(&config, *key))
+    );
+}
+
+#[test]
 fn tile_selection_keeps_parent_when_child_summaries_are_missing() {
     let config = TileSelectionConfig {
         camera: [32.0, 24.0, 32.0],
         viewport_height_px: 1080.0,
         vertical_fov_rad: 70.0f32.to_radians(),
         view_radius_blocks: 512.0,
+        inner_radius_blocks: 0.0,
         world_height: 512,
         max_tiles: 16,
         near_plane_blocks: 0.5,

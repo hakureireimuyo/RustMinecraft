@@ -140,7 +140,8 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
                 far_radius,
                 world.height(),
                 4096,
-            );
+            )
+            .with_inner_radius(layout.distance_blocks() as f32);
             world
                 .tile_scheduler_mut()
                 .advance_view(tile_config, Instant::now() + Duration::from_millis(2));

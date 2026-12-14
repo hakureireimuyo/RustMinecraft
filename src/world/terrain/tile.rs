@@ -126,6 +126,8 @@ pub struct TileSelectionConfig {
     pub viewport_height_px: f32,
     pub vertical_fov_rad: f32,
     pub view_radius_blocks: f32,
+    /// 完全落在这个近景半径内的瓦片不再请求，交给现有近景区块渲染。
+    pub inner_radius_blocks: f32,
     pub world_height: usize,
     pub max_tiles: usize,
     pub near_plane_blocks: f32,
@@ -156,11 +158,32 @@ impl TileSelectionConfig {
             viewport_height_px,
             vertical_fov_rad,
             view_radius_blocks,
+            inner_radius_blocks: 0.0,
             world_height,
             max_tiles,
             near_plane_blocks: 0.5,
         }
     }
+
+    pub fn with_inner_radius(mut self, inner_radius_blocks: f32) -> Self {
+        self.inner_radius_blocks = inner_radius_blocks.max(0.0);
+        self
+    }
+}
+
+pub(crate) fn tile_inside_inner(config: &TileSelectionConfig, key: TileKey) -> bool {
+    if config.inner_radius_blocks <= 0.0 {
+        return false;
+    }
+    let [ox, oz] = key.origin();
+    let width = key.width_blocks() as f32;
+    let far_x = (config.camera[0] - ox as f32)
+        .abs()
+        .max((config.camera[0] - (ox as f32 + width)).abs());
+    let far_z = (config.camera[2] - oz as f32)
+        .abs()
+        .max((config.camera[2] - (oz as f32 + width)).abs());
+    (far_x * far_x + far_z * far_z).sqrt() <= config.inner_radius_blocks
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -227,6 +250,9 @@ pub(crate) fn root_tile_keys(config: &TileSelectionConfig) -> Vec<TileKey> {
     for z in min_z..=max_z {
         for x in min_x..=max_x {
             let key = TileKey::new(root_level, x, z);
+            if tile_inside_inner(config, key) {
+                continue;
+            }
             let [ox, oz] = key.origin();
             let cx = ox as f32 + width * 0.5;
             let cz = oz as f32 + width * 0.5;
@@ -246,6 +272,9 @@ fn visit_tile(
     summaries: &HashMap<TileKey, TileSummary>,
     out: &mut TileSelection,
 ) {
+    if tile_inside_inner(config, key) {
+        return;
+    }
     if out.leaves.len() >= config.max_tiles {
         out.rejected_budget += 1;
         return;
@@ -258,8 +287,18 @@ fn visit_tile(
         && key.level > 0
         && let Some(children) = key.children()
     {
-        if children.iter().all(|child| summaries.contains_key(child)) {
-            let mut ordered = children;
+        let active_children: Vec<TileKey> = children
+            .into_iter()
+            .filter(|child| !tile_inside_inner(config, *child))
+            .collect();
+        if active_children.is_empty() {
+            return;
+        }
+        if active_children
+            .iter()
+            .all(|child| summaries.contains_key(child))
+        {
+            let mut ordered = active_children;
             ordered.sort_by(|a, b| {
                 let da = summaries
                     .get(a)

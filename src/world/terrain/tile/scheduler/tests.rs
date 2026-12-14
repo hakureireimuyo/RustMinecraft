@@ -29,6 +29,7 @@ fn config(camera: [f32; 3], view_radius: f32) -> TileSelectionConfig {
         viewport_height_px: 1080.0,
         vertical_fov_rad: 70.0f32.to_radians(),
         view_radius_blocks: view_radius,
+        inner_radius_blocks: 0.0,
         world_height: 512,
         max_tiles: 128,
         near_plane_blocks: 0.5,
