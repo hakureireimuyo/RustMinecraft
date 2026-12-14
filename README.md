@@ -208,7 +208,7 @@ F3 面板会同时显示生成页半径与方块半径（如 `DETAIL 16CH/256B  
 
 - **实时分析**：在游戏或预览窗口按 `F6`，显示最近 120 秒的四条曲线，再按一次返回。横轴从左（旧）到右（新）；每条曲线独立缩放，显示最新值和窗口峰值。FPS 为每秒采样窗口的平均帧率，GPU MS 为有效渲染阶段耗时之和（不支持时显示 `N/A`），CHUNKS 为已加载区块数，TERRAIN MIB 为地形数据估算内存，不是进程总内存。
 - **地图**：`--algorithm natural` 使用自然地形；`--algorithm generation-lod` 用于对比远景稀疏生成与近景细化。`--map occlusion-test` 是固定的遮挡测试场，不用于浏览随机地貌。`maps` 命令列出所有可选项。
-- **记录**：默认只在内存中保留曲线。加 `--metrics` 会直接显示图表，并将同一批每秒样本写入 `metrics/`；隐藏图表不影响记录。可用 `MC_METRICS_DIR` 更改输出目录。CSV 表头前的 `# key=value` 行记录环境、分辨率、FOV、线程、画质和材质绑定摘要；每秒行同时给出逐帧样本算出的 P50/P95/P99，以及队列深度、最老任务等待、丢弃、缓存命中、上传字节和内存/显存估算。GPU 时间戳不可用时写 `-1`，后处理耗时单独列在 `gpu_post_ms` 并计入 `gpu_total_ms`。游戏设置保存在启动目录的 `settings.json`。材质加载日志会列出有效资源包路径、绑定面数和回退原因。
+- **记录**：默认只在内存中保留曲线。加 `--metrics` 会直接显示图表，并将同一批每秒样本写入 `metrics/`；隐藏图表不影响记录。可用 `MC_METRICS_DIR` 更改输出目录。CSV 表头前的 `# key=value` 行记录环境、分辨率、FOV、线程、画质和材质绑定摘要；每秒行同时给出逐帧样本算出的 P50/P95/P99，以及队列深度、最老任务等待、丢弃、缓存命中、上传字节和内存/显存估算；流式与建网预算另列在 `stream_in_flight`、`reserved_bytes`、`deferred_backpressure`、`mesh_in_flight`、`mesh_reserved_bytes`、`pending_uploads` 等列。GPU 时间戳不可用时写 `-1`，后处理耗时单独列在 `gpu_post_ms` 并计入 `gpu_total_ms`。游戏设置保存在启动目录的 `settings.json`。材质加载日志会列出有效资源包路径、绑定面数和回退原因。
 - **源码入口**：[地貌参数表](src/world/terrain/landforms.rs)、[曲线原语](src/world/terrain/density.rs)、[三维密度场](src/world/terrain/volume.rs)、[洞穴、空岛与植被](src/world/terrain.rs)、[区块网格](src/world/mesher.rs)、[预览渲染 LOD](src/render/cluster/preview.rs)。
 - **地形管线**：2D 气候噪声（大陆性 / 侵蚀 / 山脊 / 谷线 / 细节）→ 曲线原语（分段缓动、端点可算的样条）→ 每列高度与洞穴许可 → 三维密度扰动（世界对齐网格 8/4/8 + 三线性插值）→ 实心区间。结构对齐 Minecraft 1.18+ 的 noise router 与 `upscale`，但不是它的逐方块复刻；调地貌只改 `landforms.rs` 顶部的参数表与控制点，扰动幅度与尺度在 `volume.rs` 顶部。
 
