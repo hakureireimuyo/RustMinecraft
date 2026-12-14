@@ -211,6 +211,9 @@ impl TileScheduler {
     }
 
     pub fn set_view(&mut self, config: TileSelectionConfig) {
+        if self.config == Some(config) {
+            return;
+        }
         self.config = Some(config);
         self.needs_reconcile = true;
     }

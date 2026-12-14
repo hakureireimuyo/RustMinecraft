@@ -290,22 +290,54 @@ fn constrain_edges(
     }
 }
 
-/// 在帧边界生成完整叶瓦片几何：先满足 2∶1 邻接约束，再对粗邻边做细侧约束。
-pub fn build_tile_frame(
+/// 计算一棵选择树的最终叶瓦片摘要（含 2∶1 邻接约束后的边界高度）。
+pub fn adjusted_tile_summaries(
     selection: &TileSelection,
     summaries: &HashMap<TileKey, TileSummary>,
-) -> TileFrame {
+) -> (Vec<TileKey>, Vec<TileSummary>, usize) {
     let (leaves, missing_children) = enforce_2_to_1(selection.leaves.iter().copied(), summaries);
     let leaf_set: HashSet<TileKey> = leaves.iter().copied().collect();
-    let mut meshes = Vec::with_capacity(leaves.len());
+    let mut adjusted_summaries = Vec::with_capacity(leaves.len());
     for key in &leaves {
         let Some(base) = summaries.get(key) else {
             continue;
         };
         let mut adjusted = base.clone();
         constrain_edges(&mut adjusted, &leaf_set, summaries);
-        meshes.push(build_tile_mesh(&adjusted));
+        adjusted_summaries.push(adjusted);
     }
+    (leaves, adjusted_summaries, missing_children)
+}
+
+/// 只与网格内容有关的摘要指纹：高度网格 + 主导材质。
+pub fn summary_mesh_fingerprint(summary: &TileSummary) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let mix = |hash: &mut u64, byte: u8| {
+        *hash ^= u64::from(byte);
+        *hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    };
+    for height in &summary.height_grid {
+        for byte in height.to_le_bytes() {
+            mix(&mut hash, byte);
+        }
+    }
+    for byte in dominant_material(summary).to_le_bytes() {
+        mix(&mut hash, byte);
+    }
+    hash
+}
+
+/// 在帧边界生成完整叶瓦片几何：先满足 2∶1 邻接约束，再对粗邻边做细侧约束。
+pub fn build_tile_frame(
+    selection: &TileSelection,
+    summaries: &HashMap<TileKey, TileSummary>,
+) -> TileFrame {
+    let (leaves, adjusted_summaries, missing_children) =
+        adjusted_tile_summaries(selection, summaries);
+    let meshes = adjusted_summaries
+        .iter()
+        .map(build_tile_mesh)
+        .collect();
     TileFrame {
         leaves,
         meshes,

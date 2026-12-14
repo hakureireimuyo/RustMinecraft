@@ -11,7 +11,7 @@ use crate::gpu::GpuContext;
 use crate::render::mesh::GpuMesh;
 use crate::vertex::Vertex;
 use crate::world::terrain::tile::TileKey;
-use crate::world::terrain::tile::mesh::{TileMesh, build_tile_frame};
+use crate::world::terrain::tile::mesh;
 use crate::world::terrain::tile::scheduler::TileScheduler;
 
 #[repr(C)]
@@ -39,28 +39,13 @@ impl TileRenderMesh {
     }
 }
 
-fn mesh_fingerprint(mesh: &TileMesh) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    let mix = |hash: &mut u64, byte: u8| {
-        *hash ^= u64::from(byte);
-        *hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    };
-    for byte in bytemuck::cast_slice::<Vertex, u8>(&mesh.vertices) {
-        mix(&mut hash, *byte);
-    }
-    for byte in bytemuck::cast_slice::<u32, u8>(&mesh.indices) {
-        mix(&mut hash, *byte);
-    }
-    hash
-}
-
 impl TileRenderMesh {
     fn upload(
         gpu: &GpuContext,
         layout: &wgpu::BindGroupLayout,
-        mesh: TileMesh,
+        mesh: mesh::TileMesh,
+        fingerprint: u64,
     ) -> (Self, u64) {
-        let fingerprint = mesh_fingerprint(&mesh);
         let label = format!("tile-{}-{}-{}", mesh.key.level, mesh.key.x, mesh.key.z);
         let gpu_mesh = GpuMesh::from_vertices_indices(
             &gpu.device,
@@ -129,24 +114,32 @@ impl super::Renderer {
         }
         self.tile_keys = selection.leaves.clone();
         self.tile_revision = scheduler.revision();
-        let frame = build_tile_frame(&selection, scheduler.summaries());
+        let (_, adjusted, _) =
+            mesh::adjusted_tile_summaries(&selection, scheduler.summaries());
         let layout = &self.pipelines.cluster_layout;
         let start = Instant::now();
-        let mut next = HashMap::with_capacity(frame.meshes.len());
-        for mesh in frame.meshes {
-            let key = mesh.key;
-            let fingerprint = mesh_fingerprint(&mesh);
+        let mut next = HashMap::with_capacity(adjusted.len());
+        let mut built = 0usize;
+        for summary in adjusted {
+            let key = summary.key;
+            let fingerprint = mesh::summary_mesh_fingerprint(&summary);
             if let Some(existing) = self.tile_meshes.remove(&key)
                 && existing.fingerprint == fingerprint
             {
                 next.insert(key, existing);
                 continue;
             }
-            let (uploaded, bytes) = TileRenderMesh::upload(gpu, layout, mesh);
+            let tile = mesh::build_tile_mesh(&summary);
+            let (uploaded, bytes) =
+                TileRenderMesh::upload(gpu, layout, tile, fingerprint);
             self.upload_bytes += bytes as usize;
+            built += 1;
             next.insert(key, uploaded);
         }
         self.tile_meshes = next;
+        if built > 0 {
+            log::debug!("远景瓦片上传: 新建/替换 {built} 块，当前 {}", self.tile_meshes.len());
+        }
         self.upload_ms += start.elapsed().as_secs_f32() * 1000.0;
     }
 
