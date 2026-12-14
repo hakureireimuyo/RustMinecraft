@@ -100,6 +100,8 @@
                         mesh_in_flight: 2,
                         mesh_reserved_bytes: 4096,
                         mesh_reserved_peak_bytes: 8192,
+                        far_tiles: 0,
+                        gpu_tile_bytes: 0,
                     },
                 },
             )

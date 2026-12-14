@@ -107,6 +107,7 @@ pub struct TileScheduler {
     deferred_backpressure: u64,
     published: HashMap<TileKey, TileSummary>,
     published_count: u64,
+    revision: u64,
     needs_reconcile: bool,
     tx: Sender<TileResult>,
     rx: Mutex<Receiver<TileResult>>,
@@ -135,6 +136,7 @@ impl TileScheduler {
             deferred_backpressure: 0,
             published: HashMap::new(),
             published_count: 0,
+            revision: 0,
             needs_reconcile: false,
             tx,
             rx: Mutex::new(rx),
@@ -157,6 +159,14 @@ impl TileScheduler {
 
     pub fn published(&self, key: TileKey) -> Option<&TileSummary> {
         self.published.get(&key)
+    }
+
+    pub fn summaries(&self) -> &HashMap<TileKey, TileSummary> {
+        &self.published
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn published_count(&self) -> u64 {
@@ -215,6 +225,7 @@ impl TileScheduler {
         self.reserved_bytes = 0;
         self.published.clear();
         self.published_count = 0;
+        self.revision = self.revision.wrapping_add(1);
         self.manual_jobs.clear();
         self.needs_reconcile = self.config.is_some();
     }
@@ -227,6 +238,7 @@ impl TileScheduler {
         self.reserved_bytes = 0;
         self.published.clear();
         self.published_count = 0;
+        self.revision = self.revision.wrapping_add(1);
         self.manual_jobs.clear();
         self.needs_reconcile = self.config.is_some();
     }
@@ -347,6 +359,7 @@ impl TileScheduler {
             }
             self.published.insert(result.key, result.summary);
             self.published_count += 1;
+            self.revision = self.revision.wrapping_add(1);
             self.needs_reconcile = true;
         }
     }

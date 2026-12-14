@@ -785,8 +785,16 @@ impl ApplicationHandler for App {
                 // 相机移动超过 QUEUE_SLACK 个区块才会重建。
                 // 远裁剪面由同一份 LOD 分层推导：渲染距离拉远时，地形不会先被裁掉。
                 let layout = self.settings.layout();
+                let far_radius = crate::world::terrain::tile::far_view_radius_blocks(
+                    layout.distance_blocks(),
+                );
                 if !preview {
-                    let zfar = layout.zfar_blocks(self.world.height());
+                    let zfar = layout
+                        .zfar_blocks(self.world.height())
+                        .max(crate::world::terrain::tile::far_zfar_blocks(
+                            far_radius,
+                            self.world.height(),
+                        ));
                     self.camera.zfar = zfar;
                     if let Some(free) = self.free.camera_mut() {
                         free.zfar = zfar;
@@ -810,6 +818,23 @@ impl ApplicationHandler for App {
                     Vec::new()
                 };
                 let stream_ms = stream_start.elapsed().as_secs_f32() * 1000.0;
+                if !preview && !self.free.active() {
+                    let viewport_height = self
+                        .graphics
+                        .as_ref()
+                        .map_or(1080.0, |g| g.gpu.size().1 as f32);
+                    let tile_config = crate::world::terrain::tile::TileSelectionConfig::for_view(
+                        camera.position.to_array(),
+                        viewport_height,
+                        camera.fov_y,
+                        far_radius,
+                        self.world.height(),
+                        4096,
+                    );
+                    self.world
+                        .tile_scheduler_mut()
+                        .advance_view(tile_config, Instant::now() + Duration::from_millis(2));
+                }
 
                 // ---- 6. 渲染 ----
                 let stats = self.graphics.as_ref().map(|g| g.renderer.stats).unwrap_or_default();
@@ -900,6 +925,12 @@ impl ApplicationHandler for App {
                             stream_chunk,
                             layout.detail_blocks(),
                             layout.distance_blocks(),
+                        );
+                        renderer.update_tiles(
+                            gpu,
+                            world.tile_scheduler(),
+                            layout.distance_blocks() as f32,
+                            far_radius,
                         );
                     }
                     mesh_ms = mesh_start.elapsed().as_secs_f32() * 1000.0;

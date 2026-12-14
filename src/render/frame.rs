@@ -52,6 +52,13 @@ impl Renderer {
                 cluster.mesh.draw(&mut pass);
             }
         }
+        for tile in self.tile_meshes.values() {
+            let offset = tile.relative_offset([anchor.x, anchor.y, anchor.z]);
+            if light_frustum.intersects_aabb(offset + tile.min_local, offset + tile.max_local) {
+                pass.set_bind_group(2, &tile.bind_group, &[]);
+                tile.mesh.draw(&mut pass);
+            }
+        }
     }
 
     pub fn render(
@@ -98,8 +105,14 @@ impl Renderer {
         let snapshot_backface_culling =
             snapshot_view && self.pipelines.culls_backfaces(self.settings.mode);
         // 预览保留原来的「按远裁剪面取比例」的雾；游戏内雾由 LOD 分层决定。
+        // S5 远景瓦片启用后，雾延伸到新的粗覆盖半径，避免远瓦片被近景雾完全吞掉。
         let (fog_start, fog_end) = if self.preview {
             (camera.zfar * 0.12, camera.zfar * 0.88)
+        } else if self.tile_far_radius > self.layout.extent_blocks() {
+            (
+                (self.tile_far_radius * 0.5).max(self.layout.fog_blocks().0),
+                self.tile_far_radius * 0.95,
+            )
         } else {
             self.layout.fog_blocks()
         };
@@ -172,6 +185,7 @@ impl Renderer {
             });
 
         let mut drawn = 0usize;
+        let mut far_tiles = 0usize;
         let mut culled = 0usize;
         let mut occluded_cells = 0usize;
         let mut in_view_cells = 0usize;
@@ -342,6 +356,25 @@ impl Renderer {
                 draws += runs;
                 drawn += usize::from(runs > 0);
             }
+            for tile in self.tile_meshes.values() {
+                let offset = tile.relative_offset([anchor.x, anchor.y, anchor.z]);
+                let min = offset + tile.min_local;
+                let max = offset + tile.max_local;
+                if !culling_frustum.intersects_aabb(min, max) {
+                    culled += 1;
+                    continue;
+                }
+                let nearest = culling_eye.clamp(min, max);
+                if culling_eye.distance(nearest) < self.tile_near_radius {
+                    continue;
+                }
+                pass.set_bind_group(2, &tile.bind_group, &[]);
+                tile.mesh.draw(&mut pass);
+                triangles += tile.mesh.index_count as usize / 3;
+                draws += 1;
+                drawn += 1;
+                far_tiles += 1;
+            }
             cull_ms = cull_start.elapsed().as_secs_f32() * 1000.0;
 
         }
@@ -369,6 +402,7 @@ impl Renderer {
         self.stats = RenderStats {
             clusters: self.clusters.len() + self.retired.len(),
             drawn,
+            far_tiles,
             culled,
             occluded_cells,
             in_view_cells,

@@ -34,6 +34,7 @@ use crate::texture::MaterialLibrary;
 use crate::settings::Settings;
 
 use cluster::{ClusterMesh, ClusterMeshResult, ClusterPos, PartialCluster, PendingUpload};
+use tile::TileRenderMesh;
 
 pub(crate) use clock::DAY_CYCLE_SECONDS;
 pub(crate) use shadow::time_at_elevation;
@@ -48,6 +49,7 @@ pub mod mesh;
 pub mod pipeline;
 mod post;
 mod shadow;
+mod tile;
 pub(crate) mod sky;
 pub mod timing;
 pub mod uniforms;
@@ -57,6 +59,7 @@ pub struct RenderStats {
     pub clusters: usize,
     /// 实际绘制的聚簇数
     pub drawn: usize,
+    pub far_tiles: usize,
     pub culled: usize,
     /// 视锥内和被 Hi-Z 遮挡的非空剔除单元数
     pub in_view_cells: usize,
@@ -171,6 +174,8 @@ pub struct MemoryUsage {
     pub mesh_in_flight: usize,
     pub mesh_reserved_bytes: u64,
     pub mesh_reserved_peak_bytes: u64,
+    pub far_tiles: usize,
+    pub gpu_tile_bytes: u64,
 }
 
 pub struct Renderer {
@@ -187,6 +192,11 @@ pub struct Renderer {
     clusters: HashMap<ClusterPos, Option<ClusterMesh>>,
     partial: HashMap<ClusterPos, PartialCluster>,
     stale_clusters: Vec<ClusterPos>,
+    tile_meshes: HashMap<crate::world::terrain::tile::TileKey, TileRenderMesh>,
+    tile_keys: Vec<crate::world::terrain::tile::TileKey>,
+    tile_revision: u64,
+    tile_near_radius: f32,
+    tile_far_radius: f32,
     mesh_tx: Sender<ClusterMeshResult>,
     mesh_rx: Mutex<Receiver<ClusterMeshResult>>,
     mesh_reserved_bytes: usize,
@@ -348,6 +358,11 @@ impl Renderer {
             clusters: HashMap::new(),
             partial: HashMap::new(),
             stale_clusters: Vec::with_capacity(64),
+            tile_meshes: HashMap::new(),
+            tile_keys: Vec::new(),
+            tile_revision: u64::MAX,
+            tile_near_radius: 0.0,
+            tile_far_radius: 0.0,
             mesh_tx,
             mesh_rx: Mutex::new(mesh_rx),
             mesh_reserved_bytes: 0,
@@ -558,6 +573,11 @@ impl Renderer {
         {
             gpu_cluster_bytes += cluster.mesh.byte_size() + 16;
         }
+        let gpu_tile_bytes: u64 = self
+            .tile_meshes
+            .values()
+            .map(|tile| tile.mesh.byte_size() + 16)
+            .sum();
         let (width, height) = (
             u64::from(self.size.0.max(1)),
             u64::from(self.size.1.max(1)),
@@ -585,6 +605,8 @@ impl Renderer {
             mesh_in_flight: self.mesh_in_flight,
             mesh_reserved_bytes: self.mesh_reserved_bytes as u64,
             mesh_reserved_peak_bytes: self.mesh_reserved_peak_bytes as u64,
+            far_tiles: self.tile_meshes.len(),
+            gpu_tile_bytes,
         }
     }
 

@@ -131,6 +131,38 @@ pub struct TileSelectionConfig {
     pub near_plane_blocks: f32,
 }
 
+/// 默认远景覆盖半径：至少 4096 方块，随近景距离扩大，封顶 8192。
+pub fn far_view_radius_blocks(distance_blocks: i32) -> f32 {
+    distance_blocks
+        .saturating_mul(2)
+        .clamp(4096, 8192) as f32
+}
+
+pub fn far_zfar_blocks(far_radius_blocks: f32, world_height: usize) -> f32 {
+    far_radius_blocks.hypot(world_height as f32) + 64.0
+}
+
+impl TileSelectionConfig {
+    pub fn for_view(
+        camera: [f32; 3],
+        viewport_height_px: f32,
+        vertical_fov_rad: f32,
+        view_radius_blocks: f32,
+        world_height: usize,
+        max_tiles: usize,
+    ) -> Self {
+        Self {
+            camera,
+            viewport_height_px,
+            vertical_fov_rad,
+            view_radius_blocks,
+            world_height,
+            max_tiles,
+            near_plane_blocks: 0.5,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TileSelection {
     pub leaves: Vec<TileKey>,

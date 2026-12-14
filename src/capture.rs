@@ -91,10 +91,19 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
             spec.pitch_degrees.to_radians(),
         );
     }
+    let far_radius = crate::world::terrain::tile::far_view_radius_blocks(
+        renderer.layout().distance_blocks(),
+    );
     if let Some(profile) = preview {
         renderer.bake_preview(&gpu, &world, profile.size, camera.position);
     } else {
-        camera.zfar = renderer.layout().zfar_blocks(world.height());
+        camera.zfar = renderer
+            .layout()
+            .zfar_blocks(world.height())
+            .max(crate::world::terrain::tile::far_zfar_blocks(
+                far_radius,
+                world.height(),
+            ));
     }
 
     log::info!(
@@ -123,6 +132,17 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
                 BUDGET_SURFACE,
                 started + STREAM_TIME_BUDGET,
             );
+            let tile_config = crate::world::terrain::tile::TileSelectionConfig::for_view(
+                camera.position.to_array(),
+                height as f32,
+                camera.fov_y,
+                far_radius,
+                world.height(),
+                4096,
+            );
+            world
+                .tile_scheduler_mut()
+                .advance_view(tile_config, Instant::now() + Duration::from_millis(2));
             renderer.update(
                 &gpu,
                 &world,
@@ -130,6 +150,12 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
                 center,
                 layout.detail_blocks(),
                 layout.distance_blocks(),
+            );
+            renderer.update_tiles(
+                &gpu,
+                world.tile_scheduler(),
+                layout.distance_blocks() as f32,
+                far_radius,
             );
         }
         renderer.render(&mut gpu, &camera, UiFrame::default(), None);
@@ -139,6 +165,20 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
         }
     }
 
+    let stats = renderer.stats;
+    let tiles = world.tile_scheduler();
+    log::info!(
+        "capture: chunks={} full={} surface={} pending={} far_tiles={} tile_cache={} tile_pending={} tile_active={} tile_stale={}",
+        world.loaded_count(),
+        world.full_count(),
+        world.surface_count(),
+        world.pending_count(),
+        stats.far_tiles,
+        tiles.published_len(),
+        tiles.pending_count(),
+        tiles.active_count(),
+        tiles.dropped_stale(),
+    );
     let (width, height, pixels) = renderer.read_capture(&gpu)?;
     if let Some(dir) = capture.path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|err| format!("{}: {err}", dir.display()))?;

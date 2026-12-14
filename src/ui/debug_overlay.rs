@@ -68,6 +68,7 @@ pub fn build(info: DebugInfo<'_>) -> String {
          LOD {}  FOG {:.0}-{:.0} M\n\
          CHUNKS {} (FULL {} / SURF {}) {:.0} MB\n\
          PENDING {}  CLUSTERS {}  DRAWN {}  CULLED {}\n\
+         FAR TILES {}  TILE CACHE {}  TILE PENDING {}  TILE ACTIVE {}  TILE STALE {}\n\
          OCCLUDED CELLS {} / {} IN VIEW   CULL {:.2} MS   HIZ {:.2} MS\n\
          TRIS {}\n\
          ESC SETTINGS   M MODE   V VSYNC   F4 FREE VIEW   T COMMANDS",
@@ -94,7 +95,7 @@ pub fn build(info: DebugInfo<'_>) -> String {
         layout.detail_blocks(),
         layout.distance_chunks(),
         layout.distance_blocks(),
-        layout.zfar_blocks(world.height()),
+        camera.zfar,
         layout.summary(),
         layout.fog_blocks().0,
         layout.fog_blocks().1,
@@ -106,6 +107,11 @@ pub fn build(info: DebugInfo<'_>) -> String {
         stats.clusters,
         stats.drawn,
         stats.culled,
+        stats.far_tiles,
+        world.tile_scheduler().published_len(),
+        world.tile_scheduler().pending_count(),
+        world.tile_scheduler().active_count(),
+        world.tile_scheduler().dropped_stale(),
         stats.occluded_cells,
         stats.in_view_cells,
         stats.cull_ms,
