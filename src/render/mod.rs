@@ -230,6 +230,8 @@ pub struct Renderer {
     tile_frame: u64,
     tile_near_radius: f32,
     tile_far_radius: f32,
+    /// 每次聚簇/瓦片网格内容变化时递增；Hi-Z 快照只在同一代几何内复用。
+    geometry_generation: u64,
     origin_slots: OriginSlots,
     origin_buffer: wgpu::Buffer,
     origin_bind_group: wgpu::BindGroup,
@@ -419,6 +421,7 @@ impl Renderer {
             tile_frame: 0,
             tile_near_radius: 0.0,
             tile_far_radius: 0.0,
+            geometry_generation: 0,
             origin_slots: OriginSlots::default(),
             origin_buffer,
             origin_bind_group,
@@ -455,6 +458,7 @@ impl Renderer {
     }
 
     pub(super) fn retire_all_cluster_meshes(&mut self) {
+        let cleared = !self.clusters.is_empty() || !self.retired.is_empty();
         for cluster in self.clusters.drain().filter_map(|(_, mesh)| mesh) {
             self.cluster_pool.retire_mesh(cluster.mesh, self.cluster_frame);
             self.origin_slots.free(cluster.origin_slot);
@@ -463,6 +467,13 @@ impl Renderer {
             self.cluster_pool.retire_mesh(cluster.mesh, self.cluster_frame);
             self.origin_slots.free(cluster.origin_slot);
         }
+        if cleared {
+            self.mark_geometry_changed();
+        }
+    }
+
+    pub(super) fn mark_geometry_changed(&mut self) {
+        self.geometry_generation = self.geometry_generation.wrapping_add(1);
     }
 
     fn prepare_origin_buffer(&mut self, gpu: &GpuContext) {

@@ -335,6 +335,7 @@ impl Renderer {
                 }
             }));
         let mut shadows_stale = false;
+        let mut geometry_changed = false;
         for cp in self.stale_clusters.drain(..) {
             self.pending_uploads.retain(|upload| upload.cp != cp);
             if let Some(Some(m)) = self.clusters.remove(&cp) {
@@ -343,9 +344,13 @@ impl Renderer {
                 } else {
                     self.cluster_pool.retire_mesh(m.mesh, self.cluster_frame);
                     self.origin_slots.free(m.origin_slot);
+                    geometry_changed = true;
                     shadows_stale = true;
                 }
             }
+        }
+        if geometry_changed {
+            self.mark_geometry_changed();
         }
         let out_of_range: Vec<ClusterPos> = self
             .retired
@@ -357,6 +362,7 @@ impl Renderer {
             if let Some(old) = self.retired.remove(&cp) {
                 self.cluster_pool.retire_mesh(old.mesh, self.cluster_frame);
                 self.origin_slots.free(old.origin_slot);
+                self.mark_geometry_changed();
                 shadows_stale = true;
             }
         }
@@ -537,6 +543,7 @@ impl Renderer {
     }
 
     fn upload_cluster(&mut self, gpu: &GpuContext, cp: ClusterPos, mut p: PartialCluster) {
+        self.mark_geometry_changed();
         // 鏂板嚑浣曞氨缁紝鏃?LOD 鐨勮繃娓″嚑浣曞彲浠ラ€€鍦轰簡銆?
         let replaced = if let Some(old) = self.retired.remove(&cp) {
             self.cluster_pool.retire_mesh(old.mesh, self.cluster_frame);

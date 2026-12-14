@@ -35,17 +35,48 @@ impl SightCone {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct CameraBinding {
+    viewport: (u32, u32),
+    fov_y: u32,
+    znear: u32,
+    zfar: u32,
+}
+
+impl CameraBinding {
+    pub fn new(camera: &Camera, viewport: (u32, u32)) -> Self {
+        Self {
+            viewport,
+            fov_y: camera.fov_y.to_bits(),
+            znear: camera.znear.to_bits(),
+            zfar: camera.zfar.to_bits(),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Snapshot {
     eye: Vec3,
     radii_squared: HashMap<Id, f32>,
     /// 后台线程完成一次判定的耗时
     classify_ms: f32,
+    camera: Option<CameraBinding>,
+    geometry_generation: u64,
 }
 
 impl Snapshot {
     pub fn displacement_squared(&self, eye: Vec3) -> f32 {
         self.eye.distance_squared(eye)
+    }
+
+    pub fn matches(
+        &self,
+        camera: &Camera,
+        viewport: (u32, u32),
+        geometry_generation: u64,
+    ) -> bool {
+        self.camera == Some(CameraBinding::new(camera, viewport))
+            && self.geometry_generation == geometry_generation
     }
 
     pub fn hides(&self, id: &Id, displacement_squared: f32) -> bool {
@@ -155,11 +186,13 @@ impl HiZ {
         vp: Mat4,
         camera: &Camera,
         eye: Vec3,
+        geometry_generation: u64,
         timestamp_writes: Option<wgpu::ComputePassTimestampWrites<'_>>,
         candidates: Vec<(Id, Vec3, Vec3)>,
     ) {
         let (w, h) = self.size;
         let cone = SightCone::new(camera, h);
+        let binding = CameraBinding::new(camera, self.size);
         let (tw, th) = (w.div_ceil(TILE), h.div_ceil(TILE));
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -198,7 +231,13 @@ impl HiZ {
                         })
                         .collect();
                     let classify_ms = started.elapsed().as_secs_f32() * 1000.0;
-                    Snapshot { eye, radii_squared, classify_ms }
+                    Snapshot {
+                        eye,
+                        radii_squared,
+                        classify_ms,
+                        camera: Some(binding),
+                        geometry_generation,
+                    }
                 }));
             });
         });

@@ -271,13 +271,16 @@ impl Renderer {
         } else {
             ready
         };
-        let hidden = self.hiz.as_ref().map(hiz::HiZ::hidden);
+        let geometry_generation = self.geometry_generation;
+        let hidden = self
+            .hiz
+            .as_ref()
+            .map(hiz::HiZ::hidden)
+            .filter(|snapshot| {
+                snapshot.matches(culling_camera, gpu.size(), geometry_generation)
+            });
         let hiz_ms = self.hiz.as_ref().map_or(0.0, hiz::HiZ::last_ms);
-        let displacement = if snapshot_view {
-            0.0
-        } else {
-            hidden.map_or(0.0, |s| s.displacement_squared(culling_eye))
-        };
+        let displacement = hidden.map_or(0.0, |s| s.displacement_squared(culling_eye));
         let mut candidates = Vec::new();
 
         // 只有上一帧的时间戳已经读回来，才录制新的一帧，避免覆盖暂存缓冲。
@@ -534,10 +537,15 @@ impl Renderer {
 
         if capture {
             let writes = compute_stamp(timers, record_gpu, &mut stamp_mask, timing::Span::Hiz);
-            self.hiz
-                .as_mut()
-                .unwrap()
-                .capture(&mut encoder, culling_view_proj, camera, culling_eye, writes, candidates);
+            self.hiz.as_mut().unwrap().capture(
+                &mut encoder,
+                culling_view_proj,
+                culling_camera,
+                culling_eye,
+                geometry_generation,
+                writes,
+                candidates,
+            );
         }
 
         if !ui.is_empty() {

@@ -75,6 +75,8 @@
                 eye: Vec3::ZERO,
                 radii_squared: HashMap::from([(id, edge_r2)]),
                 classify_ms: 0.0,
+                camera: None,
+                geometry_generation: 0,
             };
             assert!(snapshot.hides(&id, 0.0));
             for y in [-1.3, 1.3] {
@@ -85,11 +87,37 @@
             eye: Vec3::ZERO,
             radii_squared: HashMap::from([(id, r2)]),
             classify_ms: 0.0,
+            camera: None,
+            geometry_generation: 0,
         };
         for axis in [Vec3::Y, -Vec3::Y, Vec3::X, Vec3::Z] {
             assert!(snapshot.hides(&id, snapshot.displacement_squared(axis * 0.1)));
             assert!(!snapshot.hides(&id, snapshot.displacement_squared(axis * 1.3)));
         }
+    }
+
+    #[test]
+    fn snapshot_is_bound_to_camera_projection_and_geometry_generation() {
+        let camera = Camera::new(Vec3::ZERO, 0.0, 0.0);
+        let viewport = (1280, 720);
+        let snapshot = Snapshot {
+            eye: camera.position,
+            radii_squared: HashMap::from([([[0; 3]; 2], 1.0)]),
+            classify_ms: 0.0,
+            camera: Some(CameraBinding::new(&camera, viewport)),
+            geometry_generation: 7,
+        };
+        assert!(snapshot.matches(&camera, viewport, 7));
+        assert!(snapshot.hides(&[[0; 3]; 2], 0.0));
+
+        let mut changed_fov = camera.clone();
+        changed_fov.fov_y += 0.1;
+        assert!(!snapshot.matches(&changed_fov, viewport, 7));
+        let mut changed_clip = camera.clone();
+        changed_clip.zfar += 1.0;
+        assert!(!snapshot.matches(&changed_clip, viewport, 7));
+        assert!(!snapshot.matches(&camera, (1920, 1080), 7));
+        assert!(!snapshot.matches(&camera, viewport, 8));
     }
 
     #[test]
@@ -170,6 +198,7 @@
             projection,
             &camera,
             Vec3::ZERO,
+            7,
             None,
             vec![
                 (

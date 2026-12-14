@@ -93,6 +93,7 @@ impl super::Renderer {
         let start = Instant::now();
         let mut next = HashMap::with_capacity(adjusted.len());
         let mut built = 0usize;
+        let mut geometry_changed = false;
         for summary in adjusted {
             let key = summary.key;
             let fingerprint = mesh::summary_mesh_fingerprint(&summary);
@@ -103,6 +104,7 @@ impl super::Renderer {
                 }
                 self.tile_pool.retire_mesh(existing.mesh, self.tile_frame);
                 self.origin_slots.free(existing.origin_slot);
+                geometry_changed = true;
             }
             let tile = mesh::build_tile_mesh(&summary);
             let Some((uploaded, bytes)) = TileRenderMesh::upload(
@@ -117,12 +119,19 @@ impl super::Renderer {
             };
             self.upload_bytes += bytes as usize;
             built += 1;
+            geometry_changed = true;
             next.insert(key, uploaded);
         }
         let obsolete = std::mem::replace(&mut self.tile_meshes, next);
+        if !obsolete.is_empty() {
+            geometry_changed = true;
+        }
         for (_, mesh) in obsolete {
             self.tile_pool.retire_mesh(mesh.mesh, self.tile_frame);
             self.origin_slots.free(mesh.origin_slot);
+        }
+        if geometry_changed {
+            self.mark_geometry_changed();
         }
         if built > 0 {
             log::debug!("远景瓦片上传: 新建/替换 {built} 块，当前 {}", self.tile_meshes.len());
