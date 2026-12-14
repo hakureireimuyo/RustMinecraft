@@ -51,6 +51,16 @@ pub fn greedy() -> bool {
     std::env::var("MC_NO_GREEDY").is_err()
 }
 
+/// S5 远景粗覆盖半径（`MC_FAR_RADIUS`，方块）；未设置时跟随近景距离推导。
+pub fn far_radius_blocks() -> Option<f32> {
+    std::env::var("MC_FAR_RADIUS")
+        .ok()?
+        .parse::<f32>()
+        .ok()
+        .filter(|value| value.is_finite())
+        .map(|value| value.clamp(1024.0, 32768.0))
+}
+
 /// 性能日志目录（`MC_METRICS_DIR`，默认 `metrics/`）。
 pub fn metrics_dir() -> PathBuf {
     std::env::var("MC_METRICS_DIR").unwrap_or_else(|_| "metrics".into()).into()

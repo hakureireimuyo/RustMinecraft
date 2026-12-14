@@ -785,9 +785,11 @@ impl ApplicationHandler for App {
                 // 相机移动超过 QUEUE_SLACK 个区块才会重建。
                 // 远裁剪面由同一份 LOD 分层推导：渲染距离拉远时，地形不会先被裁掉。
                 let layout = self.settings.layout();
-                let far_radius = crate::world::terrain::tile::far_view_radius_blocks(
-                    layout.distance_blocks(),
-                );
+                let far_radius = crate::config::far_radius_blocks().unwrap_or_else(|| {
+                    crate::world::terrain::tile::far_view_radius_blocks(
+                        layout.distance_blocks(),
+                    )
+                });
                 if !preview {
                     let zfar = layout
                         .zfar_blocks(self.world.height())

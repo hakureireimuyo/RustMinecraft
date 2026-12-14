@@ -91,9 +91,11 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
             spec.pitch_degrees.to_radians(),
         );
     }
-    let far_radius = crate::world::terrain::tile::far_view_radius_blocks(
-        renderer.layout().distance_blocks(),
-    );
+    let far_radius = crate::config::far_radius_blocks().unwrap_or_else(|| {
+        crate::world::terrain::tile::far_view_radius_blocks(
+            renderer.layout().distance_blocks(),
+        )
+    });
     if let Some(profile) = preview {
         renderer.bake_preview(&gpu, &world, profile.size, camera.position);
     } else {
