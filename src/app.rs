@@ -460,6 +460,7 @@ impl ApplicationHandler for App {
                 preview: self.preview.is_some(),
                 greedy: crate::config::greedy(),
                 post: crate::config::post(),
+                terrain_seed: self.terrain_config.seed,
             },
         );
         if let Some(session) = &self.preview {

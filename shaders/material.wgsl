@@ -69,6 +69,25 @@ fn specular_sun(n: vec3<f32>, view: vec3<f32>, roughness: f32, f0: vec3<f32>) ->
     return sun_color() * globals.sun_light.w * nl * distribution * visibility * fresnel;
 }
 
+// 两个宏观尺度共用绝对世界坐标与地形种子：4～32 方块轻微色差，
+// 64～512 方块按海拔和坡度在湿润绿、干燥暖色和裸岩色之间过渡。
+fn macro_tint(world_abs: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
+    let seed = globals.terrain_seed.x;
+    let seed_offset = vec2<f32>(f32(seed & 0xffffu), f32(seed >> 16u)) * 0.013;
+    let xz = world_abs.xz;
+    let mid = value_noise(xz / 18.0 + seed_offset) * 2.0 - 1.0;
+    let low = value_noise(xz / 160.0 + seed_offset * 2.3) * 2.0 - 1.0;
+    let altitude = clamp((world_abs.y - 72.0) / 180.0, 0.0, 1.0);
+    let slope = 1.0 - clamp(abs(normal.y), 0.0, 1.0);
+    let dryness = clamp(0.42 + 0.28 * low + 0.22 * altitude, 0.0, 1.0);
+    let lush = vec3<f32>(0.97, 1.0, 0.93);
+    let dry = vec3<f32>(1.05, 0.98, 0.86);
+    let rock = vec3<f32>(0.96, 0.96, 1.0);
+    let broad = mix(lush, dry, dryness);
+    let tint = mix(broad, rock, smoothstep(0.35, 0.75, slope) * 0.35);
+    return tint * vec3<f32>(1.0 + 0.04 * mid, 1.0 + 0.035 * mid, 1.0 + 0.02 * mid);
+}
+
 // 近景保持最近邻放大的像素边缘；屏幕足迹变大后过渡到全线性各向异性采样。
 // 只在过渡带同时采样两次，近/远各自只采样一次。
 fn sample_color_blended(uv: vec2<f32>, layer: u32, dx: vec2<f32>, dy: vec2<f32>, weight: f32) -> vec4<f32> {
@@ -114,6 +133,8 @@ fn fs_textured(in: VertexOutput) -> @location(0) vec4<f32> {
     let dx = dpdx(in.uv);
     let dy = dpdy(in.uv);
     let dist = distance(globals.camera_pos_far.xyz, in.world_pos);
+    let world_abs = in.world_pos + vec3<f32>(globals.camera_anchor.xyz);
+    let macro_color = macro_tint(world_abs, in.normal);
     let texel_footprint = max(length(dx), length(dy)) * f32(in.face_info.y);
     let linear_weight = smoothstep(0.45, 0.85, texel_footprint);
     var uv = in.uv;
@@ -141,6 +162,7 @@ fn fs_textured(in: VertexOutput) -> @location(0) vec4<f32> {
     if texel.a < ALPHA_CUTOFF {
         discard;
     }
+    let albedo = texel.rgb * macro_color;
 
     // 粗 LOD 没有 AO。近处缝隙压暗，远处平滑过渡到无遮挡。
     let occlusion = (1.0 - in.ao * in.ao) * (1.0 - smoothstep(100.0, 210.0, dist));
@@ -154,16 +176,16 @@ fn fs_textured(in: VertexOutput) -> @location(0) vec4<f32> {
     }
     let ambient = sky_light * (1.0 - 0.78 * occlusion) * ambient_shadow * material_ao;
     let direct = sun_light * (1.0 - 0.62 * occlusion) * visibility;
-    var lit_color = texel.rgb * (ambient + direct);
+    var lit_color = albedo * (ambient + direct);
     if globals.material_flags.y != 0u {
         let p = sample_surface_blended(uv, in.layer, dx, dy, linear_weight);
         let roughness = (1.0 - p.r) * (1.0 - p.r);
-        let f0 = mix(vec3<f32>(p.g), texel.rgb, p.b);
+        let f0 = mix(vec3<f32>(p.g), albedo, p.b);
         let view = normalize(globals.camera_pos_far.xyz - in.world_pos);
         let specular = specular_sun(surface_normal, view, roughness, f0)
             * visibility * (1.0 - smoothstep(80.0, 220.0, dist));
         lit_color = lit_color * (1.0 - p.b) * (1.0 - f0)
-            + specular + texel.rgb * p.a;
+            + specular + albedo * p.a;
     }
 
     // 在同一线性色彩空间中混合雾色和天空清屏色。

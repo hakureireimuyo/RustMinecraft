@@ -47,6 +47,8 @@ pub struct Globals {
     pub shadow_splits: [f32; 4],
     /// x: pixel height parallax; y: normal/AO, reflectance and emission.
     pub material_flags: [u32; 4],
+    /// x = 地形种子，用于宏观材质的确定性相位。
+    pub terrain_seed: [u32; 4],
 }
 
 impl Globals {

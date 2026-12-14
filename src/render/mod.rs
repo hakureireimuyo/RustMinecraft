@@ -131,6 +131,8 @@ pub struct RendererOptions {
     pub greedy: bool,
     /// HDR 后处理（曝光/泛光/色调映射）。关闭后只做直通合成。
     pub post: bool,
+    /// 地形种子，驱动与生成器一致的宏观材质相位。
+    pub terrain_seed: u32,
 }
 
 /// 离屏渲染目标：`minecraft capture` 不创建窗口，直接画到这里再读回。
@@ -217,6 +219,7 @@ pub struct Renderer {
     greedy: bool,
     /// 地形预览使用固定分层，行为与游戏内设置无关。
     preview: bool,
+    terrain_seed: u32,
     layout: LodLayout,
     clusters: HashMap<ClusterPos, Option<ClusterMesh>>,
     partial: HashMap<ClusterPos, PartialCluster>,
@@ -404,6 +407,7 @@ impl Renderer {
             pipelines,
             greedy: options.greedy,
             preview: options.preview,
+            terrain_seed: options.terrain_seed,
             layout: if options.preview {
                 LodLayout::from_chunk_radii(8, 128)
             } else {

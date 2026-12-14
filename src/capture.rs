@@ -55,6 +55,7 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
             preview: preview.is_some(),
             greedy: config::greedy(),
             post: capture.post && config::post(),
+            terrain_seed: seed,
         },
     );
     let (width, height) = gpu.size();

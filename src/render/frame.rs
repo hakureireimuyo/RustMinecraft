@@ -202,6 +202,7 @@ impl Renderer {
             fog: [fog_start, fog_end, 0.0, 0.0],
             shadow_splits: shadow::splits(),
             material_flags: [self.settings.parallax as u32, self.settings.surface_shading as u32, 0, 0],
+            terrain_seed: [self.terrain_seed, 0, 0, 0],
         };
         gpu.queue
             .write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&globals));

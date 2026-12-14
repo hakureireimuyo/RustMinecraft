@@ -25,6 +25,7 @@ struct Globals {
     fog: vec4<f32>,
     shadow_splits: vec4<f32>,
     material_flags: vec4<u32>,
+    terrain_seed: vec4<u32>,
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;
