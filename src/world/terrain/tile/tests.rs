@@ -6,6 +6,7 @@ fn synthetic_summary(key: TileKey, error: u16) -> TileSummary {
     TileSummary {
         key,
         height_grid: vec![32; GRID * GRID],
+        layers: Vec::new(),
         min_height: 32,
         max_height: 32,
         min_solid: 0,
@@ -58,6 +59,9 @@ fn generated_tile_summary_is_deterministic_and_shared_edges_match() {
     let a = terrain.tile_summary(key);
     assert_eq!(a, terrain.tile_summary(key));
     assert_eq!(a.height_grid.len(), GRID * GRID);
+    assert!(!a.layers.is_empty());
+    assert_eq!(a.layers[0].top.len(), GRID * GRID);
+    assert_eq!(a.layers[0].bottom.len(), GRID * GRID);
     assert!(a.max_height > 0 && a.max_height <= 512);
     assert!(a.min_height <= a.max_height);
     assert!(!a.solid_bands.is_empty());

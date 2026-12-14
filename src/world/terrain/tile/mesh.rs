@@ -13,6 +13,7 @@ use super::{TileKey, TileSelection, TileSummary};
 
 const GRID: usize = TILE_SAMPLE_CELLS + 1;
 const TOP_FACE: u32 = 2;
+const BOTTOM_FACE: u32 = 3;
 const AO_LEVEL: u8 = 4;
 const AREA: u8 = 1;
 
@@ -63,54 +64,101 @@ fn dominant_material(summary: &TileSummary) -> BlockId {
         .map_or(block::GRASS, |(id, _)| *id)
 }
 
-/// 由单块摘要构建顶面高度场。边界 2∶1 约束由调用方在共享边上预先处理高度网格。
+/// 由摘要构建远景瓦片网格：各实体层顶面 + 悬空层底面。
+/// 边界 2∶1 约束由调用方在共享边上预先处理高度网格。
 pub fn build_tile_mesh(summary: &TileSummary) -> TileMesh {
     let key = summary.key;
     let step = key.sample_step() as usize;
     let width = key.width_blocks();
     let [ox, oz] = key.origin();
     let material = dominant_material(summary);
-    let mut vertices = Vec::with_capacity(TILE_SAMPLE_CELLS * TILE_SAMPLE_CELLS * 4);
-    let mut indices = Vec::with_capacity(TILE_SAMPLE_CELLS * TILE_SAMPLE_CELLS * 6);
+    let cell_count = TILE_SAMPLE_CELLS * TILE_SAMPLE_CELLS;
+    let mut vertices = Vec::with_capacity(cell_count * 4);
+    let mut indices = Vec::with_capacity(cell_count * 6);
     let mut quads = 0u32;
     let mut min_y = u16::MAX;
     let mut max_y = 0u16;
 
-    for iz in 0..TILE_SAMPLE_CELLS {
-        for ix in 0..TILE_SAMPLE_CELLS {
-            let h00 = summary.height_grid[iz * GRID + ix];
-            let h10 = summary.height_grid[iz * GRID + ix + 1];
-            let h01 = summary.height_grid[(iz + 1) * GRID + ix];
-            let h11 = summary.height_grid[(iz + 1) * GRID + ix + 1];
-            if h00 == 0 && h10 == 0 && h01 == 0 && h11 == 0 {
-                continue;
+    let fallback_top;
+    let layers: Vec<(&[u16], &[u16])> = if summary.layers.is_empty() {
+        fallback_top = summary.height_grid.clone();
+        vec![(&fallback_top, &[]) ]
+    } else {
+        summary
+            .layers
+            .iter()
+            .map(|layer| (layer.top.as_slice(), layer.bottom.as_slice()))
+            .collect()
+    };
+
+    for (layer_index, (top, bottom)) in layers.into_iter().enumerate() {
+        let has_bottom = layer_index > 0 || bottom.iter().any(|&height| height > 0);
+        for iz in 0..TILE_SAMPLE_CELLS {
+            for ix in 0..TILE_SAMPLE_CELLS {
+                let h00 = top[iz * GRID + ix];
+                let h10 = top[iz * GRID + ix + 1];
+                let h01 = top[(iz + 1) * GRID + ix];
+                let h11 = top[(iz + 1) * GRID + ix + 1];
+                if h00 == 0 || h10 == 0 || h01 == 0 || h11 == 0 {
+                    continue;
+                }
+                let x0 = u16::try_from(ix * step).expect("瓦片边长超出 u16");
+                let x1 = u16::try_from((ix + 1) * step).expect("瓦片边长超出 u16");
+                let z0 = u16::try_from(iz * step).expect("瓦片边长超出 u16");
+                let z1 = u16::try_from((iz + 1) * step).expect("瓦片边长超出 u16");
+
+                // 顶面顺序与 mesher FACES[2] 一致：(0,1),(1,1),(1,0),(0,0)。
+                let top_corners = [
+                    [x0, h01, z1],
+                    [x1, h11, z1],
+                    [x1, h10, z0],
+                    [x0, h00, z0],
+                ];
+                let base = vertices.len() as u32;
+                for corner in top_corners {
+                    min_y = min_y.min(corner[1]);
+                    max_y = max_y.max(corner[1]);
+                    vertices.push(Vertex::new(corner, TOP_FACE, AO_LEVEL, material, AREA));
+                }
+                indices.extend([
+                    base + 1,
+                    base + 2,
+                    base + 3,
+                    base + 1,
+                    base + 3,
+                    base,
+                ]);
+                quads += 1;
+
+                if has_bottom && bottom.len() == GRID * GRID {
+                    let b00 = bottom[iz * GRID + ix];
+                    let b10 = bottom[iz * GRID + ix + 1];
+                    let b01 = bottom[(iz + 1) * GRID + ix];
+                    let b11 = bottom[(iz + 1) * GRID + ix + 1];
+                    // 底面顺序与 mesher FACES[3] 一致：(0,0),(1,0),(1,1),(0,1)。
+                    let bottom_corners = [
+                        [x0, b00, z0],
+                        [x1, b10, z0],
+                        [x1, b11, z1],
+                        [x0, b01, z1],
+                    ];
+                    let base = vertices.len() as u32;
+                    for corner in bottom_corners {
+                        min_y = min_y.min(corner[1]);
+                        max_y = max_y.max(corner[1]);
+                        vertices.push(Vertex::new(corner, BOTTOM_FACE, AO_LEVEL, material, AREA));
+                    }
+                    indices.extend([
+                        base + 1,
+                        base + 2,
+                        base + 3,
+                        base + 1,
+                        base + 3,
+                        base,
+                    ]);
+                    quads += 1;
+                }
             }
-            let x0 = u16::try_from(ix * step).expect("瓦片边长超出 u16");
-            let x1 = u16::try_from((ix + 1) * step).expect("瓦片边长超出 u16");
-            let z0 = u16::try_from(iz * step).expect("瓦片边长超出 u16");
-            let z1 = u16::try_from((iz + 1) * step).expect("瓦片边长超出 u16");
-            // 顺序与 mesher 顶面 FACES[2] 一致：(0,1),(1,1),(1,0),(0,0)。
-            let corners = [
-                [x0, h01, z1],
-                [x1, h11, z1],
-                [x1, h10, z0],
-                [x0, h00, z0],
-            ];
-            let base = vertices.len() as u32;
-            for corner in corners {
-                min_y = min_y.min(corner[1]);
-                max_y = max_y.max(corner[1]);
-                vertices.push(Vertex::new(corner, TOP_FACE, AO_LEVEL, material, AREA));
-            }
-            indices.extend([
-                base + 1,
-                base + 2,
-                base + 3,
-                base + 1,
-                base + 3,
-                base,
-            ]);
-            quads += 1;
         }
     }
     if min_y == u16::MAX {
@@ -210,6 +258,45 @@ pub fn enforce_2_to_1(
     (out, missing_children)
 }
 
+fn constrain_grid_edge(
+    fine: &mut [u16],
+    coarse: &[u16],
+    offset: usize,
+    along_z: bool,
+    coarse_fixed: usize,
+    fine_fixed: usize,
+) {
+    let mut coarse_edge = Vec::with_capacity(GRID / 2 + 1);
+    for i in 0..=GRID / 2 {
+        let position = offset + i;
+        let index = if along_z {
+            position * GRID + coarse_fixed
+        } else {
+            coarse_fixed * GRID + position
+        };
+        coarse_edge.push(coarse[index]);
+    }
+    let mut fine_edge = Vec::with_capacity(GRID);
+    for i in 0..GRID {
+        let index = if along_z {
+            i * GRID + fine_fixed
+        } else {
+            fine_fixed * GRID + i
+        };
+        fine_edge.push(fine[index]);
+    }
+    if constrain_fine_edge_to_coarse(&mut fine_edge, &coarse_edge) {
+        for (i, value) in fine_edge.into_iter().enumerate() {
+            let index = if along_z {
+                i * GRID + fine_fixed
+            } else {
+                fine_fixed * GRID + i
+            };
+            fine[index] = value;
+        }
+    }
+}
+
 fn constrain_edges(
     summary: &mut TileSummary,
     leaves: &HashSet<TileKey>,
@@ -258,35 +345,43 @@ fn constrain_edges(
             continue;
         }
         let offset = offset as usize;
-        let mut coarse_edge = Vec::with_capacity(GRID / 2 + 1);
-        for i in 0..=GRID / 2 {
-            let position = offset + i;
-            let index = if along_z {
-                position * GRID + coarse_fixed
-            } else {
-                coarse_fixed * GRID + position
-            };
-            coarse_edge.push(coarse.height_grid[index]);
-        }
-        let mut fine_edge = Vec::with_capacity(GRID);
-        for i in 0..GRID {
-            let index = if along_z {
-                i * GRID + fine_fixed
-            } else {
-                fine_fixed * GRID + i
-            };
-            fine_edge.push(summary.height_grid[index]);
-        }
-        if constrain_fine_edge_to_coarse(&mut fine_edge, &coarse_edge) {
-            for (i, value) in fine_edge.into_iter().enumerate() {
-                let index = if along_z {
-                    i * GRID + fine_fixed
+        if summary.layers.is_empty() {
+            constrain_grid_edge(
+                &mut summary.height_grid,
+                &coarse.height_grid,
+                offset,
+                along_z,
+                coarse_fixed,
+                fine_fixed,
+            );
+        } else {
+            for layer_index in 0..summary.layers.len() {
+                let coarse_grid = if layer_index < coarse.layers.len() {
+                    coarse.layers[layer_index].top.as_slice()
+                } else if layer_index == 0 {
+                    coarse.height_grid.as_slice()
                 } else {
-                    fine_fixed * GRID + i
+                    continue;
                 };
-                summary.height_grid[index] = value;
+                constrain_grid_edge(
+                    &mut summary.layers[layer_index].top,
+                    coarse_grid,
+                    offset,
+                    along_z,
+                    coarse_fixed,
+                    fine_fixed,
+                );
             }
         }
+    }
+    if !summary.layers.is_empty() {
+        let mut merged = vec![0u16; GRID * GRID];
+        for layer in &summary.layers {
+            for (height, top) in merged.iter_mut().zip(&layer.top) {
+                *height = (*height).max(*top);
+            }
+        }
+        summary.height_grid = merged;
     }
 }
 
@@ -319,6 +414,13 @@ pub fn summary_mesh_fingerprint(summary: &TileSummary) -> u64 {
     for height in &summary.height_grid {
         for byte in height.to_le_bytes() {
             mix(&mut hash, byte);
+        }
+    }
+    for layer in &summary.layers {
+        for height in layer.top.iter().chain(layer.bottom.iter()) {
+            for byte in height.to_le_bytes() {
+                mix(&mut hash, byte);
+            }
         }
     }
     for byte in dominant_material(summary).to_le_bytes() {

@@ -52,6 +52,7 @@ fn top_quad_winding_faces_upward() {
     let summary = TileSummary {
         key: TileKey::new(0, 0, 0),
         height_grid: vec![10; (TILE_SAMPLE_CELLS + 1) * (TILE_SAMPLE_CELLS + 1)],
+        layers: Vec::new(),
         min_height: 10,
         max_height: 10,
         min_solid: 0,
@@ -72,6 +73,7 @@ fn flat_summary(key: TileKey, height: u16) -> TileSummary {
     TileSummary {
         key,
         height_grid: vec![height; (TILE_SAMPLE_CELLS + 1) * (TILE_SAMPLE_CELLS + 1)],
+        layers: Vec::new(),
         min_height: height,
         max_height: height,
         min_solid: 0,
@@ -105,6 +107,51 @@ fn enforce_2_to_1_splits_a_coarse_neighbor_with_ready_children() {
     }
     assert!(frame.leaves.contains(&fine));
     assert_eq!(frame.meshes.len(), frame.leaves.len());
+}
+
+#[test]
+fn multi_layer_summary_emits_top_and_floating_bottom_faces() {
+    let key = TileKey::new(0, 0, 0);
+    let cells = (TILE_SAMPLE_CELLS * TILE_SAMPLE_CELLS) as u32;
+    let grid = GRID * GRID;
+    let summary = TileSummary {
+        key,
+        height_grid: vec![30; grid],
+        layers: vec![
+            crate::world::terrain::tile::TileLayerGrid {
+                top: vec![10; grid],
+                bottom: vec![0; grid],
+            },
+            crate::world::terrain::tile::TileLayerGrid {
+                top: vec![30; grid],
+                bottom: vec![20; grid],
+            },
+        ],
+        min_height: 10,
+        max_height: 30,
+        min_solid: 0,
+        max_solid: 30,
+        solid_bands: Vec::new(),
+        material_weights: vec![(block::GRASS, 1.0)],
+        error: Default::default(),
+    };
+    let mesh = build_tile_mesh(&summary);
+    assert_eq!(mesh.quads, cells * 3);
+    let face = |vertex: &Vertex| (vertex.packed >> 0) & 7;
+    assert!(mesh
+        .vertices
+        .iter()
+        .any(|vertex| face(vertex) == 2 && vertex.pos[1] == 30));
+    assert!(mesh
+        .vertices
+        .iter()
+        .any(|vertex| face(vertex) == 2 && vertex.pos[1] == 10));
+    assert!(mesh
+        .vertices
+        .iter()
+        .any(|vertex| face(vertex) == 3 && vertex.pos[1] == 20));
+    assert_eq!(mesh.min_local[1], 10);
+    assert_eq!(mesh.max_local[1], 30);
 }
 
 #[test]

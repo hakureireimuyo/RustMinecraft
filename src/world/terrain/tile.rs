@@ -20,6 +20,7 @@ use crate::world::surface::SolidSpan;
 use super::{ISLAND_GAP, Terrain};
 
 const GRID: usize = TILE_SAMPLE_CELLS + 1;
+const MAX_GRID_LAYERS: usize = 4;
 pub const TILE_SUMMARY_VERSION: u16 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -98,10 +99,20 @@ pub struct TileSolidBand {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct TileLayerGrid {
+    /// 33×33 该层顶面高度；0 表示该顶点没有这一层。
+    pub top: Vec<u16>,
+    /// 33×33 该层底面高度。
+    pub bottom: Vec<u16>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct TileSummary {
     pub key: TileKey,
     /// 33×33 顶点的最高实心面高度（空列为 0）。
     pub height_grid: Vec<u16>,
+    /// 按高度自下而上的简化实体层；最多保留 `MAX_GRID_LAYERS` 层。
+    pub layers: Vec<TileLayerGrid>,
     pub min_height: u16,
     pub max_height: u16,
     pub min_solid: u16,
@@ -117,6 +128,14 @@ impl TileSummary {
         self.height_grid.capacity() * size_of::<u16>()
             + self.solid_bands.capacity() * size_of::<TileSolidBand>()
             + self.material_weights.capacity() * size_of::<(BlockId, f32)>()
+            + self
+                .layers
+                .iter()
+                .map(|layer| {
+                    layer.top.capacity() * size_of::<u16>()
+                        + layer.bottom.capacity() * size_of::<u16>()
+                })
+                .sum::<usize>()
     }
 }
 
@@ -485,13 +504,33 @@ fn summarize(sampler: &impl TileColumnSampler, key: TileKey) -> TileSummary {
     let mut accum = Accum::new();
     let mut spans = Vec::with_capacity(4);
     let mut height_grid = vec![0u16; GRID * GRID];
+    let mut vertex_columns: Vec<Vec<(u16, u16)>> = Vec::with_capacity(GRID * GRID);
 
     for iz in 0..GRID {
         for ix in 0..GRID {
             let wx = (ox + ix as i32 * step) as f32;
             let wz = (oz + iz as i32 * step) as f32;
             height_grid[iz * GRID + ix] = accum.sample(sampler, wx, wz, &mut spans);
+            vertex_columns.push(spans.iter().map(|span| (span.start, span.end)).collect());
         }
+    }
+    let layer_count = vertex_columns
+        .iter()
+        .map(Vec::len)
+        .max()
+        .unwrap_or(0)
+        .min(MAX_GRID_LAYERS);
+    let mut layers = Vec::with_capacity(layer_count);
+    for layer_index in 0..layer_count {
+        let mut top = vec![0u16; GRID * GRID];
+        let mut bottom = vec![0u16; GRID * GRID];
+        for (vertex, column) in vertex_columns.iter().enumerate() {
+            if let Some(&(start, end)) = column.get(layer_index) {
+                bottom[vertex] = start;
+                top[vertex] = end;
+            }
+        }
+        layers.push(TileLayerGrid { top, bottom });
     }
 
     let mut max_height_delta = 0u16;
@@ -622,6 +661,7 @@ fn summarize(sampler: &impl TileColumnSampler, key: TileKey) -> TileSummary {
     TileSummary {
         key,
         height_grid,
+        layers,
         min_height,
         max_height: accum.max_height,
         min_solid,
