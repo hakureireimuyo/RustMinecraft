@@ -26,7 +26,7 @@
 
 ## 阶段导航
 
-先读[源码基线与预算估算](refactor/baseline-notes.md)。每个阶段按[统一验收协议](refactor/acceptance.md)记录结果。论文、接口和算法示例见[技术参考](refactor/references.md)。
+先读[源码基线与预算估算](refactor/baseline-notes.md)。每个阶段按[统一验收协议](refactor/acceptance.md)记录结果。论文、接口和算法示例见 [技术参考](refactor/references.md)。当前各阶段真实完成度见[重构进度记录](refactor/progress.md)。
 
 | 阶段文档 | 前置阶段 | 交付目标 |
 |---|---|---|
