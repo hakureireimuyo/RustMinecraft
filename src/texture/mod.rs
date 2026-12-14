@@ -93,6 +93,9 @@ impl MaterialLibrary {
         layout: &wgpu::BindGroupLayout,
     ) -> wgpu::BindGroup {
         let sampler = gpu::sampler(device);
+        let anisotropy = crate::config::anisotropy();
+        let linear_sampler = gpu::linear_sampler(device, anisotropy);
+        log::info!("材质采样器: 近景最近邻，斜视全线性三线性 {anisotropy}x 各向异性");
         let color = gpu::upload(
             device,
             queue,
@@ -142,6 +145,10 @@ impl MaterialLibrary {
                 wgpu::BindGroupEntry {
                     binding: 4,
                     resource: faces.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::Sampler(&linear_sampler),
                 },
             ],
         })

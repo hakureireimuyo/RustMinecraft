@@ -96,3 +96,32 @@ pub fn post() -> bool {
 pub fn resource_pack() -> Option<PathBuf> {
     std::env::var_os("MC_RESOURCE_PACK").map(PathBuf::from)
 }
+
+/// 斜视全线性采样器的各向异性倍数（`MC_ANISOTROPY`，1/4/8/16，默认 4）。
+pub fn anisotropy() -> u16 {
+    parse_anisotropy(std::env::var("MC_ANISOTROPY").ok().as_deref())
+}
+
+fn parse_anisotropy(value: Option<&str>) -> u16 {
+    value
+        .and_then(|text| text.parse::<u16>().ok())
+        .unwrap_or(4)
+        .clamp(1, 16)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_anisotropy;
+
+    #[test]
+    fn anisotropy_accepts_comparison_presets_and_clamps() {
+        assert_eq!(parse_anisotropy(None), 4);
+        assert_eq!(parse_anisotropy(Some("1")), 1);
+        assert_eq!(parse_anisotropy(Some("4")), 4);
+        assert_eq!(parse_anisotropy(Some("8")), 8);
+        assert_eq!(parse_anisotropy(Some("16")), 16);
+        assert_eq!(parse_anisotropy(Some("0")), 1);
+        assert_eq!(parse_anisotropy(Some("32")), 16);
+        assert_eq!(parse_anisotropy(Some("bad")), 4);
+    }
+}

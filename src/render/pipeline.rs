@@ -101,6 +101,10 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
                     has_dynamic_offset: false, min_binding_size: None,
                 }, count: None,
             },
+            wgpu::BindGroupLayoutEntry {
+                binding: 5, visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None,
+            },
         ],
     });
 

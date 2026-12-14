@@ -126,3 +126,24 @@ pub fn sampler(device: &wgpu::Device) -> wgpu::Sampler {
         border_color: None,
     })
 }
+
+/// 斜视/缩小时使用的全线性各向异性采样器。
+///
+/// wgpu 校验要求 anisotropy_clamp > 1 时 mag/min/mipmap 全部为 Linear；
+/// 因此它与近景最近邻放大采样器独立存在，由 shader 按屏幕纹素足迹切换。
+pub fn linear_sampler(device: &wgpu::Device, anisotropy_clamp: u16) -> wgpu::Sampler {
+    device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("block-linear-sampler"),
+        address_mode_u: wgpu::AddressMode::Repeat,
+        address_mode_v: wgpu::AddressMode::Repeat,
+        address_mode_w: wgpu::AddressMode::Repeat,
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        mipmap_filter: wgpu::MipmapFilterMode::Linear,
+        lod_min_clamp: 0.0,
+        lod_max_clamp: 32.0,
+        compare: None,
+        anisotropy_clamp: anisotropy_clamp.clamp(1, 16),
+        border_color: None,
+    })
+}

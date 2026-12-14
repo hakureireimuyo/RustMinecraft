@@ -50,6 +50,9 @@ struct MaterialFace {
 @group(1) @binding(2) var normal_height: texture_2d_array<f32>;
 @group(1) @binding(3) var surface_params: texture_2d_array<f32>;
 @group(1) @binding(4) var<storage, read> face_materials: array<MaterialFace>;
+@group(1) @binding(5) var block_linear_sampler: sampler;
+
+const ALPHA_CUTOFF: f32 = 0.5;
 
 struct CascadeMatrix {
     view_proj: mat4x4<f32>,
@@ -196,7 +199,7 @@ struct ShadowVertexOutput {
 @fragment
 fn fs_shadow(in: ShadowVertexOutput) {
     let alpha = textureSample(block_textures, block_sampler, in.uv, in.layer).a;
-    if alpha < 0.5 {
+    if alpha < ALPHA_CUTOFF {
         discard;
     }
 }

@@ -69,12 +69,53 @@ fn specular_sun(n: vec3<f32>, view: vec3<f32>, roughness: f32, f0: vec3<f32>) ->
     return sun_color() * globals.sun_light.w * nl * distribution * visibility * fresnel;
 }
 
+// 近景保持最近邻放大的像素边缘；屏幕足迹变大后过渡到全线性各向异性采样。
+// 只在过渡带同时采样两次，近/远各自只采样一次。
+fn sample_color_blended(uv: vec2<f32>, layer: u32, dx: vec2<f32>, dy: vec2<f32>, weight: f32) -> vec4<f32> {
+    if weight <= 0.0 {
+        return textureSampleGrad(block_textures, block_sampler, uv, layer, dx, dy);
+    }
+    let filtered = textureSampleGrad(block_textures, block_linear_sampler, uv, layer, dx, dy);
+    if weight >= 1.0 {
+        return filtered;
+    }
+    let sharp = textureSampleGrad(block_textures, block_sampler, uv, layer, dx, dy);
+    return mix(sharp, filtered, weight);
+}
+
+fn sample_normal_height_blended(uv: vec2<f32>, layer: u32, dx: vec2<f32>, dy: vec2<f32>, weight: f32) -> vec4<f32> {
+    if weight <= 0.0 {
+        return textureSampleGrad(normal_height, block_sampler, uv, layer, dx, dy);
+    }
+    let filtered = textureSampleGrad(normal_height, block_linear_sampler, uv, layer, dx, dy);
+    if weight >= 1.0 {
+        return filtered;
+    }
+    let sharp = textureSampleGrad(normal_height, block_sampler, uv, layer, dx, dy);
+    return mix(sharp, filtered, weight);
+}
+
+fn sample_surface_blended(uv: vec2<f32>, layer: u32, dx: vec2<f32>, dy: vec2<f32>, weight: f32) -> vec4<f32> {
+    if weight <= 0.0 {
+        return textureSampleGrad(surface_params, block_sampler, uv, layer, dx, dy);
+    }
+    let filtered = textureSampleGrad(surface_params, block_linear_sampler, uv, layer, dx, dy);
+    if weight >= 1.0 {
+        return filtered;
+    }
+    let sharp = textureSampleGrad(surface_params, block_sampler, uv, layer, dx, dy);
+    return mix(sharp, filtered, weight);
+}
+
 // ---------------- 模式 0：最终画面 ----------------
 @fragment
 fn fs_textured(in: VertexOutput) -> @location(0) vec4<f32> {
+    // 梯度必须在视差偏移前取得，高度读取保持独立且不参与颜色/法线的采样器过渡。
     let dx = dpdx(in.uv);
     let dy = dpdy(in.uv);
     let dist = distance(globals.camera_pos_far.xyz, in.world_pos);
+    let texel_footprint = max(length(dx), length(dy)) * f32(in.face_info.y);
+    let linear_weight = smoothstep(0.45, 0.85, texel_footprint);
     var uv = in.uv;
     var surface_normal = in.normal;
     var wall = false;
@@ -86,7 +127,7 @@ fn fs_textured(in: VertexOutput) -> @location(0) vec4<f32> {
     }
     var material_ao = 1.0;
     if globals.material_flags.y != 0u && in.face_info.w != 0u {
-        let data = textureSampleGrad(normal_height, block_sampler, uv, in.layer, dx, dy);
+        let data = sample_normal_height_blended(uv, in.layer, dx, dy, linear_weight);
         material_ao = data.b;
         if !wall {
             // 远景的细节法线会以像素级频率闪烁，按距离收回到平面法线。
@@ -96,8 +137,8 @@ fn fs_textured(in: VertexOutput) -> @location(0) vec4<f32> {
                 + in.normal * sqrt(max(1.0 - dot(xy,xy), 0.0)));
         }
     }
-    let texel = textureSampleGrad(block_textures, block_sampler, uv, in.layer, dx, dy);
-    if texel.a < 0.5 {
+    let texel = sample_color_blended(uv, in.layer, dx, dy, linear_weight);
+    if texel.a < ALPHA_CUTOFF {
         discard;
     }
 
@@ -115,7 +156,7 @@ fn fs_textured(in: VertexOutput) -> @location(0) vec4<f32> {
     let direct = sun_light * (1.0 - 0.62 * occlusion) * visibility;
     var lit_color = texel.rgb * (ambient + direct);
     if globals.material_flags.y != 0u {
-        let p = textureSampleGrad(surface_params, block_sampler, uv, in.layer, dx, dy);
+        let p = sample_surface_blended(uv, in.layer, dx, dy, linear_weight);
         let roughness = (1.0 - p.r) * (1.0 - p.r);
         let f0 = mix(vec3<f32>(p.g), texel.rgb, p.b);
         let view = normalize(globals.camera_pos_far.xyz - in.world_pos);
