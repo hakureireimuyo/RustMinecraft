@@ -1,0 +1,88 @@
+{
+  "format_version": 2,
+  "face_numbers": {
+    "top": 1,
+    "bottom": 2,
+    "front": 3,
+    "back": 4,
+    "left": 5,
+    "right": 6
+  },
+  "blocks": [
+    {
+      "name": "grass",
+      "mode": "faces",
+      "resolution": 16,
+      "all_set": "grass_mat_2",
+      "slots": {
+        "all": "grass_mat_2",
+        "top": "grass_mat_2",
+        "bottom": "mud_2",
+        "front": "grass_side_2",
+        "back": "grass_side_2",
+        "left": "grass_side_2",
+        "right": "grass_side_2"
+      },
+      "faces": {
+        "top": "grass_mat_2",
+        "bottom": "mud_2",
+        "front": "grass_side_2",
+        "back": "grass_side_2",
+        "left": "grass_side_2",
+        "right": "grass_side_2"
+      },
+      "all_same": false,
+      "face_exports": {
+        "top": "grass_1",
+        "bottom": "grass_2",
+        "front": "grass_3",
+        "back": "grass_4",
+        "left": "grass_5",
+        "right": "grass_6"
+      },
+      "exports": [
+        "grass_1",
+        "grass_2",
+        "grass_3",
+        "grass_4",
+        "grass_5",
+        "grass_6"
+      ]
+    },
+    {
+      "name": "new_block",
+      "mode": "all",
+      "resolution": 16,
+      "all_set": "grass_side_2",
+      "slots": {
+        "all": "grass_side_2",
+        "top": "",
+        "bottom": "",
+        "front": "",
+        "back": "",
+        "left": "",
+        "right": ""
+      },
+      "faces": {
+        "top": "grass_side_2",
+        "bottom": "grass_side_2",
+        "front": "grass_side_2",
+        "back": "grass_side_2",
+        "left": "grass_side_2",
+        "right": "grass_side_2"
+      },
+      "all_same": true,
+      "face_exports": {
+        "top": "all_grass_side_2",
+        "bottom": "all_grass_side_2",
+        "front": "all_grass_side_2",
+        "back": "all_grass_side_2",
+        "left": "all_grass_side_2",
+        "right": "all_grass_side_2"
+      },
+      "exports": [
+        "all_grass_side_2"
+      ]
+    }
+  ]
+}

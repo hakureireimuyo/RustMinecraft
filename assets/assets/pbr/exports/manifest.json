@@ -1,0 +1,267 @@
+{
+  "format_version": 2,
+  "texture_sets": [
+    {
+      "name": "grass_mat_2",
+      "resolution": 16,
+      "channels": [
+        "color",
+        "height"
+      ],
+      "channel_data": {
+        "color": {
+          "state": "texture"
+        },
+        "opacity": {
+          "state": "default",
+          "value": 255
+        },
+        "normal_xy": {
+          "state": "default",
+          "value": [
+            128,
+            128
+          ]
+        },
+        "ao": {
+          "state": "default",
+          "value": 255
+        },
+        "height": {
+          "state": "texture"
+        },
+        "smoothness": {
+          "state": "default",
+          "value": 75
+        },
+        "metallic": {
+          "state": "default",
+          "value": 0
+        },
+        "f0": {
+          "state": "default",
+          "value": 10
+        },
+        "emissive": {
+          "state": "default",
+          "value": 0
+        }
+      },
+      "sample_files": [
+        "color",
+        "normal"
+      ]
+    },
+    {
+      "name": "grass_side_2",
+      "resolution": 16,
+      "channels": [
+        "color",
+        "height"
+      ],
+      "channel_data": {
+        "color": {
+          "state": "texture"
+        },
+        "opacity": {
+          "state": "default",
+          "value": 255
+        },
+        "normal_xy": {
+          "state": "default",
+          "value": [
+            128,
+            128
+          ]
+        },
+        "ao": {
+          "state": "default",
+          "value": 255
+        },
+        "height": {
+          "state": "texture"
+        },
+        "smoothness": {
+          "state": "default",
+          "value": 75
+        },
+        "metallic": {
+          "state": "default",
+          "value": 0
+        },
+        "f0": {
+          "state": "default",
+          "value": 10
+        },
+        "emissive": {
+          "state": "default",
+          "value": 0
+        }
+      },
+      "sample_files": [
+        "color",
+        "normal"
+      ]
+    },
+    {
+      "name": "mud_2",
+      "resolution": 16,
+      "channels": [
+        "color",
+        "normal",
+        "height"
+      ],
+      "channel_data": {
+        "color": {
+          "state": "texture"
+        },
+        "opacity": {
+          "state": "default",
+          "value": 255
+        },
+        "normal_xy": {
+          "state": "default",
+          "value": [
+            128,
+            128
+          ]
+        },
+        "ao": {
+          "state": "default",
+          "value": 255
+        },
+        "height": {
+          "state": "texture"
+        },
+        "smoothness": {
+          "state": "default",
+          "value": 75
+        },
+        "metallic": {
+          "state": "default",
+          "value": 0
+        },
+        "f0": {
+          "state": "default",
+          "value": 10
+        },
+        "emissive": {
+          "state": "default",
+          "value": 0
+        }
+      },
+      "sample_files": [
+        "color",
+        "normal"
+      ]
+    }
+  ],
+  "face_numbers": {
+    "top": 1,
+    "bottom": 2,
+    "front": 3,
+    "back": 4,
+    "left": 5,
+    "right": 6
+  },
+  "exports": [
+    {
+      "file": "grass_1",
+      "files": {
+        "color": "grass_1_color.png",
+        "normal": "grass_1_normal.png",
+        "pbr": "grass_1_pbr.png"
+      },
+      "kind": "face",
+      "block": "grass",
+      "face": "top",
+      "face_number": 1,
+      "material": "grass_mat_2",
+      "resolution": 16
+    },
+    {
+      "file": "grass_2",
+      "files": {
+        "color": "grass_2_color.png",
+        "normal": "grass_2_normal.png",
+        "pbr": "grass_2_pbr.png"
+      },
+      "kind": "face",
+      "block": "grass",
+      "face": "bottom",
+      "face_number": 2,
+      "material": "mud_2",
+      "resolution": 16
+    },
+    {
+      "file": "grass_3",
+      "files": {
+        "color": "grass_3_color.png",
+        "normal": "grass_3_normal.png",
+        "pbr": "grass_3_pbr.png"
+      },
+      "kind": "face",
+      "block": "grass",
+      "face": "front",
+      "face_number": 3,
+      "material": "grass_side_2",
+      "resolution": 16
+    },
+    {
+      "file": "grass_4",
+      "files": {
+        "color": "grass_4_color.png",
+        "normal": "grass_4_normal.png",
+        "pbr": "grass_4_pbr.png"
+      },
+      "kind": "face",
+      "block": "grass",
+      "face": "back",
+      "face_number": 4,
+      "material": "grass_side_2",
+      "resolution": 16
+    },
+    {
+      "file": "grass_5",
+      "files": {
+        "color": "grass_5_color.png",
+        "normal": "grass_5_normal.png",
+        "pbr": "grass_5_pbr.png"
+      },
+      "kind": "face",
+      "block": "grass",
+      "face": "left",
+      "face_number": 5,
+      "material": "grass_side_2",
+      "resolution": 16
+    },
+    {
+      "file": "grass_6",
+      "files": {
+        "color": "grass_6_color.png",
+        "normal": "grass_6_normal.png",
+        "pbr": "grass_6_pbr.png"
+      },
+      "kind": "face",
+      "block": "grass",
+      "face": "right",
+      "face_number": 6,
+      "material": "grass_side_2",
+      "resolution": 16
+    },
+    {
+      "file": "all_grass_side_2",
+      "files": {
+        "color": "all_grass_side_2_color.png",
+        "normal": "all_grass_side_2_normal.png",
+        "pbr": "all_grass_side_2_pbr.png"
+      },
+      "kind": "all",
+      "block": "new_block",
+      "face": "all",
+      "face_number": 0,
+      "material": "grass_side_2",
+      "resolution": 16
+    }
+  ]
+}
