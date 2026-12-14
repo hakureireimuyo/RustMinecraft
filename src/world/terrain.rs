@@ -11,6 +11,7 @@ use volume::Volume;
 mod density;
 mod features;
 mod landforms;
+pub mod tile;
 mod volume;
 
 const GRID: usize = 4;

@@ -37,10 +37,126 @@ pub const LOD_HYST_CHUNKS: f32 = 8.0;
 /// 切档滞回（方块）。
 pub const LOD_HYST_BLOCKS: f32 = LOD_HYST_CHUNKS * GENERATION_PAGE_X as f32;
 
+/// S5 四叉树水平瓦片的基础边长（方块）、每边采样单元数与最大层级。
+pub const TILE_BASE_BLOCKS: i32 = 32;
+pub const TILE_SAMPLE_CELLS: usize = 32;
+pub const TILE_MAX_LEVEL: u8 = 7;
+/// 水平瓦片切换层级时的距离滞回（方块）。
+pub const TILE_LEVEL_HYST_BLOCKS: f32 = 64.0;
+/// 屏幕投影误差阈值（像素）。
+pub const TILE_REFINE_ERROR_PX: f32 = 2.0;
+pub const TILE_MERGE_ERROR_PX: f32 = 1.0;
+/// L0..L7 的初始距离带终点（方块）。
+const TILE_LEVEL_ENDS: [f32; 8] = [
+    256.0,
+    512.0,
+    1024.0,
+    2048.0,
+    4096.0,
+    8192.0,
+    16384.0,
+    32768.0,
+];
+
 const FOG_START_RATIO: f32 = 0.5;
 const FOG_END_RATIO: f32 = 0.95;
 const FOG_START_MAX_RATIO: f32 = 0.75;
 const ZFAR_MARGIN_BLOCKS: f32 = 64.0;
+
+/// 水平瓦片边长：`32 × 2^level` 方块。
+pub fn tile_width_blocks(level: u8) -> i32 {
+    TILE_BASE_BLOCKS << level.min(TILE_MAX_LEVEL)
+}
+
+/// 水平瓦片的采样间隔：`2^level` 方块。
+pub fn tile_sample_step(level: u8) -> i32 {
+    1 << level.min(TILE_MAX_LEVEL)
+}
+
+/// 某层级对应的初始距离带 `[start, end]`（方块）。
+pub fn tile_level_band(level: u8) -> (f32, f32) {
+    let level = level.min(TILE_MAX_LEVEL) as usize;
+    let start = if level == 0 {
+        0.0
+    } else {
+        TILE_LEVEL_ENDS[level - 1]
+    };
+    (start, TILE_LEVEL_ENDS[level])
+}
+
+/// 距离对应的初始瓦片层级；超出最远带时封顶 L7。
+pub fn tile_level_for_distance(blocks: f32) -> u8 {
+    let distance = if blocks.is_finite() {
+        blocks.max(0.0)
+    } else if blocks > 0.0 {
+        f32::MAX
+    } else {
+        0.0
+    };
+    TILE_LEVEL_ENDS
+        .iter()
+        .position(|&end| distance <= end)
+        .unwrap_or(TILE_MAX_LEVEL as usize) as u8
+}
+
+/// 带滞回的瓦片层级选择，避免相机在距离带边缘反复切档。
+pub fn tile_level_hysteretic(current: Option<u8>, blocks: f32) -> u8 {
+    let raw = tile_level_for_distance(blocks);
+    let Some(current) = current.filter(|&level| level <= TILE_MAX_LEVEL) else {
+        return raw;
+    };
+    if current == raw {
+        return current;
+    }
+    let (start, end) = tile_level_band(current);
+    if blocks <= end + TILE_LEVEL_HYST_BLOCKS
+        && blocks + TILE_LEVEL_HYST_BLOCKS > start
+    {
+        current
+    } else {
+        raw
+    }
+}
+
+/// 以窗口高度和垂直视场角求焦距（像素）。
+pub fn focal_px(viewport_height_px: f32, vertical_fov_rad: f32) -> f32 {
+    let half_tan = (vertical_fov_rad * 0.5).tan();
+    if !viewport_height_px.is_finite() || !half_tan.is_finite() || half_tan <= 0.0 {
+        return 1.0;
+    }
+    (viewport_height_px / (2.0 * half_tan)).max(1.0)
+}
+
+/// 近似屏幕投影误差（像素）。
+pub fn projected_error_px(
+    geometric_error_blocks: f32,
+    focal_px: f32,
+    distance_to_bounds_blocks: f32,
+    near_plane_blocks: f32,
+) -> f32 {
+    let distance = distance_to_bounds_blocks
+        .abs()
+        .max(near_plane_blocks.abs().max(f32::EPSILON));
+    geometric_error_blocks.abs() * focal_px.abs().max(1.0) / distance
+}
+
+/// 误差驱动的细化/合并决定；`can_merge` 表示子级已稳定到允许合并。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TileDecision {
+    Refine,
+    Keep,
+    Merge,
+}
+
+pub fn tile_decision(error_px: f32, can_merge: bool) -> TileDecision {
+    if error_px > TILE_REFINE_ERROR_PX {
+        TileDecision::Refine
+    } else if error_px < TILE_MERGE_ERROR_PX && can_merge {
+        TileDecision::Merge
+    } else {
+        TileDecision::Keep
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Band {
@@ -318,5 +434,57 @@ mod tests {
         );
         assert_eq!(chunk_cluster_distance_blocks((0, 0), (7, 0)), 64.0);
         assert_eq!(chunk_cluster_distance_blocks((0, 0), (8, 0)), 128.0);
+    }
+
+    #[test]
+    fn tile_levels_follow_distance_bands_and_width_powers_of_two() {
+        assert_eq!(tile_width_blocks(0), 32);
+        assert_eq!(tile_width_blocks(4), 512);
+        assert_eq!(tile_width_blocks(7), 4096);
+        assert_eq!(tile_sample_step(0), 1);
+        assert_eq!(tile_sample_step(4), 16);
+        assert_eq!(tile_sample_step(7), 128);
+        for (distance, level) in [
+            (0.0, 0),
+            (256.0, 0),
+            (256.1, 1),
+            (1024.0, 2),
+            (4095.0, 4),
+            (4096.0, 4),
+            (8192.0, 5),
+            (16384.0, 6),
+            (32768.0, 7),
+            (1_000_000.0, 7),
+        ] {
+            assert_eq!(tile_level_for_distance(distance), level, "distance={distance}");
+        }
+        assert_eq!(tile_level_band(0), (0.0, 256.0));
+        assert_eq!(tile_level_band(4), (2048.0, 4096.0));
+        assert_eq!(tile_level_band(7), (16384.0, 32768.0));
+    }
+
+    #[test]
+    fn tile_level_hysteresis_holds_one_level_near_edges() {
+        assert_eq!(tile_level_hysteretic(None, 300.0), 1);
+        assert_eq!(tile_level_hysteretic(Some(0), 300.0), 0);
+        assert_eq!(tile_level_hysteretic(Some(1), 280.0), 1);
+        assert_eq!(tile_level_hysteretic(Some(1), 180.0), 0);
+        assert_eq!(tile_level_hysteretic(Some(4), 4100.0), 4);
+        assert_eq!(tile_level_hysteretic(Some(4), 4200.0), 5);
+        assert_eq!(tile_level_hysteretic(Some(4), 4300.0), 5);
+    }
+
+    #[test]
+    fn projected_error_and_decision_use_pixel_thresholds() {
+        let focal = focal_px(1080.0, 70.0f32.to_radians());
+        assert!(focal > 600.0 && focal < 900.0);
+        let error = projected_error_px(8.0, focal, 10_000.0, 0.5);
+        assert!(error > 0.0 && error < TILE_MERGE_ERROR_PX);
+        let close = projected_error_px(8.0, focal, 0.0, 0.5);
+        assert!(close > TILE_REFINE_ERROR_PX);
+        assert_eq!(tile_decision(2.1, true), TileDecision::Refine);
+        assert_eq!(tile_decision(1.5, true), TileDecision::Keep);
+        assert_eq!(tile_decision(0.9, true), TileDecision::Merge);
+        assert_eq!(tile_decision(0.9, false), TileDecision::Keep);
     }
 }

@@ -258,6 +258,10 @@ impl World {
         self.height
     }
 
+    pub fn tile_summary(&self, key: terrain::tile::TileKey) -> terrain::tile::TileSummary {
+        self.terrain.tile_summary(key)
+    }
+
     pub fn slot(&self, pos: ChunkPos) -> Option<&ChunkSlot> {
         self.chunks.get(&pos)
     }

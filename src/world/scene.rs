@@ -226,7 +226,7 @@ impl Scene {
         Ok(writer.finish())
     }
 
-    fn column(&self, x: i32, z: i32) -> &[SolidSpan] {
+    pub(super) fn column(&self, x: i32, z: i32) -> &[SolidSpan] {
         let coordinate = |world: i32, origin: i32, size: usize| {
             let local = i64::from(world) - i64::from(origin);
             if self.repeat {

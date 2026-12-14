@@ -148,6 +148,15 @@ impl TerrainSource {
         }
     }
 
+    pub fn tile_summary(&self, key: super::terrain::tile::TileKey) -> super::terrain::tile::TileSummary {
+        match self {
+            Self::Generated { terrain, .. } => terrain.tile_summary(key),
+            Self::Stored { scene, height } => {
+                super::terrain::tile::summarize_scene(scene, *height, key)
+            }
+        }
+    }
+
     pub fn generate_far_surface(&self, pos: ChunkPos, step: ColumnStep) -> SurfaceChunk {
         match self {
             Self::Generated { terrain, .. } => terrain.generate_far_surface(pos, step),
