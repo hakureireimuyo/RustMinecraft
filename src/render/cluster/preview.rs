@@ -31,8 +31,8 @@ fn bake(world: &World, cp: ClusterPos, greedy: bool, step: i32) -> PartialCluste
 impl Renderer {
     pub fn bake_preview(&mut self, gpu: &GpuContext, world: &World, size: Size, eye: Vec3) {
         self.upload_bytes = 0;
-        if !self.clusters.is_empty() {
-            self.clusters.clear();
+        if !self.clusters.is_empty() || !self.retired.is_empty() {
+            self.retire_all_cluster_meshes();
             self.invalidate_shadows();
             if self.hiz.is_some() {
                 self.hiz = Some(crate::render::hiz::HiZ::new(&gpu.device, &self.depth_view, gpu.size()));

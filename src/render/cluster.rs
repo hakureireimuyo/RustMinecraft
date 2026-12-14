@@ -7,7 +7,7 @@ use wgpu::util::DeviceExt;
 use crate::gpu::GpuContext;
 use crate::vertex::Vertex;
 use crate::lod::{LodLayout, cluster_ring_distance_blocks};
-use crate::render::mesh::GpuMesh;
+use crate::render::mesh::SharedMesh;
 use crate::units::{
     GENERATION_PAGE_X, GENERATION_PAGE_Z, RENDER_CLUSTER_BLOCKS, RENDER_CLUSTER_CHUNKS,
 };
@@ -111,7 +111,7 @@ fn nearest_ready_cluster(
 }
 
 pub(super) struct ClusterMesh {
-    pub(super) mesh: GpuMesh,
+    pub(super) mesh: SharedMesh,
     pub(super) bind_group: wgpu::BindGroup,
     /// 聚簇原点（世界整数坐标）。
     pub(super) origin: [i32; 3],
@@ -349,14 +349,22 @@ impl Renderer {
                 if in_range(&cp) {
                     self.retired.insert(cp, m);
                 } else {
+                    self.cluster_pool.retire_mesh(m.mesh, self.cluster_frame);
                     shadows_stale = true;
                 }
             }
         }
-        let retired_count = self.retired.len();
-        self.retired.retain(|cp, _| in_range(cp));
-        if self.retired.len() != retired_count {
-            shadows_stale = true;
+        let out_of_range: Vec<ClusterPos> = self
+            .retired
+            .keys()
+            .copied()
+            .filter(|cp| !in_range(cp))
+            .collect();
+        for cp in out_of_range {
+            if let Some(old) = self.retired.remove(&cp) {
+                self.cluster_pool.retire_mesh(old.mesh, self.cluster_frame);
+                shadows_stale = true;
+            }
         }
         if shadows_stale {
             self.invalidate_shadows();
@@ -536,7 +544,12 @@ impl Renderer {
 
     fn upload_cluster(&mut self, gpu: &GpuContext, cp: ClusterPos, mut p: PartialCluster) {
         // 鏂板嚑浣曞氨缁紝鏃?LOD 鐨勮繃娓″嚑浣曞彲浠ラ€€鍦轰簡銆?
-        let replaced = self.retired.remove(&cp).is_some();
+        let replaced = if let Some(old) = self.retired.remove(&cp) {
+            self.cluster_pool.retire_mesh(old.mesh, self.cluster_frame);
+            true
+        } else {
+            false
+        };
         if replaced || !p.vertices.is_empty() {
             self.invalidate_shadows();
         }
@@ -547,10 +560,16 @@ impl Renderer {
 
         let label = format!("cluster-{}-{}", cp.x, cp.z);
         let (indices, sections) = p.pack_cells(cp.origin());
-        self.upload_bytes += p.vertices.len() * std::mem::size_of::<Vertex>()
-            + indices.len() * std::mem::size_of::<u32>()
-            + std::mem::size_of::<ClusterOrigin>();
-        let mesh = GpuMesh::from_vertices_indices(&gpu.device, &label, &p.vertices, &indices);
+        let Some(mesh) = self.cluster_pool.allocate_mesh(
+            &gpu.device,
+            &gpu.queue,
+            &p.vertices,
+            &indices,
+        ) else {
+            log::warn!("聚簇 {cp:?} 超出共享页大小，跳过上传");
+            return;
+        };
+        self.upload_bytes += mesh.byte_size as usize + std::mem::size_of::<ClusterOrigin>();
 
         // 姣忕皣涓€涓師鐐?uniform锛?6 瀛楄妭锛?
         let origin = cp.origin();

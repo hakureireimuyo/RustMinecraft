@@ -178,6 +178,18 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
     }
 
     let stats = renderer.stats;
+    let (cluster_pool, tile_pool) = renderer.pool_stats();
+    log::info!(
+        "capture pools: cluster used={} peak={} frag={:.3} pages={} | tile used={} peak={} frag={:.3} pages={}",
+        cluster_pool.vertices.used_bytes + cluster_pool.indices.used_bytes,
+        cluster_pool.vertices.peak_used_bytes + cluster_pool.indices.peak_used_bytes,
+        cluster_pool.vertices.fragmentation.max(cluster_pool.indices.fragmentation),
+        cluster_pool.vertices.page_count + cluster_pool.indices.page_count,
+        tile_pool.vertices.used_bytes + tile_pool.indices.used_bytes,
+        tile_pool.vertices.peak_used_bytes + tile_pool.indices.peak_used_bytes,
+        tile_pool.vertices.fragmentation.max(tile_pool.indices.fragmentation),
+        tile_pool.vertices.page_count + tile_pool.indices.page_count,
+    );
     let tiles = world.tile_scheduler();
     log::info!(
         "capture: chunks={} full={} surface={} pending={} far_tiles={} tile_cache={} tile_pending={} tile_active={} tile_stale={}",

@@ -193,6 +193,8 @@ pub struct Renderer {
     clusters: HashMap<ClusterPos, Option<ClusterMesh>>,
     partial: HashMap<ClusterPos, PartialCluster>,
     stale_clusters: Vec<ClusterPos>,
+    cluster_pool: SharedMeshPool,
+    cluster_frame: u64,
     tile_meshes: HashMap<crate::world::terrain::tile::TileKey, TileRenderMesh>,
     tile_pool: SharedMeshPool,
     tile_keys: Vec<crate::world::terrain::tile::TileKey>,
@@ -361,6 +363,8 @@ impl Renderer {
             clusters: HashMap::new(),
             partial: HashMap::new(),
             stale_clusters: Vec::with_capacity(64),
+            cluster_pool: SharedMeshPool::new(),
+            cluster_frame: 0,
             tile_meshes: HashMap::new(),
             tile_pool: SharedMeshPool::new(),
             tile_keys: Vec::new(),
@@ -396,6 +400,15 @@ impl Renderer {
             hiz,
             hud,
             stats: RenderStats::default(),
+        }
+    }
+
+    pub(super) fn retire_all_cluster_meshes(&mut self) {
+        for cluster in self.clusters.drain().filter_map(|(_, mesh)| mesh) {
+            self.cluster_pool.retire_mesh(cluster.mesh, self.cluster_frame);
+        }
+        for (_, cluster) in self.retired.drain() {
+            self.cluster_pool.retire_mesh(cluster.mesh, self.cluster_frame);
         }
     }
 
@@ -576,7 +589,7 @@ impl Renderer {
             .flatten()
             .chain(self.retired.values())
         {
-            gpu_cluster_bytes += cluster.mesh.byte_size() + 16;
+            gpu_cluster_bytes += cluster.mesh.byte_size + 16;
         }
         let gpu_tile_bytes: u64 = self
             .tile_meshes
@@ -613,6 +626,10 @@ impl Renderer {
             far_tiles: self.tile_meshes.len(),
             gpu_tile_bytes,
         }
+    }
+
+    pub fn pool_stats(&self) -> (mesh::SharedMeshPoolStats, mesh::SharedMeshPoolStats) {
+        (self.cluster_pool.stats(), self.tile_pool.stats())
     }
 
     /// 进入 F4 冻结视角：允许补采一次 Hi-Z，把当前可见集合定下来。

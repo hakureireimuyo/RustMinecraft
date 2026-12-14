@@ -12,8 +12,8 @@ use wgpu::util::DeviceExt;
 use crate::gpu::buffer::{PoolAlloc, PoolStats, RangePool};
 use crate::vertex::Vertex;
 
-const SHARED_VERTEX_PAGE_BYTES: u64 = 1024 * 1024;
-const SHARED_INDEX_PAGE_BYTES: u64 = 1024 * 1024;
+const SHARED_VERTEX_PAGE_BYTES: u64 = 4 * 1024 * 1024;
+const SHARED_INDEX_PAGE_BYTES: u64 = 4 * 1024 * 1024;
 const SHARED_ALIGNMENT: u64 = 16;
 pub const SHARED_RETIRE_DELAY_FRAMES: u64 = 2;
 
@@ -145,7 +145,7 @@ impl SharedMeshPool {
         self.indices.reclaim(frame, SHARED_RETIRE_DELAY_FRAMES);
     }
 
-    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, mesh: &SharedMesh) {
+    pub fn bind(&self, pass: &mut wgpu::RenderPass<'_>, mesh: &SharedMesh) {
         if mesh.index_count == 0 || mesh.byte_size == 0 {
             return;
         }
@@ -159,7 +159,27 @@ impl SharedMeshPool {
             indices.slice(mesh.index.offset..mesh.index.offset + mesh.index.len),
             wgpu::IndexFormat::Uint32,
         );
+    }
+
+    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, mesh: &SharedMesh) {
+        if mesh.index_count == 0 || mesh.byte_size == 0 {
+            return;
+        }
+        self.bind(pass, mesh);
         pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+    }
+
+    pub fn draw_range(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        mesh: &SharedMesh,
+        start: u32,
+        count: u32,
+    ) {
+        if count == 0 || mesh.byte_size == 0 {
+            return;
+        }
+        pass.draw_indexed(start..start + count, 0, 0..1);
     }
 
     pub fn stats(&self) -> SharedMeshPoolStats {

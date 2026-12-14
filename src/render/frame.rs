@@ -39,6 +39,7 @@ impl Renderer {
         pass.set_bind_group(0, &self.globals_bind_group, &[]);
         pass.set_bind_group(1, &self.atlas_bind_group, &[]);
         pass.set_bind_group(3, &self.cascade_bind_groups[cascade], &[]);
+        let cluster_pool = &self.cluster_pool;
         for cluster in self
             .clusters
             .values()
@@ -49,7 +50,7 @@ impl Renderer {
             let offset = cluster.relative_offset([anchor.x, anchor.y, anchor.z]);
             if light_frustum.intersects_aabb(offset + cluster.min_local, offset + cluster.max_local) {
                 pass.set_bind_group(2, &cluster.bind_group, &[]);
-                cluster.mesh.draw(&mut pass);
+                cluster_pool.draw(&mut pass, &cluster.mesh);
             }
         }
         let pool = &self.tile_pool;
@@ -70,6 +71,8 @@ impl Renderer {
         // 自由视角：冻结上一次正常视角的剔除结果与光照，只换渲染相机。
         frozen_view: Option<&Camera>,
     ) {
+        self.cluster_frame = self.cluster_frame.wrapping_add(1);
+        self.cluster_pool.reclaim(self.cluster_frame);
         // 渲染坐标统一减去相机整数锚点，相机跨大坐标时矩阵与顶点仍保持小数精度。
         let anchor = camera.anchor();
         let anchor_f = anchor.as_vec3();
@@ -308,6 +311,7 @@ impl Renderer {
             pass.set_bind_group(3, &self.shadow_bind_group, &[]);
 
             let cull_start = Instant::now();
+            let cluster_pool = &self.cluster_pool;
             for cluster in self.clusters.values().flatten().chain(self.retired.values()) {
                 let offset = cluster.relative_offset([anchor.x, anchor.y, anchor.z]);
                 if !culling_frustum.intersects_aabb(
@@ -320,7 +324,7 @@ impl Renderer {
 
                 // 相邻可见子区块共享一次 draw。
                 pass.set_bind_group(2, &cluster.bind_group, &[]);
-                cluster.mesh.bind(&mut pass);
+                cluster_pool.bind(&mut pass, &cluster.mesh);
 
                 let mut run_start: Option<u32> = None;
                 let mut run_count = 0u32;
@@ -344,13 +348,13 @@ impl Renderer {
                         run_count += c.index_count;
                         triangles += c.index_count as usize / 3;
                     } else if let Some(s) = run_start.take() {
-                        cluster.mesh.draw_range(&mut pass, s, run_count);
+                        cluster_pool.draw_range(&mut pass, &cluster.mesh, s, run_count);
                         run_count = 0;
                         runs += 1;
                     }
                 }
                 if let Some(s) = run_start {
-                    cluster.mesh.draw_range(&mut pass, s, run_count);
+                    cluster_pool.draw_range(&mut pass, &cluster.mesh, s, run_count);
                     runs += 1;
                 }
 
