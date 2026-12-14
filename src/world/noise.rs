@@ -92,6 +92,7 @@ fn xorshift(mut x: u32) -> u32 {
     x
 }
 
+#[derive(Clone)]
 pub struct Perlin {
     /// 512 项：前 256 是 0..255 的随机排列，后 256 是它的副本
     perm: [u8; 512],

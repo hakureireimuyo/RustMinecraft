@@ -24,27 +24,28 @@ impl World {
         load_radius_blocks: i32,
         mut progress: impl FnMut(usize, usize),
     ) -> BakeStats {
-        self.rebuild_queue(center, detail_radius_blocks, load_radius_blocks);
-        let total = self.queue.len();
+        let queue = self.queue_entries(center, detail_radius_blocks, load_radius_blocks);
+        let total = queue.len();
         let mut stats = BakeStats::default();
-        while self.cursor < self.queue.len() {
-            let end = (self.cursor + BATCH).min(self.queue.len());
-            let batch = self.queue[self.cursor..end].to_vec();
-            for (_, target) in &batch {
+        let mut cursor = 0usize;
+        while cursor < total {
+            let end = (cursor + BATCH).min(total);
+            let batch = &queue[cursor..end];
+            for (_, target) in batch {
                 stats.chunks += 1;
                 match target {
                     GenerationTarget::Full => stats.full += 1,
                     GenerationTarget::Surface(_) => stats.surface += 1,
                 }
             }
-            self.cursor = end;
-            self.generate_batch(batch, &mut Vec::new());
+            cursor = end;
+            self.generate_batch(batch.iter().copied(), &mut Vec::new());
             // 预生成只写缓存，不保留整张地图；否则全细节区会常驻几百 MB。
             self.chunks.clear();
             self.memory_bytes = 0;
             self.full_count = 0;
             self.surface_count = 0;
-            progress(self.cursor, total);
+            progress(cursor, total);
         }
         stats
     }

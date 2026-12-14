@@ -79,6 +79,14 @@
                         dropped_radius_change: 1,
                         cache_hits: 3,
                         cache_misses: 1,
+                        in_flight: 4,
+                        io_in_flight: 2,
+                        reserved_bytes: 128 * 1024,
+                        max_reserved_bytes_seen: 256 * 1024,
+                        dropped_stale: 0,
+                        deferred_backpressure: 0,
+                        cache_saves_dropped: 0,
+                        io_errors: 0,
                     },
                     memory: MemoryUsage {
                         partial_clusters: 2,
@@ -103,12 +111,12 @@
         // 3 帧 × 20 ms → FPS 50
         assert_eq!((cols[10], cols[11]), ("50.0", "3"));
         // GPU 列：六个 pass + 合计
-        let gpu_start = cols.len() - 7 - 21;
+        let gpu_start = cols.len() - 7 - 29;
         assert_eq!(
             &cols[gpu_start..gpu_start + 7],
             &["0.50", "0.10", "3.00", "0.40", "0.05", "0.20", "4.25"]
         );
-        let tail = &cols[cols.len() - 21..];
+        let tail = &cols[cols.len() - 29..];
         assert_eq!(&tail[..3], &["20.00", "20.00", "20.00"]);
         assert_eq!(tail[7], "300");
         assert_eq!(&tail[8..11], &["7", "12.50", "2"]);

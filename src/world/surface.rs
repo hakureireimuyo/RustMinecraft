@@ -57,6 +57,7 @@ impl ColumnStep {
     }
 }
 
+#[derive(Clone)]
 pub struct SurfaceChunk {
     pub(super) step: ColumnStep,
     offsets: Vec<u32>,

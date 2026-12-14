@@ -101,6 +101,7 @@ impl MapKind {
     }
 }
 
+#[derive(Clone)]
 pub(super) enum TerrainSource {
     Generated {
         terrain: Terrain,

@@ -277,7 +277,8 @@ gpu_shadow_ms,gpu_sky_ms,gpu_main_ms,gpu_post_ms,gpu_hiz_ms,gpu_hud_ms,gpu_total
 frame_p50_ms,frame_p95_ms,frame_p99_ms,stream_p95_ms,mesh_build_p95_ms,mesh_build_p99_ms,\
 upload_p95_ms,upload_bytes,queue_depth,oldest_task_ms,dropped_camera_move,dropped_radius_change,\
 cache_hits,cache_misses,cache_hit_rate,partial_clusters,retired_clusters,cluster_count,\
-cpu_partial_bytes,gpu_cluster_bytes,gpu_bytes_mb";
+cpu_partial_bytes,gpu_cluster_bytes,gpu_bytes_mb,stream_in_flight,io_in_flight,reserved_bytes,\
+max_reserved_bytes_seen,dropped_stale,deferred_backpressure,cache_saves_dropped,io_errors";
 
     pub fn path(&self) -> &Path {
         &self.path
@@ -453,6 +454,14 @@ impl Metrics {
             "{:.2}",
             row.memory.gpu_bytes_estimate as f64 / (1024.0 * 1024.0)
         ));
+        fields.push(row.stream.in_flight.to_string());
+        fields.push(row.stream.io_in_flight.to_string());
+        fields.push(row.stream.reserved_bytes.to_string());
+        fields.push(row.stream.max_reserved_bytes_seen.to_string());
+        fields.push(row.stream.dropped_stale.to_string());
+        fields.push(row.stream.deferred_backpressure.to_string());
+        fields.push(row.stream.cache_saves_dropped.to_string());
+        fields.push(row.stream.io_errors.to_string());
         debug_assert_eq!(fields.len(), Self::HEADER.split(',').count());
         writeln!(self.writer, "{}", fields.join(","))?;
         self.writer.flush()?;

@@ -798,7 +798,7 @@ impl ApplicationHandler for App {
                 let stream_start = Instant::now();
                 // 自由视角检查激活时的世界与 LOD 快照，不再加载或重建几何。
                 let refined = if !preview && !self.free.active() {
-                    self.world.stream(
+                    self.world.advance_stream(
                         stream_chunk,
                         layout.detail_blocks(),
                         layout.distance_blocks(),

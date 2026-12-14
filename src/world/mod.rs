@@ -44,7 +44,7 @@ pub mod terrain;
 pub mod vegetation;
 
 use std::collections::HashMap;
-use std::time::Instant;
+use std::sync::Arc;
 
 use block::BlockId;
 use chunk::Chunk;
@@ -56,6 +56,7 @@ pub use source::{Algorithm, MapKind};
 pub use store::{CacheKey, ChunkStore};
 use source::TerrainSource;
 use terrain::TerrainConfig;
+use streaming::StreamState;
 
 /// 区块的两种精度。
 ///
@@ -67,7 +68,7 @@ pub enum ChunkKind {
     Surface,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum GenerationTarget {
     Full,
     Surface(ColumnStep),
@@ -82,6 +83,14 @@ pub struct StreamStats {
     pub dropped_radius_change: u64,
     pub cache_hits: u64,
     pub cache_misses: u64,
+    pub in_flight: usize,
+    pub io_in_flight: usize,
+    pub reserved_bytes: usize,
+    pub max_reserved_bytes_seen: usize,
+    pub dropped_stale: u64,
+    pub deferred_backpressure: u64,
+    pub cache_saves_dropped: u64,
+    pub io_errors: u64,
 }
 
 impl StreamStats {
@@ -141,24 +150,12 @@ impl ChunkSlot {
 
 pub struct World {
     chunks: HashMap<ChunkPos, ChunkSlot>,
-    terrain: TerrainSource,
+    terrain: Arc<TerrainSource>,
     height: usize,
     /// 地形缓存；预览、导出和匿名的临时世界没有。
-    store: Option<ChunkStore>,
+    store: Option<Arc<ChunkStore>>,
     memory_bytes: usize,
-    /// 待生成的区块及目标精度，按由近到远排列。
-    queue: Vec<(ChunkPos, GenerationTarget)>,
-    cursor: usize,
-    queue_center: Option<ChunkPos>,
-    queue_detail_blocks: i32,
-    queue_load_blocks: i32,
-    queue_built_at: Option<Instant>,
-    dropped_camera_move: u64,
-    dropped_radius_change: u64,
-    cache_hits: u64,
-    cache_misses: u64,
-    /// 上一次检查「全细节区是否都升级完」时相机所在区块
-    full_center: Option<ChunkPos>,
+    stream: StreamState,
     full_count: usize,
     surface_count: usize,
 }
@@ -183,21 +180,11 @@ impl World {
         let height = config.height;
         Self {
             chunks: HashMap::new(),
-            terrain: TerrainSource::new(config, kind),
+            terrain: Arc::new(TerrainSource::new(config, kind)),
             height,
             store: None,
             memory_bytes: 0,
-            queue: Vec::new(),
-            cursor: 0,
-            queue_center: None,
-            queue_detail_blocks: -1,
-            queue_load_blocks: -1,
-            queue_built_at: None,
-            dropped_camera_move: 0,
-            dropped_radius_change: 0,
-            cache_hits: 0,
-            cache_misses: 0,
-            full_center: None,
+            stream: StreamState::new(),
             full_count: 0,
             surface_count: 0,
         }
@@ -208,9 +195,18 @@ impl World {
         assert_eq!(store.key().height(), config.height);
         assert_eq!(store.key().seed(), config.seed);
         Self {
-            store: Some(store),
+            store: Some(Arc::new(store)),
             ..Self::with_map(config, kind)
         }
+    }
+
+    /// 可视化/性能日志读取最近一次流式队列的真实预算与丢弃统计。
+    pub fn stream_limits(&self) -> streaming::StreamLimits {
+        self.stream.limits
+    }
+
+    pub fn set_stream_limits(&mut self, limits: streaming::StreamLimits) {
+        self.stream.limits = limits;
     }
 
     pub fn height(&self) -> usize {
@@ -238,8 +234,8 @@ impl World {
     }
 
     pub fn set_generation_lod(&mut self, enabled: bool) {
-        self.terrain.set_generation_lod(enabled);
-        self.queue_center = None;
+        Arc::make_mut(&mut self.terrain).set_generation_lod(enabled);
+        self.invalidate_stream();
     }
 
     pub fn full_count(&self) -> usize {
@@ -257,25 +253,11 @@ impl World {
 
     /// 还差多少个区块没生成
     pub fn pending_count(&self) -> usize {
-        self.queue.len().saturating_sub(self.cursor)
+        self.stream.pending
     }
 
     pub fn stream_stats(&self) -> StreamStats {
-        let queue_depth = self.pending_count();
-        let oldest_task_ms = if queue_depth == 0 {
-            0.0
-        } else {
-            self.queue_built_at
-                .map_or(0.0, |built| built.elapsed().as_secs_f32() * 1000.0)
-        };
-        StreamStats {
-            queue_depth,
-            oldest_task_ms,
-            dropped_camera_move: self.dropped_camera_move,
-            dropped_radius_change: self.dropped_radius_change,
-            cache_hits: self.cache_hits,
-            cache_misses: self.cache_misses,
-        }
+        self.build_stream_stats()
     }
 
     /// **世界坐标**查方块，会跨区块。

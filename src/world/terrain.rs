@@ -51,6 +51,7 @@ impl TerrainConfig {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Terrain {
     config: TerrainConfig,
     noise: Perlin,

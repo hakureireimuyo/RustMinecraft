@@ -115,7 +115,7 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
         } else {
             let center = chunk_at(&camera);
             let started = Instant::now();
-            let refined = world.stream(
+            let refined = world.advance_stream(
                 center,
                 layout.detail_blocks(),
                 layout.distance_blocks(),
