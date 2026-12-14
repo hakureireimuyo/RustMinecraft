@@ -1,6 +1,15 @@
 use crate::units::DEFAULT_WORLD_HEIGHT;
+use crate::world::vegetation::{
+    FeatureDescriptor, FeatureKey, LavenderSource, PlantInstance, Species, SurfaceKind,
+    SurfaceKey, VEGETATION_VERSION, VegetationSource, WorldRect, WorldXZ,
+};
 use crate::world::{Algorithm, CacheKey};
 use std::time::Instant;
+
+fn sorted_instances(mut instances: Vec<PlantInstance>) -> Vec<PlantInstance> {
+    instances.sort_by_key(|instance| instance.key);
+    instances
+}
 
 fn cache_key(seed: u32) -> CacheKey {
     CacheKey::from_terrain(&TerrainConfig::from_seed(seed), Algorithm::Natural)
@@ -73,6 +82,112 @@ fn initial_stream_loads_nearby_chunks_within_the_frame_budget() {
     assert!(world.has_neighbors(center));
     assert_eq!(world.full_count(), 10);
     assert!(world.pending_count() > 100_000);
+}
+
+#[test]
+fn lavender_fixture_instances_match_across_partitions_threads_and_reload() {
+    let source = LavenderSource::fixture(42);
+    let ground = SurfaceKey::ground();
+    let bounds = WorldRect::from_center_radius([1024.0, 1024.0], [270.0, 210.0]);
+    let full = source.instances_in(ground, bounds);
+    assert!(!full.is_empty());
+    assert!(full.windows(2).all(|pair| pair[0].key < pair[1].key));
+    let unique: std::collections::HashSet<_> = full.iter().map(|instance| instance.key).collect();
+    assert_eq!(unique.len(), full.len(), "整片查询不应产生重复实例");
+
+    let halves = [
+        WorldRect::new(754.0, 814.0, 1024.0, 1024.0),
+        WorldRect::new(1024.0, 814.0, 1294.0, 1024.0),
+        WorldRect::new(754.0, 1024.0, 1024.0, 1234.0),
+        WorldRect::new(1024.0, 1024.0, 1294.0, 1234.0),
+    ];
+    let partitioned = sorted_instances(
+        halves
+            .iter()
+            .flat_map(|bounds| source.instances_in(ground, *bounds))
+            .collect(),
+    );
+    assert_eq!(partitioned, full, "分块生成必须与整片生成一致");
+
+    let reversed = sorted_instances(
+        halves
+            .iter()
+            .rev()
+            .flat_map(|bounds| source.instances_in(ground, *bounds))
+            .collect(),
+    );
+    assert_eq!(reversed, full, "反向遍历必须与整片生成一致");
+
+    let threaded = std::thread::scope(|scope| {
+        let handles: Vec<_> = halves
+            .iter()
+            .map(|bounds| {
+                let source = &source;
+                let bounds = *bounds;
+                scope.spawn(move || source.instances_in(ground, bounds))
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|handle| handle.join().expect("植被线程不应 panic"))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        sorted_instances(threaded),
+        full,
+        "不同线程数必须得到相同实例"
+    );
+
+    drop(source);
+    let reloaded = LavenderSource::fixture(42);
+    assert_eq!(
+        reloaded.instances_in(ground, bounds),
+        full,
+        "卸载重载后实例位置与外观必须保持一致"
+    );
+}
+
+#[test]
+fn lavender_field_across_four_tile_corner_has_no_duplicates() {
+    let source = LavenderSource::empty(42)
+        .with_support(crate::world::vegetation::SupportProfile::flat(80.0))
+        .add_feature(FeatureDescriptor::new(
+            FeatureKey::new(
+                VEGETATION_VERSION,
+                42,
+                Species::Lavender,
+                0,
+                0,
+                0,
+                SurfaceKind::Ground,
+            ),
+            [0.0, 0.0],
+            [90.0, 65.0],
+            15.0,
+            0.8,
+        ));
+    let ground = SurfaceKey::ground();
+    let bounds = WorldRect::new(-72.0, -72.0, 72.0, 72.0);
+    let full = source.instances_in(ground, bounds);
+    assert!(!full.is_empty());
+    let quadrants = [
+        WorldRect::new(-72.0, -72.0, 0.0, 0.0),
+        WorldRect::new(0.0, -72.0, 72.0, 0.0),
+        WorldRect::new(-72.0, 0.0, 0.0, 72.0),
+        WorldRect::new(0.0, 0.0, 72.0, 72.0),
+    ];
+    let mut merged = Vec::new();
+    for bounds in quadrants {
+        merged.extend(source.instances_in(ground, bounds));
+    }
+    assert_eq!(sorted_instances(merged), full);
+    assert!(full.iter().any(|instance| instance.position[0] < 0.0));
+    assert!(full.iter().any(|instance| instance.position[0] >= 0.0));
+    assert!(full.iter().any(|instance| instance.position[1] < 0.0));
+    assert!(full.iter().any(|instance| instance.position[1] >= 0.0));
+    assert!(full
+        .iter()
+        .all(|instance| bounds.contains(WorldXZ::new(instance.position[0], instance.position[1]))));
 }
 
 #[test]

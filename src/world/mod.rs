@@ -8,6 +8,7 @@
 //! - `mesher`  : 区块 → 顶点/索引（面剔除 + 贪心合并 + AO）
 //! - `streaming`：按帧预算加载、升级和卸载区块
 //! - `occlusion`：区块遮挡采样与视线查询
+//! - `vegetation`：分层生态与植被查询原型（薰衣草花田）
 //!
 //! # 流式加载
 //!
@@ -40,6 +41,7 @@ mod streaming;
 pub(crate) mod viz;
 pub mod surface;
 pub mod terrain;
+pub mod vegetation;
 
 use std::collections::HashMap;
 use std::time::Instant;

@@ -111,6 +111,8 @@ d = sqrt((u/a)² + (v/b)²)
 
 CPU 阶段先交付特征查询、区域摘要、实例列表和误差报告。跨距离画面验收由 [S7](s7-materials.md) 执行，统一记录在[验收表](acceptance.md)。
 
+本次执行记录见 [S3.5 分层生态与植被 LOD 记录](s3-5-results.md)。
+
 ---
 
 下一阶段 [S4](s4-streaming.md)

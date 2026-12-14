@@ -1,5 +1,42 @@
     use super::*;
     use crate::world::block;
+    use crate::world::vegetation::{
+        fixture_feature, LavenderSource, SurfaceKey, VegetationSource, WorldXZ,
+    };
+
+    #[test]
+    fn lavender_fixture_is_compatible_with_terrain_scale_and_masks() {
+        let source = LavenderSource::fixture(42);
+        let feature = fixture_feature(42);
+        assert_eq!(feature.center, [1024.0, 1024.0]);
+        assert_eq!(feature.radii, [240.0, 130.0]);
+        assert_eq!(feature.rotation_deg, 37.0);
+        assert_eq!(feature.base_density, 0.75);
+        let min_ground = source.support().ground_height(1024.0 - 240.0, 1024.0);
+        let max_ground = source.support().ground_height(1024.0 + 240.0, 1024.0);
+        assert!(min_ground < max_ground && min_ground > 100.0 && max_ground < 150.0);
+        let island = source.support().island_surface_y(1060.0, 1040.0).unwrap();
+        assert!(island > max_ground + 100.0);
+        let ground = SurfaceKey::ground();
+        for point in [
+            WorldXZ::new(1030.0, 950.0),
+            WorldXZ::new(1110.0, 1070.0),
+            WorldXZ::new(940.0, 1085.0),
+        ] {
+            assert_eq!(source.sample_point(ground, point).density, 0.0);
+        }
+        let canopy = source.sample_point(ground, WorldXZ::new(1020.0, 920.0)).density;
+        assert!(canopy > 0.0 && canopy < 0.15);
+        assert_eq!(
+            source
+                .sample_point(
+                    SurfaceKey::floating_island(island as u16),
+                    WorldXZ::new(1060.0, 1040.0)
+                )
+                .density,
+            0.0
+        );
+    }
 
     #[test]
     #[ignore = "release-mode CPU generation experiment"]
