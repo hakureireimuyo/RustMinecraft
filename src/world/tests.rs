@@ -129,6 +129,53 @@ fn switching_generation_settings_reuses_finer_columns_without_regenerating() {
 }
 
 #[test]
+fn stream_stats_report_queue_drops_and_cache_outcomes() {
+    let deadline = || Instant::now() + std::time::Duration::from_secs(10);
+    let center = ChunkPos::new(0, 0);
+    let mut world = World::with_map(TerrainConfig::from_seed(77), MapKind::Natural);
+    world.stream(center, 0, 4, 0, 0, deadline());
+    let first_pending = world.pending_count();
+    assert!(first_pending > 0);
+    let stats = world.stream_stats();
+    assert_eq!(stats.queue_depth, first_pending);
+    assert!(stats.oldest_task_ms >= 0.0);
+
+    world.stream(ChunkPos::new(10, 0), 0, 4, 0, 0, deadline());
+    assert_eq!(world.stream_stats().dropped_camera_move, first_pending as u64);
+    let before_radius_change = world.pending_count();
+    world.stream(ChunkPos::new(10, 0), 0, 5, 0, 0, deadline());
+    assert_eq!(
+        world.stream_stats().dropped_radius_change,
+        before_radius_change as u64
+    );
+
+    let name = format!("stream-stats-{}", std::process::id());
+    let dir = crate::world::spec::WorldSpec::dir(&name).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut stored = World::with_store(
+        TerrainConfig::from_seed(77),
+        MapKind::Natural,
+        ChunkStore::open(&name, 77).unwrap(),
+    );
+    stored.generate_batch([(center, GenerationTarget::Full)], &mut Vec::new());
+    let mut cached = World::with_store(
+        TerrainConfig::from_seed(77),
+        MapKind::Natural,
+        ChunkStore::open(&name, 77).unwrap(),
+    );
+    cached.generate_batch([(center, GenerationTarget::Full)], &mut Vec::new());
+    let hit = cached.stream_stats();
+    assert_eq!((hit.cache_hits, hit.cache_misses), (1, 0));
+    assert_eq!(hit.cache_hit_rate(), 1.0);
+
+    cached.generate_batch([(ChunkPos::new(1, 0), GenerationTarget::Full)], &mut Vec::new());
+    let mixed = cached.stream_stats();
+    assert_eq!((mixed.cache_hits, mixed.cache_misses), (1, 1));
+    assert_eq!(mixed.cache_hit_rate(), 0.5);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn full_chunks_load_from_the_cache_instead_of_regenerating() {
     let name = format!("cache-world-{}", std::process::id());
     let dir = crate::world::spec::WorldSpec::dir(&name).unwrap();
@@ -323,6 +370,159 @@ fn occlusion_samples_include_cave_floor_and_ceiling_surfaces() {
     let samples = world.occlusion_points(ChunkPos::new(0, 0));
     assert!(samples.iter().any(|point| (point.y - 4.98).abs() < 0.001));
     assert!(samples.iter().any(|point| (point.y - 10.02).abs() < 0.001));
+}
+
+struct Fnv64(u64);
+
+impl Fnv64 {
+    fn new() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+    fn bytes(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 ^= u64::from(b);
+            self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    fn u8(&mut self, value: u8) {
+        self.bytes(&[value]);
+    }
+    fn i32(&mut self, value: i32) {
+        self.bytes(&value.to_le_bytes());
+    }
+    fn u32(&mut self, value: u32) {
+        self.bytes(&value.to_le_bytes());
+    }
+    fn text(&mut self, value: &str) {
+        self.bytes(value.as_bytes());
+        self.u8(0);
+    }
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+const TRUTH_SAMPLE_CHUNKS: [ChunkPos; 4] = [
+    ChunkPos::new(0, 0),
+    ChunkPos::new(-1, 2),
+    ChunkPos::new(5, -3),
+    ChunkPos::new(-22, 7),
+];
+const TRUTH_SAMPLE_AXES: [usize; 4] = [0, 5, 10, 15];
+const TRUTH_SAMPLE_Y: [usize; 8] = [0, 16, 31, 63, 127, 255, 383, 511];
+const TRUTH_FACE_DIRS: [(i32, i32, i32); 6] = [
+    (1, 0, 0),
+    (-1, 0, 0),
+    (0, 1, 0),
+    (0, -1, 0),
+    (0, 0, 1),
+    (0, 0, -1),
+];
+
+/// 精确地形真值摘要：固定采样坐标的方块查询与外露面集合。
+/// 方块用名字入摘要，不依赖内部数字 ID、顶点压缩或网格排序。
+fn terrain_truth_512(seed: u32) -> (u64, u64) {
+    let source = TerrainSource::new(TerrainConfig::from_seed(seed), MapKind::Natural);
+    let mut queries = Fnv64::new();
+    queries.text("MC-S0-BLOCK-QUERIES-v1");
+    queries.u32(seed);
+    let mut surfaces = std::collections::HashMap::new();
+    for pos in TRUTH_SAMPLE_CHUNKS {
+        let surface = source.generate_surface(pos);
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                let neighbor = ChunkPos::new(pos.x + dx, pos.z + dz);
+                surfaces
+                    .entry(neighbor)
+                    .or_insert_with(|| source.generate_surface(neighbor));
+            }
+        }
+        for z in TRUTH_SAMPLE_AXES {
+            for x in TRUTH_SAMPLE_AXES {
+                for y in TRUTH_SAMPLE_Y {
+                    let id = surface.get(x, y, z);
+                    queries.i32(pos.x);
+                    queries.i32(pos.z);
+                    queries.u8(x as u8);
+                    queries.u8(y as u8);
+                    queries.u8(z as u8);
+                    queries.text(block::info(id).name);
+                }
+            }
+        }
+        surfaces.insert(pos, surface);
+    }
+
+    let mut faces = Fnv64::new();
+    faces.text("MC-S0-EXPOSED-FACES-v1");
+    faces.u32(seed);
+    for pos in TRUTH_SAMPLE_CHUNKS {
+        let (ox, oz) = pos.origin();
+        let surface = &surfaces[&pos];
+        for z in 0..super::coords::CHUNK_SIZE_Z {
+            for x in 0..super::coords::CHUNK_SIZE_X {
+                let wx = ox + x as i32;
+                let wz = oz + z as i32;
+                for span in surface.column(x, z) {
+                    for y in span.start..span.end {
+                        let id = span.material(y);
+                        for (face, (dx, dy, dz)) in
+                            TRUTH_FACE_DIRS.into_iter().enumerate()
+                        {
+                            let nx = wx + dx;
+                            let ny = i32::from(y) + dy;
+                            let nz = wz + dz;
+                            let neighbor = if !(0..super::coords::CHUNK_SIZE_Y as i32).contains(&ny) {
+                                block::AIR
+                            } else {
+                                let npos = ChunkPos::from_block(nx, nz);
+                                surfaces.get(&npos).map_or(block::AIR, |s| {
+                                    s.get(
+                                        ChunkPos::local_x(nx),
+                                        ny as usize,
+                                        ChunkPos::local_z(nz),
+                                    )
+                                })
+                            };
+                            if !block::info(neighbor).is_opaque {
+                                faces.i32(wx);
+                                faces.i32(i32::from(y));
+                                faces.i32(wz);
+                                faces.u8(face as u8);
+                                faces.text(block::info(id).name);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (queries.finish(), faces.finish())
+}
+
+#[test]
+fn frozen_terrain_truth_512_matches_baseline() {
+    // 基线提交 4212989；种子、采样坐标与摘要算法见上方常量。
+    const EXPECTED: [(u32, u64, u64); 2] = [
+        (42, 0xcf6d_e4f3_4613_1cc7, 0x4c80_364c_cb80_362c),
+        (999, 0x0df7_d1f0_a4a0_5b26, 0x8c08_830d_337e_cdf3),
+    ];
+    let actual: Vec<_> = EXPECTED
+        .iter()
+        .map(|&(seed, _, _)| (seed, terrain_truth_512(seed)))
+        .collect();
+    for (seed, (blocks, faces)) in &actual {
+        eprintln!("terrain truth 512 seed={seed}: blocks={blocks:#018x} faces={faces:#018x}");
+    }
+    for (&(seed, blocks, faces), (_, (actual_blocks, actual_faces))) in
+        EXPECTED.iter().zip(&actual)
+    {
+        assert_eq!(
+            (*actual_blocks, *actual_faces),
+            (blocks, faces),
+            "种子 {seed} 的精确地形真值发生变化（方块摘要 / 外露面摘要）"
+        );
+    }
 }
 
 #[test]

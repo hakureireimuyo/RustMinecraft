@@ -29,6 +29,7 @@ fn bake(world: &World, cp: ClusterPos, greedy: bool, step: i32) -> PartialCluste
 
 impl Renderer {
     pub fn bake_preview(&mut self, gpu: &GpuContext, world: &World, size: Size, eye: Vec3) {
+        self.upload_bytes = 0;
         if !self.clusters.is_empty() {
             self.clusters.clear();
             self.invalidate_shadows();

@@ -415,6 +415,20 @@ impl ApplicationHandler for App {
             crate::config::resource_pack().as_deref(),
         )
         .expect("加载 PBR v2 材质失败");
+        let material_summary = {
+            let r = materials.report();
+            format!(
+                "bound={} total={} fallback={} missing={} failed={} layers={} size={} packs={}",
+                r.bound_faces,
+                r.total_faces,
+                r.fallback_faces,
+                r.missing_bindings,
+                r.failed_decodes,
+                r.layers,
+                r.tile_size,
+                r.loaded_packs().count()
+            )
+        };
         log::info!("素材加载耗时 {:?}", t_tex.elapsed());
 
         let attributes = Window::default_attributes()
@@ -448,7 +462,40 @@ impl ApplicationHandler for App {
         // 每秒一行的性能日志；需要显式 --metrics 启动，用 MC_STAGE 给整次运行打标签。
         if self.metrics_enabled {
             let dir = crate::config::metrics_dir();
-            match crate::metrics::Metrics::create(dir.as_ref(), &self.cpu, &self.gpu_name) {
+            let metadata = [
+                ("backend", format!("{:?}", gpu.adapter_info.backend)),
+                (
+                    "driver",
+                    format!("{} {}", gpu.adapter_info.driver, gpu.adapter_info.driver_info),
+                ),
+                (
+                    "resolution",
+                    format!("{}x{}", gpu.config.width, gpu.config.height),
+                ),
+                ("fov_deg", format!("{:.1}", self.camera.fov_y.to_degrees())),
+                ("cpu_threads", rayon::current_num_threads().to_string()),
+                (
+                    "cpu_cores",
+                    std::thread::available_parallelism()
+                        .map_or(0, |n| n.get())
+                        .to_string(),
+                ),
+                ("vsync", self.settings.vsync.to_string()),
+                ("hiz", self.settings.hiz.to_string()),
+                ("shadows", self.settings.shadows.to_string()),
+                ("detail", self.settings.detail.to_string()),
+                ("distance", self.settings.distance.to_string()),
+                ("mode", self.settings.mode.name().to_string()),
+                ("generation_lod", self.settings.generation_lod.to_string()),
+                ("post", crate::config::post().to_string()),
+                ("materials", material_summary.clone()),
+            ];
+            match crate::metrics::Metrics::create_with_metadata(
+                dir.as_ref(),
+                &self.cpu,
+                &self.gpu_name,
+                &metadata,
+            ) {
                 Ok(m) => {
                     log::info!(
                         "性能日志: {} (stage={})",
@@ -869,6 +916,7 @@ impl ApplicationHandler for App {
                     mesh_ms,
                     mesh_build_ms,
                     upload_ms,
+                    upload_bytes: stats.upload_bytes as u32,
                     render_ms,
                     cull_ms: stats.cull_ms,
                     hiz_ms: stats.hiz_ms,
@@ -887,12 +935,19 @@ impl ApplicationHandler for App {
                     && let Some(m) = &mut self.metrics
                 {
                     // 几何总量每秒只统计一次，避免每帧遍历所有聚簇。
-                    let (stats, totals) = self
+                    let (stats, totals, memory) = self
                         .graphics
                         .as_ref()
-                        .map_or((Default::default(), Default::default()), |g| {
-                            (g.renderer.stats, g.renderer.geometry_totals())
-                        });
+                        .map_or(
+                            (Default::default(), Default::default(), Default::default()),
+                            |g| {
+                                (
+                                    g.renderer.stats,
+                                    g.renderer.geometry_totals(),
+                                    g.renderer.memory_usage(),
+                                )
+                            },
+                        );
                     let row = crate::metrics::Row::capture(crate::metrics::RowInput {
                         totals,
                         stats,
@@ -910,6 +965,8 @@ impl ApplicationHandler for App {
                         memory_mb,
                         pos: camera.position.to_array(),
                         chunk: [cam_chunk.x, cam_chunk.z],
+                        stream: self.world.stream_stats(),
+                        memory,
                     });
                     if let Err(e) = m.write_row(window, row) {
                         log::warn!("写入性能日志失败: {e}");
@@ -926,7 +983,7 @@ impl ApplicationHandler for App {
                     let t = renderer.geometry_totals();
                     let (quads, faces, holes) = (t.quads, t.faces, t.holes);
                     log::info!(
-                        "FPS {:.0} ({:.2} MS) | 生成/网格/上传/提交 {:.2}/{:.2}/{:.2}/{:.2} MS | 剔除 {:.2} MS HIZ {:.2} MS | GPU 阴/天/主/HIZ/HUD {:.2}/{:.2}/{:.2}/{:.2}/{:.2} MS | 聚簇 {} 画 {} (draw {}) 剔 {} | 遮挡单元 {}/{} | 三角形 {} (顶点 {}) | 顶点 {} / 四边形 {} / 单位面 {} (均值 {:.2}) | 细节 {} / LOD {} | 区块 {}(面 {}) {:.0}MB | 缺面 {}",
+                        "FPS {:.0} ({:.2} MS) | 生成/网格/上传/提交 {:.2}/{:.2}/{:.2}/{:.2} MS | 剔除 {:.2} MS HIZ {:.2} MS | GPU 阴/天/主/后/HIZ/HUD {:.2}/{:.2}/{:.2}/{:.2}/{:.2}/{:.2} MS | 聚簇 {} 画 {} (draw {}) 剔 {} | 遮挡单元 {}/{} | 三角形 {} (顶点 {}) | 顶点 {} / 四边形 {} / 单位面 {} (均值 {:.2}) | 细节 {} / LOD {} | 区块 {}(面 {}) {:.0}MB | 缺面 {}",
                         self.fps,
                         if self.fps > 0.0 { 1000.0 / self.fps } else { 0.0 },
                         stream_ms,
@@ -940,6 +997,7 @@ impl ApplicationHandler for App {
                         s.gpu_ms[2],
                         s.gpu_ms[3],
                         s.gpu_ms[4],
+                        s.gpu_ms[5],
                         s.clusters,
                         s.drawn,
                         s.draws,

@@ -67,6 +67,8 @@ pub struct RenderStats {
     pub mesh_build_ms: f32,
     /// 本帧创建 GPU 缓冲区并上传的时间
     pub upload_ms: f32,
+    /// 本帧上传的顶点、索引与聚簇原点字节数
+    pub upload_bytes: usize,
     /// 实际提交的顶点数（= 三角形数 × 2）
     pub drawn_vertices: usize,
     /// 各 pass 的 GPU 耗时（毫秒，-1 = 未测量）
@@ -154,8 +156,20 @@ impl RenderSettings {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MemoryUsage {
+    pub partial_clusters: usize,
+    pub retired_clusters: usize,
+    pub cluster_count: usize,
+    pub cpu_partial_bytes: u64,
+    pub gpu_cluster_bytes: u64,
+    pub gpu_bytes_estimate: u64,
+}
+
 pub struct Renderer {
     settings: RenderSettings,
+    size: (u32, u32),
+    material_gpu_bytes: u64,
     clock: clock::DayClock,
     snapshot_time: Option<f32>,
     pipelines: ChunkPipelines,
@@ -169,6 +183,7 @@ pub struct Renderer {
     /// 本帧网格构建 / 上传耗时（在 `update` 里重置并累加）
     mesh_build_ms: f32,
     upload_ms: f32,
+    upload_bytes: usize,
     /// 进入冻结视角后还要补采几次 Hi-Z，之后完全停止更新
     frozen_captures: u8,
     /// LOD 档位变化后「退休」的旧几何。新几何烘培完成前继续画它，
@@ -200,6 +215,7 @@ impl Renderer {
         options: RendererOptions,
     ) -> Self {
         let pipelines = pipeline::create_chunk_pipelines(gpu);
+        let material_gpu_bytes = materials.gpu_bytes_estimate();
         let atlas_bind_group = materials.bind(&gpu.device, &gpu.queue, &pipelines.atlas_layout);
 
         let globals_buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
@@ -296,6 +312,8 @@ impl Renderer {
 
         Self {
             settings: RenderSettings::from(settings),
+            size: (width, height),
+            material_gpu_bytes,
             clock: {
                 let mut clock = clock::DayClock::new((!options.preview).then(Instant::now));
                 if options.preview {
@@ -317,6 +335,7 @@ impl Renderer {
             stale_clusters: Vec::with_capacity(64),
             mesh_build_ms: 0.0,
             upload_ms: 0.0,
+            upload_bytes: 0,
             frozen_captures: 0,
             retired: HashMap::new(),
             globals_buffer,
@@ -340,6 +359,7 @@ impl Renderer {
 
     pub fn resize(&mut self, gpu: &GpuContext) {
         let (width, height) = gpu.size();
+        self.size = (width, height);
         self.depth_view = create_depth_view(&gpu.device, width, height);
         self.post
             .rebuild(&gpu.device, &gpu.queue, (width, height));
@@ -487,6 +507,53 @@ impl Renderer {
     /// 当前生效的 LOD 分层（调试面板与相机远裁剪面共用）。
     pub fn layout(&self) -> &LodLayout {
         &self.layout
+    }
+
+    /// CPU 侧未完成聚簇与 GPU 资源的当前占用。
+    ///
+    /// wgpu 不提供全局显存分配统计，因此 `gpu_bytes_estimate` 是按本渲染器
+    /// 创建的主纹理、阴影图、后处理目标和聚簇缓冲大小累计的估算值。
+    pub fn memory_usage(&self) -> MemoryUsage {
+        let partial_clusters = self.partial.len();
+        let retired_clusters = self.retired.len();
+        let cluster_count = self.clusters.values().filter(|c| c.is_some()).count();
+        let cpu_partial_bytes: u64 = self
+            .partial
+            .values()
+            .map(|p| p.byte_size() as u64)
+            .sum();
+        let mut gpu_cluster_bytes = 0u64;
+        for cluster in self
+            .clusters
+            .values()
+            .flatten()
+            .chain(self.retired.values())
+        {
+            gpu_cluster_bytes += cluster.mesh.byte_size() + 16;
+        }
+        let (width, height) = (
+            u64::from(self.size.0.max(1)),
+            u64::from(self.size.1.max(1)),
+        );
+        let shadow_bytes =
+            u64::from(shadow::SIZE) * u64::from(shadow::SIZE) * shadow::CASCADES as u64 * 4;
+        let depth_bytes = width * height * 4;
+        let bloom_bytes = (width / 4).max(1) * (height / 4).max(1) * 8 * 2;
+        let post_bytes = width * height * 8 + bloom_bytes;
+        let fixed_bytes = shadow_bytes
+            + depth_bytes
+            + post_bytes
+            + self.hud.byte_size() as u64
+            + self.globals_buffer.size()
+            + 3 * std::mem::size_of::<shadow::CascadeUniform>() as u64;
+        MemoryUsage {
+            partial_clusters,
+            retired_clusters,
+            cluster_count,
+            cpu_partial_bytes,
+            gpu_cluster_bytes,
+            gpu_bytes_estimate: self.material_gpu_bytes + gpu_cluster_bytes + fixed_bytes,
+        }
     }
 
     /// 进入 F4 冻结视角：允许补采一次 Hi-Z，把当前可见集合定下来。

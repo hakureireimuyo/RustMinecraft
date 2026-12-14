@@ -277,6 +277,7 @@ impl Post {
     }
 
     /// 泛光 → 合成到交换链。`debug` 为真时只做直通拷贝，保持调试视图原值。
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn encode(
         &self,
         queue: &wgpu::Queue,
@@ -284,6 +285,8 @@ impl Post {
         target: &wgpu::TextureView,
         debug: bool,
         time: f32,
+        begin_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
+        end_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
     ) {
         let params = PostParams {
             a: [1.0, 0.35, 1.05, 1.0],
@@ -303,25 +306,25 @@ impl Post {
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
 
         {
-            let mut pass = pass(encoder, "bloom-bright", &self.bloom_views[0]);
+            let mut pass = pass(encoder, "bloom-bright", &self.bloom_views[0], begin_writes);
             pass.set_pipeline(&self.pipelines.bright);
             pass.set_bind_group(0, &self.bright_group, &[]);
             pass.draw(0..3, 0..1);
         }
         {
-            let mut pass = pass(encoder, "bloom-blur-h", &self.bloom_views[1]);
+            let mut pass = pass(encoder, "bloom-blur-h", &self.bloom_views[1], None);
             pass.set_pipeline(&self.pipelines.blur);
             pass.set_bind_group(0, &self.blur_h_group, &[]);
             pass.draw(0..3, 0..1);
         }
         {
-            let mut pass = pass(encoder, "bloom-blur-v", &self.bloom_views[0]);
+            let mut pass = pass(encoder, "bloom-blur-v", &self.bloom_views[0], None);
             pass.set_pipeline(&self.pipelines.blur);
             pass.set_bind_group(0, &self.blur_v_group, &[]);
             pass.draw(0..3, 0..1);
         }
         {
-            let mut pass = pass(encoder, "post-composite", target);
+            let mut pass = pass(encoder, "post-composite", target, end_writes);
             pass.set_pipeline(&self.pipelines.composite);
             pass.set_bind_group(0, &self.composite_group, &[]);
             pass.draw(0..3, 0..1);
@@ -333,6 +336,7 @@ fn pass<'a>(
     encoder: &'a mut wgpu::CommandEncoder,
     label: &str,
     view: &wgpu::TextureView,
+    timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'a>>,
 ) -> wgpu::RenderPass<'a> {
     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some(label),
@@ -346,7 +350,7 @@ fn pass<'a>(
             },
         })],
         depth_stencil_attachment: None,
-        timestamp_writes: None,
+        timestamp_writes,
         occlusion_query_set: None,
         multiview_mask: None,
     })

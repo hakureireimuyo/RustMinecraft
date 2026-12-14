@@ -296,6 +296,10 @@ impl Hud {
         }
     }
 
+    pub(crate) fn byte_size(&self) -> usize {
+        self.vertex_buffer.size() as usize + (COLS * CELL * ROWS * CELL) as usize
+    }
+
     /// 开始新一帧（`screen` 是物理像素尺寸）
     pub fn begin(&mut self, screen: (f32, f32)) {
         self.vertices.clear();

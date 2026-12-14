@@ -10,7 +10,7 @@
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 /// 分别计时的 pass 数量
-pub const SPANS: usize = 5;
+pub const SPANS: usize = 6;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(usize)]
@@ -18,8 +18,9 @@ pub enum Span {
     Shadow = 0,
     Sky = 1,
     Main = 2,
-    Hiz = 3,
-    Hud = 4,
+    Post = 3,
+    Hiz = 4,
+    Hud = 5,
 }
 
 impl Span {
@@ -27,6 +28,7 @@ impl Span {
         Self::Shadow,
         Self::Sky,
         Self::Main,
+        Self::Post,
         Self::Hiz,
         Self::Hud,
     ];
@@ -37,6 +39,7 @@ impl Span {
             Self::Shadow => "shadow",
             Self::Sky => "sky",
             Self::Main => "main",
+            Self::Post => "post",
             Self::Hiz => "hiz",
             Self::Hud => "hud",
         }
@@ -121,6 +124,25 @@ impl Timers {
         wgpu::ComputePassTimestampWrites {
             query_set: &self.query_set,
             beginning_of_pass_write_index: Some(beginning_of_pass_write_index),
+            end_of_pass_write_index: Some(end_of_pass_write_index),
+        }
+    }
+
+    /// 多 pass 区间：第一段只写起点，最后一段只写终点。
+    pub fn begin_writes(&self, span: Span) -> wgpu::RenderPassTimestampWrites<'_> {
+        let (beginning_of_pass_write_index, _) = span.queries();
+        wgpu::RenderPassTimestampWrites {
+            query_set: &self.query_set,
+            beginning_of_pass_write_index: Some(beginning_of_pass_write_index),
+            end_of_pass_write_index: None,
+        }
+    }
+
+    pub fn end_writes(&self, span: Span) -> wgpu::RenderPassTimestampWrites<'_> {
+        let (_, end_of_pass_write_index) = span.queries();
+        wgpu::RenderPassTimestampWrites {
+            query_set: &self.query_set,
+            beginning_of_pass_write_index: None,
             end_of_pass_write_index: Some(end_of_pass_write_index),
         }
     }

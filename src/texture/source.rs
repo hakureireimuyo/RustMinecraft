@@ -3,7 +3,7 @@
 //! The loader receives the block-name table from the caller instead of importing the
 //! world module: 材质层只负责"名字 → 槽位"的映射，方块定义归世界层。
 
-use super::{FaceBinding, MaterialLibrary};
+use super::{FaceBinding, MaterialLibrary, MaterialReport, PackReport, PackStatus};
 use image::{Rgba, RgbaImage, imageops};
 use serde::Deserialize;
 use std::{
@@ -220,6 +220,7 @@ impl MaterialLibrary {
         assets_root: &Path,
         extra: Option<&Path>,
     ) -> Result<Self> {
+        log::info!("材质资源根目录: {}", assets_root.display());
         let directory = assets_root.join("pbr");
         let mut roots = Vec::new();
         if directory.is_dir() {
@@ -249,15 +250,22 @@ impl MaterialLibrary {
     pub(super) fn from_roots(blocks: &[&'static str], roots: Vec<PathBuf>) -> Self {
         // First resolve overrides; a replaced material is never opened or uploaded.
         let mut packs = Vec::new();
+        let mut reports = Vec::new();
         let mut slots = vec![Vec::new(); blocks.len() * 6];
         for root in roots {
             let pack = match Pack::open(root.clone()) {
                 Ok(pack) => pack,
                 Err(err) => {
                     log::warn!("Skipping material pack {}: {err}", root.display());
+                    reports.push(PackReport {
+                        root,
+                        status: PackStatus::Skipped(err.to_string()),
+                        bound_faces: 0,
+                    });
                     continue;
                 }
             };
+            let mut pack_bound_faces = 0usize;
             for b in &pack.blocks {
                 let key = b.id.as_deref().unwrap_or(&b.name);
                 let Some(id) = blocks.iter().position(|name| *name == key) else {
@@ -273,6 +281,7 @@ impl MaterialLibrary {
                         Some(export) => {
                             if let Some(Some(material)) = b.faces.get(*name) {
                                 slot.push((packs.len(), export.clone(), material.clone()));
+                                pack_bound_faces += 1;
                             } else {
                                 log::warn!("{}.{}: no material name", key, name);
                             }
@@ -280,13 +289,30 @@ impl MaterialLibrary {
                     }
                 }
             }
+            log::info!(
+                "材质包已加载: {} ({} 个方块声明, {} 个面绑定)",
+                root.display(),
+                pack.blocks.len(),
+                pack_bound_faces
+            );
+            reports.push(PackReport {
+                root,
+                status: PackStatus::Loaded,
+                bound_faces: pack_bound_faces,
+            });
             packs.push(pack);
         }
 
         let mut tiles = vec![Tile::missing()];
         let mut cache = HashMap::new();
         let mut faces = Vec::new();
+        let mut missing_bindings = 0usize;
+        let mut failed_decodes = 0usize;
+        let mut bound_faces = 0usize;
+        let mut height_faces = 0usize;
+        let mut normal_ao_faces = 0usize;
         for candidates in slots {
+            let had_binding = !candidates.is_empty();
             // Try the highest-priority binding first; keep a lower layer if an optional PNG is broken.
             let layer = candidates
                 .into_iter()
@@ -307,7 +333,16 @@ impl MaterialLibrary {
                     })
                 })
                 .unwrap_or(0);
+            if layer > 0 {
+                bound_faces += 1;
+            } else if had_binding {
+                failed_decodes += 1;
+            } else {
+                missing_bindings += 1;
+            }
             let tile = &tiles[layer];
+            height_faces += usize::from(tile.has_height);
+            normal_ao_faces += usize::from(tile.has_normal_ao);
             faces.push(FaceBinding {
                 layer: layer as u32,
                 resolution: tile.color.width(),
@@ -315,6 +350,7 @@ impl MaterialLibrary {
                 normal_ao: tile.has_normal_ao as u32,
             });
         }
+        let total_faces = faces.len();
         let size = tiles.iter().map(|t| t.color.width()).max().unwrap();
         let fit = |img: RgbaImage| {
             if img.width() == size {
@@ -323,11 +359,36 @@ impl MaterialLibrary {
                 imageops::resize(&img, size, size, imageops::FilterType::Nearest)
             }
         };
+        let report = MaterialReport {
+            packs: reports,
+            total_faces,
+            bound_faces,
+            fallback_faces: total_faces - bound_faces,
+            missing_bindings,
+            failed_decodes,
+            layers: tiles.len(),
+            tile_size: size,
+            height_faces,
+            normal_ao_faces,
+        };
+        log::info!(
+            "材质绑定: {}/{} 面已绑定，{} 面回退（无绑定 {}, 解码失败 {}），{} 层 × {}px，高度面 {}，法线/AO 面 {}",
+            report.bound_faces,
+            report.total_faces,
+            report.fallback_faces,
+            report.missing_bindings,
+            report.failed_decodes,
+            report.layers,
+            report.tile_size,
+            report.height_faces,
+            report.normal_ao_faces
+        );
         let mut result = Self {
             colors: vec![],
             normals: vec![],
             surfaces: vec![],
             faces,
+            report,
         };
         for t in tiles {
             result.colors.push(fit(t.color));
@@ -421,6 +482,156 @@ mod tests {
                 .all(|face| face.layer == 0 && face.height == 0)
         );
         assert_eq!(library.colors[0][(0, 0)].0, [128, 128, 128, 255]);
+    }
+
+    fn temp_pack(label: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "mc-{label}-{}-{}",
+            std::process::id(),
+            getrandom::u32().unwrap()
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    fn constant_pack_json(color: [u8; 3], faces: &[&str]) -> (String, String) {
+        let mut face_names = HashMap::new();
+        let mut face_exports = HashMap::new();
+        for face in faces {
+            face_names.insert((*face).to_string(), "mat".to_string());
+            face_exports.insert((*face).to_string(), Some("exp".to_string()));
+        }
+        let blocks = serde_json::json!({
+            "format_version": 2,
+            "blocks": [{ "id": "grass", "faces": face_names, "face_exports": face_exports }]
+        });
+        let manifest = serde_json::json!({
+            "format_version": 2,
+            "texture_sets": [{
+                "name": "mat",
+                "resolution": 16,
+                "channel_data": {
+                    "color": {"state": "constant", "value": color},
+                    "opacity": {"state": "default", "value": 255},
+                    "height": {"state": "default", "value": 128},
+                    "ao": {"state": "default", "value": 255},
+                    "normal_xy": {"state": "default", "value": [128, 128]},
+                    "smoothness": {"state": "default", "value": 75},
+                    "metallic": {"state": "default", "value": 0},
+                    "f0": {"state": "default", "value": 10},
+                    "emissive": {"state": "default", "value": 0}
+                }
+            }],
+            "exports": [{"file": "exp", "files": {}}]
+        });
+        (blocks.to_string(), manifest.to_string())
+    }
+
+    #[test]
+    fn missing_material_pack_reports_all_faces_as_unbound() {
+        let library = MaterialLibrary::from_roots(&block_names(), Vec::new());
+        let report = library.report();
+        assert_eq!(report.total_faces, block::INFO.len() * 6);
+        assert_eq!(report.bound_faces, 0);
+        assert_eq!(report.fallback_faces, report.total_faces);
+        assert_eq!(report.missing_bindings, report.total_faces);
+        assert_eq!((report.failed_decodes, report.layers, report.tile_size), (0, 1, 1));
+        assert!(report.packs.is_empty());
+    }
+
+    #[test]
+    fn broken_manifest_and_missing_texture_are_reported_without_aborting_other_packs() {
+        let root = temp_pack("material-report");
+        let bad = root.join("bad");
+        std::fs::create_dir(&bad).unwrap();
+        std::fs::write(bad.join("blocks.json"), "{").unwrap();
+        std::fs::write(bad.join("manifest.json"), "{}").unwrap();
+
+        let broken = root.join("broken");
+        std::fs::create_dir(&broken).unwrap();
+        let (blocks, mut manifest): (String, String) =
+            constant_pack_json([200, 10, 20], &["top"]);
+        manifest = manifest.replace(r#""state":"constant","value":[200,10,20]"#, r#""state":"texture""#);
+        std::fs::write(broken.join("blocks.json"), blocks).unwrap();
+        std::fs::write(broken.join("manifest.json"), manifest).unwrap();
+
+        let valid = root.join("valid");
+        std::fs::create_dir(&valid).unwrap();
+        let (blocks, manifest) = constant_pack_json([1, 2, 3], &["top"]);
+        std::fs::write(valid.join("blocks.json"), blocks).unwrap();
+        std::fs::write(valid.join("manifest.json"), manifest).unwrap();
+
+        let library =
+            MaterialLibrary::from_roots(&block_names(), vec![bad, broken, valid.clone()]);
+        std::fs::remove_dir_all(&root).unwrap();
+
+        let report = library.report();
+        assert_eq!(report.packs.len(), 3);
+        assert!(matches!(report.packs[0].status, PackStatus::Skipped(_)));
+        assert_eq!(report.packs[2].root, valid);
+        assert_eq!(report.packs[2].bound_faces, 1);
+        assert_eq!(report.layers, 2);
+
+        assert_eq!(report.bound_faces, 1, "broken pack 不应遮住较低优先级的有效包");
+        assert_eq!(report.failed_decodes, 0);
+        assert_eq!(report.fallback_faces, report.total_faces - 1);
+        let top = library.faces[block::GRASS as usize * 6 + 2];
+        assert_eq!(library.colors[top.layer as usize][(0, 0)].0, [1, 2, 3, 255]);
+
+        // 删除有效包后，只有坏贴图的包会以「解码失败」回退，而不是算成没有绑定。
+        let root = temp_pack("material-fallback");
+        let (blocks, manifest): (String, String) =
+            constant_pack_json([200, 10, 20], &["top"]);
+        let manifest =
+            manifest.replace(r#""state":"constant","value":[200,10,20]"#, r#""state":"texture""#);
+        std::fs::write(root.join("blocks.json"), blocks).unwrap();
+        std::fs::write(root.join("manifest.json"), manifest).unwrap();
+        let library = MaterialLibrary::from_roots(&block_names(), vec![root.clone()]);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(library.report().failed_decodes, 1);
+        assert_eq!(library.report().bound_faces, 0);
+        assert_eq!(library.faces[block::GRASS as usize * 6 + 2].layer, 0);
+    }
+
+    #[test]
+    fn discovery_and_explicit_pack_bind_faces_identically_and_overlay_order_is_preserved() {
+        let root = temp_pack("material-layout");
+        let assets = root.join("assets");
+        let exports = assets.join("pbr").join("exports");
+        std::fs::create_dir_all(&exports).unwrap();
+        let (blocks, manifest) = constant_pack_json([9, 20, 30], &["top", "front"]);
+        std::fs::write(exports.join("blocks.json"), blocks).unwrap();
+        std::fs::write(exports.join("manifest.json"), manifest).unwrap();
+
+        let discovered = MaterialLibrary::load(&block_names(), &assets, None).unwrap();
+        let empty_assets = root.join("empty");
+        std::fs::create_dir_all(empty_assets.join("pbr")).unwrap();
+        let explicit =
+            MaterialLibrary::load(&block_names(), &empty_assets, Some(&exports)).unwrap();
+        assert_eq!(discovered.faces, explicit.faces);
+        assert_eq!(discovered.colors, explicit.colors);
+        assert_eq!(discovered.normals, explicit.normals);
+        assert_eq!(discovered.surfaces, explicit.surfaces);
+        assert_eq!(discovered.report().bound_faces, 2);
+        assert_eq!(explicit.report().bound_faces, 2);
+        let discovered_report = discovered.report();
+        assert_eq!(discovered_report.loaded_packs().count(), 1);
+        assert_eq!(discovered_report.loaded_packs().next().unwrap().root, exports);
+
+        let overlay = root.join("overlay");
+        std::fs::create_dir_all(&overlay).unwrap();
+        let (blocks, manifest) = constant_pack_json([90, 80, 70], &["front"]);
+        std::fs::write(overlay.join("blocks.json"), blocks).unwrap();
+        std::fs::write(overlay.join("manifest.json"), manifest).unwrap();
+        let mixed = MaterialLibrary::load(&block_names(), &assets, Some(&overlay)).unwrap();
+        // 显式覆盖包最后加载，只覆盖它声明的面。
+        let layered = MaterialLibrary::from_roots(&block_names(), vec![exports.clone(), overlay]);
+        assert_eq!(mixed.faces, layered.faces);
+        let top = layered.faces[block::GRASS as usize * 6 + 2];
+        let front = layered.faces[block::GRASS as usize * 6 + 4];
+        assert_eq!(layered.colors[top.layer as usize][(0, 0)].0, [9, 20, 30, 255]);
+        assert_eq!(layered.colors[front.layer as usize][(0, 0)].0, [90, 80, 70, 255]);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

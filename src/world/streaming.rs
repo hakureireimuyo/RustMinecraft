@@ -61,13 +61,22 @@ impl World {
         deadline: Instant,
     ) -> Vec<ChunkPos> {
         let mut refined = Vec::new();
-        let stale = match self.queue_center {
+        let center_moved = match self.queue_center {
             Some(c) => (c.x - center.x).abs() > QUEUE_SLACK || (c.z - center.z).abs() > QUEUE_SLACK,
             None => true,
-        } || self.queue_detail != detail_radius
-            || self.queue_load != load_radius;
+        };
+        let radius_changed =
+            self.queue_detail != detail_radius || self.queue_load != load_radius;
 
-        if stale {
+        if center_moved || radius_changed {
+            if self.queue_center.is_some() {
+                let dropped = self.pending_count() as u64;
+                if center_moved {
+                    self.dropped_camera_move += dropped;
+                } else {
+                    self.dropped_radius_change += dropped;
+                }
+            }
             self.rebuild_queue(center, detail_radius, load_radius);
             self.unload_outside(center, load_radius + 2);
             self.full_center = None;
@@ -199,17 +208,26 @@ impl World {
             });
         }
 
+        #[derive(Clone, Copy)]
+        enum CacheOutcome {
+            NotUsed,
+            Hit,
+            Miss,
+        }
+
         // 磁盘读取和地形生成都放在工作线程里：缓存命中时不需要等整个批次串行读盘。
         let generated: Vec<_> = jobs
             .into_par_iter()
             .map(|job| {
                 let mut cached_step = job.cached_step;
+                let mut cache_outcome = CacheOutcome::NotUsed;
                 if let Some(store) = &self.store {
+                    cache_outcome = CacheOutcome::Miss;
                     match store.load(job.pos) {
                         Ok(Some(surface)) => {
                             let step = surface.step();
                             if let Some(slot) = slot_for(surface, job.target) {
-                                return (job.pos, slot, cached_step, true);
+                                return (job.pos, slot, cached_step, true, CacheOutcome::Hit);
                             }
                             cached_step = Some(step);
                         }
@@ -225,10 +243,15 @@ impl World {
                         self.terrain.generate_far_surface(job.pos, step),
                     )),
                 };
-                (job.pos, slot, cached_step, false)
+                (job.pos, slot, cached_step, false, cache_outcome)
             })
             .collect();
-        for (pos, slot, cached_step, from_cache) in generated {
+        for (pos, slot, cached_step, from_cache, cache_outcome) in generated {
+            match cache_outcome {
+                CacheOutcome::Hit => self.cache_hits += 1,
+                CacheOutcome::Miss => self.cache_misses += 1,
+                CacheOutcome::NotUsed => {}
+            }
             if from_cache {
                 self.insert_slot(pos, slot);
                 continue;
@@ -306,6 +329,7 @@ impl World {
 
         self.queue = queue;
         self.cursor = 0;
+        self.queue_built_at = Some(Instant::now());
         self.queue_center = Some(center);
         self.queue_detail = detail_radius;
         self.queue_load = load_radius;

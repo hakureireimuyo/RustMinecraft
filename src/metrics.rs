@@ -13,7 +13,11 @@ use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use crate::render::MemoryUsage;
 use crate::render::timing::SPANS;
+use crate::world::StreamStats;
+
+const SAMPLE_CAP: usize = 4096;
 
 /// 每帧都要累加的廉价计数
 #[derive(Default, Clone, Copy)]
@@ -23,6 +27,7 @@ pub struct Frame {
     pub mesh_ms: f32,
     pub mesh_build_ms: f32,
     pub upload_ms: f32,
+    pub upload_bytes: u32,
     pub render_ms: f32,
     pub cull_ms: f32,
     pub hiz_ms: f32,
@@ -62,6 +67,8 @@ pub struct Row {
     pub memory_mb: f32,
     pub pos: [f32; 3],
     pub chunk: [i32; 2],
+    pub stream: StreamStats,
+    pub memory: MemoryUsage,
 }
 
 /// 一行 CSV 的输入：渲染统计 + 世界状态 + 当前配置。
@@ -82,6 +89,8 @@ pub struct RowInput {
     pub memory_mb: f32,
     pub pos: [f32; 3],
     pub chunk: [i32; 2],
+    pub stream: StreamStats,
+    pub memory: MemoryUsage,
 }
 
 impl Row {
@@ -109,11 +118,13 @@ impl Row {
             memory_mb: input.memory_mb,
             pos: input.pos,
             chunk: input.chunk,
+            stream: input.stream,
+            memory: input.memory,
         }
     }
 }
 
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone)]
 pub(crate) struct Acc {
     frames: u32,
     frame_sum: f64,
@@ -134,6 +145,37 @@ pub(crate) struct Acc {
     hiz: f32,
     gpu_sum: [f64; SPANS],
     gpu_count: [u32; SPANS],
+    frame_samples: Vec<f32>,
+    stream_samples: Vec<f32>,
+    mesh_build_samples: Vec<f32>,
+    upload_samples: Vec<f32>,
+    upload_bytes_sum: u64,
+}
+
+fn percentile_sorted(sorted: &[f32], p: f32) -> f32 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    let rank = ((p.clamp(0.0, 1.0) * sorted.len() as f32).ceil() as usize)
+        .saturating_sub(1)
+        .min(sorted.len() - 1);
+    sorted[rank]
+}
+
+fn percentiles(samples: &[f32]) -> (f32, f32, f32) {
+    let mut sorted = samples.to_vec();
+    sorted.sort_by(f32::total_cmp);
+    (
+        percentile_sorted(&sorted, 0.50),
+        percentile_sorted(&sorted, 0.95),
+        percentile_sorted(&sorted, 0.99),
+    )
+}
+
+fn p95(samples: &[f32]) -> f32 {
+    let mut sorted = samples.to_vec();
+    sorted.sort_by(f32::total_cmp);
+    percentile_sorted(&sorted, 0.95)
 }
 
 impl Acc {
@@ -191,6 +233,16 @@ pub struct Metrics {
 impl Metrics {
     /// 在 `dir` 下新建一份 CSV。目录不存在时自动创建。
     pub fn create(dir: &Path, cpu: &str, gpu: &str) -> io::Result<Self> {
+        Self::create_with_metadata(dir, cpu, gpu, &[])
+    }
+
+    /// 同 [`Self::create`]，并把环境与配置元数据写在表头之前（`# key=value`）。
+    pub fn create_with_metadata(
+        dir: &Path,
+        cpu: &str,
+        gpu: &str,
+        metadata: &[(&str, String)],
+    ) -> io::Result<Self> {
         fs::create_dir_all(dir)?;
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -202,6 +254,9 @@ impl Metrics {
         writeln!(writer, "# cpu={cpu}")?;
         writeln!(writer, "# gpu={gpu}")?;
         writeln!(writer, "# started={}", iso8601(now))?;
+        for (key, value) in metadata {
+            writeln!(writer, "# {key}={value}")?;
+        }
         writeln!(writer, "{}", Self::HEADER)?;
         writer.flush()?;
         Ok(Self {
@@ -218,7 +273,11 @@ fps,frames,frame_ms,frame_max_ms,stream_ms,mesh_ms,render_ms,cull_ms,hiz_ms,\
 clusters,drawn,culled,occluded_cells,in_view_cells,triangles,draws,quads,faces,holes,\
 chunks,full,surface,pending,memory_mb,x,y,z,chunk_x,chunk_z,\
 mesh_build_ms,upload_ms,verts_built,indices_built,verts_drawn,tris_built,lod_steps,\
-gpu_shadow_ms,gpu_sky_ms,gpu_main_ms,gpu_hiz_ms,gpu_hud_ms,gpu_total_ms";
+gpu_shadow_ms,gpu_sky_ms,gpu_main_ms,gpu_post_ms,gpu_hiz_ms,gpu_hud_ms,gpu_total_ms,\
+frame_p50_ms,frame_p95_ms,frame_p99_ms,stream_p95_ms,mesh_build_p95_ms,mesh_build_p99_ms,\
+upload_p95_ms,upload_bytes,queue_depth,oldest_task_ms,dropped_camera_move,dropped_radius_change,\
+cache_hits,cache_misses,cache_hit_rate,partial_clusters,retired_clusters,cluster_count,\
+cpu_partial_bytes,gpu_cluster_bytes,gpu_bytes_mb";
 
     pub fn path(&self) -> &Path {
         &self.path
@@ -243,6 +302,13 @@ impl Trends {
         a.cull += f.cull_ms as f64;
         a.mesh_build += f.mesh_build_ms as f64;
         a.upload += f.upload_ms as f64;
+        a.upload_bytes_sum += u64::from(f.upload_bytes);
+        if a.frame_samples.len() < SAMPLE_CAP {
+            a.frame_samples.push(f.frame_ms);
+            a.stream_samples.push(f.stream_ms);
+            a.mesh_build_samples.push(f.mesh_build_ms);
+            a.upload_samples.push(f.upload_ms);
+        }
         a.drawn_vertices += f.drawn_vertices as f64;
         a.triangles += f.triangles as f64;
         a.draws += f.draws as f64;
@@ -289,6 +355,17 @@ impl Metrics {
         }
         let n = a.frames as f64;
         let frame_ms = (a.frame_sum / n) as f32;
+        let (frame_p50, frame_p95, frame_p99) = percentiles(&a.frame_samples);
+        let stream_p95 = p95(&a.stream_samples);
+        let (mesh_p95, mesh_p99) = {
+            let mut sorted = a.mesh_build_samples.clone();
+            sorted.sort_by(f32::total_cmp);
+            (
+                percentile_sorted(&sorted, 0.95),
+                percentile_sorted(&sorted, 0.99),
+            )
+        };
+        let upload_p95 = p95(&a.upload_samples);
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -352,6 +429,30 @@ impl Metrics {
             a.gpu_total()
                 .map_or_else(|| "-1".into(), |ms| format!("{ms:.2}")),
         );
+        fields.push(format!("{frame_p50:.2}"));
+        fields.push(format!("{frame_p95:.2}"));
+        fields.push(format!("{frame_p99:.2}"));
+        fields.push(format!("{stream_p95:.2}"));
+        fields.push(format!("{mesh_p95:.2}"));
+        fields.push(format!("{mesh_p99:.2}"));
+        fields.push(format!("{upload_p95:.2}"));
+        fields.push(a.upload_bytes_sum.to_string());
+        fields.push(row.stream.queue_depth.to_string());
+        fields.push(format!("{:.2}", row.stream.oldest_task_ms));
+        fields.push(row.stream.dropped_camera_move.to_string());
+        fields.push(row.stream.dropped_radius_change.to_string());
+        fields.push(row.stream.cache_hits.to_string());
+        fields.push(row.stream.cache_misses.to_string());
+        fields.push(format!("{:.3}", row.stream.cache_hit_rate()));
+        fields.push(row.memory.partial_clusters.to_string());
+        fields.push(row.memory.retired_clusters.to_string());
+        fields.push(row.memory.cluster_count.to_string());
+        fields.push(row.memory.cpu_partial_bytes.to_string());
+        fields.push(row.memory.gpu_cluster_bytes.to_string());
+        fields.push(format!(
+            "{:.2}",
+            row.memory.gpu_bytes_estimate as f64 / (1024.0 * 1024.0)
+        ));
         debug_assert_eq!(fields.len(), Self::HEADER.split(',').count());
         writeln!(self.writer, "{}", fields.join(","))?;
         self.writer.flush()?;
@@ -408,13 +509,20 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        let mut metrics = Metrics::create(&dir, "cpu", "gpu").unwrap();
+        let mut metrics = Metrics::create_with_metadata(
+            &dir,
+            "cpu",
+            "gpu",
+            &[("resolution", "1920x1080".to_string())],
+        )
+        .unwrap();
         let frame = Frame {
             frame_ms: 20.0,
             render_ms: 4.0,
             cull_ms: 1.0,
+            upload_bytes: 100,
             triangles: 1000,
-            gpu: [0.5, 0.1, 3.0, 0.05, 0.2],
+            gpu: [0.5, 0.1, 3.0, 0.4, 0.05, 0.2],
             ..Default::default()
         };
         let mut trends = Trends::default();
@@ -429,7 +537,7 @@ mod tests {
             (point.fps, point.chunks, point.memory_mb),
             (50.0, 500, 128.5)
         );
-        assert!((point.gpu_ms.unwrap() - 3.85).abs() < 0.0001);
+        assert!((point.gpu_ms.unwrap() - 4.25).abs() < 0.0001);
         metrics
             .write_row(
                 acc,
@@ -455,10 +563,29 @@ mod tests {
                     memory_mb: 128.5,
                     pos: [1.0, 2.0, 3.0],
                     chunk: [0, 0],
+                    stream: StreamStats {
+                        queue_depth: 7,
+                        oldest_task_ms: 12.5,
+                        dropped_camera_move: 2,
+                        dropped_radius_change: 1,
+                        cache_hits: 3,
+                        cache_misses: 1,
+                    },
+                    memory: MemoryUsage {
+                        partial_clusters: 2,
+                        retired_clusters: 1,
+                        cluster_count: 4,
+                        cpu_partial_bytes: 1024,
+                        gpu_cluster_bytes: 4096,
+                        gpu_bytes_estimate: 16 * 1024 * 1024,
+                    },
                 },
             )
             .unwrap();
         let csv = fs::read_to_string(metrics.path()).unwrap();
+        let metadata_line = csv.lines().position(|l| l == "# resolution=1920x1080").unwrap();
+        let header_line = csv.lines().position(|l| l.starts_with("time,")).unwrap();
+        assert!(metadata_line < header_line);
         let rows: Vec<_> = csv.lines().filter(|l| !l.starts_with('#')).collect();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].split(',').count(), rows[1].split(',').count());
@@ -466,13 +593,28 @@ mod tests {
         assert_eq!((cols[3], cols[4], cols[6]), ("TEXTURED", "1", "0"));
         // 3 帧 × 20 ms → FPS 50
         assert_eq!((cols[10], cols[11]), ("50.0", "3"));
-        // 追加的 GPU 列：五个 pass + 合计
+        // GPU 列：六个 pass + 合计
+        let gpu_start = cols.len() - 7 - 21;
         assert_eq!(
-            &cols[cols.len() - 6..],
-            &["0.50", "0.10", "3.00", "0.05", "0.20", "3.85"]
+            &cols[gpu_start..gpu_start + 7],
+            &["0.50", "0.10", "3.00", "0.40", "0.05", "0.20", "4.25"]
         );
+        let tail = &cols[cols.len() - 21..];
+        assert_eq!(&tail[..3], &["20.00", "20.00", "20.00"]);
+        assert_eq!(tail[7], "300");
+        assert_eq!(&tail[8..11], &["7", "12.50", "2"]);
+        assert_eq!(&tail[14..16], &["0.750", "2"]);
+        assert_eq!(tail[20], "16.00");
         metrics.writer.flush().unwrap();
         fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn percentiles_use_nearest_rank_and_missing_samples_return_zero() {
+        let values: Vec<f32> = (1..=100).map(|v| v as f32).collect();
+        assert_eq!(percentiles(&values), (50.0, 95.0, 99.0));
+        assert_eq!(percentiles(&[7.0]), (7.0, 7.0, 7.0));
+        assert_eq!(percentiles(&[]), (0.0, 0.0, 0.0));
     }
 
     #[test]

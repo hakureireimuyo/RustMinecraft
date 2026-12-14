@@ -42,6 +42,7 @@ pub mod surface;
 pub mod terrain;
 
 use std::collections::HashMap;
+use std::time::Instant;
 
 use block::BlockId;
 use chunk::Chunk;
@@ -67,6 +68,28 @@ pub enum ChunkKind {
 enum GenerationTarget {
     Full,
     Surface(ColumnStep),
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct StreamStats {
+    pub queue_depth: usize,
+    /// 队首未完成任务的等待时间；队列为空时为 0。
+    pub oldest_task_ms: f32,
+    pub dropped_camera_move: u64,
+    pub dropped_radius_change: u64,
+    pub cache_hits: u64,
+    pub cache_misses: u64,
+}
+
+impl StreamStats {
+    pub fn cache_hit_rate(&self) -> f32 {
+        let total = self.cache_hits + self.cache_misses;
+        if total == 0 {
+            0.0
+        } else {
+            self.cache_hits as f32 / total as f32
+        }
+    }
 }
 
 pub enum ChunkSlot {
@@ -125,6 +148,11 @@ pub struct World {
     queue_center: Option<ChunkPos>,
     queue_detail: i32,
     queue_load: i32,
+    queue_built_at: Option<Instant>,
+    dropped_camera_move: u64,
+    dropped_radius_change: u64,
+    cache_hits: u64,
+    cache_misses: u64,
     /// 上一次检查「全细节区是否都升级完」时相机所在区块
     full_center: Option<ChunkPos>,
     full_count: usize,
@@ -158,6 +186,11 @@ impl World {
             queue_center: None,
             queue_detail: -1,
             queue_load: -1,
+            queue_built_at: None,
+            dropped_camera_move: 0,
+            dropped_radius_change: 0,
+            cache_hits: 0,
+            cache_misses: 0,
             full_center: None,
             full_count: 0,
             surface_count: 0,
@@ -213,6 +246,24 @@ impl World {
     /// 还差多少个区块没生成
     pub fn pending_count(&self) -> usize {
         self.queue.len().saturating_sub(self.cursor)
+    }
+
+    pub fn stream_stats(&self) -> StreamStats {
+        let queue_depth = self.pending_count();
+        let oldest_task_ms = if queue_depth == 0 {
+            0.0
+        } else {
+            self.queue_built_at
+                .map_or(0.0, |built| built.elapsed().as_secs_f32() * 1000.0)
+        };
+        StreamStats {
+            queue_depth,
+            oldest_task_ms,
+            dropped_camera_move: self.dropped_camera_move,
+            dropped_radius_change: self.dropped_radius_change,
+            cache_hits: self.cache_hits,
+            cache_misses: self.cache_misses,
+        }
     }
 
     /// **世界坐标**查方块，会跨区块。

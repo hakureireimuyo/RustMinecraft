@@ -189,6 +189,15 @@ impl PartialCluster {
         }
     }
 
+    pub(super) fn byte_size(&self) -> usize {
+        self.vertices.capacity() * std::mem::size_of::<Vertex>()
+            + self
+                .cell_indices
+                .iter()
+                .map(|v| v.capacity() * std::mem::size_of::<u32>())
+                .sum::<usize>()
+    }
+
     fn append_section(&mut self, chunk_idx: usize, layer: usize, base: u32, indices: &[u32]) {
         // Use the owning voxel section, not vertex positions: boundary faces may lie
         // exactly on the next cell's plane. Chunk indices are local even at negative origins.
@@ -248,6 +257,7 @@ impl Renderer {
         let deadline = Instant::now() + MESH_TIME_BUDGET;
         self.mesh_build_ms = 0.0;
         self.upload_ms = 0.0;
+        self.upload_bytes = 0;
         let center = ClusterPos::from_chunk(camera_chunk);
         let layout = LodLayout::new(detail_radius, load_radius);
         // 鑱氱皣璺濈 鈫?鍖哄潡璺濈锛堟姘忥級
@@ -383,6 +393,9 @@ impl Renderer {
 
         let label = format!("cluster-{}-{}", cp.x, cp.z);
         let (indices, sections) = p.pack_cells(cp.origin());
+        self.upload_bytes += p.vertices.len() * std::mem::size_of::<Vertex>()
+            + indices.len() * std::mem::size_of::<u32>()
+            + std::mem::size_of::<ClusterOrigin>();
         let mesh = GpuMesh::from_vertices_indices(&gpu.device, &label, &p.vertices, &indices);
 
         // 姣忕皣涓€涓師鐐?uniform锛?6 瀛楄妭锛?

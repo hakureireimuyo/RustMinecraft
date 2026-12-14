@@ -9,7 +9,7 @@ use wgpu::util::DeviceExt;
 
 /// Indexed by block ID * 6 + face. Same layout as MaterialFace in WGSL.
 #[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod, Zeroable)]
 pub struct FaceBinding {
     layer: u32,
     resolution: u32,
@@ -17,14 +17,75 @@ pub struct FaceBinding {
     normal_ao: u32,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PackStatus {
+    Loaded,
+    Skipped(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct PackReport {
+    pub root: std::path::PathBuf,
+    pub status: PackStatus,
+    /// 这个包实际改动的已注册方块面数。
+    pub bound_faces: usize,
+}
+
+/// 记录实际生效的材质包、绑定面和回退原因，供日志与验收核对。
+#[derive(Clone, Debug, Default)]
+pub struct MaterialReport {
+    pub packs: Vec<PackReport>,
+    pub total_faces: usize,
+    pub bound_faces: usize,
+    pub fallback_faces: usize,
+    /// 没有任何包为这个面声明绑定。
+    pub missing_bindings: usize,
+    /// 有声明但最高优先级的可用贴图全部解码失败。
+    pub failed_decodes: usize,
+    pub layers: usize,
+    pub tile_size: u32,
+    pub height_faces: usize,
+    pub normal_ao_faces: usize,
+}
+
+impl MaterialReport {
+    pub fn loaded_packs(&self) -> impl Iterator<Item = &PackReport> {
+        self.packs
+            .iter()
+            .filter(|p| matches!(p.status, PackStatus::Loaded))
+    }
+}
+
 pub struct MaterialLibrary {
     colors: Vec<RgbaImage>,
     normals: Vec<RgbaImage>,
     surfaces: Vec<RgbaImage>,
     faces: Vec<FaceBinding>,
+    report: MaterialReport,
 }
 
 impl MaterialLibrary {
+    pub fn report(&self) -> &MaterialReport {
+        &self.report
+    }
+
+    pub fn gpu_bytes_estimate(&self) -> u64 {
+        let Some(first) = self.colors.first() else {
+            return 0;
+        };
+        let mut side = u64::from(first.width());
+        let mut pixels_per_layer = 0u64;
+        loop {
+            pixels_per_layer += side * side;
+            if side <= 1 {
+                break;
+            }
+            side = (side / 2).max(1);
+        }
+        let layers = self.colors.len() as u64;
+        layers * pixels_per_layer * 4 * 3
+    }
+
     pub fn bind(
         &self,
         device: &wgpu::Device,

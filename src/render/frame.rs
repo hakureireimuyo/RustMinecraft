@@ -338,12 +338,23 @@ impl Renderer {
         }
 
         // 场景先写进 HDR，再统一曝光、泛光和色调映射；调试模式只做直通拷贝。
+        let (post_begin, post_end) = if let (true, Some(timers)) = (record_gpu, timers) {
+            stamp_mask |= timing::Span::Post.bit();
+            (
+                Some(timers.begin_writes(timing::Span::Post)),
+                Some(timers.end_writes(timing::Span::Post)),
+            )
+        } else {
+            (None, None)
+        };
         self.post.encode(
             &gpu.queue,
             &mut encoder,
             &view,
             !self.post_enabled || self.settings.mode != RenderMode::Textured,
             time_seconds,
+            post_begin,
+            post_end,
         );
 
         self.stats = RenderStats {
@@ -356,6 +367,7 @@ impl Renderer {
             hiz_ms,
             mesh_build_ms: self.mesh_build_ms,
             upload_ms: self.upload_ms,
+            upload_bytes: self.upload_bytes,
             drawn_vertices: triangles * 2,
             gpu_ms: self.timers.as_ref().map_or([-1.0; timing::SPANS], timing::Timers::last),
             triangles,

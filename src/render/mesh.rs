@@ -46,6 +46,10 @@ impl GpuMesh {
         }
     }
 
+    pub fn byte_size(&self) -> u64 {
+        self.vertex_buffer.size() + self.index_buffer.size()
+    }
+
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
         pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
         pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
