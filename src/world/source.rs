@@ -91,6 +91,14 @@ impl MapKind {
             _ => None,
         }
     }
+
+    pub fn algorithm(&self) -> Option<Algorithm> {
+        match self {
+            Self::Natural => Some(Algorithm::Natural),
+            Self::GenerationLod => Some(Algorithm::GenerationLod),
+            Self::Fixed(_) => None,
+        }
+    }
 }
 
 pub(super) enum TerrainSource {

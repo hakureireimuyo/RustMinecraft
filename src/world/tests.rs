@@ -1,5 +1,10 @@
 use crate::units::DEFAULT_WORLD_HEIGHT;
+use crate::world::{Algorithm, CacheKey};
 use std::time::Instant;
+
+fn cache_key(seed: u32) -> CacheKey {
+    CacheKey::from_terrain(&TerrainConfig::from_seed(seed), Algorithm::Natural)
+}
 
 #[test]
 fn finite_preview_is_complete_and_its_outer_faces_can_be_meshed() {
@@ -170,13 +175,13 @@ fn stream_stats_report_queue_drops_and_cache_outcomes() {
     let mut stored = World::with_store(
         TerrainConfig::from_seed(77),
         MapKind::Natural,
-        ChunkStore::open(&name, 77).unwrap(),
+        ChunkStore::open(&name, cache_key(77)).unwrap(),
     );
     stored.generate_batch([(center, GenerationTarget::Full)], &mut Vec::new());
     let mut cached = World::with_store(
         TerrainConfig::from_seed(77),
         MapKind::Natural,
-        ChunkStore::open(&name, 77).unwrap(),
+        ChunkStore::open(&name, cache_key(77)).unwrap(),
     );
     cached.generate_batch([(center, GenerationTarget::Full)], &mut Vec::new());
     let hit = cached.stream_stats();
@@ -205,12 +210,15 @@ fn full_chunks_load_from_the_cache_instead_of_regenerating() {
             grassy: false,
         }]);
     }
-    ChunkStore::open(&name, 99).unwrap().save(pos, &surface).unwrap();
+    ChunkStore::open(&name, cache_key(99))
+        .unwrap()
+        .save(pos, &surface)
+        .unwrap();
 
     let mut world = World::with_store(
         TerrainConfig::from_seed(99),
         MapKind::Natural,
-        ChunkStore::open(&name, 99).unwrap(),
+        ChunkStore::open(&name, cache_key(99)).unwrap(),
     );
     world.generate_batch([(pos, GenerationTarget::Full)], &mut Vec::new());
     let chunk = world.chunk(pos).expect("full chunk");

@@ -182,17 +182,26 @@ impl App {
                     WORLD_SEED
                 }
             });
-        log::info!("地图: {} | 种子: {seed} | Hi-Z: {}", kind.name(), settings.hiz);
-        let terrain_config = crate::config::terrain(seed);
+        log::info!(
+            "地图: {} | 种子: {seed} | 高度: {} | Hi-Z: {}",
+            kind.name(),
+            launch.height,
+            settings.hiz
+        );
+        let terrain_config = crate::config::terrain(seed).with_height(usize::from(launch.height));
         let world = if let Some(p) = preview {
             World::preview(terrain_config, kind.clone(), p)
         } else if let Some(name) = &launch.world {
-            match crate::world::ChunkStore::open(name, seed) {
-                Ok(store) => World::with_store(terrain_config, kind.clone(), store),
-                Err(err) => {
+            match kind.algorithm().map(|algorithm| {
+                let key = crate::world::CacheKey::from_terrain(&terrain_config, algorithm);
+                crate::world::ChunkStore::open(name, key)
+            }) {
+                Some(Ok(store)) => World::with_store(terrain_config, kind.clone(), store),
+                Some(Err(err)) => {
                     log::warn!("地形缓存不可用，改为每次重新生成: {err}");
                     World::with_map(terrain_config, kind.clone())
                 }
+                None => World::with_map(terrain_config, kind.clone()),
             }
         } else {
             World::with_map(terrain_config, kind.clone())

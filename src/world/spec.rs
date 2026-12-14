@@ -9,14 +9,15 @@
 //!
 //! ```text
 //! 0..4   魔数 "MCWL"
-//! 4..6   格式版本 u16（当前 1）
+//! 4..6   格式版本 u16（当前 2）
 //! 6      标志 u8：bit0 = 有种子，bit1 = 有固定地图
 //! 7      生成算法 u8：0 = natural，1 = generation-lod
 //! 8      默认模式 u8：0 = play，1 = preview
 //! 9      采样步长 u8：1、2、4、8
 //! 10..12 预览边长倍数 u16
-//! 12..16 种子 u32（仅当 bit0）
-//! 16..   地图名长度 u16 + UTF-8 字节（仅当 bit1）
+//! 12..14 世界高度 u16（512、1024 或 2048）
+//! 14..18 种子 u32（仅当 bit0）
+//! 18..   地图名长度 u16 + UTF-8 字节（仅当 bit1）
 //! ```
 //!
 //! 字段全部定长或带长度前缀，读取时逐项检查：截断、多余字节、未知标志
@@ -34,10 +35,10 @@ pub const DIR: &str = "worlds";
 /// 存档扩展名。
 const EXTENSION: &str = "world";
 const MAGIC: &[u8; 4] = b"MCWL";
-const VERSION: u16 = 1;
+const VERSION: u16 = 2;
 const FLAG_SEED: u8 = 1;
 const FLAG_MAP: u8 = 1 << 1;
-const HEADER_LEN: usize = 12;
+const HEADER_LEN: usize = 14;
 
 /// 世界默认打开的界面。`play` / `preview` 命令可以临时覆盖它。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -111,6 +112,8 @@ pub struct WorldSpec {
     pub mode: Mode,
     pub size: Size,
     pub generation_step: ColumnStep,
+    /// 世界高度（方块）；允许 512、1024、2048。
+    pub height: u16,
 }
 
 impl Default for WorldSpec {
@@ -122,6 +125,7 @@ impl Default for WorldSpec {
             mode: Mode::Play,
             size: Size::default(),
             generation_step: ColumnStep::Four,
+            height: crate::units::DEFAULT_WORLD_HEIGHT as u16,
         }
     }
 }
@@ -233,6 +237,7 @@ impl WorldSpec {
         writer.u8(self.mode.code());
         writer.u8(self.generation_step.step());
         writer.u16(multiplier);
+        writer.u16(self.height);
         if let Some(seed) = self.seed {
             writer.u32(seed);
         }
@@ -251,7 +256,9 @@ impl WorldSpec {
         }
         let version = reader.u16()?;
         if version != VERSION {
-            return Err(format!("不支持的存档版本: {version}（当前 {VERSION}）"));
+            return Err(format!(
+                "不支持的存档版本: {version}（当前 {VERSION}）；旧存档已不兼容，请重新创建世界"
+            ));
         }
         let flags = reader.u8()?;
         if flags & !(FLAG_SEED | FLAG_MAP) != 0 {
@@ -263,6 +270,12 @@ impl WorldSpec {
         let generation_step = ColumnStep::from_step(raw_step)
             .ok_or_else(|| format!("非法采样步长: {raw_step}；可用：1、2、4、8"))?;
         let size = Size::from_multiplier(u32::from(reader.u16()?)).map_err(str::to_owned)?;
+        let height = reader.u16()?;
+        if !crate::units::valid_world_height(usize::from(height)) {
+            return Err(format!(
+                "非法的世界高度: {height}；可用：512、1024、2048"
+            ));
+        }
         let seed = if flags & FLAG_SEED != 0 {
             Some(reader.u32()?)
         } else {
@@ -287,6 +300,7 @@ impl WorldSpec {
             mode,
             size,
             generation_step,
+            height,
         })
     }
 }
@@ -333,10 +347,11 @@ mod tests {
             mode: Mode::Preview,
             size: Size::parse("4x").unwrap(),
             generation_step: ColumnStep::Exact,
+            height: 1024,
         };
         let bytes = spec.to_bytes().unwrap();
         assert_eq!(&bytes[..4], MAGIC, "存档带魔数");
-        assert!(bytes.len() <= 32, "存档保持紧凑: {} 字节", bytes.len());
+        assert!(bytes.len() <= 36, "存档保持紧凑: {} 字节", bytes.len());
         std::fs::write(&path, &bytes).unwrap();
         assert_eq!(WorldSpec::load_from(&path).unwrap(), spec);
         std::fs::remove_file(path).unwrap();
@@ -369,6 +384,10 @@ mod tests {
         let mut wrong_version = bytes.clone();
         wrong_version[4] = 9;
         assert!(WorldSpec::from_bytes(&wrong_version).is_err());
+        let mut legacy_version = bytes.clone();
+        legacy_version[4..6].copy_from_slice(&1u16.to_le_bytes());
+        let err = WorldSpec::from_bytes(&legacy_version).unwrap_err();
+        assert!(err.contains("旧存档已不兼容"));
 
         let mut unknown_flag = bytes.clone();
         unknown_flag[6] |= 0x80;
@@ -384,10 +403,24 @@ mod tests {
     }
 
     #[test]
-    fn zero_size_and_invalid_map_names_are_rejected() {
+    fn zero_size_invalid_height_and_invalid_map_names_are_rejected() {
         let mut bytes = WorldSpec::default().to_bytes().unwrap();
         bytes[10..12].copy_from_slice(&0u16.to_le_bytes());
         assert!(WorldSpec::from_bytes(&bytes).is_err());
+
+        for bad in [0u16, 500, 4096] {
+            let mut bytes = WorldSpec::default().to_bytes().unwrap();
+            bytes[12..14].copy_from_slice(&bad.to_le_bytes());
+            assert!(WorldSpec::from_bytes(&bytes).is_err(), "height={bad}");
+        }
+        for good in [512u16, 1024, 2048] {
+            let mut spec = WorldSpec::default();
+            spec.height = good;
+            assert_eq!(
+                WorldSpec::from_bytes(&spec.to_bytes().unwrap()).unwrap().height,
+                good
+            );
+        }
 
         let spec = WorldSpec {
             map: Some("x".into()),

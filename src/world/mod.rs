@@ -3,7 +3,7 @@
 //! 子模块分工：
 //! - `coords`  : 世界坐标 / 区块坐标 / 局部坐标的换算（坐标系是第一大坑）
 //! - `block`   : 方块 ID 与属性表（贴图层、颜色乘数）
-//! - `chunk`   : 16×512×16 的方块数组
+//! - `chunk`   : 精确列 + 稀疏 16³ 体素区段
 //! - `terrain` : 地形生成（纯函数，相同生成参数 = 相同地形）
 //! - `mesher`  : 区块 → 顶点/索引（面剔除 + 贪心合并 + AO）
 //! - `streaming`：按帧预算加载、升级和卸载区块
@@ -51,13 +51,13 @@ use crate::units::WorldBounds;
 use surface::{ColumnStep, SolidSpan, SurfaceChunk};
 mod source;
 pub use source::{Algorithm, MapKind};
-pub use store::ChunkStore;
+pub use store::{CacheKey, ChunkStore};
 use source::TerrainSource;
 use terrain::TerrainConfig;
 
 /// 区块的两种精度。
 ///
-/// - `Full`    ：完整 16×512×16 方块数组（256 KiB），供全细节 mesh 与方块编辑
+/// - `Full`    ：精确列 + 按需物化的 16³ 稀疏区段，供全细节 mesh 与方块查询
 /// - `Surface` ：逐列实心区间（大小随洞穴与空岛数量变化），远景 LOD 用
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ChunkKind {
@@ -203,6 +203,8 @@ impl World {
 
     /// 带磁盘缓存的流式世界：生成的列数据写入 `store`，启动时优先读回。
     pub fn with_store(config: TerrainConfig, kind: MapKind, store: ChunkStore) -> Self {
+        assert_eq!(store.key().height(), config.height);
+        assert_eq!(store.key().seed(), config.seed);
         Self {
             store: Some(store),
             ..Self::with_map(config, kind)

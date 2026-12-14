@@ -53,8 +53,7 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world::ChunkStore;
-    use crate::world::MapKind;
+    use crate::world::{Algorithm, CacheKey, ChunkStore, MapKind};
     use crate::world::spec::WorldSpec;
     use crate::world::surface::ColumnStep;
 
@@ -63,15 +62,16 @@ mod tests {
         let name = format!("bake-test-{}", std::process::id());
         let dir = WorldSpec::dir(&name).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
-        let store = ChunkStore::open(&name, 7).unwrap();
-        let mut world =
-            World::with_store(crate::config::terrain(7), MapKind::GenerationLod, store);
+        let terrain = crate::config::terrain(7);
+        let key = CacheKey::from_terrain(&terrain, Algorithm::GenerationLod);
+        let store = ChunkStore::open(&name, key.clone()).unwrap();
+        let mut world = World::with_store(terrain, MapKind::GenerationLod, store);
         let center = ChunkPos::new(0, 0);
         let (detail, load) = (16, 128);
         let stats = world.bake(center, detail, load, |_, _| {});
 
         // 中心区块是完整精度，远处按渲染 LOD 的步长；不是整张地图全精度。
-        let store = ChunkStore::open(&name, 7).unwrap();
+        let store = ChunkStore::open(&name, key).unwrap();
         let center_surface = store.load(center).unwrap().expect("中心区块已缓存");
         assert_eq!(center_surface.step(), ColumnStep::Exact);
         let far = ChunkPos::new(7, 0);

@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use crate::launch::{Capture, CameraSpec, Launch, Mode as LaunchMode};
 use crate::preview::Size;
-use crate::world::{Algorithm, ChunkStore, MapKind};
+use crate::world::{Algorithm, CacheKey, ChunkStore, MapKind};
 use crate::world::spec::{Mode as WorldMode, WorldSpec};
 use crate::world::surface::ColumnStep;
 
@@ -35,6 +35,7 @@ const USAGE: &str = "\
   --map <地图|none>           载入固定地图，优先于 --algorithm；none 清除固定地图
   --size <倍数>x              预览边长，正整数倍数，默认 1x（256 方块）
   --generation-step <1|2|4|8> 预览采样步长，默认 4；1 保留洞穴和树木
+  --height <512|1024|2048>    世界高度（方块），默认 512
   --mode <play|preview>       世界默认打开方式，只对 new / set 生效
 
 运行与导出：
@@ -118,8 +119,8 @@ pub fn help(topic: Option<&str>) -> Result<String, String> {
 可用选项：世界参数、--metrics。",
         "bake" => "用法：minecraft bake <名字> [--detail <区块>] [--distance <区块>]\n\n\
 按游戏内流式加载的精度分层预生成地形：近处是完整区块的精确列数据，远处按世界算法的精度，\n\
-写进 worlds/<名字>/seed-<种子>/regions/。完成后再 play 直接读缓存，不再重新计算地形。\n\
-第一次 bake 会把随机种子固定写回世界文件；缓存按种子分目录，临时换种子不会破坏原缓存。\n\n\
+写进 worlds/<名字>/<缓存身份>/regions/。完成后再 play 直接读缓存，不再重新计算地形。\n\
+第一次 bake 会把随机种子固定写回世界文件；缓存按种子、高度、算法和有效噪声参数隔离。\n\n\
 可用选项：世界参数、--detail、--distance。",
         "export" => "用法：minecraft export rerun [<名字>] [选项]\n\n\
 无窗口地生成整张预览地图并导出到 Rerun，需要 --features rerun 构建。\n\
@@ -205,6 +206,7 @@ pub struct Overrides {
     pub map: Map,
     pub size: Option<Size>,
     pub generation_step: Option<ColumnStep>,
+    pub height: Option<u16>,
     pub mode: Option<WorldMode>,
 }
 
@@ -246,6 +248,9 @@ impl Overrides {
         }
         if let Some(step) = self.generation_step {
             spec.generation_step = step;
+        }
+        if let Some(height) = self.height {
+            spec.height = height;
         }
         if let Some(mode) = self.mode {
             spec.mode = mode;
@@ -474,6 +479,11 @@ fn parse_flag(rest: &[OsString], i: usize, flags: &mut Flags) -> Result<usize, S
             flags.overrides.generation_step = Some(ColumnStep::named(step).ok_or_else(|| {
                 format!("--generation-step 需要 1、2、4 或 8：{step}")
             })?);
+            next += 1;
+        }
+        "--height" => {
+            let height = crate::units::parse_world_height(value(arg)?)?;
+            flags.overrides.height = Some(u16::try_from(height).expect("世界高度不超过 u16"));
             next += 1;
         }
         "--mode" => {
@@ -833,6 +843,7 @@ fn build(open: &Open, mut spec: WorldSpec, kind: MapKind, mode: LaunchMode, metr
     Launch {
         map: open.selects_map().then_some(kind),
         seed: spec.seed,
+        height: spec.height,
         mode,
         metrics,
         world: open.world.clone(),
@@ -898,18 +909,20 @@ fn bake(open: Open, detail: Option<i32>, distance: Option<i32>) -> Result<(), St
         ));
     }
     let layout = crate::lod::LodLayout::from_chunk_radii(detail, distance);
-
-    let store = ChunkStore::open(&name, seed)?;
-    let cache = ChunkStore::dir(&name, seed)?.join("regions");
-    let mut world =
-        crate::world::World::with_store(crate::config::terrain(seed), kind.clone(), store);
+    let terrain = crate::config::terrain(seed).with_height(usize::from(spec.height));
+    let algorithm = kind.algorithm().expect("固定地图已在上方拒绝");
+    let cache_key = CacheKey::from_terrain(&terrain, algorithm);
+    let store = ChunkStore::open(&name, cache_key.clone())?;
+    let cache = ChunkStore::dir(&name, &cache_key)?.join("regions");
+    let mut world = crate::world::World::with_store(terrain, kind.clone(), store);
     let camera = crate::camera::Camera::default();
     let center = crate::world::coords::ChunkPos::from_block(
         camera.position.x as i32,
         camera.position.z as i32,
     );
     println!(
-        "开始预生成 {name}：种子 {seed}，全细节 {detail} 区块（{} 方块），总半径 {distance} 区块（{} 方块），出生区块 ({}, {})",
+        "开始预生成 {name}：种子 {seed}，高度 {}，全细节 {detail} 区块（{} 方块），总半径 {distance} 区块（{} 方块），出生区块 ({}, {})",
+        spec.height,
         layout.detail_blocks(),
         layout.distance_blocks(),
         center.x, center.z
@@ -967,8 +980,9 @@ fn summary(spec: &WorldSpec) -> String {
     };
     let seed = spec.seed.map_or_else(|| "random".into(), |seed| seed.to_string());
     format!(
-        "{} | {source} | seed {seed} | 预览 {} 步长 {}",
+        "{} | {source} | seed {seed} | 高度 {} | 预览 {} 步长 {}",
         spec.mode.name(),
+        spec.height,
         spec.size,
         spec.generation_step.step()
     )
@@ -982,17 +996,29 @@ fn describe(name: &str, spec: &WorldSpec) -> Result<String, String> {
         None => format!("算法 {}", spec.algorithm.name()),
     };
     let seed = spec.seed.map_or_else(|| "random".into(), |seed| seed.to_string());
-    let cache = match spec.seed {
-        Some(seed) if ChunkStore::exists(name, seed) => {
-            format!("已预生成（{}）", ChunkStore::dir(name, seed)?.display())
+    let cache = if spec.map_kind()?.scene().is_some() {
+        "固定地图，无需地形缓存".to_string()
+    } else {
+        match spec.seed {
+            Some(seed) => {
+                let kind = spec.map_kind()?;
+                let terrain = crate::config::terrain(seed).with_height(usize::from(spec.height));
+                let algorithm = kind.algorithm().expect("非固定地图必有算法");
+                let key = CacheKey::from_terrain(&terrain, algorithm);
+                if ChunkStore::exists(name, &key) {
+                    format!("已预生成（{}）", ChunkStore::dir(name, &key)?.display())
+                } else {
+                    "未预生成（play 时边跑边写）".to_string()
+                }
+            }
+            None => "未预生成（还没有固定种子）".to_string(),
         }
-        Some(_) => "未预生成（play 时边跑边写）".to_string(),
-        None => "未预生成（还没有固定种子）".to_string(),
     };
     Ok(format!(
-        "世界 {name}\n  文件: {}（{bytes} 字节，二进制）\n  打开: {}\n  生成: {source}\n  种子: {seed}\n  预览: {}，采样步长 {}\n  地形缓存: {cache}\n",
+        "世界 {name}\n  文件: {}（{bytes} 字节，二进制）\n  打开: {}\n  生成: {source}\n  种子: {seed}\n  高度: {}\n  预览: {}，采样步长 {}\n  地形缓存: {cache}\n",
         path.display(),
         spec.mode.name(),
+        spec.height,
         spec.size,
         spec.generation_step.step()
     ))
@@ -1044,7 +1070,8 @@ fn export(open: Open, output: Option<PathBuf>, step: Option<usize>) -> Result<()
     profile.seed = Some(seed);
 
     let started = Instant::now();
-    let world = crate::world::World::preview(crate::config::terrain(seed), kind, profile);
+    let terrain = crate::config::terrain(seed).with_height(usize::from(spec.height));
+    let world = crate::world::World::preview(terrain, kind, profile);
     let generation_ms = started.elapsed().as_secs_f64() * 1000.0;
 
     let viz_output = match &output {

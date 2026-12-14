@@ -4,14 +4,17 @@
 use std::path::PathBuf;
 
 use crate::preview::Preview;
+use crate::units::DEFAULT_WORLD_HEIGHT;
 use crate::world::MapKind;
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Launch {
     /// `None` 表示由 `settings.json` 的 generation_lod 决定生成算法。
     pub map: Option<MapKind>,
     /// 显式种子；`None` 表示沿用默认种子（预览模式下随机）。
     pub seed: Option<u32>,
+    /// 世界高度（方块）。
+    pub height: u16,
     pub mode: Mode,
     /// 是否写每秒一行的性能日志。
     pub metrics: bool,
@@ -19,6 +22,20 @@ pub struct Launch {
     pub world: Option<String>,
     /// 离屏截图任务；`Some` 时不创建窗口，渲染完直接写 PNG 并退出。
     pub capture: Option<Capture>,
+}
+
+impl Default for Launch {
+    fn default() -> Self {
+        Self {
+            map: None,
+            seed: None,
+            height: DEFAULT_WORLD_HEIGHT as u16,
+            mode: Mode::Play,
+            metrics: false,
+            world: None,
+            capture: None,
+        }
+    }
 }
 
 /// `minecraft capture` 的任务参数。

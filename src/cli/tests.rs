@@ -68,6 +68,21 @@
     }
 
     #[test]
+    fn height_override_parses_and_builds_launch() {
+        let parsed = parse(&["play", "--height", "2048"]).unwrap();
+        let Request::Play { open: request, .. } = parsed else {
+            panic!("expected play");
+        };
+        assert_eq!(request.overrides.height, Some(2048));
+        let (spec, kind) = resolve(&request).unwrap();
+        assert_eq!(spec.height, 2048);
+        let launch = build(&request, spec, kind, LaunchMode::Play, false);
+        assert_eq!(launch.height, 2048);
+        assert!(parse(&["play", "--height", "500"]).is_err());
+        assert!(parse(&["new", "hills", "--height", "4096"]).is_err());
+    }
+
+    #[test]
     fn new_and_set_persist_world_parameters() {
         let parsed = parse(&[
             "new", "hills", "--seed", "42", "--algorithm", "generation-lod", "--mode", "preview",

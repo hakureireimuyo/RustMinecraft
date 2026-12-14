@@ -38,11 +38,11 @@ cargo run --release -- help
 | `capture [<名字>]` | 无窗口渲染一帧到 PNG，可指定相机、等待时间与分辨率 |
 | `export rerun [<名字>]` | 无窗口导出 Rerun，见下文 |
 
-世界参数在 `new` / `set` / `play` / `preview` / `open` / `export` 上通用：`--seed <整数|random>`、`--algorithm natural|generation-lod`、`--map <地图|none>`、`--size <倍数>x`、`--generation-step 1|2|4|8`；`--mode play|preview` 只对 `new` / `set` 生效，决定 `open` 用哪种模式。`--map` 的固定地图优先于 `--algorithm`，给 `--algorithm` 会清掉固定地图。
+世界参数在 `new` / `set` / `play` / `preview` / `open` / `export` 上通用：`--seed <整数|random>`、`--algorithm natural|generation-lod`、`--map <地图|none>`、`--size <倍数>x`、`--generation-step 1|2|4|8`、`--height <512|1024|2048>`；`--mode play|preview` 只对 `new` / `set` 生效，决定 `open` 用哪种模式。`--map` 的固定地图优先于 `--algorithm`，给 `--algorithm` 会清掉固定地图。`--height` 默认 512，当前只扩大合法世界高度范围，地貌振幅保持不变。
 
 省略世界名时不读存档，生成算法交给 `settings.json` 的 `generation_lod` 决定。旧的纯参数写法（`--preview`、`--map ...`）不再解析，会提示对应的新命令。
 
-存档是自有紧凑二进制（小端，魔数 `MCWL`，版本号 1）：定长头记录算法、默认模式、采样步长和预览倍数，后面按标志位追加种子与固定地图名。全部字段都做范围检查，截断、未知版本、多余字节会直接报错；`show` 打印可读摘要而不是原始字节。格式不做向后兼容：改版本时直接迁移数据，旧文件按未知版本报错。
+存档是自有紧凑二进制（小端，魔数 `MCWL`，版本号 2）：定长头记录算法、默认模式、采样步长、预览倍数和世界高度，后面按标志位追加种子与固定地图名。全部字段都做范围检查，截断、未知版本、非法高度、多余字节都会直接报错；`show` 打印可读摘要而不是原始字节。格式不做向后兼容：版本 1 的旧世界文件会报错，需要重新创建（`new <名字> --height ...`）。
 
 ```powershell
 cargo run --release -- new hills --seed 999 --algorithm generation-lod
@@ -57,12 +57,12 @@ cargo run --release -- list
 `worlds/<名字>.world` 只存生成参数；实际地形数据放在 `worlds/<名字>/`：
 
 ```text
-worlds/hills.world                     参数（种子、算法、默认模式…）
-worlds/hills/seed-<种子>/cache.meta    这份缓存对应的种子
-worlds/hills/seed-<种子>/regions/      32×32 区块一个区域文件（r.<rx>.<rz>.mcr）
+worlds/hills.world                                  参数（种子、算法、高度、默认模式…）
+worlds/hills/seed-<种子>-h<高度>-<身份哈希>/cache.meta   这份缓存的身份（种子、高度、算法、噪声参数）
+worlds/hills/seed-<种子>-h<高度>-<身份哈希>/regions/     32×32 区块一个区域文件（r.<rx>.<rz>.mcr）
 ```
 
-区域文件按 4 KiB 扇区存放每个区块的列数据，记录里带精度（1/2/4/8）。播放时生成的区块会立即写盘，下次启动优先读缓存，只有缓存精度不够时才重新计算。缓存按精度复用：**细的可以当粗的用**（靠近后生成的精确列，走远后仍可直接给 LOD 网格），粗的不能补出细节。现在没有方块更新机制，缓存条目不会失效。缓存按种子分目录：临时 `--seed` 覆盖不会动到世界原本的缓存，`set --seed` 更换种子后旧目录仍保留，`show` 只报告当前种子的缓存。
+区域文件按 4 KiB 扇区存放每个区块的列数据，记录里带精度（1/2/4/8）。v2 区域头使用 3 个扇区，两张 1024 项索引表都用 `u32`，因此 2048 高度下超过 64 KiB 的合法列记录可以完整读写。播放时生成的区块会立即写盘，下次启动优先读缓存，只有缓存精度不够时才重新计算。缓存按精度复用：**细的可以当粗的用**（靠近后生成的精确列，走远后仍可直接给 LOD 网格），粗的不能补出细节。现在没有方块更新机制，缓存条目不会失效。缓存按完整内容身份分目录：种子、算法、高度、有效噪声参数、页尺寸和格式/语义版本任一变化都会落到新目录；临时 `--seed` / `--height` 覆盖不会动到世界原本的缓存，`show` 只报告当前身份的缓存。
 
 有名字的世界第一次被打开时会固定一个随机种子并写回 `.world`；此后 `play`、`preview`、`bake` 都是同一张地图。
 
@@ -77,7 +77,7 @@ cargo run --release -- bake hills --detail 16 --distance 96
 - 远处精度跟随世界算法：`generation-lod` 按 `LodLayout` 的生成步长（2/4/8）只采样稀疏列；`natural` 保存精确列（仍然不是完整区块）。两者都与游戏内流式加载一致。
 - 预生成只关心写盘，每批生成完就丢掉内存区块，峰值内存与出生点附近的细节区大小无关。
 - `--detail` / `--distance` 省略时取 `settings.json` 的 `detail` / `distance`。
-- 第一次 `bake` 会把随机种子固定并写回世界文件；之后 `play` 与 `bake` 使用同一个种子。`show <名字>` 会显示当前种子的地形缓存是否已生成。
+- 第一次 `bake` 会把随机种子固定并写回世界文件；之后 `play` 与 `bake` 使用同一个种子。`show <名字>` 会显示当前身份的地形缓存是否已生成。
 
 ### 无窗口截图
 

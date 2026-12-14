@@ -65,16 +65,20 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
     }
     renderer.freeze_time(true);
 
-    let terrain = config::terrain(seed);
+    let terrain = config::terrain(seed).with_height(usize::from(launch.height));
     let mut world = match preview {
         Some(profile) => World::preview(terrain, kind.clone(), profile),
         None => match &launch.world {
-            Some(name) => match crate::world::ChunkStore::open(name, seed) {
-                Ok(store) => World::with_store(terrain, kind.clone(), store),
-                Err(err) => {
+            Some(name) => match kind.algorithm().map(|algorithm| {
+                let key = crate::world::CacheKey::from_terrain(&terrain, algorithm);
+                crate::world::ChunkStore::open(name, key)
+            }) {
+                Some(Ok(store)) => World::with_store(terrain, kind.clone(), store),
+                Some(Err(err)) => {
                     log::warn!("地形缓存不可用，改为每次重新生成: {err}");
                     World::with_map(terrain, kind.clone())
                 }
+                None => World::with_map(terrain, kind.clone()),
             },
             None => World::with_map(terrain, kind.clone()),
         },
