@@ -6,6 +6,8 @@
 
 use std::f32::consts::PI;
 
+pub mod scheduler;
+
 pub const VEGETATION_VERSION: u16 = 1;
 /// 近景候选植株格边长（方块）。每个候选格最多产生一株薰衣草。
 pub const PLANT_CELL: f32 = 2.0;

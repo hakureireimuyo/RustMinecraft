@@ -57,6 +57,10 @@ pub use store::{CacheKey, ChunkStore};
 use source::TerrainSource;
 use terrain::TerrainConfig;
 use streaming::StreamState;
+use vegetation::{
+    LavenderSource, VEGETATION_VERSION,
+    scheduler::{SharedVegetationSource, VegetationIdentity, VegetationScheduler},
+};
 
 /// 区块的两种精度。
 ///
@@ -148,6 +152,17 @@ impl ChunkSlot {
     }
 }
 
+fn vegetation_world_id(seed: u32, height: usize, kind: &MapKind) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte in kind.name().as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash ^= u64::from(seed);
+    hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    hash ^ (height as u64)
+}
+
 pub struct World {
     chunks: HashMap<ChunkPos, ChunkSlot>,
     terrain: Arc<TerrainSource>,
@@ -156,6 +171,7 @@ pub struct World {
     store: Option<Arc<ChunkStore>>,
     memory_bytes: usize,
     stream: StreamState,
+    vegetation: VegetationScheduler,
     full_count: usize,
     surface_count: usize,
 }
@@ -178,6 +194,18 @@ impl World {
 
     pub fn with_map(config: TerrainConfig, kind: MapKind) -> Self {
         let height = config.height;
+        let vegetation_source: SharedVegetationSource = match &kind {
+            MapKind::Fixed(_) => Arc::new(LavenderSource::empty(config.seed)),
+            _ => Arc::new(LavenderSource::natural(config.seed)),
+        };
+        let vegetation = VegetationScheduler::new(
+            vegetation_source,
+            VegetationIdentity {
+                world: vegetation_world_id(config.seed, height, &kind),
+                seed: config.seed,
+                version: VEGETATION_VERSION,
+            },
+        );
         Self {
             chunks: HashMap::new(),
             terrain: Arc::new(TerrainSource::new(config, kind)),
@@ -185,9 +213,26 @@ impl World {
             store: None,
             memory_bytes: 0,
             stream: StreamState::new(),
+            vegetation,
             full_count: 0,
             surface_count: 0,
         }
+    }
+
+    pub fn vegetation(&self) -> &VegetationScheduler {
+        &self.vegetation
+    }
+
+    pub fn vegetation_mut(&mut self) -> &mut VegetationScheduler {
+        &mut self.vegetation
+    }
+
+    pub fn set_vegetation_source(
+        &mut self,
+        source: SharedVegetationSource,
+        identity: VegetationIdentity,
+    ) {
+        self.vegetation.switch_source(source, identity);
     }
 
     /// 带磁盘缓存的流式世界：生成的列数据写入 `store`，启动时优先读回。

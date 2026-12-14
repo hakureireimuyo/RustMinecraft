@@ -216,6 +216,48 @@ fn disk_full_and_queue_failures_do_not_break_publication() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[test]
+#[ignore = "release-mode hot-cache scheduler benchmark"]
+fn hot_cache_scheduler_benchmark() {
+    let mut world = World::new(20261205);
+    let center = ChunkPos::new(0, 0);
+    world.stream(
+        center,
+        32,
+        128,
+        1000,
+        1000,
+        Instant::now() + Duration::from_secs(60),
+    );
+    assert_eq!(world.pending_count(), 0);
+    let mut samples = Vec::with_capacity(300);
+    for i in 0..300 {
+        let cx = if i % 2 == 0 { -1 } else { 1 };
+        let cz = if i % 3 == 0 { 0 } else { 1 };
+        let center = ChunkPos::new(cx, cz);
+        let start = Instant::now();
+        let refined = world.advance_stream(
+            center,
+            32,
+            64,
+            64,
+            64,
+            start + Duration::from_millis(5),
+        );
+        std::hint::black_box(refined);
+        samples.push(start.elapsed().as_secs_f64() * 1000.0);
+    }
+    samples.sort_by(f64::total_cmp);
+    let pct = |p: f64| samples[((samples.len() - 1) as f64 * p).round() as usize];
+    eprintln!(
+        "hot stream scheduler: p50 {:.3} ms, p95 {:.3} ms, p99 {:.3} ms",
+        pct(0.50),
+        pct(0.95),
+        pct(0.99)
+    );
+    assert!(pct(0.95) <= 2.0);
+}
+
 fn take_io_matching(world: &mut World, load: bool) -> Option<IoRequest> {
     world.stream.manual_io.make_contiguous();
     let index = world
