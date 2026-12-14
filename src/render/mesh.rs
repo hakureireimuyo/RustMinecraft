@@ -161,12 +161,12 @@ impl SharedMeshPool {
         );
     }
 
-    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, mesh: &SharedMesh) {
+    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, mesh: &SharedMesh, instance: u32) {
         if mesh.index_count == 0 || mesh.byte_size == 0 {
             return;
         }
         self.bind(pass, mesh);
-        pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+        pass.draw_indexed(0..mesh.index_count, 0, instance..instance + 1);
     }
 
     pub fn draw_range(
@@ -175,11 +175,12 @@ impl SharedMeshPool {
         mesh: &SharedMesh,
         start: u32,
         count: u32,
+        instance: u32,
     ) {
         if count == 0 || mesh.byte_size == 0 {
             return;
         }
-        pass.draw_indexed(start..start + count, 0, 0..1);
+        pass.draw_indexed(start..start + count, 0, instance..instance + 1);
     }
 
     pub fn stats(&self) -> SharedMeshPoolStats {

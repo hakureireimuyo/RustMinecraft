@@ -104,7 +104,7 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
         ],
     });
 
-    // group 2：每个聚簇的原点（顶点着色器里 world = local + origin）
+    // group 2：共享原点 storage buffer（顶点着色器按 instance_index 取原点）
     let cluster_layout = gpu
         .device
         .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -113,7 +113,7 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
                 binding: 0,
                 visibility: wgpu::ShaderStages::VERTEX,
                 ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
                     has_dynamic_offset: false,
                     min_binding_size: None,
                 },

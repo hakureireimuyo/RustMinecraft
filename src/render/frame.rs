@@ -38,6 +38,7 @@ impl Renderer {
         pass.set_pipeline(&self.pipelines.shadow_pipeline);
         pass.set_bind_group(0, &self.globals_bind_group, &[]);
         pass.set_bind_group(1, &self.atlas_bind_group, &[]);
+        pass.set_bind_group(2, &self.origin_bind_group, &[]);
         pass.set_bind_group(3, &self.cascade_bind_groups[cascade], &[]);
         let cluster_pool = &self.cluster_pool;
         for cluster in self
@@ -49,16 +50,14 @@ impl Renderer {
             // 投影物可能在相机视锥之外，只按太阳视锥剔除。
             let offset = cluster.relative_offset([anchor.x, anchor.y, anchor.z]);
             if light_frustum.intersects_aabb(offset + cluster.min_local, offset + cluster.max_local) {
-                pass.set_bind_group(2, &cluster.bind_group, &[]);
-                cluster_pool.draw(&mut pass, &cluster.mesh);
+                cluster_pool.draw(&mut pass, &cluster.mesh, cluster.origin_slot);
             }
         }
         let pool = &self.tile_pool;
         for tile in self.tile_meshes.values() {
             let offset = tile.relative_offset([anchor.x, anchor.y, anchor.z]);
             if light_frustum.intersects_aabb(offset + tile.min_local, offset + tile.max_local) {
-                pass.set_bind_group(2, &tile.bind_group, &[]);
-                pool.draw(&mut pass, &tile.mesh);
+                pool.draw(&mut pass, &tile.mesh, tile.origin_slot);
             }
         }
     }
@@ -73,6 +72,7 @@ impl Renderer {
     ) {
         self.cluster_frame = self.cluster_frame.wrapping_add(1);
         self.cluster_pool.reclaim(self.cluster_frame);
+        self.prepare_origin_buffer(gpu);
         // 渲染坐标统一减去相机整数锚点，相机跨大坐标时矩阵与顶点仍保持小数精度。
         let anchor = camera.anchor();
         let anchor_f = anchor.as_vec3();
@@ -308,6 +308,7 @@ impl Renderer {
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &self.globals_bind_group, &[]);
             pass.set_bind_group(1, &self.atlas_bind_group, &[]);
+            pass.set_bind_group(2, &self.origin_bind_group, &[]);
             pass.set_bind_group(3, &self.shadow_bind_group, &[]);
 
             let cull_start = Instant::now();
@@ -323,7 +324,6 @@ impl Renderer {
                 }
 
                 // 相邻可见子区块共享一次 draw。
-                pass.set_bind_group(2, &cluster.bind_group, &[]);
                 cluster_pool.bind(&mut pass, &cluster.mesh);
 
                 let mut run_start: Option<u32> = None;
@@ -348,13 +348,13 @@ impl Renderer {
                         run_count += c.index_count;
                         triangles += c.index_count as usize / 3;
                     } else if let Some(s) = run_start.take() {
-                        cluster_pool.draw_range(&mut pass, &cluster.mesh, s, run_count);
+                        cluster_pool.draw_range(&mut pass, &cluster.mesh, s, run_count, cluster.origin_slot);
                         run_count = 0;
                         runs += 1;
                     }
                 }
                 if let Some(s) = run_start {
-                    cluster_pool.draw_range(&mut pass, &cluster.mesh, s, run_count);
+                    cluster_pool.draw_range(&mut pass, &cluster.mesh, s, run_count, cluster.origin_slot);
                     runs += 1;
                 }
 
@@ -374,8 +374,7 @@ impl Renderer {
                 if culling_eye.distance(nearest) < self.tile_near_radius {
                     continue;
                 }
-                pass.set_bind_group(2, &tile.bind_group, &[]);
-                pool.draw(&mut pass, &tile.mesh);
+                pool.draw(&mut pass, &tile.mesh, tile.origin_slot);
                 triangles += tile.mesh.index_count as usize / 3;
                 draws += 1;
                 drawn += 1;

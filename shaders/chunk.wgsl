@@ -32,12 +32,12 @@ struct Globals {
 @group(1) @binding(0) var block_textures: texture_2d_array<f32>;
 @group(1) @binding(1) var block_sampler: sampler;
 
-// 每个聚簇一个（xyz = 聚簇世界整数原点，w 保留）
+// 每个可绘制批次一个（xyz = 世界整数原点，w 保留）；用实例索引索引只读 storage buffer。
 struct ClusterOrigin {
     origin: vec4<i32>,
 };
 
-@group(2) @binding(0) var<uniform> cluster: ClusterOrigin;
+@group(2) @binding(0) var<storage, read> cluster_origins: array<ClusterOrigin>;
 @group(3) @binding(0) var shadow_map: texture_depth_2d_array;
 @group(3) @binding(1) var shadow_sampler: sampler_comparison;
 
@@ -130,7 +130,7 @@ fn direct_light(n: vec3<f32>) -> vec3<f32> {
 }
 
 @vertex
-fn vs_main(in: VertexInput) -> VertexOutput {
+fn vs_main(in: VertexInput, @builtin(instance_index) instance_index: u32) -> VertexOutput {
     var out: VertexOutput;
 
     let face = (in.packed >> 0u) & 0x7u;
@@ -140,7 +140,7 @@ fn vs_main(in: VertexInput) -> VertexOutput {
 
     // 局部整数坐标 → 世界整数坐标 → 相对相机锚点的渲染坐标。
     let local_i = vec3<i32>(i32(in.local_pos.x), i32(in.local_pos.y), i32(in.local_pos.z));
-    let world_i = local_i + cluster.origin.xyz;
+    let world_i = local_i + cluster_origins[instance_index].origin.xyz;
     let world = vec3<f32>(world_i - globals.camera_anchor.xyz);
 
     let normal = face_normal(face);
@@ -174,11 +174,11 @@ fn face_shade(n: vec3<f32>) -> f32 {
 }
 
 @vertex
-fn vs_shadow(in: VertexInput) -> ShadowVertexOutput {
+fn vs_shadow(in: VertexInput, @builtin(instance_index) instance_index: u32) -> ShadowVertexOutput {
     let face = (in.packed >> 0u) & 0x7u;
     let material = material_for(in.packed, face);
     let local_i = vec3<i32>(i32(in.local_pos.x), i32(in.local_pos.y), i32(in.local_pos.z));
-    let world_i = local_i + cluster.origin.xyz;
+    let world_i = local_i + cluster_origins[instance_index].origin.xyz;
     let world = vec3<f32>(world_i - globals.camera_anchor.xyz);
     var out: ShadowVertexOutput;
     out.position = cascade_matrix.view_proj * vec4<f32>(world, 1.0);

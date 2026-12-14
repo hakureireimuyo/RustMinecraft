@@ -162,6 +162,32 @@ impl RenderSettings {
     }
 }
 
+#[derive(Default)]
+struct OriginSlots {
+    values: Vec<[i32; 4]>,
+    free: Vec<u32>,
+}
+
+impl OriginSlots {
+    fn alloc(&mut self, origin: [i32; 3]) -> u32 {
+        let value = [origin[0], origin[1], origin[2], 0];
+        if let Some(slot) = self.free.pop() {
+            self.values[slot as usize] = value;
+            slot
+        } else {
+            self.values.push(value);
+            (self.values.len() - 1) as u32
+        }
+    }
+
+    fn free(&mut self, slot: u32) {
+        if let Some(value) = self.values.get_mut(slot as usize) {
+            *value = [0; 4];
+            self.free.push(slot);
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MemoryUsage {
     pub partial_clusters: usize,
@@ -202,6 +228,10 @@ pub struct Renderer {
     tile_frame: u64,
     tile_near_radius: f32,
     tile_far_radius: f32,
+    origin_slots: OriginSlots,
+    origin_buffer: wgpu::Buffer,
+    origin_bind_group: wgpu::BindGroup,
+    origin_capacity: usize,
     mesh_tx: Sender<ClusterMeshResult>,
     mesh_rx: Mutex<Receiver<ClusterMeshResult>>,
     mesh_reserved_bytes: usize,
@@ -260,6 +290,21 @@ impl Renderer {
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
                 resource: globals_buffer.as_entire_binding(),
+            }],
+        });
+        let origin_capacity = 64usize;
+        let origin_buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("shared-origin-storage"),
+            size: (origin_capacity * std::mem::size_of::<[i32; 4]>()) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let origin_bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("shared-origin-bind-group"),
+            layout: &pipelines.cluster_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: origin_buffer.as_entire_binding(),
             }],
         });
 
@@ -372,6 +417,10 @@ impl Renderer {
             tile_frame: 0,
             tile_near_radius: 0.0,
             tile_far_radius: 0.0,
+            origin_slots: OriginSlots::default(),
+            origin_buffer,
+            origin_bind_group,
+            origin_capacity,
             mesh_tx,
             mesh_rx: Mutex::new(mesh_rx),
             mesh_reserved_bytes: 0,
@@ -406,9 +455,39 @@ impl Renderer {
     pub(super) fn retire_all_cluster_meshes(&mut self) {
         for cluster in self.clusters.drain().filter_map(|(_, mesh)| mesh) {
             self.cluster_pool.retire_mesh(cluster.mesh, self.cluster_frame);
+            self.origin_slots.free(cluster.origin_slot);
         }
         for (_, cluster) in self.retired.drain() {
             self.cluster_pool.retire_mesh(cluster.mesh, self.cluster_frame);
+            self.origin_slots.free(cluster.origin_slot);
+        }
+    }
+
+    fn prepare_origin_buffer(&mut self, gpu: &GpuContext) {
+        let needed = self.origin_slots.values.len().max(1);
+        if needed > self.origin_capacity {
+            self.origin_capacity = needed.next_power_of_two().max(64);
+            self.origin_buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("shared-origin-storage"),
+                size: (self.origin_capacity * std::mem::size_of::<[i32; 4]>()) as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.origin_bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("shared-origin-bind-group"),
+                layout: &self.pipelines.cluster_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.origin_buffer.as_entire_binding(),
+                }],
+            });
+        }
+        if !self.origin_slots.values.is_empty() {
+            gpu.queue.write_buffer(
+                &self.origin_buffer,
+                0,
+                bytemuck::cast_slice(&self.origin_slots.values),
+            );
         }
     }
 

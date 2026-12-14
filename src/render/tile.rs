@@ -3,25 +3,18 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
-use wgpu::util::DeviceExt;
 
 use crate::gpu::GpuContext;
+use crate::render::OriginSlots;
 use crate::render::mesh::{SharedMesh, SharedMeshPool};
 use crate::world::terrain::tile::TileKey;
 use crate::world::terrain::tile::mesh;
 use crate::world::terrain::tile::scheduler::TileScheduler;
 
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Pod, Zeroable)]
-struct TileOrigin {
-    origin: [i32; 4],
-}
-
 pub(super) struct TileRenderMesh {
     pub(super) mesh: SharedMesh,
-    pub(super) bind_group: wgpu::BindGroup,
+    pub(super) origin_slot: u32,
     pub(super) origin: [i32; 3],
     pub(super) min_local: Vec3,
     pub(super) max_local: Vec3,
@@ -41,42 +34,23 @@ impl TileRenderMesh {
 impl TileRenderMesh {
     fn upload(
         gpu: &GpuContext,
-        layout: &wgpu::BindGroupLayout,
         pool: &mut SharedMeshPool,
+        origin_slots: &mut OriginSlots,
         mesh: mesh::TileMesh,
         fingerprint: u64,
     ) -> Option<(Self, u64)> {
-        let label = format!("tile-{}-{}-{}", mesh.key.level, mesh.key.x, mesh.key.z);
         let shared = pool.allocate_mesh(
             &gpu.device,
             &gpu.queue,
             &mesh.vertices,
             &mesh.indices,
         )?;
-        let uniform = TileOrigin {
-            origin: [mesh.origin[0], mesh.origin[1], mesh.origin[2], 0],
-        };
-        let buffer_label = format!("{label}-origin");
-        let origin_buffer = gpu
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(&buffer_label),
-                contents: bytemuck::bytes_of(&uniform),
-                usage: wgpu::BufferUsages::UNIFORM,
-            });
-        let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some(&buffer_label),
-            layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: origin_buffer.as_entire_binding(),
-            }],
-        });
-        let bytes = shared.byte_size + std::mem::size_of::<TileOrigin>() as u64;
+        let origin_slot = origin_slots.alloc(mesh.origin);
+        let bytes = shared.byte_size;
         Some((
             Self {
                 mesh: shared,
-                bind_group,
+                origin_slot,
                 origin: mesh.origin,
                 min_local: Vec3::new(
                     mesh.min_local[0] as f32,
@@ -116,7 +90,6 @@ impl super::Renderer {
         self.tile_revision = scheduler.revision();
         let (_, adjusted, _) =
             mesh::adjusted_tile_summaries(&selection, scheduler.summaries());
-        let layout = &self.pipelines.cluster_layout;
         let start = Instant::now();
         let mut next = HashMap::with_capacity(adjusted.len());
         let mut built = 0usize;
@@ -129,11 +102,16 @@ impl super::Renderer {
                     continue;
                 }
                 self.tile_pool.retire_mesh(existing.mesh, self.tile_frame);
+                self.origin_slots.free(existing.origin_slot);
             }
             let tile = mesh::build_tile_mesh(&summary);
-            let Some((uploaded, bytes)) =
-                TileRenderMesh::upload(gpu, layout, &mut self.tile_pool, tile, fingerprint)
-            else {
+            let Some((uploaded, bytes)) = TileRenderMesh::upload(
+                gpu,
+                &mut self.tile_pool,
+                &mut self.origin_slots,
+                tile,
+                fingerprint,
+            ) else {
                 log::warn!("远景瓦片超出共享页大小，跳过: {key:?}");
                 continue;
             };
@@ -144,6 +122,7 @@ impl super::Renderer {
         let obsolete = std::mem::replace(&mut self.tile_meshes, next);
         for (_, mesh) in obsolete {
             self.tile_pool.retire_mesh(mesh.mesh, self.tile_frame);
+            self.origin_slots.free(mesh.origin_slot);
         }
         if built > 0 {
             log::debug!("远景瓦片上传: 新建/替换 {built} 块，当前 {}", self.tile_meshes.len());

@@ -1,8 +1,6 @@
 ﻿use std::time::{Duration, Instant};
 
-use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
-use wgpu::util::DeviceExt;
 
 use crate::gpu::GpuContext;
 use crate::vertex::Vertex;
@@ -34,13 +32,6 @@ const MESH_TIME_BUDGET: Duration = Duration::from_millis(3);
 const MESH_RESERVED_BYTES_LIMIT: usize = 8 * 1024 * 1024;
 const UPLOAD_BUDGET_BYTES: usize = 4 * 1024 * 1024;
 const UPLOAD_TIME_BUDGET: Duration = Duration::from_millis(3);
-
-/// 姣忕皣鍘熺偣 uniform锛坓roup 2锛?
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Pod, Zeroable)]
-struct ClusterOrigin {
-    origin: [i32; 4],
-}
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(super) struct ClusterPos {
@@ -112,7 +103,8 @@ fn nearest_ready_cluster(
 
 pub(super) struct ClusterMesh {
     pub(super) mesh: SharedMesh,
-    pub(super) bind_group: wgpu::BindGroup,
+    /// 共享原点 storage buffer 的实例槽位。
+    pub(super) origin_slot: u32,
     /// 聚簇原点（世界整数坐标）。
     pub(super) origin: [i32; 3],
     /// 相对聚簇原点的包围盒；渲染时再减去相机整数锚点，避免大坐标 f32 抖动。
@@ -350,6 +342,7 @@ impl Renderer {
                     self.retired.insert(cp, m);
                 } else {
                     self.cluster_pool.retire_mesh(m.mesh, self.cluster_frame);
+                    self.origin_slots.free(m.origin_slot);
                     shadows_stale = true;
                 }
             }
@@ -363,6 +356,7 @@ impl Renderer {
         for cp in out_of_range {
             if let Some(old) = self.retired.remove(&cp) {
                 self.cluster_pool.retire_mesh(old.mesh, self.cluster_frame);
+                self.origin_slots.free(old.origin_slot);
                 shadows_stale = true;
             }
         }
@@ -546,6 +540,7 @@ impl Renderer {
         // 鏂板嚑浣曞氨缁紝鏃?LOD 鐨勮繃娓″嚑浣曞彲浠ラ€€鍦轰簡銆?
         let replaced = if let Some(old) = self.retired.remove(&cp) {
             self.cluster_pool.retire_mesh(old.mesh, self.cluster_frame);
+            self.origin_slots.free(old.origin_slot);
             true
         } else {
             false
@@ -558,7 +553,6 @@ impl Renderer {
             return;
         }
 
-        let label = format!("cluster-{}-{}", cp.x, cp.z);
         let (indices, sections) = p.pack_cells(cp.origin());
         let Some(mesh) = self.cluster_pool.allocate_mesh(
             &gpu.device,
@@ -569,36 +563,15 @@ impl Renderer {
             log::warn!("聚簇 {cp:?} 超出共享页大小，跳过上传");
             return;
         };
-        self.upload_bytes += mesh.byte_size as usize + std::mem::size_of::<ClusterOrigin>();
-
-        // 姣忕皣涓€涓師鐐?uniform锛?6 瀛楄妭锛?
+        self.upload_bytes += mesh.byte_size as usize;
         let origin = cp.origin();
-        let uniform = ClusterOrigin {
-            origin: [origin[0], origin[1], origin[2], 0],
-        };
-        let buffer_label = format!("{label}-origin");
-        let origin_buffer = gpu
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(&buffer_label),
-                contents: bytemuck::bytes_of(&uniform),
-                usage: wgpu::BufferUsages::UNIFORM,
-            });
-
-        let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some(&buffer_label),
-            layout: &self.pipelines.cluster_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: origin_buffer.as_entire_binding(),
-            }],
-        });
+        let origin_slot = self.origin_slots.alloc(origin);
 
         self.clusters.insert(
             cp,
             Some(ClusterMesh {
                 mesh,
-                bind_group,
+                origin_slot,
                 origin,
                 min_local: p.min_local,
                 max_local: p.max_local,
