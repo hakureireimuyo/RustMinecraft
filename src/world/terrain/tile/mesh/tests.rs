@@ -1,0 +1,138 @@
+use super::*;
+use crate::world::terrain::TerrainConfig;
+use crate::world::terrain::tile::TILE_SAMPLE_CELLS;
+use crate::world::terrain::Terrain;
+
+fn generated_summary(level: u8, x: i32, z: i32) -> TileSummary {
+    let terrain = Terrain::new(TerrainConfig::from_seed(42));
+    terrain.tile_summary(TileKey::new(level, x, z))
+}
+
+#[test]
+fn fine_edge_is_constrained_to_coarse_linear_interpolation() {
+    let coarse: Vec<u16> = (0..17).map(|i| i * 10).collect();
+    let mut fine = vec![999u16; 33];
+    assert!(constrain_fine_edge_to_coarse(&mut fine, &coarse));
+    for (i, &height) in fine.iter().enumerate() {
+        let expected = if i % 2 == 0 {
+            coarse[i / 2]
+        } else {
+            (u32::from(coarse[i / 2]) + u32::from(coarse[i / 2 + 1])).div_ceil(2) as u16
+        };
+        assert_eq!(height, expected, "index {i}");
+    }
+    assert!(!constrain_fine_edge_to_coarse(&mut fine, &coarse[..16]));
+}
+
+#[test]
+fn generated_summary_builds_full_top_heightfield_mesh() {
+    let summary = generated_summary(2, 0, 0);
+    let mesh = build_tile_mesh(&summary);
+    let cells = (TILE_SAMPLE_CELLS * TILE_SAMPLE_CELLS) as u32;
+    assert_eq!(mesh.key, summary.key);
+    assert_eq!(mesh.quads, cells);
+    assert_eq!(mesh.vertices.len(), cells as usize * 4);
+    assert_eq!(mesh.indices.len(), cells as usize * 6);
+    assert!(mesh.vertices.iter().all(|vertex| {
+        vertex.pos[0] <= mesh.key.width_blocks() as u16
+            && vertex.pos[2] <= mesh.key.width_blocks() as u16
+            && u32::from(vertex.pos[1]) <= u32::from(summary.max_height)
+    }));
+    assert_eq!(mesh.origin, [0, 0, 0]);
+    assert_eq!(mesh.min_local[0], 0);
+    assert_eq!(mesh.max_local[0], mesh.key.width_blocks());
+    assert_eq!(mesh.max_local[1], i32::from(summary.max_height));
+    assert!(mesh.byte_size() > 0);
+    let material = (mesh.vertices[0].packed >> 8) & 0xffff;
+    assert_eq!(material as u16, summary.material_weights[0].0);
+}
+
+#[test]
+fn top_quad_winding_faces_upward() {
+    let summary = TileSummary {
+        key: TileKey::new(0, 0, 0),
+        height_grid: vec![10; (TILE_SAMPLE_CELLS + 1) * (TILE_SAMPLE_CELLS + 1)],
+        min_height: 10,
+        max_height: 10,
+        min_solid: 0,
+        max_solid: 10,
+        solid_bands: Vec::new(),
+        material_weights: vec![(block::GRASS, 1.0)],
+        error: Default::default(),
+    };
+    let mesh = build_tile_mesh(&summary);
+    let corners = &mesh.vertices[..4];
+    let a = glam::Vec3::new(corners[1].pos[0] as f32, corners[1].pos[1] as f32, corners[1].pos[2] as f32);
+    let b = glam::Vec3::new(corners[2].pos[0] as f32, corners[2].pos[1] as f32, corners[2].pos[2] as f32);
+    let c = glam::Vec3::new(corners[3].pos[0] as f32, corners[3].pos[1] as f32, corners[3].pos[2] as f32);
+    assert!((b - a).cross(c - a).y > 0.0);
+}
+
+fn flat_summary(key: TileKey, height: u16) -> TileSummary {
+    TileSummary {
+        key,
+        height_grid: vec![height; (TILE_SAMPLE_CELLS + 1) * (TILE_SAMPLE_CELLS + 1)],
+        min_height: height,
+        max_height: height,
+        min_solid: 0,
+        max_solid: height,
+        solid_bands: Vec::new(),
+        material_weights: vec![(block::GRASS, 1.0)],
+        error: Default::default(),
+    }
+}
+
+#[test]
+fn enforce_2_to_1_splits_a_coarse_neighbor_with_ready_children() {
+    let coarse = TileKey::new(2, 1, 0);
+    let fine = TileKey::new(0, 3, 0);
+    let children = coarse.children().unwrap();
+    let mut summaries = HashMap::new();
+    summaries.insert(coarse, flat_summary(coarse, 30));
+    summaries.insert(fine, flat_summary(fine, 100));
+    for child in children {
+        summaries.insert(child, flat_summary(child, 30));
+    }
+    let selection = TileSelection {
+        leaves: vec![coarse, fine],
+        ..Default::default()
+    };
+    let frame = build_tile_frame(&selection, &summaries);
+    assert_eq!(frame.missing_children, 0);
+    assert!(!frame.leaves.contains(&coarse));
+    for child in children {
+        assert!(frame.leaves.contains(&child));
+    }
+    assert!(frame.leaves.contains(&fine));
+    assert_eq!(frame.meshes.len(), frame.leaves.len());
+}
+
+#[test]
+fn frame_constrains_fine_boundary_to_adjacent_coarse_edge() {
+    let coarse = TileKey::new(1, 0, 0);
+    let fine = TileKey::new(0, 2, 0);
+    let mut summaries = HashMap::new();
+    summaries.insert(coarse, flat_summary(coarse, 30));
+    summaries.insert(fine, flat_summary(fine, 100));
+    let selection = TileSelection {
+        leaves: vec![coarse, fine],
+        ..Default::default()
+    };
+    let frame = build_tile_frame(&selection, &summaries);
+    let fine_mesh = frame
+        .meshes
+        .iter()
+        .find(|mesh| mesh.key == fine)
+        .expect("细瓦片网格应生成");
+    let west_edge: Vec<_> = fine_mesh
+        .vertices
+        .iter()
+        .filter(|vertex| vertex.pos[0] == 0)
+        .collect();
+    assert!(!west_edge.is_empty());
+    assert!(
+        west_edge.iter().all(|vertex| vertex.pos[1] == 30),
+        "细侧边界应被约束到粗侧边缘高度"
+    );
+    assert_eq!(fine_mesh.quads, (TILE_SAMPLE_CELLS * TILE_SAMPLE_CELLS) as u32);
+}

@@ -3,6 +3,7 @@
 //! 每块瓦片有 `33 × 33` 个共享边顶点，中央与边中点作为误差探针。
 //! 瓦片坐标使用全局整数格点，因此同级相邻瓦片在公共边上得到相同高度。
 
+pub mod mesh;
 pub mod scheduler;
 
 use std::collections::HashMap;
@@ -79,7 +80,7 @@ impl TileKey {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TileError {
     /// 顶点线性插值与额外探针之间的最大高度差（方块）。
     pub max_height_delta: u16,
