@@ -101,7 +101,7 @@ cargo run --release -- capture --map grass-parallax --time 940 --output captures
 cargo run --release -- capture --map grass-parallax --time noon --output captures/noon.png
 ```
 
-`--camera` 是 `x,y,z,yaw,pitch`（方块 + 度），省略时用固定场景/预览的默认相机；`--wait` 默认 2 秒，`--resolution` 默认 1280×720，`--output` 默认 `captures/capture.png`，`--time` 固定太阳时刻（支持 `day`、`noon`、`sunset`、`night`、`midnight`、`sunrise` 或 0–1800 秒）。固定地图默认按场景的 `preview` 标记选择预览模式，也可以用 `--mode play` 强制流式加载。加 `--converge` 时 `capture` 等待远景瓦片收敛，`--wait` 作为超时时间；日志会报告期望/就绪/待办瓦片、粗覆盖、目标覆盖、最大误差和未完成列表，超时不会写出正常退出。
+`--camera` 是 `x,y,z,yaw,pitch`（方块 + 度），省略时用固定场景/预览的默认相机；`--wait` 默认 2 秒，`--resolution` 默认 1280×720，`--output` 默认 `captures/capture.png`，`--time` 固定太阳时刻（支持 `day`、`noon`、`sunset`、`night`、`midnight`、`sunrise` 或 0–1800 秒）。固定地图默认按场景的 `preview` 标记选择预览模式，也可以用 `--mode play` 强制流式加载。加 `--converge` 时 `capture` 等待远景瓦片收敛，`--wait` 作为超时时间；日志会报告期望/就绪/待办瓦片、粗覆盖、目标覆盖、最大误差和未完成列表，超时不会写出正常退出。`capture` 还会输出共享池 used/peak/碎片/页数，以及主线程提交 P95、draw 数和页绑定次数。
 
 ## 携带材质的发行包
 
