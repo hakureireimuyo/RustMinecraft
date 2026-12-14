@@ -1029,7 +1029,7 @@ impl ApplicationHandler for App {
                     let t = renderer.geometry_totals();
                     let (quads, faces, holes) = (t.quads, t.faces, t.holes);
                     log::info!(
-                        "FPS {:.0} ({:.2} MS) | 生成/网格/上传/提交 {:.2}/{:.2}/{:.2}/{:.2} MS | 剔除 {:.2} MS HIZ {:.2} MS | GPU 阴/天/主/后/HIZ/HUD {:.2}/{:.2}/{:.2}/{:.2}/{:.2}/{:.2} MS | 聚簇 {} 画 {} (draw {}) 剔 {} | 遮挡单元 {}/{} | 三角形 {} (顶点 {}) | 顶点 {} / 四边形 {} / 单位面 {} (均值 {:.2}) | 细节 {} / LOD {} | 区块 {}(面 {}) {:.0}MB | 缺面 {}",
+                        "FPS {:.0} ({:.2} MS) | 生成/网格/上传/提交 {:.2}/{:.2}/{:.2}/{:.2} MS | 剔除 {:.2} MS HIZ {:.2} MS | GPU 阴/天/主/后/HIZ/HUD {:.2}/{:.2}/{:.2}/{:.2}/{:.2}/{:.2} MS | 聚簇 {} 画 {} (draw {} bind {}) 剔 {} | 遮挡单元 {}/{} | 三角形 {} (顶点 {}) | 顶点 {} / 四边形 {} / 单位面 {} (均值 {:.2}) | 细节 {} / LOD {} | 区块 {}(面 {}) {:.0}MB | 缺面 {}",
                         self.fps,
                         if self.fps > 0.0 { 1000.0 / self.fps } else { 0.0 },
                         stream_ms,
@@ -1047,6 +1047,7 @@ impl ApplicationHandler for App {
                         s.clusters,
                         s.drawn,
                         s.draws,
+                        s.binds,
                         s.culled,
                         s.occluded_cells,
                         s.in_view_cells,

@@ -9,7 +9,35 @@ use crate::render::uniforms::Globals;
 use crate::render_mode::RenderMode;
 use crate::ui::menu;
 
+use super::mesh::SharedMesh;
 use super::{RenderStats, Renderer, hiz, shadow, sky, timing};
+
+#[derive(Clone, Copy)]
+struct DrawRun {
+    /// 0 近景聚簇池，1 远景瓦片池；不同池的页号互不相关。
+    pool: u8,
+    /// 同一 pass 内预留的管线批次键。
+    pipeline: u8,
+    /// 单图集地形目前只有一个材质批次；预留给后续植被/多材质管线。
+    material: u16,
+    mesh: SharedMesh,
+    start: u32,
+    count: u32,
+    instance: u32,
+}
+
+impl DrawRun {
+    fn sort_key(&self) -> (u8, u16, u8, u32, u32, u64) {
+        (
+            self.pipeline,
+            self.material,
+            self.pool,
+            self.mesh.vertex.page,
+            self.mesh.index.page,
+            self.mesh.index.offset,
+        )
+    }
+}
 
 impl Renderer {
     fn draw_shadow_map(
@@ -40,7 +68,7 @@ impl Renderer {
         pass.set_bind_group(1, &self.atlas_bind_group, &[]);
         pass.set_bind_group(2, &self.origin_bind_group, &[]);
         pass.set_bind_group(3, &self.cascade_bind_groups[cascade], &[]);
-        let cluster_pool = &self.cluster_pool;
+        let mut runs = Vec::new();
         for cluster in self
             .clusters
             .values()
@@ -50,15 +78,48 @@ impl Renderer {
             // 投影物可能在相机视锥之外，只按太阳视锥剔除。
             let offset = cluster.relative_offset([anchor.x, anchor.y, anchor.z]);
             if light_frustum.intersects_aabb(offset + cluster.min_local, offset + cluster.max_local) {
-                cluster_pool.draw(&mut pass, &cluster.mesh, cluster.origin_slot);
+                runs.push(DrawRun {
+                    pool: 0,
+                    pipeline: 1,
+                    material: 0,
+                    mesh: cluster.mesh,
+                    start: 0,
+                    count: cluster.mesh.index_count,
+                    instance: cluster.origin_slot,
+                });
             }
         }
-        let pool = &self.tile_pool;
         for tile in self.tile_meshes.values() {
             let offset = tile.relative_offset([anchor.x, anchor.y, anchor.z]);
             if light_frustum.intersects_aabb(offset + tile.min_local, offset + tile.max_local) {
-                pool.draw(&mut pass, &tile.mesh, tile.origin_slot);
+                runs.push(DrawRun {
+                    pool: 1,
+                    pipeline: 1,
+                    material: 0,
+                    mesh: tile.mesh,
+                    start: 0,
+                    count: tile.mesh.index_count,
+                    instance: tile.origin_slot,
+                });
             }
+        }
+        runs.sort_unstable_by_key(DrawRun::sort_key);
+        let mut bound: Option<(u8, u32, u32)> = None;
+        for run in runs {
+            if run.count == 0 {
+                continue;
+            }
+            let pages = (run.pool, run.mesh.vertex.page, run.mesh.index.page);
+            let pool = if run.pool == 0 {
+                &self.cluster_pool
+            } else {
+                &self.tile_pool
+            };
+            if bound != Some(pages) {
+                pool.bind_pages(&mut pass, run.mesh.vertex.page, run.mesh.index.page);
+                bound = Some(pages);
+            }
+            pool.draw_range_on_pages(&mut pass, &run.mesh, run.start, run.count, run.instance);
         }
     }
 
@@ -196,6 +257,7 @@ impl Renderer {
         let cull_ms: f32;
         let mut triangles = 0usize;
         let mut draws = 0usize;
+        let binds: usize;
         // 冻结模式下不再持续采样，也不按相机位移作废缓存：画的就是冻结那一刻的可见集合。
         // 进入冻结时补采一次，确保看到的是当前画面而不是最多 0.5 秒前的旧结果。
         let ready = self.hiz.as_mut().is_some_and(|h| h.prepare(Instant::now()));
@@ -312,7 +374,7 @@ impl Renderer {
             pass.set_bind_group(3, &self.shadow_bind_group, &[]);
 
             let cull_start = Instant::now();
-            let cluster_pool = &self.cluster_pool;
+            let mut draw_list = Vec::new();
             for cluster in self.clusters.values().flatten().chain(self.retired.values()) {
                 let offset = cluster.relative_offset([anchor.x, anchor.y, anchor.z]);
                 if !culling_frustum.intersects_aabb(
@@ -323,12 +385,9 @@ impl Renderer {
                     continue;
                 }
 
-                // 相邻可见子区块共享一次 draw。
-                cluster_pool.bind(&mut pass, &cluster.mesh);
-
                 let mut run_start: Option<u32> = None;
                 let mut run_count = 0u32;
-                let mut runs = 0usize;
+                let mut cluster_draws = 0usize;
 
                 for c in &cluster.sections {
                     let min = offset + c.min_local;
@@ -348,20 +407,35 @@ impl Renderer {
                         run_count += c.index_count;
                         triangles += c.index_count as usize / 3;
                     } else if let Some(s) = run_start.take() {
-                        cluster_pool.draw_range(&mut pass, &cluster.mesh, s, run_count, cluster.origin_slot);
+                        draw_list.push(DrawRun {
+                            pool: 0,
+                            pipeline: 0,
+                            material: 0,
+                            mesh: cluster.mesh,
+                            start: s,
+                            count: run_count,
+                            instance: cluster.origin_slot,
+                        });
                         run_count = 0;
-                        runs += 1;
+                        cluster_draws += 1;
                     }
                 }
                 if let Some(s) = run_start {
-                    cluster_pool.draw_range(&mut pass, &cluster.mesh, s, run_count, cluster.origin_slot);
-                    runs += 1;
+                    draw_list.push(DrawRun {
+                        pool: 0,
+                        pipeline: 0,
+                        material: 0,
+                        mesh: cluster.mesh,
+                        start: s,
+                        count: run_count,
+                        instance: cluster.origin_slot,
+                    });
+                    cluster_draws += 1;
                 }
 
-                draws += runs;
-                drawn += usize::from(runs > 0);
+                draws += cluster_draws;
+                drawn += usize::from(cluster_draws > 0);
             }
-            let pool = &self.tile_pool;
             for tile in self.tile_meshes.values() {
                 let offset = tile.relative_offset([anchor.x, anchor.y, anchor.z]);
                 let min = offset + tile.min_local;
@@ -374,12 +448,47 @@ impl Renderer {
                 if culling_eye.distance(nearest) < self.tile_near_radius {
                     continue;
                 }
-                pool.draw(&mut pass, &tile.mesh, tile.origin_slot);
+                draw_list.push(DrawRun {
+                    pool: 1,
+                    pipeline: 0,
+                    material: 0,
+                    mesh: tile.mesh,
+                    start: 0,
+                    count: tile.mesh.index_count,
+                    instance: tile.origin_slot,
+                });
                 triangles += tile.mesh.index_count as usize / 3;
                 draws += 1;
                 drawn += 1;
                 far_tiles += 1;
             }
+            draw_list.sort_unstable_by_key(DrawRun::sort_key);
+            let mut bound: Option<(u8, u32, u32)> = None;
+            let mut page_binds = 0usize;
+            for run in &draw_list {
+                if run.count == 0 {
+                    continue;
+                }
+                let pages = (run.pool, run.mesh.vertex.page, run.mesh.index.page);
+                let pool = if run.pool == 0 {
+                    &self.cluster_pool
+                } else {
+                    &self.tile_pool
+                };
+                if bound != Some(pages) {
+                    pool.bind_pages(&mut pass, run.mesh.vertex.page, run.mesh.index.page);
+                    bound = Some(pages);
+                    page_binds += 1;
+                }
+                pool.draw_range_on_pages(
+                    &mut pass,
+                    &run.mesh,
+                    run.start,
+                    run.count,
+                    run.instance,
+                );
+            }
+            binds = page_binds;
             cull_ms = cull_start.elapsed().as_secs_f32() * 1000.0;
 
         }
@@ -420,6 +529,7 @@ impl Renderer {
             gpu_ms: self.timers.as_ref().map_or([-1.0; timing::SPANS], timing::Timers::last),
             triangles,
             draws,
+            binds,
         };
 
         if capture {

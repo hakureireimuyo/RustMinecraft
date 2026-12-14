@@ -82,6 +82,8 @@ pub struct RenderStats {
     pub triangles: usize,
     /// 实际提交的 draw_indexed 次数（按区块分段后可能多于 drawn）
     pub draws: usize,
+    /// 主 pass 因按页排序而发生的顶点/索引页绑定次数
+    pub binds: usize,
 }
 
 /// 已烘焙几何的统计。`faces` 是贪心合并前的单位面数，`quads` 是合并后的四边形数，

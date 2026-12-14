@@ -67,7 +67,7 @@ pub fn build(info: DebugInfo<'_>) -> String {
          DETAIL {}CH/{}B  LOAD {}CH/{}B  ZFAR {:.0}\n\
          LOD {}  FOG {:.0}-{:.0} M\n\
          CHUNKS {} (FULL {} / SURF {}) {:.0} MB\n\
-         PENDING {}  CLUSTERS {}  DRAWN {}  CULLED {}\n\
+         PENDING {}  CLUSTERS {}  DRAWN {}  DRAW {}  BIND {}  CULLED {}\n\
          FAR TILES {}  TILE CACHE {}  TILE PENDING {}  TILE ACTIVE {}  TILE STALE {}\n\
          OCCLUDED CELLS {} / {} IN VIEW   CULL {:.2} MS   HIZ {:.2} MS\n\
          TRIS {}\n\
@@ -106,6 +106,8 @@ pub fn build(info: DebugInfo<'_>) -> String {
         world.pending_count(),
         stats.clusters,
         stats.drawn,
+        stats.draws,
+        stats.binds,
         stats.culled,
         stats.far_tiles,
         world.tile_scheduler().published_len(),

@@ -121,6 +121,7 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_secs_f32(capture.wait.max(0.0));
     let mut frames = 0u32;
     let mut converged = preview.is_some();
+    let mut submit_samples = Vec::new();
     loop {
         if preview.is_some() {
             renderer.update_preview(&gpu, &world, camera.position);
@@ -162,7 +163,9 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
                 far_radius,
             );
         }
+        let submit_started = Instant::now();
         renderer.render(&mut gpu, &camera, UiFrame::default(), None);
+        submit_samples.push(submit_started.elapsed().as_secs_f32() * 1000.0);
         frames += 1;
         if capture.converge && preview.is_none() {
             if frames >= 2 && world.tile_scheduler().convergence_status(0).converged {
@@ -178,6 +181,22 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
     }
 
     let stats = renderer.stats;
+    submit_samples.sort_by(f32::total_cmp);
+    let submit_p95 = if submit_samples.is_empty() {
+        0.0
+    } else {
+        let rank = ((0.95 * submit_samples.len() as f32).ceil() as usize)
+            .saturating_sub(1)
+            .min(submit_samples.len() - 1);
+        submit_samples[rank]
+    };
+    log::info!(
+        "capture submit: draws={} binds={} cull_ms={:.2} submit_p95_ms={:.2}",
+        stats.draws,
+        stats.binds,
+        stats.cull_ms,
+        submit_p95,
+    );
     let (cluster_pool, tile_pool) = renderer.pool_stats();
     log::info!(
         "capture pools: cluster used={} peak={} frag={:.3} pages={} | tile used={} peak={} frag={:.3} pages={}",

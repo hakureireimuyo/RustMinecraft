@@ -183,6 +183,40 @@ impl SharedMeshPool {
         pass.draw_indexed(start..start + count, 0, instance..instance + 1);
     }
 
+    /// 绑定整页顶点/索引缓冲；同一页上的网格用 `draw_range_on_pages` 按偏移提交。
+    pub fn bind_pages(&self, pass: &mut wgpu::RenderPass<'_>, vertex_page: u32, index_page: u32) {
+        pass.set_vertex_buffer(
+            0,
+            self.vertex_pages[vertex_page as usize].slice(..),
+        );
+        pass.set_index_buffer(
+            self.index_pages[index_page as usize].slice(..),
+            wgpu::IndexFormat::Uint32,
+        );
+    }
+
+    /// 在已绑定整页的缓冲上按网格的页内偏移提交，避免每个网格重新绑定。
+    pub fn draw_range_on_pages(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        mesh: &SharedMesh,
+        start: u32,
+        count: u32,
+        instance: u32,
+    ) {
+        if count == 0 || mesh.byte_size == 0 {
+            return;
+        }
+        let index_start = (mesh.index.offset / std::mem::size_of::<u32>() as u64) as u32 + start;
+        let base_vertex =
+            (mesh.vertex.offset / std::mem::size_of::<Vertex>() as u64) as i32;
+        pass.draw_indexed(
+            index_start..index_start + count,
+            base_vertex,
+            instance..instance + 1,
+        );
+    }
+
     pub fn stats(&self) -> SharedMeshPoolStats {
         SharedMeshPoolStats {
             vertices: self.vertices.stats(),
