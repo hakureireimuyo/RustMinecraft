@@ -110,6 +110,145 @@ fn enforce_2_to_1_splits_a_coarse_neighbor_with_ready_children() {
 }
 
 #[test]
+fn seams_constrain_fine_edges_for_all_levels_directions_and_negative_origins() {
+    for coarse_level in 1..=7 {
+        let fine_level = coarse_level - 1;
+        let coarse = TileKey::new(coarse_level, -1, 2);
+        let cx = coarse.x * 2;
+        let cz = coarse.z * 2;
+        let candidates = [
+            TileKey::new(fine_level, cx + 2, cz),
+            TileKey::new(fine_level, cx - 1, cz),
+            TileKey::new(fine_level, cx, cz + 2),
+            TileKey::new(fine_level, cx, cz - 1),
+        ];
+        for fine in candidates {
+            let mut summaries = HashMap::new();
+            summaries.insert(coarse, flat_summary(coarse, 40));
+            summaries.insert(fine, flat_summary(fine, 80));
+            let selection = TileSelection {
+                leaves: vec![coarse, fine],
+                ..Default::default()
+            };
+            let frame = build_tile_frame(&selection, &summaries);
+            let mesh = frame
+                .meshes
+                .iter()
+                .find(|mesh| mesh.key == fine)
+                .expect("细瓦片网格");
+            let width = fine.width_blocks() as u16;
+            let [fox, foz] = fine.origin();
+            let [cox, coz] = coarse.origin();
+            let cw = coarse.width_blocks();
+            let on_edge = |vertex: &Vertex| {
+                if fox + fine.width_blocks() == cox {
+                    vertex.pos[0] == width
+                } else if fox == cox + cw {
+                    vertex.pos[0] == 0
+                } else if foz + fine.width_blocks() == coz {
+                    vertex.pos[2] == width
+                } else {
+                    assert_eq!(foz, coz + cw);
+                    vertex.pos[2] == 0
+                }
+            };
+            let edge: Vec<_> = mesh.vertices.iter().filter(|vertex| on_edge(vertex)).collect();
+            assert!(!edge.is_empty(), "粗级 {coarse_level} / 细级 {fine_level}");
+            assert!(
+                edge.iter().all(|vertex| vertex.pos[1] == 40),
+                "粗级 {coarse_level} / 细级 {fine_level} 的接缝应被约束到粗边"
+            );
+        }
+    }
+}
+
+#[test]
+fn partial_floating_layer_only_emits_present_cells_and_underside() {
+    let key = TileKey::new(0, 0, 0);
+    let grid = GRID * GRID;
+    let cell_quads = (TILE_SAMPLE_CELLS * TILE_SAMPLE_CELLS) as u32;
+    let mut island_top = vec![0u16; grid];
+    let mut island_bottom = vec![0u16; grid];
+    for iz in 4..=12 {
+        for ix in 4..=12 {
+            island_top[iz * GRID + ix] = 30;
+            island_bottom[iz * GRID + ix] = 24;
+        }
+    }
+    let summary = TileSummary {
+        key,
+        height_grid: vec![10; grid],
+        layers: vec![
+            crate::world::terrain::tile::TileLayerGrid {
+                top: vec![10; grid],
+                bottom: vec![0; grid],
+            },
+            crate::world::terrain::tile::TileLayerGrid {
+                top: island_top,
+                bottom: island_bottom,
+            },
+        ],
+        min_height: 10,
+        max_height: 30,
+        min_solid: 0,
+        max_solid: 30,
+        solid_bands: Vec::new(),
+        material_weights: vec![(block::GRASS, 1.0)],
+        error: Default::default(),
+    };
+    let mesh = build_tile_mesh(&summary);
+    let island_cells = 8usize * 8;
+    assert_eq!(mesh.quads, cell_quads + island_cells as u32 * 2);
+    let face = |vertex: &Vertex| (vertex.packed >> 0) & 7;
+    assert_eq!(
+        mesh.vertices.iter().filter(|v| face(v) == 3).count(),
+        island_cells * 4
+    );
+    assert!(mesh
+        .vertices
+        .iter()
+        .filter(|v| face(v) == 2 && v.pos[1] == 30)
+        .all(|v| v.pos[0] >= 4 && v.pos[0] <= 12 && v.pos[2] >= 4 && v.pos[2] <= 12));
+}
+
+#[test]
+fn frame_has_no_parent_child_duplicates_and_level_gap_at_most_one() {
+    let coarse = TileKey::new(2, 1, 0);
+    let fine = TileKey::new(0, 3, 0);
+    let children = coarse.children().unwrap();
+    let mut summaries = HashMap::new();
+    summaries.insert(coarse, flat_summary(coarse, 20));
+    summaries.insert(fine, flat_summary(fine, 40));
+    for child in children {
+        summaries.insert(child, flat_summary(child, 20));
+    }
+    let selection = TileSelection {
+        leaves: vec![coarse, fine],
+        ..Default::default()
+    };
+    let frame = build_tile_frame(&selection, &summaries);
+    let leaves: HashSet<TileKey> = frame.leaves.iter().copied().collect();
+    assert_eq!(leaves.len(), frame.leaves.len());
+    for key in &frame.leaves {
+        let mut parent = key.parent();
+        while let Some(ancestor) = parent {
+            assert!(!leaves.contains(&ancestor), "父子瓦片不能同时提交");
+            parent = ancestor.parent();
+        }
+    }
+    for key in &frame.leaves {
+        if let Some(neighbor) = edge_neighbor(*key, &leaves, 7) {
+            assert!(
+                neighbor.level.abs_diff(key.level) <= 1,
+                "相邻叶瓦片层差超过一级: {:?} / {:?}",
+                key,
+                neighbor
+            );
+        }
+    }
+}
+
+#[test]
 fn multi_layer_summary_emits_top_and_floating_bottom_faces() {
     let key = TileKey::new(0, 0, 0);
     let cells = (TILE_SAMPLE_CELLS * TILE_SAMPLE_CELLS) as u32;
