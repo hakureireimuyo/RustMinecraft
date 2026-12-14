@@ -147,6 +147,7 @@ fn tile_selection_refines_to_ready_children_and_honors_budget() {
     budgeted.max_tiles = 2;
     let selection = select_visible_tiles(budgeted, &summaries);
     assert!(selection.leaves.len() <= 2);
+    assert!(selection.leaves.contains(&root), "预算不足时必须保留父级覆盖");
     assert!(selection.rejected_budget > 0);
 }
 

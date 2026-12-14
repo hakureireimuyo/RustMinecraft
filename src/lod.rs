@@ -30,6 +30,15 @@ use crate::units::{
     GENERATION_PAGE_X, GENERATION_PAGE_Z, RENDER_CLUSTER_BLOCKS, RENDER_CLUSTER_CHUNKS,
 };
 
+/// 近景聚簇为了等待 3×3 邻居生成页而保留的安全边距（方块）。
+pub const NEAR_CLUSTER_MARGIN_BLOCKS: f32 = 3.0 * GENERATION_PAGE_X as f32;
+
+/// 近景聚簇实际能覆盖的水平半径；远景瓦片的内半径与主绘制跳过条件都必须与它一致。
+pub fn near_cluster_coverage_blocks(load_radius_blocks: i32) -> f32 {
+    (load_radius_blocks as f32 - NEAR_CLUSTER_MARGIN_BLOCKS)
+        .max(RENDER_CLUSTER_BLOCKS as f32)
+}
+
 /// 网格步长上限。再粗的方块会在屏幕上有明显空洞。
 pub const MAX_STEP: i32 = 16;
 /// 切档滞回（生成页）与换算后的方块距离。

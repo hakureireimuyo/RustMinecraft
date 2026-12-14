@@ -304,9 +304,7 @@ impl Renderer {
             cluster_ring_distance_blocks((cp.x, cp.z), (center.x, center.z))
         };
 
-        let margin = 3.0 * GENERATION_PAGE_X as f32;
-        let keep_dist = (load_radius_blocks as f32 - margin)
-            .max(RENDER_CLUSTER_BLOCKS as f32);
+        let keep_dist = crate::lod::near_cluster_coverage_blocks(load_radius_blocks);
         let in_range = |cp: &ClusterPos| chunk_dist(cp) <= keep_dist;
 
         self.stale_clusters.clear();

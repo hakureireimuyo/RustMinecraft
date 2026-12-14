@@ -290,18 +290,17 @@ fn visit_tile(
     focal: f32,
     summaries: &HashMap<TileKey, TileSummary>,
     out: &mut TileSelection,
+    budget: &mut usize,
+    reserved: usize,
 ) {
     if tile_inside_inner(config, key) {
-        return;
-    }
-    if out.leaves.len() >= config.max_tiles {
-        out.rejected_budget += 1;
         return;
     }
     let Some(summary) = summaries.get(&key) else {
         out.missing_summary += 1;
         return;
     };
+    let available = budget.saturating_sub(reserved);
     if tile_needs_refine(config, focal, key, summary)
         && key.level > 0
         && let Some(children) = key.children()
@@ -317,24 +316,43 @@ fn visit_tile(
             .iter()
             .all(|child| summaries.contains_key(child))
         {
-            let mut ordered = active_children;
-            ordered.sort_by(|a, b| {
-                let da = summaries
-                    .get(a)
-                    .map_or(f32::INFINITY, |s| tile_aabb_distance(config.camera, *a, s));
-                let db = summaries
-                    .get(b)
-                    .map_or(f32::INFINITY, |s| tile_aabb_distance(config.camera, *b, s));
-                da.total_cmp(&db).then_with(|| a.cmp(b))
-            });
-            for child in ordered {
-                visit_tile(child, config, focal, summaries, out);
+            if available >= active_children.len() {
+                let mut ordered = active_children;
+                ordered.sort_by(|a, b| {
+                    let da = summaries
+                        .get(a)
+                        .map_or(f32::INFINITY, |s| tile_aabb_distance(config.camera, *a, s));
+                    let db = summaries
+                        .get(b)
+                        .map_or(f32::INFINITY, |s| tile_aabb_distance(config.camera, *b, s));
+                    da.total_cmp(&db).then_with(|| a.cmp(b))
+                });
+                let count = ordered.len();
+                for (index, child) in ordered.into_iter().enumerate() {
+                    let later_siblings = count - 1 - index;
+                    visit_tile(
+                        child,
+                        config,
+                        focal,
+                        summaries,
+                        out,
+                        budget,
+                        reserved + later_siblings,
+                    );
+                }
+                return;
             }
-            return;
+            out.rejected_budget += 1;
+        } else {
+            out.missing_children += 1;
         }
-        out.missing_children += 1;
     }
-    out.leaves.push(key);
+    if available >= 1 {
+        out.leaves.push(key);
+        *budget = budget.saturating_sub(1);
+    } else {
+        out.rejected_budget += 1;
+    }
 }
 
 /// 纯函数：从距离带建立有界根瓦片集合，按误差、距离和预算选出可绘制叶瓦片。
@@ -347,8 +365,28 @@ pub fn select_visible_tiles(
         return out;
     }
     let focal = focal_px(config.viewport_height_px, config.vertical_fov_rad);
-    for key in root_tile_keys(&config) {
-        visit_tile(key, &config, focal, summaries, &mut out);
+    let roots = root_tile_keys(&config);
+    let drawable_roots = roots
+        .iter()
+        .filter(|key| summaries.contains_key(key))
+        .count();
+    let mut budget = config.max_tiles.max(drawable_roots);
+    let mut remaining_drawable = drawable_roots;
+    for key in roots {
+        if !summaries.contains_key(&key) {
+            out.missing_summary += 1;
+            continue;
+        }
+        remaining_drawable = remaining_drawable.saturating_sub(1);
+        visit_tile(
+            key,
+            &config,
+            focal,
+            summaries,
+            &mut out,
+            &mut budget,
+            remaining_drawable,
+        );
     }
     out
 }

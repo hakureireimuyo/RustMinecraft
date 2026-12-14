@@ -145,7 +145,9 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
                 world.height(),
                 4096,
             )
-            .with_inner_radius(layout.distance_blocks() as f32);
+            .with_inner_radius(crate::lod::near_cluster_coverage_blocks(
+                layout.distance_blocks(),
+            ));
             world
                 .tile_scheduler_mut()
                 .advance_view(tile_config, Instant::now() + Duration::from_millis(2));
@@ -160,7 +162,7 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
             renderer.update_tiles(
                 &gpu,
                 world.tile_scheduler(),
-                layout.distance_blocks() as f32,
+                crate::lod::near_cluster_coverage_blocks(layout.distance_blocks()),
                 far_radius,
             );
             world.vegetation_mut().advance_view(
