@@ -21,7 +21,9 @@ fn surface_satisfies(surface: &SurfaceChunk, target: GenerationTarget) -> bool {
 
 fn slot_for(surface: SurfaceChunk, target: GenerationTarget) -> Option<ChunkSlot> {
     surface_satisfies(&surface, target).then(|| match target {
-        GenerationTarget::Full => ChunkSlot::Full(Box::new(Chunk::from_surface(surface))),
+        GenerationTarget::Full => {
+            ChunkSlot::Full(Box::new(Chunk::from_surface_ready(surface)))
+        }
         GenerationTarget::Surface(_) => ChunkSlot::Surface(Box::new(surface)),
     })
 }

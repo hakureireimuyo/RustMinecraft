@@ -254,7 +254,7 @@
             (0..GENERATION_PAGE_Z)
                 .any(|z| (0..GENERATION_PAGE_X).any(|x| surface.column(x, z) != other.column(x, z)))
         );
-        assert!(surface.byte_size() < full.byte_size() / 8);
+        assert_eq!(full.sections().cube_bytes(), 0, "未物化前不分配稠密立方块");
         assert_eq!(surface.max_y(), full.max_y());
         for y in 0..WORLD_HEIGHT {
             for z in 0..GENERATION_PAGE_Z {

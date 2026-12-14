@@ -125,6 +125,21 @@ impl SurfaceChunk {
         self.max_y
     }
 
+    /// 把一列裁剪到 `[y0, y1)`，但材质仍按原始区间的 `end` 计算。
+    ///
+    /// 草顶和下方泥土依赖完整 `SolidSpan.end`，不能用截断后的区间重新推断。
+    pub(super) fn clipped_solid_runs(
+        column: &[SolidSpan],
+        y0: u16,
+        y1: u16,
+    ) -> impl Iterator<Item = (u16, BlockId)> + '_ {
+        column.iter().flat_map(move |span| {
+            let lo = span.start.max(y0);
+            let hi = span.end.min(y1);
+            (lo..hi).map(move |y| (y, span.material(y)))
+        })
+    }
+
     pub fn byte_size(&self) -> usize {
         self.offsets.capacity() * size_of::<u32>() + self.spans.capacity() * size_of::<SolidSpan>()
     }

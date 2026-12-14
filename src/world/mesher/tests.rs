@@ -256,6 +256,93 @@
         }
     }
 
+#[test]
+fn range_mesh_matches_full_mesh_owned_quads_at_section_boundaries() {
+    let surface = make_surface(|x, z| {
+        let mut spans = vec![span(0, 12), span(18, 26)];
+        if (x + z) % 3 != 0 {
+            spans.push(span(32, 70 + (x + z) as u16 % 5));
+        }
+        if x > 5 && z > 5 {
+            spans.push(span(100, 120));
+        }
+        spans
+    });
+    let mut full = MeshBuilder::new([0; 3], true);
+    mesh_spans(&mut full, &surface, 1, |_, _| &[], None);
+    let full = full.finish();
+    let quad_signature = |data: &MeshData| {
+        let mut out = Vec::new();
+        for quad in data.vertices.chunks_exact(4) {
+            let face = quad[0].packed & 7;
+            let axis = match face {
+                0 | 1 => 0,
+                2 | 3 => 1,
+                _ => 2,
+            };
+            let plane = quad[0].pos[axis];
+            let owned = if axis == 1 {
+                let y = if face == 2 { plane - 1 } else { plane };
+                (y as usize, y as usize + 1)
+            } else {
+                let lo = quad.iter().map(|v| v.pos[1]).min().unwrap();
+                let hi = quad.iter().map(|v| v.pos[1]).max().unwrap();
+                (lo as usize, hi as usize)
+            };
+            out.push((
+                owned,
+                std::array::from_fn::<_, 4, _>(|i| (quad[i].pos, quad[i].packed)),
+            ));
+        }
+        out
+    };
+    let full_quads = quad_signature(&full);
+    for range in [
+        YRange::new(0, 16).unwrap(),
+        YRange::new(16, 32).unwrap(),
+        YRange::new(32, 48).unwrap(),
+        YRange::new(48, 64).unwrap(),
+        YRange::new(64, 80).unwrap(),
+        YRange::new(96, 128).unwrap(),
+    ] {
+        let mut mesh = MeshBuilder::new([0; 3], true);
+        mesh_spans_range(&mut mesh, &surface, 1, |_, _| &[], None, range);
+        let mesh = mesh.finish();
+        let mut expected: Vec<_> = full_quads
+            .iter()
+            .filter(|(owned, _)| {
+                owned.0 >= range.start && owned.1 <= range.end
+            })
+            .map(|(_, quad)| quad.clone())
+            .collect();
+        let mut actual: Vec<_> = quad_signature(&mesh).into_iter().map(|(_, quad)| quad).collect();
+        expected.sort_unstable();
+        actual.sort_unstable();
+        assert_eq!(actual, expected, "range {:?}", range);
+        assert_eq!(mesh.holes, 0, "range {:?}", range);
+    }
+}
+
+#[test]
+fn uniform_solid_section_keeps_all_exterior_faces() {
+    let surface = make_surface(|_, _| vec![span(0, 16)]);
+    let mut mesh = MeshBuilder::new([0; 3], true);
+    mesh_spans_range(
+        &mut mesh,
+        &surface,
+        1,
+        |_, _| &[],
+        None,
+        YRange::new(0, 16).unwrap(),
+    );
+    let mesh = mesh.finish();
+    assert_eq!(mesh.faces, 16 * 16 * 2 + 16 * 16 * 4);
+    for face in 0..6 {
+        let plane = if matches!(face, 0 | 2 | 4) { 16 } else { 0 };
+        assert!(!plane_cells(&mesh, face, plane).is_empty(), "face {face}");
+    }
+}
+
 fn mesh_full(mesh: &mut MeshBuilder, height: usize, sample: impl Fn([i32; 3]) -> BlockId) {
     let extents = [GENERATION_PAGE_X, height, GENERATION_PAGE_Z];
     let opaque = |p| block::info(sample(p)).is_opaque;

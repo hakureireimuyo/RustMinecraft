@@ -137,6 +137,6 @@ impl TerrainSource {
     }
 
     pub fn generate_chunk(&self, pos: ChunkPos) -> Chunk {
-        Chunk::from_surface(self.generate_surface(pos))
+        Chunk::from_surface_ready(self.generate_surface(pos))
     }
 }

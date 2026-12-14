@@ -6,7 +6,7 @@ use crate::world::block::{self, BlockId};
 use crate::world::coords::{GENERATION_PAGE_X, WORLD_HEIGHT, GENERATION_PAGE_Z, ChunkPos};
 use crate::world::surface::{SolidSpan, SurfaceChunk};
 
-pub const SECTION_HEIGHT: usize = 16;
+pub const SECTION_HEIGHT: usize = crate::units::VOXEL_SECTION_HEIGHT;
 const SECTION_COUNT: usize = WORLD_HEIGHT.div_ceil(SECTION_HEIGHT);
 
 pub struct MeshData {
@@ -18,6 +18,32 @@ pub struct MeshData {
     pub faces: u32,
     /// LOD 中请求但未被输出矩形覆盖的单位面数。
     pub holes: u32,
+}
+
+/// 建网输出拥有的纵向半开范围；暴露判定仍查询完整邻域。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct YRange {
+    pub start: usize,
+    pub end: usize,
+}
+
+impl YRange {
+    pub const FULL: Self = Self {
+        start: 0,
+        end: WORLD_HEIGHT,
+    };
+
+    pub const fn new(start: usize, end: usize) -> Option<Self> {
+        if start < end && end <= WORLD_HEIGHT {
+            Some(Self { start, end })
+        } else {
+            None
+        }
+    }
+
+    pub fn contains(self, y: usize) -> bool {
+        y >= self.start && y < self.end
+    }
 }
 
 impl MeshData {
@@ -204,15 +230,41 @@ pub fn build_mesh(
     origin: [i32; 3],
     step: i32,
 ) -> Option<MeshData> {
+    build_mesh_range(world, pos, greedy, origin, step, YRange::FULL)
+}
+
+pub fn build_mesh_range(
+    world: &World,
+    pos: ChunkPos,
+    greedy: bool,
+    origin: [i32; 3],
+    step: i32,
+    range: YRange,
+) -> Option<MeshData> {
     if !world.has_neighbors(pos) {
         return None;
     }
-    build_loaded_mesh(world, pos, greedy, origin, step)
+    build_loaded_mesh_range(world, pos, greedy, origin, step, range)
 }
 
 /// In a complete finite world, missing neighbors are exterior air, not pending chunks.
 pub(crate) fn build_loaded_mesh(
-    world: &World, pos: ChunkPos, greedy: bool, origin: [i32; 3], step: i32,
+    world: &World,
+    pos: ChunkPos,
+    greedy: bool,
+    origin: [i32; 3],
+    step: i32,
+) -> Option<MeshData> {
+    build_loaded_mesh_range(world, pos, greedy, origin, step, YRange::FULL)
+}
+
+pub(crate) fn build_loaded_mesh_range(
+    world: &World,
+    pos: ChunkPos,
+    greedy: bool,
+    origin: [i32; 3],
+    step: i32,
+    range: YRange,
 ) -> Option<MeshData> {
     let slot = world.slot(pos)?;
     let (ox, oz) = pos.origin();
@@ -261,7 +313,7 @@ pub(crate) fn build_loaded_mesh(
             if (0..GENERATION_PAGE_X as i32).contains(&x)
                 && (0..GENERATION_PAGE_Z as i32).contains(&z)
             {
-                return block::info(chunk.get(x as usize, y as usize, z as usize)).is_opaque;
+                return chunk.is_opaque(x as usize, y as usize, z as usize);
             }
             let dx: i32 = if x < 0 {
                 -1
@@ -287,15 +339,16 @@ pub(crate) fn build_loaded_mesh(
             });
             block::info(id).is_opaque
         };
-        mesh_spans(
+        mesh_spans_range(
             &mut mesh,
             slot.surface(),
             step,
             column,
             Some(&opaque),
+            range,
         );
     } else {
-        mesh_spans(&mut mesh, slot.surface(), step, column, None);
+        mesh_spans_range(&mut mesh, slot.surface(), step, column, None, range);
     }
     Some(mesh.finish())
 }
@@ -409,7 +462,21 @@ fn mesh_spans<'a>(
     neighbor: impl Fn(i32, i32) -> &'a [SolidSpan],
     opaque: Option<&dyn Fn([i32; 3]) -> bool>,
 ) {
+    mesh_spans_range(mesh, surface, step, neighbor, opaque, YRange::FULL);
+}
+
+fn mesh_spans_range<'a>(
+    mesh: &mut MeshBuilder,
+    surface: &SurfaceChunk,
+    step: usize,
+    neighbor: impl Fn(i32, i32) -> &'a [SolidSpan],
+    opaque: Option<&dyn Fn([i32; 3]) -> bool>,
+    range: YRange,
+) {
     let coarse = coarse_columns(surface, step);
+    let full_range = range == YRange::FULL;
+    let range_lo = u16::try_from(range.start).expect("世界高度不超过 u16");
+    let range_hi = u16::try_from(range.end).expect("世界高度不超过 u16");
     let stride = GENERATION_PAGE_X.div_ceil(step);
     let column = |x: i32, z: i32| {
         if !(0..GENERATION_PAGE_X as i32).contains(&x) || !(0..GENERATION_PAGE_Z as i32).contains(&z) {
@@ -439,7 +506,9 @@ fn mesh_spans<'a>(
                     } else {
                         (span.start, span.start)
                     };
-                    ends.push((plane, z * GENERATION_PAGE_X + x, span.material(y)));
+                    if full_range || range.contains(y as usize) {
+                        ends.push((plane, z * GENERATION_PAGE_X + x, span.material(y)));
+                    }
                 }
             }
         }
@@ -482,6 +551,14 @@ fn mesh_spans<'a>(
                     continue;
                 }
                 exposed_spans(here, there, |span, lo, hi| {
+                    let (lo, hi) = if full_range {
+                        (lo, hi)
+                    } else {
+                        (lo.max(range_lo), hi.min(range_hi))
+                    };
+                    if lo >= hi {
+                        return;
+                    }
                     required += u32::from(hi - lo);
                     min_y = min_y.min(lo as usize);
                     max_y = max_y.max(hi as usize);
