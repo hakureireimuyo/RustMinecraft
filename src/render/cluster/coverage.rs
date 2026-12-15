@@ -79,12 +79,15 @@ impl Renderer {
             if width <= CLUSTER_WIDTH as i32 {
                 let [x, z] = key.origin();
                 let cp = ClusterPos::from_chunk(ChunkPos::from_block(x, z));
-                match self.clusters.get(&cp) {
-                    Some(Some(mesh)) if mesh.mesh.index_count > 0 => {
+                // 与 frame.rs 的绘制集合一致。等待新网格时旧聚簇仍覆盖地面。
+                let drawn = self.clusters.get(&cp).and_then(Option::as_ref)
+                    .or_else(|| self.retired.get(&cp));
+                match drawn {
+                    Some(mesh) if mesh.mesh.index_count > 0 => {
                         report.drawable += area;
                         continue;
                     }
-                    Some(None) => {
+                    None if matches!(self.clusters.get(&cp), Some(None)) => {
                         report.empty += area;
                         continue;
                     }
