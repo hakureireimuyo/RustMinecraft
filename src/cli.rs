@@ -52,6 +52,7 @@ const USAGE: &str = "\
   --output <文件.png>         默认 captures/capture.png
   --wait <秒>                 先渲染/流式加载多久再取帧，默认 2
   --converge                  等待远景瓦片收敛，--wait 作为超时时间并输出收敛报告
+  --flight-x <单程秒数>       预热后沿 +X 往返，模拟每秒 60 帧、64 格，每秒保存一张 PNG
   --converge-frame            等待地形网格覆盖与加载队列连续 10 帧稳定，--wait 为超时秒数
   --time <秒|别名>            固定太阳时刻（day/noon/sunset/night/midnight/sunrise），默认用上午光照
   --resolution <宽>x<高>      输出尺寸，默认 1280x720
@@ -132,7 +133,8 @@ pub fn help(topic: Option<&str>) -> Result<String, String> {
 无窗口渲染一帧并写成 PNG：不创建窗口、不显示画面，直接读回离屏纹理。\n\
 默认用游戏模式生成并流式加载；--mode preview 则用固定边界预览。\n\
 --camera 的位置单位是方块，yaw/pitch 用度；省略时使用地图或预览的默认相机。\n\n\
-可用选项：世界参数（含 --mode）、--output、--wait、--time、--resolution、--camera、--no-post、--converge、--converge-frame。",
+--flight-x 指定单程秒数，起点预热后每秒编号截图，返回起点时写入 --output。\n\n\
+可用选项：世界参数（含 --mode）、--output、--flight-x、--wait、--time、--resolution、--camera、--no-post、--converge、--converge-frame。",
         _ => return Err(format!("未知命令: {topic}\n\n运行 minecraft help 查看全部命令")),
     };
     Ok(format!("{text}\n\n{COMMON}"))
@@ -174,6 +176,7 @@ pub enum Request {
         post: bool,
         converge: bool,
         converge_frame: bool,
+        flight_x: Option<u16>,
     },
     Export {
         open: Open,
@@ -282,6 +285,7 @@ struct Flags {
     no_post: bool,
     converge: bool,
     converge_frame: bool,
+    flight_x: Option<u16>,
 }
 
 pub fn parse(args: &[OsString]) -> Result<Request, String> {
@@ -389,6 +393,7 @@ pub fn parse(args: &[OsString]) -> Result<Request, String> {
                 post: !flags.no_post,
                 converge: flags.converge,
                 converge_frame: flags.converge_frame,
+                flight_x: flags.flight_x,
             })
         }
         "bake" => {
@@ -514,6 +519,12 @@ fn parse_flag(rest: &[OsString], i: usize, flags: &mut Flags) -> Result<usize, S
         }
         "--camera" => {
             flags.camera = Some(parse_camera(raw_value(rest, i, arg)?)?);
+            next += 1;
+        }
+        "--flight-x" => {
+            let seconds = value(arg)?;
+            flags.flight_x = Some(seconds.parse::<u16>().ok().filter(|&n| n > 0)
+                .ok_or_else(|| format!("--flight-x 需要正整数秒数：{seconds}"))?);
             next += 1;
         }
         "--wait" => {
@@ -646,6 +657,7 @@ fn check(flags: &Flags, command: &str) -> Result<(), String> {
         &["new", "set", "capture"],
     )?;
     only(flags.camera.is_some(), "--camera", "capture", &["capture"])?;
+    only(flags.flight_x.is_some(), "--flight-x", "capture", &["capture"])?;
     only(flags.wait.is_some(), "--wait", "capture", &["capture"])?;
     only(flags.time.is_some(), "--time", "capture", &["capture"])?;
     only(
@@ -787,6 +799,7 @@ pub fn run(request: Request) -> Result<Option<Launch>, String> {
             post,
             converge,
             converge_frame,
+            flight_x,
         } => {
             let (mut spec, kind) = resolve(&open)?;
             if open.overrides.mode.is_none() && kind.scene().is_some() {
@@ -806,6 +819,7 @@ pub fn run(request: Request) -> Result<Option<Launch>, String> {
                 post,
                 converge,
                 converge_frame,
+                flight_x,
             };
             launch.capture = Some(capture.clone());
             crate::capture::render(launch, capture)?;

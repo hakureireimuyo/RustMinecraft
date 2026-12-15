@@ -238,6 +238,7 @@
                 post: false,
                 converge: true,
                 converge_frame: false,
+                flight_x: None,
             }
         );
 
@@ -268,6 +269,10 @@
         assert!(parse(&["capture", "--resolution", "0x720"]).is_err());
         assert!(parse(&["capture", "--camera", "1,2,3"]).is_err());
         assert!(parse(&["play", "--camera", "1,2,3,4,5"]).is_err());
+        assert!(parse(&["play", "--flight-x", "1"]).is_err());
+        assert!(parse(&["capture", "--flight-x", "0"]).is_err());
+        assert!(matches!(parse(&["capture", "--flight-x", "60"]),
+            Ok(Request::Capture { flight_x: Some(60), .. })));
         assert!(parse(&["play", "--wait", "1"]).is_err());
         assert!(parse(&["play", "--time", "noon"]).is_err());
         assert!(parse(&["capture", "--time", "1800"]).is_err());

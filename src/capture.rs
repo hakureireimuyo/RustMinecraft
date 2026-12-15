@@ -1,4 +1,4 @@
-//! 无窗口离屏渲染：`minecraft capture` 只输出一张 PNG，不打开窗口。
+//! 无窗口离屏渲染：`minecraft capture` 输出单帧或往返飞行截图。
 //!
 //! 复用游戏里的世界生成、流式加载、网格与渲染器，只是把渲染目标换成内部纹理：
 //! 1. 建离屏 GPU 上下文（无 surface）；
@@ -21,6 +21,16 @@ use crate::world::coords::ChunkPos;
 use crate::world::terrain::WORLD_SEED;
 
 const STABLE_FRAMES: u32 = 10;
+const FLIGHT_FPS: u32 = 60;
+
+fn save_frame(renderer: &Renderer, gpu: &GpuContext, path: &std::path::Path) -> Result<(), String> {
+    let (width, height, pixels) = renderer.read_capture(gpu)?;
+    if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
+    }
+    image::save_buffer(path, &pixels, width, height, image::ExtendedColorType::Rgba8)
+        .map_err(|err| format!("写入 {} 失败: {err}", path.display()))
+}
 
 #[derive(Default)]
 struct FrameStability {
@@ -149,7 +159,14 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
     let mut converged = preview.is_some();
     let mut submit_samples = Vec::new();
     let mut previous_frame = Instant::now();
+    let start_x = camera.position.x;
+    let turn = u32::from(capture.flight_x.unwrap_or(0)) * FLIGHT_FPS;
+    let mut flight_frame = 0;
     loop {
+        if flight_frame > 0 {
+            let offset = flight_frame.min(2 * turn - flight_frame);
+            camera.position.x = start_x + offset as f32 * 64.0 / FLIGHT_FPS as f32;
+        }
         if preview.is_some() {
             renderer.update_preview(&gpu, &world, camera.position);
         } else {
@@ -200,7 +217,7 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
         renderer.render(&mut gpu, &camera, UiFrame::default(), None);
         submit_samples.push(submit_started.elapsed().as_secs_f32() * 1000.0);
         frames += 1;
-        if capture.converge_frame {
+        if flight_frame == 0 && capture.converge_frame {
             let ready = preview.is_some()
                 || (world.pending_count() == 0
                     && world.vegetation().pending_count() == 0
@@ -216,22 +233,41 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
                         frame_complete, stability.frames, STABLE_FRAMES, coverage.drawable,
                         coverage.empty, coverage.missing, coverage.pending_mesh, coverage.pending_upload
                     );
-                    break;
+                    if !frame_complete {
+                        break;
+                    }
+                } else {
+                    continue;
                 }
             } else {
                 stability.frames = 0;
+                continue;
             }
-        } else if capture.converge && preview.is_none() {
+        } else if flight_frame == 0 && capture.converge && preview.is_none() {
             if frames >= 2 && world.tile_scheduler().convergence_status(0).converged {
                 converged = true;
+            } else if frames >= 2 && Instant::now() >= deadline {
                 break;
+            } else {
+                continue;
             }
-            if frames >= 2 && Instant::now() >= deadline {
-                break;
+        } else if flight_frame == 0 && (frames < 2 || Instant::now() < deadline) {
+            continue;
+        }
+        if turn > 0 && flight_frame % FLIGHT_FPS == 0 {
+            let second = flight_frame / FLIGHT_FPS;
+            if flight_frame < 2 * turn {
+                let path = capture.path.with_extension(format!("{second:04}.png"));
+                save_frame(&renderer, &gpu, &path)?;
             }
-        } else if frames >= 2 && Instant::now() >= deadline {
+            let coverage = renderer.frame_coverage(&world, chunk_at(&camera), preview);
+            log::info!("flight t={second} x={} missing_blocks={} pending_mesh={} pending_upload={}",
+                camera.position.x, coverage.missing, coverage.pending_mesh, coverage.pending_upload);
+        }
+        if flight_frame == 2 * turn {
             break;
         }
+        flight_frame += 1;
     }
 
     let stats = renderer.stats;
@@ -290,7 +326,9 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
     );
     let convergence = if preview.is_none() {
         let status = tiles.convergence_status(16);
-        converged = status.converged;
+        if flight_frame == 0 {
+            converged = status.converged;
+        }
         log::info!(
             "capture 收敛: converged={} desired={} ready={} pending={} active={} coarse={:.3} target={:.3} max_error_blocks={} missing_summary={} missing_children={} rejected_budget={} unfinished={:?}",
             status.converged,
@@ -310,18 +348,7 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
     } else {
         None
     };
-    let (width, height, pixels) = renderer.read_capture(&gpu)?;
-    if let Some(dir) = capture.path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
-        std::fs::create_dir_all(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
-    }
-    image::save_buffer(
-        &capture.path,
-        &pixels,
-        width,
-        height,
-        image::ExtendedColorType::Rgba8,
-    )
-    .map_err(|err| format!("写入 {} 失败: {err}", capture.path.display()))?;
+    save_frame(&renderer, &gpu, &capture.path)?;
     println!(
         "已写出 {}（{width}x{height}，{frames} 帧）",
         capture.path.display()

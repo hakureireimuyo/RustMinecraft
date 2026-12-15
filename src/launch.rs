@@ -53,6 +53,7 @@ pub struct Capture {
     /// 是否等待远景瓦片收敛；`wait` 同时作为超时时间。
     pub converge: bool,
     pub converge_frame: bool,
+    pub flight_x: Option<u16>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
