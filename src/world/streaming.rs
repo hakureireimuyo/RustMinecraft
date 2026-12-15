@@ -86,6 +86,7 @@ struct Demand {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct ReadyKey {
+    outside_center_mesh: bool,
     dist_sq: u64,
     seq: u64,
     x: i32,
@@ -434,13 +435,17 @@ impl World {
     }
 
     fn ready_key(&self, pos: ChunkPos) -> ReadyKey {
-        let dist_sq = self.stream.center.map_or(0, |center| {
-            let dx = i64::from(pos.x) - i64::from(center.x);
-            let dz = i64::from(pos.z) - i64::from(center.z);
-            (dx * dx + dz * dz) as u64
-        });
+        let center = self.stream.center.expect("派发前应已设置加载中心");
+        let dx = i64::from(pos.x) - i64::from(center.x);
+        let dz = i64::from(pos.z) - i64::from(center.z);
+        // 整个中心聚簇及其一圈邻居到齐后，脚下方块才能替换远景。
+        let width = crate::units::RENDER_CLUSTER_CHUNKS as i32;
+        let local_x = pos.x - center.x.div_euclid(width) * width;
+        let local_z = pos.z - center.z.div_euclid(width) * width;
         ReadyKey {
-            dist_sq,
+            outside_center_mesh: !(-1..=width).contains(&local_x)
+                || !(-1..=width).contains(&local_z),
+            dist_sq: (dx * dx + dz * dz) as u64,
             seq: self.stream.next_ready_seq,
             x: pos.x,
             z: pos.z,
@@ -685,6 +690,27 @@ impl World {
                 Self::target_for(pos, center, detail_radius_blocks, &layout, approximate_far);
             self.add_demand_at(pos, target);
         }
+        // 小步移动时，加载圆内部的地表页也可能刚进入全精度范围。
+        let full_radius = detail_radius_blocks.saturating_add(FULL_MARGIN_BLOCKS);
+        let full_limit = (i64::from(full_radius).pow(2) / i64::from(page).pow(2)).min(old_limit);
+        let rows = isqrt_i64(full_limit) as i32;
+        for z in center.z - rows..=center.z + rows {
+            let Some(range) = row_x_range(z, center, full_limit) else { continue };
+            interval_difference(range, row_x_range(z, old_center, full_limit), |x| {
+                let pos = ChunkPos::new(x as i32, z);
+                if self.stream.demands.get(&pos).is_some_and(|d| d.target != GenerationTarget::Full) {
+                    self.remove_demand_at(pos, false);
+                    self.add_demand_at(pos, GenerationTarget::Full);
+                }
+            });
+        }
+        let mut full = std::mem::take(&mut self.stream.ready.full).into_vec();
+        for Reverse(entry) in &mut full {
+            let mut key = self.ready_key(entry.pos);
+            key.seq = entry.key.seq;
+            entry.key = key;
+        }
+        self.stream.ready.full = BinaryHeap::from(full);
         self.unload_outside(
             center,
             load_radius_blocks.saturating_add(2 * super::coords::GENERATION_PAGE_X as i32),

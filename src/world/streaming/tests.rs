@@ -62,6 +62,26 @@ fn pump_manual(
 }
 
 #[test]
+fn walking_reprioritizes_the_whole_center_mesh_and_upgrades_surface_demand() {
+    let mut world = manual_world(42);
+    let origin = ChunkPos::new(0, 0);
+    world.advance_stream(origin, 32, 256, 0, 0, deadline());
+    let center = ChunkPos::new(-4, 0);
+    world.advance_stream(center, 32, 256, 36, 0, deadline());
+    let jobs = &world.stream.manual_compute;
+    assert_eq!(jobs.len(), 36);
+    assert_eq!(jobs.front().unwrap().token.pos, center);
+    for job in jobs {
+        let pos = job.token.pos;
+        assert!((-5..=0).contains(&pos.x) && (-1..=4).contains(&pos.z));
+        assert_eq!(job.token.target, GenerationTarget::Full);
+    }
+    assert_eq!(world.stream.demands[&ChunkPos::new(-10, 0)].target, GenerationTarget::Full);
+    pump_manual(&mut world, center, 32, 256, &mut Vec::new());
+    assert!(world.chunk(ChunkPos::new(-10, 0)).is_some());
+}
+
+#[test]
 fn stale_results_and_cancelled_tasks_never_publish() {
     let mut world = manual_world(42);
     let center = ChunkPos::new(0, 0);
