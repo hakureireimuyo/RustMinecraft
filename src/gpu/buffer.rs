@@ -126,13 +126,13 @@ impl RangePool {
             }
         }
         if let Some((index, free_index)) = found {
-            let (offset, range_len, generation) = {
-                let page = &mut self.pages[index];
-                let (offset, range_len) = page.free.remove(free_index);
-                (offset, range_len, page.generation)
-            };
-            if range_len > size {
-                self.insert_free_range(index, offset + size, range_len - size, false);
+            let page = &mut self.pages[index];
+            let generation = page.generation;
+            let (offset, range_len) = page.free[free_index];
+            if range_len == size {
+                page.free.remove(free_index);
+            } else {
+                page.free[free_index] = (offset + size, range_len - size);
             }
             self.used_bytes += size;
             self.peak_used_bytes = self.peak_used_bytes.max(self.used_bytes);
@@ -162,51 +162,34 @@ impl RangePool {
         })
     }
 
-    fn insert_free_range(
-        &mut self,
-        page_index: usize,
-        offset: u64,
-        len: u64,
-        coalesce: bool,
-    ) {
-        if len == 0 {
-            return;
-        }
-        let page = &mut self.pages[page_index];
-        if !coalesce {
-            page.free.push((offset, len));
-            return;
-        }
-        page.free.push((offset, len));
-        page.free.sort_unstable();
-        let mut merged: Vec<(u64, u64)> = Vec::with_capacity(page.free.len());
-        for (start, length) in page.free.drain(..) {
-            if let Some(last) = merged.last_mut()
-                && start <= last.0 + last.1
-            {
-                last.1 = last.1.max(start + length - last.0);
-            } else {
-                merged.push((start, length));
-            }
-        }
-        page.free = merged;
-    }
-
-    fn free_alloc(&mut self, alloc: PoolAlloc) -> bool {
-        let valid = self
-            .pages
-            .get(alloc.page as usize)
-            .is_some_and(|page| page.generation == alloc.generation);
-        if !valid {
+    pub fn free(&mut self, alloc: PoolAlloc) -> bool {
+        let Some(page) = self.pages.get_mut(alloc.page as usize) else {
+            return false;
+        };
+        if page.generation != alloc.generation || alloc.len == 0 {
             return false;
         }
-        self.used_bytes = self.used_bytes.saturating_sub(alloc.len);
-        self.insert_free_range(alloc.page as usize, alloc.offset, alloc.len, true);
+        let Some(end) = alloc.offset.checked_add(alloc.len) else {
+            return false;
+        };
+        let free = &mut page.free;
+        let index = free.partition_point(|&(start, _)| start < alloc.offset);
+        let left_end = free[..index].last().map(|&(start, len)| start + len);
+        let right_start = free.get(index).map(|&(start, _)| start);
+        if left_end.is_some_and(|left| left > alloc.offset) || end > right_start.unwrap_or(self.page_size) {
+            return false;
+        }
+        match (left_end == Some(alloc.offset), right_start == Some(end)) {
+            (true, true) => {
+                let (_, right_len) = free.remove(index);
+                free[index - 1].1 += alloc.len + right_len;
+            }
+            (true, false) => free[index - 1].1 += alloc.len,
+            (false, true) => free[index] = (alloc.offset, alloc.len + free[index].1),
+            (false, false) => free.insert(index, (alloc.offset, alloc.len)),
+        }
+        self.used_bytes -= alloc.len;
         true
-    }
-
-    pub fn free(&mut self, alloc: PoolAlloc) -> bool {
-        self.free_alloc(alloc)
     }
 
     pub fn release_after(&mut self, alloc: PoolAlloc, frame: u64) {
@@ -219,7 +202,7 @@ impl RangePool {
         let mut keep = Vec::with_capacity(pending.len());
         for pending in pending {
             if current_frame >= pending.frame.saturating_add(delay_frames) {
-                if self.free_alloc(pending.alloc) {
+                if self.free(pending.alloc) {
                     reclaimed += 1;
                 }
             } else {
@@ -261,6 +244,22 @@ impl RangePool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn split_ranges_stay_sorted_and_merge_on_both_sides() {
+        let mut pool = RangePool::new(256, 16);
+        let left = pool.alloc(96).unwrap();
+        let middle = pool.alloc(64).unwrap();
+        assert!(pool.free(left));
+        let prefix = pool.alloc(32).unwrap();
+        assert_eq!(prefix.offset, 0);
+        assert!(pool.free(middle));
+        assert!(!pool.free(middle));
+        assert_eq!(pool.stats().used_bytes, 32);
+        let merged = pool.alloc(224).unwrap();
+        assert_eq!((merged.page, merged.offset), (0, 32));
+        assert_eq!(pool.page_count(), 1);
+    }
 
     #[test]
     fn trimming_waits_for_retirement_and_preserves_live_page_handles() {
