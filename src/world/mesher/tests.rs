@@ -202,11 +202,14 @@
         for step in [2, 4, 8, 16] {
             let mut mesh = MeshBuilder::new([0; 3], true, DEFAULT_WORLD_HEIGHT);
             mesh_spans(&mut mesh, &surface, step, |_, _| &[], None);
-            for (face, y) in [(2, 9), (3, 17), (2, 25), (3, 71), (2, 81)] {
+            for (face, y) in [(2, 9), (3, 17), (2, 25)] {
                 assert!(
                     plane_cells(&mesh.data, face, y).contains(&(4, 4)),
                     "missing face {face} at {y}, step {step}"
                 );
+            }
+            for (face, y) in [(3, 71), (2, 81)] {
+                assert_eq!(plane_cells(&mesh.data, face, y), BTreeSet::from([(5, 5)]));
             }
             assert!(
                 plane_cells(&mesh.data, 0, 16)
@@ -235,6 +238,55 @@
             assert_eq!(plane_cells(&mesh.data, 2, 17), BTreeSet::from([(6, 5)]));
             assert_eq!(plane_cells(&mesh.data, 3, 16), BTreeSet::from([(6, 5)]));
             assert_eq!(mesh.data.holes, 0);
+        }
+    }
+
+    #[test]
+    fn internal_page_edges_use_the_same_coarse_columns_on_both_sides() {
+        let left = make_surface(|x, _| vec![span(0, if x == 15 { 103 } else { 100 })]);
+        let right = make_surface(|x, _| vec![span(0, if x == 0 { 98 } else { 102 })]);
+        let build = |pos: ChunkPos, page: &SurfaceChunk| {
+            let mut mesh = MeshBuilder::new([0; 3], true, DEFAULT_WORLD_HEIGHT);
+            let neighbor = |x: i32, z: i32| {
+                if !(0..16).contains(&z) {
+                    return &[][..];
+                }
+                match pos.x * 16 + x {
+                    wx @ -48..=-33 => left.column((wx + 48) as usize, z as usize),
+                    wx @ -32..=-17 => right.column((wx + 32) as usize, z as usize),
+                    _ => &[],
+                }
+            };
+            mesh_spans_range(
+                &mut mesh, pos, page, 8, neighbor, None, YRange::full(DEFAULT_WORLD_HEIGHT),
+            );
+            mesh.finish()
+        };
+        let a = build(ChunkPos::new(-3, -2), &left);
+        let b = build(ChunkPos::new(-2, -2), &right);
+        assert!(plane_cells(&a, 0, 16).is_empty());
+        let wall = plane_cells(&b, 1, 0);
+        assert_eq!(wall.len(), 32);
+        assert!(wall.iter().all(|&(_, y)| (100..102).contains(&y)));
+        assert_eq!(plane_cells(&a, 2, 100).len(), 256);
+        assert_eq!(plane_cells(&b, 2, 102).len(), 256);
+    }
+
+    #[test]
+    fn coarse_ground_keeps_a_shaft_and_does_not_raise_a_cliff_foot() {
+        let surface = make_surface(|x, z| match (x, z) {
+            (5, 5) => vec![span(0, 60)],
+            (6, 5) => vec![span(0, 60), span(75, 100)],
+            (8, 8) => vec![span(0, 200)],
+            _ => vec![span(0, 100)],
+        });
+        for step in [2, 4, 8, 16] {
+            let mut mesh = MeshBuilder::new([0; 3], true, DEFAULT_WORLD_HEIGHT);
+            mesh_spans(&mut mesh, &surface, step, |_, _| &[], None);
+            assert_eq!(plane_cells(&mesh.data, 2, 200), BTreeSet::from([(8, 8)]));
+            assert_eq!(plane_cells(&mesh.data, 2, 60), BTreeSet::from([(5, 5), (6, 5)]));
+            assert_eq!(plane_cells(&mesh.data, 3, 75), BTreeSet::from([(6, 5)]));
+            assert_eq!(plane_cells(&mesh.data, 2, 100).len(), 254);
         }
     }
 
@@ -273,7 +325,10 @@
         assert!(expected.contains(&(0, 100)) && !expected.contains(&(0, 105)));
         for step in [1, 2, 4, 8, 16] {
             let mut lod = MeshBuilder::new([0; 3], true, DEFAULT_WORLD_HEIGHT);
-            mesh_spans(&mut lod, &left, step, neighbor, None);
+            mesh_spans_range(
+                &mut lod, ChunkPos::new(3, 0), &left, step, neighbor, None,
+                YRange::full(DEFAULT_WORLD_HEIGHT),
+            );
             assert_eq!(plane_cells(&lod.data, 0, GENERATION_PAGE_X as u16), expected);
         }
     }
@@ -328,7 +383,7 @@ fn range_mesh_matches_full_mesh_owned_quads_at_section_boundaries() {
         YRange::new(96, 128).unwrap(),
     ] {
         let mut mesh = MeshBuilder::new([0; 3], true, DEFAULT_WORLD_HEIGHT);
-        mesh_spans_range(&mut mesh, &surface, 1, |_, _| &[], None, range);
+        mesh_spans_range(&mut mesh, ChunkPos::new(0, 0), &surface, 1, |_, _| &[], None, range);
         let mesh = mesh.finish();
         let mut expected: Vec<_> = full_quads
             .iter()
@@ -360,6 +415,7 @@ fn tall_world_mesh_range_keeps_high_faces_without_scanning_lower_sections() {
     let mut mesh = MeshBuilder::new([0; 3], true, 2048);
     mesh_spans_range(
         &mut mesh,
+        ChunkPos::new(0, 0),
         &surface,
         1,
         |_, _| &[],
@@ -375,6 +431,7 @@ fn tall_world_mesh_range_keeps_high_faces_without_scanning_lower_sections() {
     let mut top = MeshBuilder::new([0; 3], true, 2048);
     mesh_spans_range(
         &mut top,
+        ChunkPos::new(0, 0),
         &surface,
         1,
         |_, _| &[],
@@ -392,6 +449,7 @@ fn uniform_solid_section_keeps_all_exterior_faces() {
     let mut mesh = MeshBuilder::new([0; 3], true, DEFAULT_WORLD_HEIGHT);
     mesh_spans_range(
         &mut mesh,
+        ChunkPos::new(0, 0),
         &surface,
         1,
         |_, _| &[],

@@ -411,32 +411,7 @@ fn build_mesh_input<T: MeshInput + ?Sized>(
 ) -> Option<MeshData> {
     let surface = input.surface(pos)?;
     let (ox, oz) = pos.origin();
-    const X_EDGE_COLUMNS: usize = 2 * (GENERATION_PAGE_Z + 2);
-    const COLUMN_CACHE_LEN: usize = X_EDGE_COLUMNS + 2 * GENERATION_PAGE_X;
-    let mut column_cache = [&[][..]; COLUMN_CACHE_LEN];
-    for z in -1..=GENERATION_PAGE_Z as i32 {
-        let edge = (z + 1) as usize * 2;
-        column_cache[edge] = input.column(ox - 1, oz + z);
-        column_cache[edge + 1] = input.column(ox + GENERATION_PAGE_X as i32, oz + z);
-    }
-    for x in 0..GENERATION_PAGE_X {
-        let edge = X_EDGE_COLUMNS + x * 2;
-        column_cache[edge] = input.column(ox + x as i32, oz - 1);
-        column_cache[edge + 1] = input.column(ox + x as i32, oz + GENERATION_PAGE_Z as i32);
-    }
-    let column = |x: i32, z: i32| {
-        debug_assert!((-1..=GENERATION_PAGE_X as i32).contains(&x));
-        debug_assert!((-1..=GENERATION_PAGE_Z as i32).contains(&z));
-        if x < 0 {
-            column_cache[(z + 1) as usize * 2]
-        } else if x >= GENERATION_PAGE_X as i32 {
-            column_cache[(z + 1) as usize * 2 + 1]
-        } else if z < 0 {
-            column_cache[X_EDGE_COLUMNS + x as usize * 2]
-        } else {
-            column_cache[X_EDGE_COLUMNS + x as usize * 2 + 1]
-        }
-    };
+    let column = |x: i32, z: i32| input.column(ox + x, oz + z);
     let height = input.height();
     debug_assert!(range.end <= height, "建网范围超出世界高度");
     let mut mesh = MeshBuilder::new([ox - origin[0], -origin[1], oz - origin[2]], greedy, height);
@@ -475,9 +450,9 @@ fn build_mesh_input<T: MeshInput + ?Sized>(
             );
             block::info(id).is_opaque
         };
-        mesh_spans_range(&mut mesh, surface, step, column, Some(&opaque), range);
+        mesh_spans_range(&mut mesh, pos, surface, step, column, Some(&opaque), range);
     } else {
-        mesh_spans_range(&mut mesh, surface, step, column, None, range);
+        mesh_spans_range(&mut mesh, pos, surface, step, column, None, range);
     }
     Some(mesh.finish())
 }
@@ -516,120 +491,94 @@ fn exposed_key(
     key
 }
 
-fn is_border(x: usize, z: usize) -> bool {
-    x == 0 || z == 0 || x + 1 == GENERATION_PAGE_X || z + 1 == GENERATION_PAGE_Z
-}
-
-struct CoarseColumns {
-    offsets: Vec<u32>,
-    spans: Vec<SolidSpan>,
-}
-
-fn tree_span(span: &SolidSpan) -> bool {
-    matches!(span.base, block::JUNGLE_LOG | block::OAK_LEAVES)
-}
-
-fn coarse_columns(surface: &SurfaceChunk, step: usize) -> CoarseColumns {
-    if step == 1 {
-        return CoarseColumns {
-            offsets: Vec::new(),
-            spans: Vec::new(),
-        };
+// Both pages inside a cluster use the same step. Keep the outermost columns
+// exact so independently updated clusters agree even across different steps.
+fn lod_column<'a>(
+    wx: i32,
+    wz: i32,
+    step: usize,
+    sample: impl Fn(i32, i32) -> &'a [SolidSpan],
+) -> &'a [SolidSpan] {
+    let original = sample(wx, wz);
+    let [ground] = original else {
+        return original;
+    };
+    let edge = crate::units::RENDER_CLUSTER_BLOCKS as i32;
+    let on_edge = |v: i32| {
+        let local = v.rem_euclid(edge);
+        local == 0 || local == edge - 1
+    };
+    if step == 1
+        || on_edge(wx)
+        || on_edge(wz)
+        || ground.start != 0
+        || matches!(ground.base, block::JUNGLE_LOG | block::OAK_LEAVES)
+    {
+        return original;
     }
-    let stride = GENERATION_PAGE_X.div_ceil(step);
-    let block_count = stride * GENERATION_PAGE_Z.div_ceil(step);
-    let mut offsets = Vec::with_capacity(block_count + 1);
-    let mut spans = Vec::with_capacity(block_count * 16);
-    let mut pending = Vec::with_capacity(GENERATION_PAGE_X * GENERATION_PAGE_Z);
-    offsets.push(0);
-    for z0 in (0..GENERATION_PAGE_Z).step_by(step) {
-        for x0 in (0..GENERATION_PAGE_X).step_by(step) {
-            pending.clear();
-            for z in z0.max(1)..(z0 + step).min(GENERATION_PAGE_Z - 1) {
-                for x in x0.max(1)..(x0 + step).min(GENERATION_PAGE_X - 1) {
-                    pending.extend(surface.column(x, z).iter().copied().filter(|span| !tree_span(span)));
-                }
-            }
-            pending.sort_unstable_by_key(|span| (span.start, span.end, span.base, span.grassy));
-            let mut write = 0;
-            for read in 0..pending.len() {
-                let span = pending[read];
-                let last = pending[..write].last().copied();
-                match last {
-                    None => {
-                        pending[write] = span;
-                        write += 1;
-                    }
-                    Some(last)
-                        if span.start <= last.end
-                            && span.base == last.base
-                            && span.grassy == last.grassy =>
-                    {
-                        pending[write - 1].end = last.end.max(span.end);
-                    }
-                    Some(last) if span.start > last.end => {
-                        pending[write] = span;
-                        write += 1;
-                    }
-                    Some(last) if span.end > last.end => {
-                        let mut remainder = span;
-                        remainder.start = last.end;
-                        pending[write] = remainder;
-                        write += 1;
-                    }
-                    Some(_) => {}
-                }
-            }
-            pending.truncate(write);
-            spans.extend_from_slice(&pending);
-            offsets.push(
-                u32::try_from(spans.len()).expect("粗列累计实心区间数超出 u32 范围"),
-            );
+
+    // Only replace simple ground with a nearby surface of the same material.
+    // Preserve cliffs, shafts, vegetation and disjoint solid layers in place.
+    let mut width = step.min(GENERATION_PAGE_X) as i32;
+    while width > 1 {
+        let center = |v: i32| v.div_euclid(width) * width + width / 2;
+        let candidate = sample(center(wx), center(wz));
+        if let [other] = candidate
+            && other.start == 0
+            && other.base == ground.base
+            && other.grassy == ground.grassy
+            && ground.end.abs_diff(other.end) <= (width / 2) as u16
+        {
+            return candidate;
         }
+        width /= 2;
     }
-    CoarseColumns { offsets, spans }
+    original
 }
 
+#[cfg(test)]
 fn mesh_spans<'a>(
     mesh: &mut MeshBuilder,
-    surface: &SurfaceChunk,
+    surface: &'a SurfaceChunk,
     step: usize,
     neighbor: impl Fn(i32, i32) -> &'a [SolidSpan],
     opaque: Option<&dyn Fn([i32; 3]) -> bool>,
 ) {
     let range = YRange::full(mesh.height());
-    mesh_spans_range(mesh, surface, step, neighbor, opaque, range);
+    mesh_spans_range(mesh, ChunkPos::new(0, 0), surface, step, neighbor, opaque, range);
 }
 
 fn mesh_spans_range<'a>(
     mesh: &mut MeshBuilder,
-    surface: &SurfaceChunk,
+    pos: ChunkPos,
+    surface: &'a SurfaceChunk,
     step: usize,
     neighbor: impl Fn(i32, i32) -> &'a [SolidSpan],
     opaque: Option<&dyn Fn([i32; 3]) -> bool>,
     range: YRange,
 ) {
-    let coarse = coarse_columns(surface, step);
     let height = mesh.height();
     let full_range = range.start == 0 && range.end == height;
     let range_lo = u16::try_from(range.start).expect("世界高度不超过 u16");
     let range_hi = u16::try_from(range.end).expect("世界高度不超过 u16");
-    let stride = GENERATION_PAGE_X.div_ceil(step);
-    let column = |x: i32, z: i32| {
-        if !(0..GENERATION_PAGE_X as i32).contains(&x) || !(0..GENERATION_PAGE_Z as i32).contains(&z) {
-            return neighbor(x, z);
-        }
-        let (x, z) = (x as usize, z as usize);
-        // 边缘保留原列：无论邻块使用哪个 LOD，两侧在边界都减去同一份占用。
-        let original = surface.column(x, z);
-        // 保留树木所在列及其支撑面，防止一根树干或一片树叶占满整个粗格。
-        if step == 1 || is_border(x, z) || original.iter().any(tree_span) {
-            original
+    let (ox, oz) = pos.origin();
+    let sample = |wx: i32, wz: i32| {
+        let (x, z) = (wx - ox, wz - oz);
+        if (0..GENERATION_PAGE_X as i32).contains(&x) && (0..GENERATION_PAGE_Z as i32).contains(&z) {
+            surface.column(x as usize, z as usize)
         } else {
-            let i = z / step * stride + x / step;
-            &coarse.spans[coarse.offsets[i] as usize..coarse.offsets[i + 1] as usize]
+            neighbor(x, z)
         }
     };
+    // Cache the page and its one-column halo using the same world-aligned rule.
+    const STRIDE: usize = GENERATION_PAGE_X + 2;
+    const COLUMN_COUNT: usize = STRIDE * (GENERATION_PAGE_Z + 2);
+    let columns: [&[SolidSpan]; COLUMN_COUNT] = std::array::from_fn(|i| {
+        let x = ox + (i % STRIDE) as i32 - 1;
+        let z = oz + (i / STRIDE) as i32 - 1;
+        lod_column(x, z, step, sample)
+    });
+    let column = |x: i32, z: i32| columns[(z + 1) as usize * STRIDE + (x + 1) as usize];
 
     let mut required = 0;
     let mut mask = vec![None; GENERATION_PAGE_X.max(GENERATION_PAGE_Z) * height];
