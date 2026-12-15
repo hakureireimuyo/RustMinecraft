@@ -1,6 +1,5 @@
 //! S5 远景水平瓦片的 GPU 提交：按帧快照替换叶瓦片，避免父子重复绘制。
 
-use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -20,7 +19,7 @@ pub(super) struct TileRenderMesh {
     pub(super) origin: [i32; 3],
     pub(super) min_local: Vec3,
     pub(super) max_local: Vec3,
-    coarse_neighbors: [Option<TileKey>; 4],
+    neighbors: Vec<mesh::EdgeNeighbor>,
     mask: mesh::NearMask,
     joins: Vec<mesh::TerrainJoin>,
 }
@@ -41,7 +40,7 @@ impl TileRenderMesh {
         pool: &mut SharedMeshPool,
         origin_slots: &mut OriginSlots,
         mesh: mesh::TileMesh,
-        coarse_neighbors: [Option<TileKey>; 4],
+        neighbors: Vec<mesh::EdgeNeighbor>,
         mask: mesh::NearMask,
         joins: Vec<mesh::TerrainJoin>,
     ) -> Option<(Self, u64)> {
@@ -68,7 +67,7 @@ impl TileRenderMesh {
                     mesh.max_local[1] as f32,
                     mesh.max_local[2] as f32,
                 ),
-                coarse_neighbors,
+                neighbors,
                 mask,
                 joins,
             },
@@ -113,7 +112,6 @@ impl super::Renderer {
             return;
         }
         let summaries = world.tile_scheduler().summaries();
-        let selection_changed = selection.leaves != self.tile_keys || revision != self.tile_revision;
         let (leaves, _) = mesh::enforce_2_to_1(selection.leaves.iter().copied(), summaries);
         let leaf_set: HashSet<_> = leaves.iter().copied().collect();
         let start = Instant::now();
@@ -124,28 +122,22 @@ impl super::Renderer {
         let mut built = 0usize;
         let mut failed = false;
         for key in leaves {
-            // 同一地形源中，瓦片高度固定。只有粗邻边和近景交界会改变已有网格。
-            let neighbors = mesh::coarse_neighbors(key, &leaf_set);
-            let island_edges_changed = (selection_changed || self.near_changed)
-                && mesh::has_islands(&summaries[&key]);
-            let reusable = same_source && !island_edges_changed && previous.get(&key)
-                .is_some_and(|existing| existing.coarse_neighbors == neighbors);
+            let neighbors = mesh::edge_neighbors(key, &leaf_set, &self.near_clusters);
+            let reusable = same_source && previous.get(&key)
+                .is_some_and(|existing| existing.neighbors == neighbors);
             if reusable && !self.near_changed {
                 next.insert(key, previous.remove(&key).unwrap());
                 continue;
             }
-            let mut summary = Cow::Borrowed(&summaries[&key]);
-            if neighbors.iter().any(Option::is_some) {
-                mesh::constrain_edges(summary.to_mut(), neighbors, summaries);
-            }
+            let summary = &summaries[&key];
             let mask = mesh::NearMask::new(key, &self.near_clusters);
-            let joins = mesh::terrain_joins(&summary, &self.near_clusters, &mask, world);
+            let joins = mesh::terrain_joins(summary, &self.near_clusters, &mask, world);
             if reusable && previous[&key].mask == mask && previous[&key].joins == joins {
                 next.insert(key, previous.remove(&key).unwrap());
                 continue;
             }
             let mut tile = mesh::build_leaf_mesh(
-                &summary, &mask, &leaf_set, summaries, &self.near_clusters,
+                summary, &mask, &neighbors, summaries,
             );
             tile.append_joins(&joins);
             let Some((uploaded, bytes)) = TileRenderMesh::upload(

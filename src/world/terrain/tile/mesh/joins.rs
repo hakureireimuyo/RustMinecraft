@@ -1,8 +1,8 @@
 use super::{
-    AO_LEVEL, AREA, BOTTOM_FACE, GRID, NearMask, TOP_FACE, TileKey, TileMesh, TileSummary,
-    find_leaf,
+    AO_LEVEL, AREA, BOTTOM_FACE, EdgeNeighbor, GRID, NearMask, TOP_FACE, TileKey, TileMesh,
+    TileSummary,
 };
-use crate::lod::{TILE_MAX_LEVEL, TILE_SAMPLE_CELLS};
+use crate::lod::{TILE_BASE_BLOCKS, TILE_SAMPLE_CELLS};
 use crate::units::RENDER_CLUSTER_BLOCKS;
 use crate::vertex::Vertex;
 use crate::world::World;
@@ -27,10 +27,6 @@ pub fn terrain_joins(
     let width = summary.key.width_blocks();
     let step = summary.key.sample_step();
     let size = RENDER_CLUSTER_BLOCKS as i32;
-    let top = summary
-        .layers
-        .first()
-        .map_or(&summary.height_grid, |layer| &layer.top);
     // 沿边方向与向上向量的叉积指向近景。最后两个值为近景第一列的局部坐标。
     let depth_limit = if *mask == NearMask::default() {
         1
@@ -49,10 +45,6 @@ pub fn terrain_joins(
             let (x, z) = (x + shift_x, z + shift_z);
             let (nx, nz) = (nx + shift_x, nz + shift_z);
             let point = |i| (x + dx * i, z + dz * i);
-            let height = |i| {
-                let (px, pz) = point(i);
-                top[(pz / step) as usize * GRID + (px / step) as usize]
-            };
             for start in (0..width).step_by(size as usize) {
                 let inside_x = nx + dx * start + dz;
                 let inside_z = nz + dz * start - dx;
@@ -65,33 +57,19 @@ pub fn terrain_joins(
                     continue;
                 }
                 for i in start..(start + size).min(width) {
-                    let offset = i % step;
-                    let a = height(i - offset);
-                    let b = height(i - offset + step);
                     let ix = (nx + dx * i + dz) / step;
                     let iz = (nz + dz * i - dx) / step;
                     let index = iz as usize * GRID + ix as usize;
-                    let has_ground = a != 0
-                        && b != 0
-                        && summary.layers.first().is_none_or(|g| g.bottom[index] == 0);
-                    let interpolate = |t| {
-                        ((i32::from(a) * (step - t) + i32::from(b) * t + step / 2) / step) as u16
-                    };
-                    let h0 = interpolate(offset);
-                    let h1 = interpolate(offset + 1);
                     let column = world.column(ox + nx + dx * i, oz + nz + dz * i);
                     let (x0, z0) = point(i);
                     let (x1, z1) = point(i + 1);
-                    let ground = if has_ground { [h0, h1] } else { [0, 0] };
-                    let islands = spans(summary, index).filter(|&(lo, _)| lo > 0);
                     append_column(
                         &mut joins,
                         column,
                         face,
                         [x0, z0],
                         [x1, z1],
-                        ground,
-                        islands,
+                        spans(summary, index),
                     );
                 }
             }
@@ -106,60 +84,28 @@ fn append_column(
     face: u32,
     [x0, z0]: [i32; 2],
     [x1, z1]: [i32; 2],
-    [h0, h1]: [u16; 2],
-    islands: impl Iterator<Item = (u16, u16)> + Clone,
+    far: impl Iterator<Item = (u16, u16)> + Clone,
 ) {
-    let mut wall = |lo: u16, hi: u16, near_solid: bool| {
-        if lo >= hi {
-            return;
-        }
-        let edge = |h: u16| {
-            let clipped = h.clamp(lo, hi);
-            if near_solid {
-                (hi, clipped)
-            } else {
-                (lo, clipped)
-            }
-        };
-        let (u0, v0) = edge(h0);
-        let (u1, v1) = edge(h1);
-        if u0 == v0 && u1 == v1 {
-            return;
-        }
-        let corners = [
-            [x0 as u16, u0, z0 as u16],
-            [x1 as u16, u1, z1 as u16],
-            [x1 as u16, v1, z1 as u16],
-            [x0 as u16, v0, z0 as u16],
-        ];
+    let mut wall = |lo, hi, reverse: bool| {
+        let (a, b) = if reverse { (hi, lo) } else { (lo, hi) };
         joins.push(TerrainJoin {
-            corners,
-            face: face ^ u32::from(near_solid),
+            face: face ^ u32::from(reverse),
+            corners: [
+                [x0 as u16, a, z0 as u16],
+                [x1 as u16, a, z1 as u16],
+                [x1 as u16, b, z1 as u16],
+                [x0 as u16, b, z0 as u16],
+            ],
         });
     };
-    // 近景的空气区间露出远景侧壁，近景实体高于远景的部分朝反方向封边。
-    let mut end = 0;
     for span in column {
-        wall(end, span.start, false);
         if matches!(span.base, block::STONE | block::DIRT | block::GRASS) {
-            exposed(span.start, span.end, islands.clone(), |a, b| {
-                wall(a, b, true)
-            });
+            exposed(span.start, span.end, far.clone(), |a, b| wall(a, b, true));
         }
-        end = span.end;
     }
-    wall(end, h0.max(h1), false);
-    for (lo, hi) in islands {
+    for (lo, hi) in far {
         exposed(lo, hi, column.iter().map(|s| (s.start, s.end)), |a, b| {
-            joins.push(TerrainJoin {
-                face,
-                corners: [
-                    [x0 as u16, a, z0 as u16],
-                    [x1 as u16, a, z1 as u16],
-                    [x1 as u16, b, z1 as u16],
-                    [x0 as u16, b, z0 as u16],
-                ],
-            });
+            wall(a, b, false)
         });
     }
 }
@@ -188,11 +134,15 @@ fn exposed(
 }
 
 fn spans(summary: &TileSummary, index: usize) -> impl Iterator<Item = (u16, u16)> + Clone + '_ {
-    summary.layers.iter().filter_map(move |layer| {
-        let bottom = layer.bottom[index];
-        let top = layer.top[index];
-        (bottom < top).then_some((bottom, top))
-    })
+    let fallback = (summary.layers.is_empty() && summary.height_grid[index] > 0)
+        .then(|| (0, summary.height_grid[index]));
+    fallback
+        .into_iter()
+        .chain(summary.layers.iter().filter_map(move |layer| {
+            let bottom = layer.bottom[index];
+            let top = layer.top[index];
+            (bottom < top).then_some((bottom, top))
+        }))
 }
 
 impl TileMesh {
@@ -218,74 +168,125 @@ impl TileMesh {
         }
     }
 
-    pub(super) fn append_islands(
+    pub(super) fn append_columns(
         &mut self,
         summary: &TileSummary,
         mask: &NearMask,
-        leaves: &HashSet<TileKey>,
+        edges: &[EdgeNeighbor],
         summaries: &HashMap<TileKey, TileSummary>,
-        near: &HashSet<(i32, i32)>,
     ) {
         let step = self.key.sample_step();
         let width = self.key.width_blocks();
         let [ox, oz] = self.key.origin();
-        let size = RENDER_CLUSTER_BLOCKS as i32;
-        for layer in &summary.layers {
+        let slots = width / TILE_BASE_BLOCKS;
+        let fallback = super::dominant_material(summary);
+        for level in 0..summary.layers.len().max(1) {
+            let layer = summary.layers.get(level);
+            let column = |i: usize| match layer {
+                Some(layer) => (layer.bottom[i], layer.top[i], layer.material(i)),
+                None => (0, summary.height_grid[i], fallback),
+            };
             for iz in 0..TILE_SAMPLE_CELLS {
+                let mut run_end = 0;
                 for ix in 0..TILE_SAMPLE_CELLS {
                     let i = iz * GRID + ix;
-                    let lo = layer.bottom[i];
-                    let hi = layer.top[i];
-                    if lo == 0 || lo >= hi || mask.covered(ix, iz) {
+                    let (lo, hi, material) = column(i);
+                    if lo >= hi || mask.covered(ix, iz) {
                         continue;
                     }
                     let x = ix as i32 * step;
                     let z = iz as i32 * step;
-                    let (x0, x1) = (x as u16, (x + step) as u16);
+
                     let (z0, z1) = (z as u16, (z + step) as u16);
-                    let material = layer.material(i);
+
                     let rock = if material == block::GRASS {
                         block::STONE
                     } else {
                         material
                     };
-                    self.quad(
-                        [[x0, hi, z1], [x1, hi, z1], [x1, hi, z0], [x0, hi, z0]],
-                        TOP_FACE,
-                        material,
-                    );
-                    self.quad(
-                        [[x0, lo, z0], [x1, lo, z0], [x1, lo, z1], [x0, lo, z1]],
-                        BOTTOM_FACE,
-                        rock,
-                    );
-                    for (face, sx, sz, dx, dz, nx, nz) in [
+                    // 只合并同材质、同高度的水平面。侧壁仍逐列比较相邻实体。
+                    if ix >= run_end {
+                        run_end = ix + 1;
+                        while run_end < TILE_SAMPLE_CELLS
+                            && !mask.covered(run_end, iz)
+                            && column(iz * GRID + run_end) == (lo, hi, material)
+                        {
+                            run_end += 1;
+                        }
+                        let (x0, x1) = (x as u16, (run_end as i32 * step) as u16);
+                        self.quad(
+                            [[x0, hi, z1], [x1, hi, z1], [x1, hi, z0], [x0, hi, z0]],
+                            TOP_FACE,
+                            material,
+                        );
+                        if lo > 0 {
+                            self.quad(
+                                [[x0, lo, z0], [x1, lo, z0], [x1, lo, z1], [x0, lo, z1]],
+                                BOTTOM_FACE,
+                                rock,
+                            );
+                        }
+                    }
+                    for (side, (face, sx, sz, dx, dz, nx, nz)) in [
                         (0, x + step, z + step, 0, -1, x + step, z + step - 1),
                         (1, x, z, 0, 1, x - 1, z),
                         (4, x, z + step, 1, 0, x, z + step),
                         (5, x + step, z, -1, 0, x + step - 1, z - 1),
-                    ] {
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
                         let point = |t, y| [(sx + dx * t) as u16, y, (sz + dz * t) as u16];
+                        let mut wall = |start, end, a, b| {
+                            let side_material = if b == hi && b - a == 1 {
+                                material
+                            } else {
+                                rock
+                            };
+                            self.quad(
+                                [
+                                    point(start, a),
+                                    point(end, a),
+                                    point(end, b),
+                                    point(start, b),
+                                ],
+                                face,
+                                side_material,
+                            );
+                        };
+                        if (0..width).contains(&nx) && (0..width).contains(&nz) {
+                            let (cx, cz) = ((nx / step) as usize, (nz / step) as usize);
+                            if !mask.covered(cx, cz) {
+                                exposed(lo, hi, spans(summary, cz * GRID + cx), |a, b| {
+                                    wall(0, step, a, b)
+                                });
+                            }
+                            continue;
+                        }
                         let mut t = 0;
                         while t < step {
                             let (px, pz) = (nx + dx * t, nz + dz * t);
                             let (wx, wz) = (ox + px, oz + pz);
-                            let inside = (0..width).contains(&px) && (0..width).contains(&pz);
-                            if inside && mask.covered((px / step) as usize, (pz / step) as usize) {
-                                break;
-                            }
-                            if !inside && near.contains(&(wx.div_euclid(size), wz.div_euclid(size)))
-                            {
-                                t += size.min(step);
+                            let along = if side < 2 { pz } else { px };
+                            let slot = side * slots as usize + (along / TILE_BASE_BLOCKS) as usize;
+                            let edge = edges.get(slot).copied().unwrap_or(EdgeNeighbor::Outside);
+                            let neighbor = match edge {
+                                EdgeNeighbor::Near => {
+                                    t += TILE_BASE_BLOCKS.min(step);
+                                    continue;
+                                }
+                                EdgeNeighbor::Tile(key) => summaries.get(&key),
+                                EdgeNeighbor::Outside => None,
+                            };
+                            // 外圈地表在视距处结束，悬空层仍需封口。
+                            let stride = neighbor
+                                .map_or(TILE_BASE_BLOCKS, |s| s.key.sample_step())
+                                .min(step)
+                                .min(RENDER_CLUSTER_BLOCKS as i32);
+                            if neighbor.is_none() && lo == 0 {
+                                t += stride;
                                 continue;
                             }
-                            let neighbor = if inside {
-                                Some(summary)
-                            } else {
-                                find_leaf(leaves, wx, wz, TILE_MAX_LEVEL)
-                                    .and_then(|key| summaries.get(&key))
-                            };
-                            let stride = neighbor.map_or(size, |s| s.key.sample_step()).min(step);
                             let end = t + stride;
                             let adjacent = neighbor.into_iter().flat_map(|s| {
                                 let [ax, az] = s.key.origin();
@@ -296,13 +297,7 @@ impl TileMesh {
                                         + ((wx - ax) / scale) as usize,
                                 )
                             });
-                            exposed(lo, hi, adjacent, |a, b| {
-                                self.quad(
-                                    [point(t, a), point(end, a), point(end, b), point(t, b)],
-                                    face,
-                                    rock,
-                                );
-                            });
+                            exposed(lo, hi, adjacent, |a, b| wall(t, end, a, b));
                             t = end;
                         }
                     }
@@ -332,7 +327,6 @@ mod tests {
             4,
             [0, 32],
             [1, 32],
-            [0, 0],
             [(25, 30)].into_iter(),
         );
         assert_eq!(joins.len(), 2);
@@ -358,14 +352,13 @@ mod tests {
             4,
             [0, 32],
             [1, 32],
-            [10, 11],
-            std::iter::empty(),
+            [(0, 10)].into_iter(),
         );
         assert_eq!(joins.len(), 2);
-        assert_eq!(joins[0].face, 4);
-        assert_eq!(joins[0].corners.map(|p| p[1]), [5, 5, 8, 8]);
-        assert_eq!(joins[1].face, 5);
-        assert_eq!(joins[1].corners.map(|p| p[1]), [14, 14, 11, 10]);
+        assert_eq!(joins[1].face, 4);
+        assert_eq!(joins[1].corners.map(|p| p[1]), [5, 5, 8, 8]);
+        assert_eq!(joins[0].face, 5);
+        assert_eq!(joins[0].corners.map(|p| p[1]), [14, 14, 10, 10]);
         joins.clear();
         append_column(
             &mut joins,
@@ -373,8 +366,7 @@ mod tests {
             4,
             [0, 32],
             [1, 32],
-            [5, 5],
-            std::iter::empty(),
+            [(0, 5)].into_iter(),
         );
         assert!(joins.is_empty());
     }

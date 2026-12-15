@@ -1,27 +1,45 @@
 use super::*;
+use crate::world::terrain::Terrain;
 use crate::world::terrain::TerrainConfig;
 use crate::world::terrain::tile::TILE_SAMPLE_CELLS;
-use crate::world::terrain::Terrain;
 
 fn generated_summary(level: u8, x: i32, z: i32) -> TileSummary {
     let terrain = Terrain::new(TerrainConfig::from_seed(42));
     terrain.tile_summary(TileKey::new(level, x, z))
 }
 
+fn top_area(mesh: &TileMesh) -> u32 {
+    mesh.vertices
+        .chunks_exact(4)
+        .filter(|q| q[0].packed & 7 == TOP_FACE)
+        .map(|q| {
+            u32::from(q[0].pos[0].abs_diff(q[2].pos[0]))
+                * u32::from(q[0].pos[2].abs_diff(q[2].pos[2]))
+        })
+        .sum()
+}
+
 #[test]
-fn fine_edge_is_constrained_to_coarse_linear_interpolation() {
-    let coarse: Vec<u16> = (0..17).map(|i| i * 10).collect();
-    let mut fine = vec![999u16; 33];
-    assert!(constrain_fine_edge_to_coarse(&mut fine, &coarse));
-    for (i, &height) in fine.iter().enumerate() {
-        let expected = if i % 2 == 0 {
-            coarse[i / 2]
-        } else {
-            (u32::from(coarse[i / 2]) + u32::from(coarse[i / 2 + 1])).div_ceil(2) as u16
-        };
-        assert_eq!(height, expected, "index {i}");
+fn mesa_renders_vertical_stone_cliffs_at_multiple_distances() {
+    for level in 0..=4 {
+        let width = tile_width_blocks(level);
+        let summary = generated_summary(
+            level,
+            (-554i32).div_euclid(width),
+            (-330i32).div_euclid(width),
+        );
+        let mesh = build_tile_mesh(&summary);
+        assert!(
+            mesh.vertices.chunks_exact(4).any(|q| {
+                q[0].packed & 7 == 4
+                    && q[2].pos[1] == 262
+                    && q[0].pos[1] < 200
+                    && (q[0].packed >> 8) as u16 == block::STONE
+                    && q.iter().all(|v| v.pos[2] == q[0].pos[2])
+            }),
+            "level {level}"
+        );
     }
-    assert!(!constrain_fine_edge_to_coarse(&mut fine, &coarse[..16]));
 }
 
 #[test]
@@ -30,9 +48,12 @@ fn generated_summary_builds_full_top_heightfield_mesh() {
     let mesh = build_tile_mesh(&summary);
     let cells = (TILE_SAMPLE_CELLS * TILE_SAMPLE_CELLS) as u32;
     assert_eq!(mesh.key, summary.key);
-    assert_eq!(mesh.quads, cells);
-    assert_eq!(mesh.vertices.len(), cells as usize * 4);
-    assert_eq!(mesh.indices.len(), cells as usize * 6);
+    assert_eq!(
+        top_area(&mesh),
+        cells * summary.key.sample_step().pow(2) as u32
+    );
+    assert_eq!(mesh.vertices.len(), mesh.quads as usize * 4);
+    assert_eq!(mesh.indices.len(), mesh.quads as usize * 6);
     assert!(mesh.vertices.iter().all(|vertex| {
         vertex.pos[0] <= mesh.key.width_blocks() as u16
             && vertex.pos[2] <= mesh.key.width_blocks() as u16
@@ -41,7 +62,7 @@ fn generated_summary_builds_full_top_heightfield_mesh() {
     assert_eq!(mesh.origin, [0, 0, 0]);
     assert_eq!(mesh.min_local[0], 0);
     assert_eq!(mesh.max_local[0], mesh.key.width_blocks());
-    assert_eq!(mesh.max_local[1], i32::from(summary.max_height));
+    assert!(mesh.max_local[1] <= i32::from(summary.max_height));
     assert!(mesh.byte_size() > 0);
     let material = (mesh.vertices[0].packed >> 8) & 0xffff;
     assert_eq!(material as u16, summary.material_weights[0].0);
@@ -63,9 +84,21 @@ fn top_quad_winding_faces_upward() {
     };
     let mesh = build_tile_mesh(&summary);
     let corners = &mesh.vertices[..4];
-    let a = glam::Vec3::new(corners[1].pos[0] as f32, corners[1].pos[1] as f32, corners[1].pos[2] as f32);
-    let b = glam::Vec3::new(corners[2].pos[0] as f32, corners[2].pos[1] as f32, corners[2].pos[2] as f32);
-    let c = glam::Vec3::new(corners[3].pos[0] as f32, corners[3].pos[1] as f32, corners[3].pos[2] as f32);
+    let a = glam::Vec3::new(
+        corners[1].pos[0] as f32,
+        corners[1].pos[1] as f32,
+        corners[1].pos[2] as f32,
+    );
+    let b = glam::Vec3::new(
+        corners[2].pos[0] as f32,
+        corners[2].pos[1] as f32,
+        corners[2].pos[2] as f32,
+    );
+    let c = glam::Vec3::new(
+        corners[3].pos[0] as f32,
+        corners[3].pos[1] as f32,
+        corners[3].pos[2] as f32,
+    );
     assert!((b - a).cross(c - a).y > 0.0);
 }
 
@@ -91,14 +124,17 @@ fn fallback_parent_leaves_committed_blocks_uncovered_and_seals_internal_edges() 
     let near = HashSet::from([(-1, -1)]);
     let mask = NearMask::new(key, &near);
     let mesh = build_visible_tile_mesh(&summary, &mask);
-    assert_eq!(mesh.quads, 3 * 16 * 16);
+    assert_eq!(top_area(&mesh), 3 * 64 * 64);
     for quad in mesh.vertices.chunks_exact(4) {
         assert!(quad.iter().all(|v| v.pos[0] <= 64) || quad.iter().all(|v| v.pos[2] <= 64));
     }
     let mut world = crate::world::World::new(42);
     world.stream(
         crate::world::coords::ChunkPos::new(-4, -4),
-        0, 0, 5, 0,
+        0,
+        0,
+        5,
+        0,
         std::time::Instant::now() + std::time::Duration::from_secs(5),
     );
     let joins = terrain_joins(&summary, &near, &mask, &world);
@@ -106,8 +142,12 @@ fn fallback_parent_leaves_committed_blocks_uncovered_and_seals_internal_edges() 
     let mut walls = mesh;
     let start = walls.vertices.len();
     walls.append_joins(&joins);
-    assert!(walls.vertices[start..].iter().all(|v| v.pos[0] == 64 || v.pos[2] == 64));
-    assert_eq!(build_tile_mesh(&summary).quads, 32 * 32);
+    assert!(
+        walls.vertices[start..]
+            .iter()
+            .all(|v| v.pos[0] == 64 || v.pos[2] == 64)
+    );
+    assert_eq!(top_area(&build_tile_mesh(&summary)), 128 * 128);
 }
 
 #[test]
@@ -136,7 +176,7 @@ fn enforce_2_to_1_splits_a_coarse_neighbor_with_ready_children() {
 }
 
 #[test]
-fn seams_constrain_fine_edges_for_all_levels_directions_and_negative_origins() {
+fn seams_cover_fine_edges_for_all_levels_directions_and_negative_origins() {
     for coarse_level in 1..=7 {
         let fine_level = coarse_level - 1;
         let coarse = TileKey::new(coarse_level, -1, 2);
@@ -178,12 +218,15 @@ fn seams_constrain_fine_edges_for_all_levels_directions_and_negative_origins() {
                     vertex.pos[2] == 0
                 }
             };
-            let edge: Vec<_> = mesh.vertices.iter().filter(|vertex| on_edge(vertex)).collect();
-            assert!(!edge.is_empty(), "粗级 {coarse_level} / 细级 {fine_level}");
-            assert!(
-                edge.iter().all(|vertex| vertex.pos[1] == 40),
-                "粗级 {coarse_level} / 细级 {fine_level} 的接缝应被约束到粗边"
-            );
+            let walls: Vec<_> = mesh
+                .vertices
+                .chunks_exact(4)
+                .filter(|q| q.iter().all(on_edge))
+                .collect();
+            assert_eq!(walls.len(), TILE_SAMPLE_CELLS);
+            for wall in walls {
+                assert_eq!((wall[0].pos[1], wall[2].pos[1]), (40, 80));
+            }
         }
     }
 }
@@ -226,7 +269,7 @@ fn partial_floating_layer_only_emits_present_cells_and_underside() {
     };
     let mesh = build_tile_mesh(&summary);
     let island_cells = 9usize * 9;
-    assert_eq!(mesh.quads, cell_quads + island_cells as u32 * 2 + 36);
+    assert_eq!(top_area(&mesh), cell_quads + island_cells as u32);
     let mut counts = [0; 6];
     for quad in mesh.vertices.chunks_exact(4) {
         let face = (quad[0].packed & 7) as usize;
@@ -244,15 +287,13 @@ fn partial_floating_layer_only_emits_present_cells_and_underside() {
     }
     assert_eq!(counts, [9, 9, 0, 0, 9, 9]);
     let face = |vertex: &Vertex| (vertex.packed >> 0) & 7;
-    assert_eq!(
-        mesh.vertices.iter().filter(|v| face(v) == 3).count(),
-        island_cells * 4
+    assert_eq!(mesh.vertices.iter().filter(|v| face(v) == 3).count(), 9 * 4);
+    assert!(
+        mesh.vertices
+            .iter()
+            .filter(|v| face(v) == 2 && v.pos[1] == 30)
+            .all(|v| v.pos[0] >= 4 && v.pos[0] <= 13 && v.pos[2] >= 4 && v.pos[2] <= 13)
     );
-    assert!(mesh
-        .vertices
-        .iter()
-        .filter(|v| face(v) == 2 && v.pos[1] == 30)
-        .all(|v| v.pos[0] >= 4 && v.pos[0] <= 13 && v.pos[2] >= 4 && v.pos[2] <= 13));
 }
 
 #[test]
@@ -321,50 +362,86 @@ fn multi_layer_summary_emits_top_and_floating_bottom_faces() {
         error: Default::default(),
     };
     let mesh = build_tile_mesh(&summary);
-    assert_eq!(mesh.quads, cells * 3 + 4 * 32);
+    assert_eq!(top_area(&mesh), cells * 2);
+    assert_eq!(mesh.quads, 32 * 3 + 4 * 32);
     let face = |vertex: &Vertex| (vertex.packed >> 0) & 7;
-    assert!(mesh
-        .vertices
-        .iter()
-        .any(|vertex| face(vertex) == 2 && vertex.pos[1] == 30));
-    assert!(mesh
-        .vertices
-        .iter()
-        .any(|vertex| face(vertex) == 2 && vertex.pos[1] == 10));
-    assert!(mesh
-        .vertices
-        .iter()
-        .any(|vertex| face(vertex) == 3 && vertex.pos[1] == 20));
+    assert!(
+        mesh.vertices
+            .iter()
+            .any(|vertex| face(vertex) == 2 && vertex.pos[1] == 30)
+    );
+    assert!(
+        mesh.vertices
+            .iter()
+            .any(|vertex| face(vertex) == 2 && vertex.pos[1] == 10)
+    );
+    assert!(
+        mesh.vertices
+            .iter()
+            .any(|vertex| face(vertex) == 3 && vertex.pos[1] == 20)
+    );
     assert_eq!(mesh.min_local[1], 10);
     assert_eq!(mesh.max_local[1], 30);
 }
 
 #[test]
-fn frame_constrains_fine_boundary_to_adjacent_coarse_edge() {
+fn shared_island_edge_only_exposes_the_difference_between_spans() {
+    use crate::world::terrain::tile::TileLayerGrid;
+    let left = TileKey::new(1, -1, 0);
+    let right = TileKey::new(1, 0, 0);
+    let mut summaries = HashMap::new();
+    for (key, bottom, top) in [(left, 20, 32), (right, 24, 30)] {
+        let mut summary = flat_summary(key, top);
+        summary.layers.push(TileLayerGrid {
+            top: summary.height_grid.clone(),
+            bottom: vec![bottom; GRID * GRID],
+            materials: vec![block::STONE],
+        });
+        summaries.insert(key, summary);
+    }
+    let selection = TileSelection {
+        leaves: vec![left, right],
+        ..Default::default()
+    };
+    let frame = build_tile_frame(&selection, &summaries);
+    for mesh in frame.meshes {
+        let shared: Vec<_> = mesh
+            .vertices
+            .chunks_exact(4)
+            .filter(|q| q.iter().all(|v| mesh.origin[0] + i32::from(v.pos[0]) == 0))
+            .map(|q| (q[0].packed & 7, q[0].pos[1], q[2].pos[1]))
+            .collect();
+        if mesh.key == left {
+            assert_eq!(shared, [(0, 20, 24), (0, 30, 32)].repeat(TILE_SAMPLE_CELLS));
+        } else {
+            assert!(shared.is_empty());
+        }
+    }
+}
+
+#[test]
+fn coarse_cliff_faces_finer_neighbor_without_duplicate_wall() {
     let coarse = TileKey::new(1, 0, 0);
     let fine = TileKey::new(0, 2, 0);
-    let mut summaries = HashMap::new();
-    summaries.insert(coarse, flat_summary(coarse, 30));
-    summaries.insert(fine, flat_summary(fine, 100));
+    let summaries = HashMap::from([
+        (coarse, flat_summary(coarse, 100)),
+        (fine, flat_summary(fine, 30)),
+    ]);
     let selection = TileSelection {
         leaves: vec![coarse, fine],
         ..Default::default()
     };
     let frame = build_tile_frame(&selection, &summaries);
-    let fine_mesh = frame
+    let walls: Vec<_> = frame
         .meshes
         .iter()
-        .find(|mesh| mesh.key == fine)
-        .expect("细瓦片网格应生成");
-    let west_edge: Vec<_> = fine_mesh
-        .vertices
-        .iter()
-        .filter(|vertex| vertex.pos[0] == 0)
+        .flat_map(|mesh| mesh.vertices.chunks_exact(4))
+        .filter(|q| q[0].packed & 7 != TOP_FACE)
         .collect();
-    assert!(!west_edge.is_empty());
-    assert!(
-        west_edge.iter().all(|vertex| vertex.pos[1] == 30),
-        "细侧边界应被约束到粗侧边缘高度"
-    );
-    assert_eq!(fine_mesh.quads, (TILE_SAMPLE_CELLS * TILE_SAMPLE_CELLS) as u32);
+    assert_eq!(walls.len(), 32);
+    for wall in walls {
+        assert_eq!(wall[0].packed & 7, 0);
+        assert_eq!((wall[0].pos[1], wall[2].pos[1]), (30, 100));
+        assert_eq!(wall[0].pos[2].abs_diff(wall[1].pos[2]), 1);
+    }
 }
