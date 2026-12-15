@@ -134,12 +134,16 @@ fn fs_textured(in: VertexOutput) -> @location(0) vec4<f32> {
     let dy = dpdy(in.uv);
     let dist = distance(globals.camera_pos_far.xyz, in.world_pos);
     if globals.material_flags.z == 0u {
+        // 远景高度网格共用顶面材质，按斜面在三个轴上的投影混合固定面亮度。
+        let projected = abs(cross(dpdx(in.world_pos), dpdy(in.world_pos)));
+        let weights = projected / max(projected.x + projected.y + projected.z, 1e-12);
+        let vertical = select(-weights.y, weights.y, in.normal.y >= 0.0);
+        let shade = face_shade(vec3<f32>(weights.x, vertical, weights.z));
         let color = textureSampleGrad(block_textures, block_sampler, in.uv, in.layer, dx, dy);
         if color.a < ALPHA_CUTOFF {
             discard;
         }
         // 面亮度按显示空间设计，在线性颜色中近似平方后相乘。
-        let shade = face_shade(in.normal);
         let corner = mix(0.48, 1.0, in.ao);
         let daylight = mix(0.14, 1.0, globals.sky_params.w);
         let lit = color.rgb * (shade * shade * corner * daylight);
