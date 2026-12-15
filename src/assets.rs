@@ -1,20 +1,30 @@
 //! A portable distribution owns its adjacent assets; Cargo runs from the project root.
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-pub fn root() -> PathBuf {
+pub fn root_for(category: &str) -> PathBuf {
     let base = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(|p| p.join("assets")))
         .filter(|p| p.is_dir())
         .unwrap_or_else(|| PathBuf::from("assets"));
-    let has_content = |dir: &PathBuf| dir.join("pbr").is_dir() || dir.join("scenes").is_dir();
-    if has_content(&base) {
-        return base;
-    }
-    // 仓库当前把资源放在 assets/assets 下；干净检出时自动落到这一层。
+    resolve_category(&base, category)
+}
+
+fn resolve_category(base: &Path, category: &str) -> PathBuf {
+    // 开发目录中场景和材质可能位于不同层级，发布包优先使用直接子目录。
     let nested = base.join("assets");
-    if has_content(&nested) {
-        return nested;
+    if !base.join(category).is_dir() && nested.join(category).is_dir() {
+        nested
+    } else {
+        base.to_owned()
     }
-    base
+}
+
+#[test]
+fn repository_resolves_scenes_and_materials_independently() {
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+    assert_eq!(resolve_category(&base, "scenes"), base);
+    let materials = resolve_category(&base, "pbr").join("pbr/exports");
+    assert!(materials.join("blocks.json").is_file());
+    assert!(materials.join("manifest.json").is_file());
 }

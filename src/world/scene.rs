@@ -51,7 +51,7 @@ pub struct Scene {
 impl Scene {
     /// `assets/scenes` 里可加载的场景名；目录不存在时返回空列表。
     pub fn names() -> Vec<String> {
-        let Ok(entries) = std::fs::read_dir(crate::assets::root().join("scenes")) else {
+        let Ok(entries) = std::fs::read_dir(crate::assets::root_for("scenes").join("scenes")) else {
             return Vec::new();
         };
         let mut names: Vec<String> = entries
@@ -72,7 +72,7 @@ impl Scene {
         if !valid_name(name) {
             return Err(format!("非法场景名: {name}"));
         }
-        let path = crate::assets::root()
+        let path = crate::assets::root_for("scenes")
             .join("scenes")
             .join(format!("{name}.scene"));
         let bytes = std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;

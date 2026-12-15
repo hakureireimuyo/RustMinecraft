@@ -420,7 +420,7 @@ impl ApplicationHandler for App {
         let blocks: Vec<&'static str> = crate::world::block::names().collect();
         let materials = crate::texture::MaterialLibrary::load(
             &blocks,
-            &crate::assets::root(),
+            &crate::assets::root_for("pbr"),
             crate::config::resource_pack().as_deref(),
         )
         .expect("加载 PBR v2 材质失败");

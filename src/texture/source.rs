@@ -242,6 +242,8 @@ impl MaterialLibrary {
             });
         }
         if let Some(root) = extra {
+            // 显式指定默认包时仅加载一次，并保留最高优先级。
+            roots.retain(|path| path != root);
             roots.push(root.to_path_buf());
         }
         Ok(Self::from_roots(blocks, roots))
