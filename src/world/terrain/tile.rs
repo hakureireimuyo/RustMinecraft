@@ -23,7 +23,7 @@ use super::Terrain;
 
 const GRID: usize = TILE_SAMPLE_CELLS + 1;
 const MAX_GRID_LAYERS: usize = 4;
-pub const TILE_SUMMARY_VERSION: u16 = 4;
+pub const TILE_SUMMARY_VERSION: u16 = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TileKey {
@@ -85,9 +85,9 @@ impl TileKey {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TileError {
-    /// 顶点线性插值与额外探针之间的最大高度差（方块）。
+    /// 阶梯列与子级采样点的最大高度误差，内部空隙的贡献以格宽为限。
     pub max_height_delta: u16,
-    /// 探针显示有/无实体而相邻顶点判断相反的样本数。
+    /// 探针与当前阶梯列在有无实体上判断相反的样本数。
     pub missing_solid_samples: u16,
     pub probes: u16,
 }
@@ -490,25 +490,35 @@ impl Accum {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn probe_sample(
-    sampler: &impl TileColumnSampler,
-    accum: &mut Accum,
-    spans: &mut Vec<SolidSpan>,
-    wx: f32,
-    wz: f32,
-    expected_height: f32,
-    any_vertex_solid: bool,
-    probes: &mut u16,
-    max_height_delta: &mut u16,
-    missing_solid_samples: &mut u16,
-) {
-    let top = accum.sample(sampler, wx, wz, spans);
-    *probes = probes.saturating_add(1);
-    let delta = (f32::from(top) - expected_height).abs().round() as u16;
-    *max_height_delta = (*max_height_delta).max(delta);
-    if (top > 0) != any_vertex_solid {
-        *missing_solid_samples = missing_solid_samples.saturating_add(1);
+// Compare spans by height, since a missing roof shifts the island's layer index.
+fn exposed_depth(solid: &[SolidSpan], other: &[SolidSpan]) -> u16 {
+    let mut largest = 0;
+    for span in solid {
+        let mut start = span.start;
+        for neighbor in other {
+            if neighbor.start >= span.end {
+                break;
+            }
+            largest = largest.max(neighbor.start.saturating_sub(start));
+            start = start.max(neighbor.end);
+            if start >= span.end {
+                break;
+            }
+        }
+        largest = largest.max(span.end.saturating_sub(start));
+    }
+    largest
+}
+
+impl TileError {
+    fn compare_column(&mut self, drawn: &[SolidSpan], probe: &[SolidSpan], step: u16) {
+        self.probes += 1;
+        self.missing_solid_samples += u16::from(drawn.is_empty() != probe.is_empty());
+        let top = |column: &[SolidSpan]| column.last().map_or(0, |span| span.end);
+        let height_delta = top(drawn).abs_diff(top(probe));
+        // Bound the contribution of buried gaps by the width of the cell.
+        let gap = exposed_depth(drawn, probe).max(exposed_depth(probe, drawn));
+        self.max_height_delta = self.max_height_delta.max(height_delta).max(gap.min(step));
     }
 }
 
@@ -567,74 +577,22 @@ fn summarize(sampler: &impl TileColumnSampler, key: TileKey) -> TileSummary {
         layers.push(TileLayerGrid { top, bottom, materials });
     }
 
-    let mut max_height_delta = 0u16;
-    let mut missing_solid_samples = 0u16;
-    let mut probes = 0u16;
-    for iz in 0..TILE_SAMPLE_CELLS {
-        for ix in 0..TILE_SAMPLE_CELLS {
-            let h00 = height_grid[iz * GRID + ix];
-            let h10 = height_grid[iz * GRID + ix + 1];
-            let h01 = height_grid[(iz + 1) * GRID + ix];
-            let h11 = height_grid[(iz + 1) * GRID + ix + 1];
-            let expected = (f32::from(h00) + f32::from(h10) + f32::from(h01) + f32::from(h11))
-                / 4.0;
-            let wx = (ox + ix as i32 * step) as f32 + step as f32 * 0.5;
-            let wz = (oz + iz as i32 * step) as f32 + step as f32 * 0.5;
-            let any_solid = h00 > 0 || h10 > 0 || h01 > 0 || h11 > 0;
-            probe_sample(
-                sampler,
-                &mut accum,
-                &mut spans,
-                wx,
-                wz,
-                expected,
-                any_solid,
-                &mut probes,
-                &mut max_height_delta,
-                &mut missing_solid_samples,
-            );
-        }
-    }
-    for iz in 0..TILE_SAMPLE_CELLS {
-        for ix in 0..GRID {
-            let a = height_grid[iz * GRID + ix];
-            let b = height_grid[(iz + 1) * GRID + ix];
-            let expected = (f32::from(a) + f32::from(b)) / 2.0;
-            let wx = (ox + ix as i32 * step) as f32;
-            let wz = (oz + iz as i32 * step) as f32 + step as f32 * 0.5;
-            probe_sample(
-                sampler,
-                &mut accum,
-                &mut spans,
-                wx,
-                wz,
-                expected,
-                a > 0 || b > 0,
-                &mut probes,
-                &mut max_height_delta,
-                &mut missing_solid_samples,
-            );
-        }
-    }
-    for iz in 0..GRID {
-        for ix in 0..TILE_SAMPLE_CELLS {
-            let a = height_grid[iz * GRID + ix];
-            let b = height_grid[iz * GRID + ix + 1];
-            let expected = (f32::from(a) + f32::from(b)) / 2.0;
-            let wx = (ox + ix as i32 * step) as f32 + step as f32 * 0.5;
-            let wz = (oz + iz as i32 * step) as f32;
-            probe_sample(
-                sampler,
-                &mut accum,
-                &mut spans,
-                wx,
-                wz,
-                expected,
-                a > 0 || b > 0,
-                &mut probes,
-                &mut max_height_delta,
-                &mut missing_solid_samples,
-            );
+    let mut error = TileError::default();
+    // Each step uses the column at its minimum X/Z. Probe the three other
+    // child origins that subdivision would introduce inside this cell.
+    if step > 1 {
+        let half = step / 2;
+        for iz in 0..TILE_SAMPLE_CELLS {
+            for ix in 0..TILE_SAMPLE_CELLS {
+                let column = &vertex_columns[iz * GRID + ix];
+                let drawn = &column[..column.len().min(MAX_GRID_LAYERS)];
+                let x = ox + ix as i32 * step;
+                let z = oz + iz as i32 * step;
+                for (dx, dz) in [(half, half), (0, half), (half, 0)] {
+                    accum.sample(sampler, (x + dx) as f32, (z + dz) as f32, &mut spans);
+                    error.compare_column(drawn, &spans, step as u16);
+                }
+            }
         }
     }
 
@@ -702,11 +660,7 @@ fn summarize(sampler: &impl TileColumnSampler, key: TileKey) -> TileSummary {
         max_solid: accum.max_solid,
         solid_bands,
         material_weights,
-        error: TileError {
-            max_height_delta,
-            missing_solid_samples,
-            probes,
-        },
+        error,
     }
 }
 

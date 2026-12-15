@@ -121,13 +121,45 @@ fn generated_tiles_probe_centers_and_edges_for_error() {
             let summary = terrain.tile_summary(TileKey::new(2, tx, tz));
             assert_eq!(
                 summary.error.probes as usize,
-                TILE_SAMPLE_CELLS * TILE_SAMPLE_CELLS + 2 * TILE_SAMPLE_CELLS * GRID
+                3 * TILE_SAMPLE_CELLS * TILE_SAMPLE_CELLS
             );
             assert!(summary.error.max_height_delta <= summary.max_height);
             saw_height_error |= summary.error.max_height_delta > 0;
         }
     }
     assert!(saw_height_error, "粗采样应至少在一处山脊/谷地探针发现高度误差");
+}
+
+#[test]
+fn step_error_respects_aligned_cliffs_and_detects_roofs_under_islands() {
+    struct Cliff {
+        edge: f32,
+        opening: bool,
+    }
+    impl TileColumnSampler for Cliff {
+        fn height_limit(&self) -> usize { 512 }
+        fn sample(&self, x: f32, _: f32, spans: &mut Vec<SolidSpan>) {
+            spans.clear();
+            if self.opening {
+                push_span(spans, 0, 108, false);
+                if x != 2.0 {
+                    push_span(spans, 124, 160, true);
+                }
+                push_span(spans, 350, 372, true);
+            } else {
+                push_span(spans, 0, if x < self.edge { 160 } else { 100 }, true);
+            }
+        }
+    }
+    let key = TileKey::new(2, 0, 0);
+    let cliff = |edge| summarize(&Cliff { edge, opening: false }, key);
+    assert_eq!(cliff(4.0).error.max_height_delta, 0);
+    assert_eq!(cliff(2.0).error.max_height_delta, 60);
+    let cave = Cliff { edge: 0.0, opening: true };
+    let summary = summarize(&cave, key);
+    assert!(summary.height_grid.iter().all(|&height| height == 372));
+    assert_eq!(summary.error.max_height_delta, 4);
+    assert_eq!(summarize(&cave, TileKey::new(0, 0, 0)).error.probes, 0);
 }
 
 #[test]
