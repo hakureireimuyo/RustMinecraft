@@ -49,6 +49,7 @@ pub(crate) use shadow::time_at_elevation;
 
 pub(crate) mod clock;
 mod cluster;
+pub(crate) use cluster::FrameCoverage;
 mod frame;
 pub mod frustum;
 mod hiz;

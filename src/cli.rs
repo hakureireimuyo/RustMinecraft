@@ -52,6 +52,7 @@ const USAGE: &str = "\
   --output <文件.png>         默认 captures/capture.png
   --wait <秒>                 先渲染/流式加载多久再取帧，默认 2
   --converge                  等待远景瓦片收敛，--wait 作为超时时间并输出收敛报告
+  --converge-frame            等待地形网格覆盖与加载队列连续 10 帧稳定，--wait 为超时秒数
   --time <秒|别名>            固定太阳时刻（day/noon/sunset/night/midnight/sunrise），默认用上午光照
   --resolution <宽>x<高>      输出尺寸，默认 1280x720
   --camera <x,y,z,yaw,pitch>  观察位置与朝向，角度用度；省略则用地图/预览默认相机
@@ -131,7 +132,7 @@ pub fn help(topic: Option<&str>) -> Result<String, String> {
 无窗口渲染一帧并写成 PNG：不创建窗口、不显示画面，直接读回离屏纹理。\n\
 默认用游戏模式生成并流式加载；--mode preview 则用固定边界预览。\n\
 --camera 的位置单位是方块，yaw/pitch 用度；省略时使用地图或预览的默认相机。\n\n\
-可用选项：世界参数（含 --mode）、--output、--wait、--time、--resolution、--camera、--no-post。",
+可用选项：世界参数（含 --mode）、--output、--wait、--time、--resolution、--camera、--no-post、--converge、--converge-frame。",
         _ => return Err(format!("未知命令: {topic}\n\n运行 minecraft help 查看全部命令")),
     };
     Ok(format!("{text}\n\n{COMMON}"))
@@ -172,6 +173,7 @@ pub enum Request {
         camera: Option<CameraSpec>,
         post: bool,
         converge: bool,
+        converge_frame: bool,
     },
     Export {
         open: Open,
@@ -279,6 +281,7 @@ struct Flags {
     resolution: Option<(u32, u32)>,
     no_post: bool,
     converge: bool,
+    converge_frame: bool,
 }
 
 pub fn parse(args: &[OsString]) -> Result<Request, String> {
@@ -385,6 +388,7 @@ pub fn parse(args: &[OsString]) -> Result<Request, String> {
                 camera: flags.camera,
                 post: !flags.no_post,
                 converge: flags.converge,
+                converge_frame: flags.converge_frame,
             })
         }
         "bake" => {
@@ -545,6 +549,7 @@ fn parse_flag(rest: &[OsString], i: usize, flags: &mut Flags) -> Result<usize, S
         }
         "--no-post" => flags.no_post = true,
         "--converge" => flags.converge = true,
+        "--converge-frame" => flags.converge_frame = true,
         _ => return Err(unknown_argument(arg)),
     }
     Ok(next)
@@ -651,6 +656,10 @@ fn check(flags: &Flags, command: &str) -> Result<(), String> {
     )?;
     only(flags.no_post, "--no-post", "capture", &["capture"])?;
     only(flags.converge, "--converge", "capture", &["capture"])?;
+    only(flags.converge_frame, "--converge-frame", "capture", &["capture"])?;
+    if flags.converge && flags.converge_frame {
+        return Err("--converge 和 --converge-frame 只能指定一个".into());
+    }
     only(flags.detail.is_some(), "--detail", "bake", &["bake"])?;
     only(flags.distance.is_some(), "--distance", "bake", &["bake"])?;
     Ok(())
@@ -777,6 +786,7 @@ pub fn run(request: Request) -> Result<Option<Launch>, String> {
             camera,
             post,
             converge,
+            converge_frame,
         } => {
             let (mut spec, kind) = resolve(&open)?;
             if open.overrides.mode.is_none() && kind.scene().is_some() {
@@ -795,6 +805,7 @@ pub fn run(request: Request) -> Result<Option<Launch>, String> {
                 camera,
                 post,
                 converge,
+                converge_frame,
             };
             launch.capture = Some(capture.clone());
             crate::capture::render(launch, capture)?;

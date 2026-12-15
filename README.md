@@ -52,6 +52,12 @@ cargo run --release -- play hills --metrics
 cargo run --release -- list
 ```
 
+### 截图自动验收
+
+`capture --converge-frame --wait 30` 等待地形连续 10 帧稳定。流式模式会等待区块、植被和远景摘要就绪，并检查具备完整邻居的近景聚簇是否已提交。预览模式检查整个预览范围。两种模式都检查几何版本及已提交网格的水平覆盖。超时会保存诊断 PNG 并以非零状态退出。
+
+日志中的 `drawable_blocks`、`empty_blocks`、`missing_blocks` 按聚簇和瓦片的水平投影面积计数，单位为方块平方，包含视锥外的目标区域。`pending_mesh` 统计可建网但仍未提交或排队上传的聚簇，`pending_upload` 统计待上传聚簇和等待重试的远景批次。网格内部裂缝仍需看截图或深度图。只验收远景摘要时使用 `--converge`，两个选项互斥。
+
 ### 地形缓存与预生成
 
 `worlds/<名字>.world` 只存生成参数；实际地形数据放在 `worlds/<名字>/`：

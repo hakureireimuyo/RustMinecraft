@@ -229,6 +229,10 @@ impl TileScheduler {
         })
     }
 
+    pub(crate) fn view_roots(&self) -> Vec<TileKey> {
+        self.config.as_ref().map(root_tile_keys).unwrap_or_default()
+    }
+
     pub fn convergence_status(&self, unfinished_limit: usize) -> TileConvergence {
         let selection = self.visible_selection();
         let pending = self.pending_count();

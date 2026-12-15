@@ -16,6 +16,8 @@ use crate::world::mesher;
 use super::{GeometryTotals, Renderer, hiz};
 
 mod preview;
+mod coverage;
+pub(crate) use coverage::FrameCoverage;
 
 const CLUSTER_WIDTH: usize = RENDER_CLUSTER_BLOCKS;
 const CLUSTER_DEPTH: usize = RENDER_CLUSTER_BLOCKS;

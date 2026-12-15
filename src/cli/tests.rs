@@ -237,6 +237,7 @@
                 }),
                 post: false,
                 converge: true,
+                converge_frame: false,
             }
         );
 
@@ -276,6 +277,12 @@
         assert_eq!(time, Some(crate::render::time_at_elevation(90.0, true)));
         assert!(parse(&["capture", "--metrics"]).is_err());
         assert!(parse(&["play", "--converge"]).is_err());
+        assert!(parse(&["play", "--converge-frame"]).is_err());
+        assert!(parse(&["capture", "--converge", "--converge-frame"]).is_err());
+        assert!(matches!(
+            parse(&["capture", "--converge-frame"]),
+            Ok(Request::Capture { converge_frame: true, converge: false, .. })
+        ));
     }
 
     #[test]

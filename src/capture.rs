@@ -20,6 +20,29 @@ use crate::world::World;
 use crate::world::coords::ChunkPos;
 use crate::world::terrain::WORLD_SEED;
 
+const STABLE_FRAMES: u32 = 10;
+
+#[derive(Default)]
+struct FrameStability {
+    generation: Option<u64>,
+    frames: u32,
+}
+
+impl FrameStability {
+    fn observe(&mut self, coverage: &crate::render::FrameCoverage, ready: bool) -> bool {
+        if self.generation != Some(coverage.generation) {
+            self.generation = Some(coverage.generation);
+            self.frames = 0;
+        }
+        if ready && coverage.complete() {
+            self.frames += 1;
+        } else {
+            self.frames = 0;
+        }
+        self.frames >= STABLE_FRAMES
+    }
+}
+
 pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
     let settings = config::load_settings(config::SETTINGS_FILE.as_ref());
     let kind = launch.map.clone().unwrap_or_else(|| {
@@ -121,6 +144,8 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
     let layout = settings.layout();
     let deadline = Instant::now() + Duration::from_secs_f32(capture.wait.max(0.0));
     let mut frames = 0u32;
+    let mut stability = FrameStability::default();
+    let mut frame_complete = false;
     let mut converged = preview.is_some();
     let mut submit_samples = Vec::new();
     loop {
@@ -171,7 +196,28 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
         renderer.render(&mut gpu, &camera, UiFrame::default(), None);
         submit_samples.push(submit_started.elapsed().as_secs_f32() * 1000.0);
         frames += 1;
-        if capture.converge && preview.is_none() {
+        if capture.converge_frame {
+            let ready = preview.is_some()
+                || (world.pending_count() == 0
+                    && world.vegetation().pending_count() == 0
+                    && world.vegetation().active_count() == 0
+                    && world.tile_scheduler().convergence_status(0).converged);
+            let expired = Instant::now() >= deadline;
+            if ready || expired {
+                let coverage = renderer.frame_coverage(&world, chunk_at(&camera), preview);
+                frame_complete = stability.observe(&coverage, ready) && Instant::now() <= deadline;
+                if frame_complete || expired || Instant::now() >= deadline {
+                    log::info!(
+                        "capture 完整画面: converged={} stable={}/{} drawable_blocks={} empty_blocks={} missing_blocks={} pending_mesh={} pending_upload={}",
+                        frame_complete, stability.frames, STABLE_FRAMES, coverage.drawable,
+                        coverage.empty, coverage.missing, coverage.pending_mesh, coverage.pending_upload
+                    );
+                    break;
+                }
+            } else {
+                stability.frames = 0;
+            }
+        } else if capture.converge && preview.is_none() {
             if frames >= 2 && world.tile_scheduler().convergence_status(0).converged {
                 converged = true;
                 break;
@@ -276,6 +322,12 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
         "已写出 {}（{width}x{height}，{frames} 帧）",
         capture.path.display()
     );
+    if capture.converge_frame && !frame_complete {
+        return Err(format!(
+            "capture 在 {:.1}s 内未达到完整画面收敛条件，稳定帧 {}/{STABLE_FRAMES}",
+            capture.wait, stability.frames
+        ));
+    }
     if capture.converge && !converged {
         let summary = convergence.map_or_else(
             || "无远景瓦片状态".to_string(),
@@ -313,4 +365,26 @@ fn chunk_at(camera: &Camera) -> ChunkPos {
         camera.position.x.floor() as i32,
         camera.position.z.floor() as i32,
     )
+}
+
+#[test]
+fn frame_convergence_requires_consecutive_ready_frames_with_same_geometry() {
+    let mut stability = FrameStability::default();
+    let mut coverage = crate::render::FrameCoverage { drawable: 4096, ..Default::default() };
+    for _ in 1..STABLE_FRAMES {
+        assert!(!stability.observe(&coverage, true));
+    }
+    coverage.generation += 1;
+    assert!(!stability.observe(&coverage, true));
+    coverage.pending_upload = 1;
+    assert!(!stability.observe(&coverage, true));
+    coverage.pending_upload = 0;
+    coverage.missing = 1024;
+    assert!(!stability.observe(&coverage, true));
+    coverage.missing = 0;
+    assert!(!stability.observe(&coverage, false));
+    for _ in 1..STABLE_FRAMES {
+        assert!(!stability.observe(&coverage, true));
+    }
+    assert!(stability.observe(&coverage, true));
 }
