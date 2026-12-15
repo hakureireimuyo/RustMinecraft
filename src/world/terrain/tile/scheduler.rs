@@ -117,6 +117,8 @@ pub struct TileScheduler {
     requested: HashSet<TileKey>,
     ready: BinaryHeap<Reverse<ReadyKey>>,
     active: HashMap<TileKey, Active>,
+    // 已离开视野的任务仍持有工作线程和结果内存，收到完成通知后才能释放预算。
+    retiring: HashMap<u64, usize>,
     reserved_bytes: usize,
     max_reserved_bytes_seen: usize,
     dropped_stale: u64,
@@ -146,6 +148,7 @@ impl TileScheduler {
             requested: HashSet::new(),
             ready: BinaryHeap::new(),
             active: HashMap::new(),
+            retiring: HashMap::new(),
             reserved_bytes: 0,
             max_reserved_bytes_seen: 0,
             dropped_stale: 0,
@@ -201,7 +204,7 @@ impl TileScheduler {
     }
 
     pub fn active_count(&self) -> usize {
-        self.active.len()
+        self.active.len() + self.retiring.len()
     }
 
     pub fn reserved_bytes(&self) -> usize {
@@ -307,28 +310,24 @@ impl TileScheduler {
     pub fn switch_source(&mut self, source: Arc<TerrainSource>, identity: TileIdentity) {
         self.source = source;
         self.identity = identity;
-        self.epoch = self.epoch.wrapping_add(1);
-        self.requested.clear();
-        self.ready.clear();
-        self.active.clear();
-        self.reserved_bytes = 0;
-        self.published.clear();
-        self.published_count = 0;
-        self.revision = self.revision.wrapping_add(1);
-        self.manual_jobs.clear();
-        self.needs_reconcile = self.config.is_some();
+        self.invalidate_all();
     }
 
     pub fn invalidate_all(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
         self.requested.clear();
         self.ready.clear();
-        self.active.clear();
-        self.reserved_bytes = 0;
+        for (_, active) in self.active.drain() {
+            self.retiring.insert(active.token.task_id, active.reserved_bytes);
+        }
+        for job in self.manual_jobs.drain(..) {
+            if let Some(bytes) = self.retiring.remove(&job.token.task_id) {
+                self.reserved_bytes -= bytes;
+            }
+        }
         self.published.clear();
         self.published_count = 0;
         self.revision = self.revision.wrapping_add(1);
-        self.manual_jobs.clear();
         self.needs_reconcile = self.config.is_some();
     }
 
@@ -365,9 +364,7 @@ impl TileScheduler {
         for key in removed {
             self.requested.remove(&key);
             if let Some(active) = self.active.remove(&key) {
-                self.reserved_bytes = self
-                    .reserved_bytes
-                    .saturating_sub(active.reserved_bytes);
+                self.retiring.insert(active.token.task_id, active.reserved_bytes);
             }
         }
         for key in &desired {
@@ -436,6 +433,9 @@ impl TileScheduler {
                     .get(&result.key)
                     .is_some_and(|active| active.token == result.token);
             if !valid {
+                if let Some(bytes) = self.retiring.remove(&result.token.task_id) {
+                    self.reserved_bytes -= bytes;
+                }
                 self.dropped_stale += 1;
                 continue;
             }
@@ -464,7 +464,7 @@ impl TileScheduler {
             let Some(entry) = self.pop_valid_ready() else {
                 break;
             };
-            if self.active.len() >= limits.max_in_flight
+            if self.active_count() >= limits.max_in_flight
                 || self.reserved_bytes.saturating_add(TILE_RESERVE_BYTES)
                     > limits.max_reserved_bytes
             {

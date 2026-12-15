@@ -169,6 +169,7 @@ fn repeated_view_jumps_keep_queues_reservations_and_cache_bounded() {
     for i in 0..100 {
         scheduler.set_view(config(cameras[i % cameras.len()], 257.0));
         scheduler.advance(deadline());
+        assert!(scheduler.manual_jobs.len() <= limits.max_in_flight);
         assert!(scheduler.active_count() <= limits.max_in_flight);
         assert!(scheduler.reserved_bytes() <= limits.max_reserved_bytes);
         assert!(scheduler.reserved_bytes() <= scheduler.max_reserved_bytes_seen());
@@ -177,4 +178,21 @@ fn repeated_view_jumps_keep_queues_reservations_and_cache_bounded() {
         assert_eq!(scheduler.published_len(), 0);
     }
     assert!(scheduler.deferred_backpressure() > 0);
+    let held = scheduler.take_manual_job().unwrap();
+    let late = scheduler.take_manual_job().unwrap();
+    scheduler.invalidate_all();
+    scheduler.advance(deadline());
+    assert_eq!(scheduler.reserved_bytes(), 2 * TILE_RESERVE_BYTES);
+    assert!(scheduler.take_manual_job().is_none());
+    scheduler.deliver_manual_result(execute_result(held));
+    scheduler.advance(deadline());
+    assert_eq!(scheduler.dropped_stale(), 1);
+    assert_eq!(scheduler.manual_jobs.len(), 1);
+    assert_eq!(scheduler.published_len(), 0);
+    scheduler.invalidate_all();
+    assert_eq!(scheduler.reserved_bytes(), TILE_RESERVE_BYTES);
+    scheduler.deliver_manual_result(execute_result(late));
+    scheduler.advance(Instant::now());
+    assert_eq!(scheduler.reserved_bytes(), 0);
+    assert_eq!(scheduler.active_count(), 0);
 }
