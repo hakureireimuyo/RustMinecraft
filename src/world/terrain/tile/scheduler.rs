@@ -168,6 +168,10 @@ impl TileScheduler {
         self.identity
     }
 
+    pub(crate) fn source_version(&self) -> (TileIdentity, u64) {
+        (self.identity, self.epoch)
+    }
+
     pub fn limits(&self) -> TileLimits {
         self.limits
     }

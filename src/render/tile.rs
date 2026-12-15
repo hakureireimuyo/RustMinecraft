@@ -1,6 +1,7 @@
 //! S5 远景水平瓦片的 GPU 提交：按帧快照替换叶瓦片，避免父子重复绘制。
 
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use glam::Vec3;
@@ -19,7 +20,7 @@ pub(super) struct TileRenderMesh {
     pub(super) origin: [i32; 3],
     pub(super) min_local: Vec3,
     pub(super) max_local: Vec3,
-    pub(super) fingerprint: u64,
+    coarse_neighbors: [Option<TileKey>; 4],
     mask: mesh::NearMask,
     joins: Vec<mesh::TerrainJoin>,
 }
@@ -40,7 +41,7 @@ impl TileRenderMesh {
         pool: &mut SharedMeshPool,
         origin_slots: &mut OriginSlots,
         mesh: mesh::TileMesh,
-        fingerprint: u64,
+        coarse_neighbors: [Option<TileKey>; 4],
         mask: mesh::NearMask,
         joins: Vec<mesh::TerrainJoin>,
     ) -> Option<(Self, u64)> {
@@ -67,7 +68,7 @@ impl TileRenderMesh {
                     mesh.max_local[1] as f32,
                     mesh.max_local[2] as f32,
                 ),
-                fingerprint,
+                coarse_neighbors,
                 mask,
                 joins,
             },
@@ -103,28 +104,40 @@ impl super::Renderer {
             return;
         }
         self.tile_retry_at = None;
-        let selection = scheduler.visible_selection();
+        let mut selection = scheduler.visible_selection();
+        selection.leaves.sort_unstable();
         let revision = scheduler.revision();
-        if selection.leaves == self.tile_keys && revision == self.tile_revision && !self.near_changed {
+        let source = scheduler.source_version();
+        let same_source = self.tile_source == Some(source);
+        if same_source && selection.leaves == self.tile_keys && revision == self.tile_revision && !self.near_changed {
             return;
         }
-        let (_, adjusted, _) =
-            mesh::adjusted_tile_summaries(&selection, scheduler.summaries());
+        let summaries = world.tile_scheduler().summaries();
+        let (leaves, _) = mesh::enforce_2_to_1(selection.leaves.iter().copied(), summaries);
+        let leaf_set: HashSet<_> = leaves.iter().copied().collect();
         let start = Instant::now();
         let mut previous = std::mem::take(&mut self.tile_meshes);
-        let mut next = HashMap::with_capacity(adjusted.len());
+        let mut next = HashMap::with_capacity(leaves.len());
         let mut fresh_keys = Vec::new();
         let mut replaced = Vec::new();
         let mut built = 0usize;
         let mut failed = false;
-        for summary in adjusted {
-            let key = summary.key;
-            let fingerprint = mesh::summary_mesh_fingerprint(&summary);
+        for key in leaves {
+            // 同一地形源中，瓦片高度固定。只有粗邻边和近景交界会改变已有网格。
+            let neighbors = mesh::coarse_neighbors(key, &leaf_set);
+            let reusable = same_source && previous.get(&key)
+                .is_some_and(|existing| existing.coarse_neighbors == neighbors);
+            if reusable && !self.near_changed {
+                next.insert(key, previous.remove(&key).unwrap());
+                continue;
+            }
+            let mut summary = Cow::Borrowed(&summaries[&key]);
+            if neighbors.iter().any(Option::is_some) {
+                mesh::constrain_edges(summary.to_mut(), neighbors, summaries);
+            }
             let mask = mesh::NearMask::new(key, &self.near_clusters);
             let joins = mesh::terrain_joins(&summary, &self.near_clusters, &mask, world);
-            if previous.get(&key).is_some_and(|existing| {
-                existing.fingerprint == fingerprint && existing.mask == mask && existing.joins == joins
-            }) {
+            if reusable && previous[&key].mask == mask && previous[&key].joins == joins {
                 next.insert(key, previous.remove(&key).unwrap());
                 continue;
             }
@@ -135,7 +148,7 @@ impl super::Renderer {
                 &mut self.tile_pool,
                 &mut self.origin_slots,
                 tile,
-                fingerprint,
+                neighbors,
                 mask,
                 joins,
             ) else {
@@ -179,6 +192,7 @@ impl super::Renderer {
             self.near_changed = false;
             self.tile_keys = selection.leaves;
             self.tile_revision = revision;
+            self.tile_source = Some(source);
             if changed {
                 self.mark_geometry_changed();
                 self.invalidate_shadows();
@@ -278,5 +292,12 @@ mod tests {
         camera.position.x = 1.0;
         settle(&mut renderer, &mut world, &camera);
         assert_eq!(renderer.tile_keys(), committed);
+        let stable = snapshot(&renderer);
+        renderer.near_changed = true;
+        renderer.update_tiles(&gpu, &mut world, &camera, 96.0);
+        assert_eq!(snapshot(&renderer), stable);
+        let mut other_world = World::new(43);
+        settle(&mut renderer, &mut other_world, &camera);
+        assert_ne!(snapshot(&renderer), stable);
     }
 }

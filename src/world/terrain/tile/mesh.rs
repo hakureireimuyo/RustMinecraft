@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::lod::{TILE_MAX_LEVEL, TILE_SAMPLE_CELLS, tile_width_blocks};
+use crate::lod::{TILE_SAMPLE_CELLS, tile_width_blocks};
 use crate::units::RENDER_CLUSTER_BLOCKS;
 use crate::vertex::Vertex;
 use crate::world::block::{self, BlockId};
@@ -340,29 +340,24 @@ fn constrain_grid_edge(
     }
 }
 
-fn constrain_edges(
+pub(crate) fn coarse_neighbors(key: TileKey, leaves: &HashSet<TileKey>) -> [Option<TileKey>; 4] {
+    [(-1, 0), (1, 0), (0, -1), (0, 1)].map(|(dx, dz)| {
+        let adjacent = TileKey::new(key.level, key.x + dx, key.z + dz);
+        adjacent.parent().filter(|parent| leaves.contains(parent))
+    })
+}
+
+pub(crate) fn constrain_edges(
     summary: &mut TileSummary,
-    leaves: &HashSet<TileKey>,
+    neighbors: [Option<TileKey>; 4],
     summaries: &HashMap<TileKey, TileSummary>,
 ) {
     let key = summary.key;
     let [ox, oz] = key.origin();
     let width = key.width_blocks();
     let step = key.sample_step();
-    let mid = width / 2;
-    let directions = [
-        (ox - 1, oz + mid),
-        (ox + width, oz + mid),
-        (ox + mid, oz - 1),
-        (ox + mid, oz + width),
-    ];
-    for (dir, (wx, wz)) in directions.into_iter().enumerate() {
-        let Some(neighbor_key) = find_leaf(leaves, wx, wz, TILE_MAX_LEVEL) else {
-            continue;
-        };
-        if neighbor_key.level != key.level + 1 {
-            continue;
-        }
+    for (dir, neighbor) in neighbors.into_iter().enumerate() {
+        let Some(neighbor_key) = neighbor else { continue };
         let Some(coarse) = summaries.get(&neighbor_key) else {
             continue;
         };
@@ -441,35 +436,10 @@ pub fn adjusted_tile_summaries(
             continue;
         };
         let mut adjusted = base.clone();
-        constrain_edges(&mut adjusted, &leaf_set, summaries);
+        constrain_edges(&mut adjusted, coarse_neighbors(*key, &leaf_set), summaries);
         adjusted_summaries.push(adjusted);
     }
     (leaves, adjusted_summaries, missing_children)
-}
-
-/// 只与网格内容有关的摘要指纹：高度网格 + 主导材质。
-pub fn summary_mesh_fingerprint(summary: &TileSummary) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    let mix = |hash: &mut u64, byte: u8| {
-        *hash ^= u64::from(byte);
-        *hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    };
-    for height in &summary.height_grid {
-        for byte in height.to_le_bytes() {
-            mix(&mut hash, byte);
-        }
-    }
-    for layer in &summary.layers {
-        for height in layer.top.iter().chain(layer.bottom.iter()) {
-            for byte in height.to_le_bytes() {
-                mix(&mut hash, byte);
-            }
-        }
-    }
-    for byte in dominant_material(summary).to_le_bytes() {
-        mix(&mut hash, byte);
-    }
-    hash
 }
 
 /// 在帧边界生成完整叶瓦片几何：先满足 2∶1 邻接约束，再对粗邻边做细侧约束。
