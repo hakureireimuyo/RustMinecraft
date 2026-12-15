@@ -26,7 +26,7 @@ fn top_area(mesh: &TileMesh) -> u32 {
 fn forest_proxies_share_trunk_positions_and_respect_near_mask() {
     use crate::world::coords::ChunkPos;
     let terrain = Terrain::new(TerrainConfig::from_seed(42));
-    let key = TileKey::new(2, -1, -1);
+    let key = TileKey::new(2, -22, -50);
     let summary = terrain.tile_summary(key);
     let [ox, oz] = key.origin();
     let mut trunks = HashSet::new();
@@ -42,15 +42,26 @@ fn forest_proxies_share_trunk_positions_and_respect_near_mask() {
             layer.top[index] == tree.base && layer.material(index) == block::GRASS
         }));
     }
-    let near = HashSet::from([(-1, -1)]);
+    let cluster_size = crate::units::RENDER_CLUSTER_BLOCKS as i32;
+    let near = HashSet::from([(
+        ox.div_euclid(cluster_size) + 1,
+        oz.div_euclid(cluster_size) + 1,
+    )]);
     let mesh = build_visible_tile_mesh(&summary, &NearMask::new(key, &near));
     let trunks_drawn = mesh.vertices.chunks_exact(4).filter(|q| {
         q[0].packed & 7 == 0 && (q[0].packed >> 8) as u16 == block::JUNGLE_LOG
     });
-    let visible = trunks.iter().filter(|&&(x, z)| x < -64 || z < -64).count();
+    let half = key.width_blocks() / 2;
+    let visible = trunks
+        .iter()
+        .filter(|&&(x, z)| x - ox < half || z - oz < half)
+        .count();
     assert!(visible > 0 && visible < trunks.len());
     assert_eq!(trunks_drawn.count(), visible);
-    assert!(mesh.vertices.iter().all(|v| v.pos[0] <= 64 || v.pos[2] <= 64));
+    assert!(mesh
+        .vertices
+        .iter()
+        .all(|v| v.pos[0] <= half as u16 || v.pos[2] <= half as u16));
 }
 
 #[test]
@@ -83,7 +94,12 @@ fn canopy_only_loses_the_area_inside_a_near_cluster() {
 fn forest_coverage_tracks_sites_and_only_tints_ground_tops() {
     let terrain = Terrain::new(TerrainConfig::from_seed(42));
     for level in 4..=7 {
-        let key = TileKey::new(level, -1, -1);
+        let width = tile_width_blocks(level);
+        let key = TileKey::new(
+            level,
+            (-2700i32).div_euclid(width),
+            (-6350i32).div_euclid(width),
+        );
         let summary = terrain.tile_summary(key);
         let coverage = &summary.forest.coverage;
         assert!(summary.forest.trees.is_empty());
@@ -138,17 +154,22 @@ fn mesa_renders_vertical_stone_cliffs_at_multiple_distances() {
         let width = tile_width_blocks(level);
         let summary = generated_summary(
             level,
-            (-554i32).div_euclid(width),
-            (-330i32).div_euclid(width),
+            (-780i32).div_euclid(width),
+            (-3528i32).div_euclid(width),
         );
         let mesh = build_tile_mesh(&summary);
         assert!(
             mesh.vertices.chunks_exact(4).any(|q| {
-                q[0].packed & 7 == 4
-                    && (135..=160).contains(&q[2].pos[1])
+                let face = q[0].packed & 7;
+                let vertical = if matches!(face, 4 | 5) {
+                    q.iter().all(|v| v.pos[2] == q[0].pos[2])
+                } else {
+                    matches!(face, 0 | 1) && q.iter().all(|v| v.pos[0] == q[0].pos[0])
+                };
+                vertical
+                    && (120..=170).contains(&q[2].pos[1])
                     && q[2].pos[1] >= q[0].pos[1] + 2
                     && (q[0].packed >> 8) as u16 == block::STONE
-                    && q.iter().all(|v| v.pos[2] == q[0].pos[2])
             }),
             "level {level}"
         );

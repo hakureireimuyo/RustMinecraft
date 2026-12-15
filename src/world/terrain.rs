@@ -1,17 +1,23 @@
 ﻿//! 地表由平原、高原、山脊和谷线共同塑形；稀疏洞室按地貌筛选，空岛单独选址。
 //! 粗生成页与远景瓦片共享地面、洞穴减法和空岛包络。
 
+use std::collections::HashMap;
+use std::ops::Range;
+use std::sync::{Arc, Mutex};
+
 use crate::units::DEFAULT_WORLD_HEIGHT;
 use crate::world::block::{self, BlockId};
 use crate::world::coords::{GENERATION_PAGE_X, GENERATION_PAGE_Z, ChunkPos};
 use crate::world::noise::Perlin;
 use crate::world::surface::{ColumnStep, SolidSpan, Surface, SurfaceChunk};
+use climate::Biome;
+use features::CavePolicy;
 use volume::Volume;
 
 mod biomes;
+mod climate;
 mod density;
 mod features;
-mod landforms;
 pub mod tile;
 mod volume;
 
@@ -57,12 +63,16 @@ impl TerrainConfig {
 pub(crate) struct Terrain {
     config: TerrainConfig,
     noise: Perlin,
+    /// 空岛候选格的群系判定缓存；结果只由种子和候选格决定，与调用顺序无关。
+    island_cache: Arc<Mutex<HashMap<(i32, i32), Option<Surface>>>>,
 }
 
 struct ReliefInfo {
     height: usize,
-    caves_allowed: bool,
+    cave_policy: CavePolicy,
     surface: Surface,
+    biome: Biome,
+    tree_density: f32,
 }
 
 impl Terrain {
@@ -75,6 +85,7 @@ impl Terrain {
         Self {
             config,
             noise: Perlin::new(config.seed),
+            island_cache: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -86,29 +97,25 @@ impl Terrain {
         self.relief(x, z).0
     }
 
-    fn relief(&self, x: f32, z: f32) -> (usize, bool) {
+    fn relief(&self, x: f32, z: f32) -> (usize, CavePolicy) {
         let r = self.relief_info(x, z);
-        (r.height, r.caves_allowed)
+        (r.height, r.cave_policy)
     }
 
     fn relief_info(&self, x: f32, z: f32) -> ReliefInfo {
-        let r = landforms::sample(&self.noise, self.config.persistence, x, z);
         let b = biomes::sample(
             self.config.seed,
             &self.noise,
+            self.config.persistence,
             x,
             z,
-            r.height,
-            r.caves_allowed,
         );
-        let mut height = b.height;
-        if let Some(plateau) = features::mesa(self.config.seed, &self.noise, x, z) {
-            height += plateau;
-        }
         ReliefInfo {
-            height: (height.round() as usize).clamp(1, self.config.height - 1),
-            caves_allowed: b.caves_allowed,
+            height: (b.height.round() as usize).clamp(1, self.config.height - 1),
+            cave_policy: b.cave_policy,
             surface: b.surface,
+            biome: b.biome,
+            tree_density: b.tree_density,
         }
     }
 
@@ -134,31 +141,40 @@ impl Terrain {
     /// 返回竖井是否穿过地面及扰动岩层。空岛单独叠加。
     fn sample_far_column(&self, wx: f32, wz: f32, step: i32, spans: &mut Vec<SolidSpan>) -> bool {
         let info = self.relief_info(wx, wz);
-        let (height, caves_allowed) = (info.height, info.caves_allowed);
+        let height = info.height;
         spans.clear();
         push_span(spans, 0, height, info.surface);
         let mut open = false;
-        if let Some(gap) = features::cave_at_step(self.config.seed, wx, wz, height, caves_allowed, step) {
+        if let Some(gap) =
+            features::cave_at_step(self.config.seed, wx, wz, height, info.cave_policy, step)
+        {
             let shaft = gap.end == height;
             carve(spans, gap);
             if shaft && self.config.wobble {
-                self.append_shaft_roof(wx, wz, height, spans);
+                self.append_shaft_roof(wx, wz, height, info.surface, spans);
             }
             open = shaft && spans.len() == 1;
         }
         // 岛底间距以挖洞前的基准高度计算，避免岛体随洞底下沉。
-        if let Some((center, thickness)) = self.island_envelope(wx, wz) {
+        if let Some((center, thickness, surface)) = self.island_envelope(wx, wz) {
             let lo = ((center - thickness / 0.72).floor() as usize + 1)
                 .max(height + ISLAND_GAP)
                 .max(spans.last().unwrap().end as usize);
             let hi = ((center + thickness / 1.5).ceil() as usize).min(self.config.height);
-            push_span(spans, lo, hi, Surface::Grass);
+            push_span(spans, lo, hi, surface);
         }
         open
     }
 
     // 竖井只挖到基准高度。上方的扰动仍可能封住入口，按同一采样坐标检查。
-    fn append_shaft_roof(&self, wx: f32, wz: f32, height: usize, spans: &mut Vec<SolidSpan>) {
+    fn append_shaft_roof(
+        &self,
+        wx: f32,
+        wz: f32,
+        height: usize,
+        surface: Surface,
+        spans: &mut Vec<SolidSpan>,
+    ) {
         let (ox, oz) = ChunkPos::from_block(wx.floor() as i32, wz.floor() as i32).origin();
         let mut volume = Volume::new(&self.noise, ox, oz, self.config.height);
         let mut ranges = Vec::new();
@@ -172,12 +188,63 @@ impl Terrain {
         );
         // 岩层只占一个摘要层，保留最低底面和最高顶面。
         if let (Some(first), Some(last)) = (ranges.first(), ranges.last()) {
-            push_span(spans, first.start, last.end, Surface::Grass);
+            push_span(spans, first.start, last.end, surface);
         }
     }
 
-    fn island_envelope(&self, wx: f32, wz: f32) -> Option<(f32, f32)> {
-        features::island(self.config.seed, wx, wz)
+    fn island_envelope(&self, wx: f32, wz: f32) -> Option<(f32, f32, Surface)> {
+        let (cx, cz) = features::island_cell(wx, wz);
+        let surface = {
+            let cached = self
+                .island_cache
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .get(&(cx, cz))
+                .copied();
+            match cached {
+                Some(value) => value,
+                None => {
+                    let value = self.compute_island_decision(cx, cz);
+                    self.island_cache
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner())
+                        .insert((cx, cz), value);
+                    value
+                }
+            }
+        }?;
+        let (center, thickness) = features::island(self.config.seed, wx, wz)?;
+        Some((center, thickness, surface))
+    }
+
+    fn compute_island_decision(&self, cx: i32, cz: i32) -> Option<Surface> {
+        let site = features::island_site(self.config.seed, cx, cz)?;
+        let surface = match climate::weights(&self.noise, site.center_x, site.center_z)
+            .dominant()
+            .0
+        {
+            Biome::Alpine => Surface::Snow,
+            Biome::Plains | Biome::Karst => Surface::Grass,
+            Biome::Desert | Biome::Volcanic => return None,
+        };
+        let min_x = (site.center_x - site.radius_x).floor() as i32;
+        let max_x = (site.center_x + site.radius_x).ceil() as i32;
+        let min_z = (site.center_z - site.radius_z).floor() as i32;
+        let max_z = (site.center_z + site.radius_z).ceil() as i32;
+        for z in min_z..=max_z {
+            for x in min_x..=max_x {
+                let dx = (x as f32 - site.center_x) / site.radius_x;
+                let dz = (z as f32 - site.center_z) / site.radius_z;
+                if dx * dx + dz * dz >= 1.0 {
+                    continue;
+                }
+                let biome = climate::weights(&self.noise, x as f32, z as f32).dominant().0;
+                if matches!(biome, Biome::Desert | Biome::Volcanic) {
+                    return None;
+                }
+            }
+        }
+        Some(surface)
     }
 
     pub(super) fn generate_surface(&self, pos: ChunkPos) -> SurfaceChunk {
@@ -195,7 +262,7 @@ impl Terrain {
             for x in 0..GENERATION_PAGE_X {
                 let (wx, wz) = ((ox + x as i32) as f32, (oz + z as i32) as f32);
                 let info = self.relief_info(wx, wz);
-                let (height, caves_allowed) = (info.height, info.caves_allowed);
+                let height = info.height;
                 spans.clear();
 
                 match volume.as_mut() {
@@ -218,11 +285,18 @@ impl Terrain {
                     None => push_span(&mut spans, 0, height, info.surface),
                 }
 
-                if let Some(gap) = features::cave(self.config.seed, wx, wz, height, caves_allowed) {
+                let gap = features::cave(self.config.seed, wx, wz, height, info.cave_policy)
+                    .and_then(|gap| match info.cave_policy {
+                        CavePolicy::UndergroundOnly { min_cover } => {
+                            fit_underground_gap(&spans, gap, min_cover)
+                        }
+                        _ => Some(gap),
+                    });
+                if let Some(gap) = gap {
                     carve(&mut spans, gap);
                 }
 
-                if let Some((center, thickness)) = self.island_envelope(wx, wz) {
+                if let Some((center, thickness, island_surface)) = self.island_envelope(wx, wz) {
                     island_spans(
                         &mut field,
                         x,
@@ -230,6 +304,7 @@ impl Terrain {
                         height + ISLAND_GAP,
                         center,
                         thickness,
+                        island_surface,
                         self.config.height,
                         &mut spans,
                     );
@@ -277,16 +352,15 @@ impl Terrain {
         let z = grid_z * TREE_GRID + ((hash >> 16) % 5) as i32 - 2;
         let wx = x as f32;
         let wz = z as f32;
-        let biome = self.noise.get(wx * 0.006 + 113.0, wz * 0.006 - 75.0);
-        if biome < -0.25 {
-            return None;
-        }
-
         let info = self.relief_info(wx, wz);
-        if info.surface != Surface::Grass {
+        if info.surface != Surface::Grass || info.tree_density <= 0.0 {
             return None;
         }
-        let (height, caves_allowed) = (info.height, info.caves_allowed);
+        let threshold = ((info.tree_density * 48.0).round() as u32).max(1);
+        if hash % 100 >= threshold {
+            return None;
+        }
+        let height = info.height;
         let trunk_height = 4 + ((hash >> 24) % 3) as usize;
         if height < 12 || height + trunk_height + 2 >= self.config.height {
             return None;
@@ -299,7 +373,10 @@ impl Terrain {
         ];
         let lowest = nearby.iter().copied().chain([height]).min().unwrap();
         let highest = nearby.iter().copied().chain([height]).max().unwrap();
-        if highest - lowest > 6 || features::cave(self.config.seed, wx, wz, height, caves_allowed).is_some_and(|gap| gap.end == height) {
+        if highest - lowest > 6
+            || features::cave(self.config.seed, wx, wz, height, info.cave_policy)
+                .is_some_and(|gap| gap.end == height)
+        {
             return None;
         }
 
@@ -468,6 +545,21 @@ fn normalize_spans(spans: &mut Vec<SolidSpan>) {
     spans.truncate(write);
 }
 
+fn fit_underground_gap(
+    spans: &[SolidSpan],
+    mut gap: Range<usize>,
+    min_cover: usize,
+) -> Option<Range<usize>> {
+    let roof = spans.iter().find(|span| {
+        span.start as usize <= gap.end && span.end as usize > gap.end
+    })?;
+    let roof_end = roof.end as usize;
+    if roof_end.saturating_sub(gap.end) < min_cover {
+        gap.end = roof_end.saturating_sub(min_cover);
+    }
+    (gap.end > gap.start && gap.end >= roof.start as usize).then_some(gap)
+}
+
 fn island_spans(
     field: &mut DensityGrid<'_>,
     x: usize,
@@ -475,6 +567,7 @@ fn island_spans(
     min_y: usize,
     center: f32,
     thickness: f32,
+    surface: Surface,
     world_height: usize,
     spans: &mut Vec<SolidSpan>,
 ) {
@@ -491,12 +584,12 @@ fn island_spans(
             if thickness + detail * ISLAND_DETAIL > taper {
                 start.get_or_insert(y);
             } else if let Some(lo) = start.take() {
-                push_span(spans, lo, y, Surface::Grass);
+                push_span(spans, lo, y, surface);
             }
         }
     });
     if let Some(lo) = start {
-        push_span(spans, lo, hi, Surface::Grass);
+        push_span(spans, lo, hi, surface);
     }
 }
 

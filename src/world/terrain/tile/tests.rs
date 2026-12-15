@@ -102,7 +102,10 @@ fn generated_tile_summary_is_deterministic_and_shared_edges_match() {
     assert!(a.byte_size() > 0);
     let total_material: f32 = a.material_weights.iter().map(|(_, w)| *w).sum();
     assert!((total_material - 1.0).abs() < 1e-4);
-    assert!(a.material_weights.iter().any(|(id, _)| *id == block::GRASS));
+    assert!(a
+        .material_weights
+        .iter()
+        .any(|(id, _)| matches!(*id, block::GRASS | block::SAND | block::SNOW | block::ICE | block::BASALT | block::STONE)));
 
     let right = terrain.tile_summary(TileKey::new(1, 1, 0));
     let below = terrain.tile_summary(TileKey::new(1, 0, 1));

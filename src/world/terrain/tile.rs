@@ -24,7 +24,7 @@ use super::{Terrain, features};
 
 const GRID: usize = TILE_SAMPLE_CELLS + 1;
 const MAX_GRID_LAYERS: usize = 4;
-pub const TILE_SUMMARY_VERSION: u16 = 12;
+pub const TILE_SUMMARY_VERSION: u16 = 13;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TileKey {
@@ -554,6 +554,13 @@ impl Terrain {
         let step = key.sample_step();
         let mut spans = Vec::with_capacity(3);
         features::any_entrance(self.config.seed, key.origin(), key.width_blocks(), |x, z| {
+            if !self
+                .relief_info(x as f32, z as f32)
+                .cave_policy
+                .shafts_allowed()
+            {
+                return false;
+            }
             if !self.sample_far_column(x as f32, z as f32, 1, &mut spans) {
                 return false;
             }

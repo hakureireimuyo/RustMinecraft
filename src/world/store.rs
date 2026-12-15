@@ -54,7 +54,7 @@ const ENTRIES: usize = (SIDE * SIDE) as usize;
 const OFFSET_TABLE: u64 = 8;
 const LENGTH_TABLE: u64 = OFFSET_TABLE + ENTRIES as u64 * 4;
 const CACHE_IDENTITY_VERSION: u32 = 2;
-const GENERATION_SEMANTICS_VERSION: u32 = 5;
+const GENERATION_SEMANTICS_VERSION: u32 = 6;
 
 /// 缓存身份：所有会影响精确列内容的参数。
 #[derive(Clone, Debug, PartialEq, Eq)]

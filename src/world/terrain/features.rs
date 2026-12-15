@@ -4,6 +4,21 @@ use std::ops::Range;
 const CAVE_CELL: i32 = 160;
 const CAVE_SEED: u32 = 0xa317_621b;
 pub(super) const ENTRANCE_RADIUS: i32 = 3;
+pub(super) const ISLAND_CELL: f32 = 768.0;
+const ISLAND_SEED: u32 = 0x79d2_1395;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CavePolicy {
+    Allowed,
+    UndergroundOnly { min_cover: usize },
+    Disabled,
+}
+
+impl CavePolicy {
+    pub(super) fn shafts_allowed(self) -> bool {
+        matches!(self, Self::Allowed)
+    }
+}
 
 // Keep centers in the middle half of their cell, so a finite footprint never needs neighbor lookups.
 fn candidate(seed: u32, x: f32, z: f32, side: f32, odds: u32) -> Option<(u32, f32, f32)> {
@@ -54,9 +69,9 @@ pub(super) fn cave(
     x: f32,
     z: f32,
     height: usize,
-    allowed: bool,
+    policy: CavePolicy,
 ) -> Option<Range<usize>> {
-    cave_at_step(seed, x, z, height, allowed, 1)
+    cave_at_step(seed, x, z, height, policy, 1)
 }
 
 pub(super) fn cave_at_step(
@@ -64,10 +79,10 @@ pub(super) fn cave_at_step(
     x: f32,
     z: f32,
     height: usize,
-    allowed: bool,
+    policy: CavePolicy,
     step: i32,
 ) -> Option<Range<usize>> {
-    if !allowed {
+    if matches!(policy, CavePolicy::Disabled) {
         return None;
     }
     let (hash, dx, dz) = candidate(seed ^ CAVE_SEED, x, z, CAVE_CELL as f32, 3)?;
@@ -86,9 +101,16 @@ pub(super) fn cave_at_step(
     if half == 0 || center < half + 6 {
         return None;
     }
+    let floor = center - half;
     // A single wider cell would turn a narrow shaft into a square pit.
-    let entrance = step <= 2 * ENTRANCE_RADIUS && in_entrance(hash, dx, dz);
-    Some(center - half..if entrance { height } else { center + half })
+    let entrance = matches!(policy, CavePolicy::Allowed)
+        && step <= 2 * ENTRANCE_RADIUS
+        && in_entrance(hash, dx, dz);
+    let mut top = if entrance { height } else { center + half };
+    if let CavePolicy::UndergroundOnly { min_cover } = policy {
+        top = top.min(height.saturating_sub(min_cover));
+    }
+    (top > floor).then_some(floor..top)
 }
 
 fn in_entrance(hash: u32, dx: f32, dz: f32) -> bool {
@@ -133,8 +155,37 @@ pub(super) fn any_entrance(
     false
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct IslandSite {
+    pub center_x: f32,
+    pub center_z: f32,
+    pub center_y: f32,
+    pub radius_x: f32,
+    pub radius_z: f32,
+}
+
+pub(super) fn island_cell(x: f32, z: f32) -> (i32, i32) {
+    (
+        (x / ISLAND_CELL).floor() as i32,
+        (z / ISLAND_CELL).floor() as i32,
+    )
+}
+
+pub(super) fn island_site(seed: u32, cx: i32, cz: i32) -> Option<IslandSite> {
+    let (hash, dx, dz) = candidate_offset(seed ^ ISLAND_SEED, cx, cz, ISLAND_CELL, 8)?;
+    Some(IslandSite {
+        center_x: cx as f32 * ISLAND_CELL + dx,
+        center_z: cz as f32 * ISLAND_CELL + dz,
+        center_y: 365.0 + (hash >> 27) as f32,
+        radius_x: 40.0,
+        radius_z: 30.0,
+    })
+}
+
 pub(super) fn island(seed: u32, x: f32, z: f32) -> Option<(f32, f32)> {
-    let (hash, dx, dz) = candidate(seed ^ 0x79d2_1395, x, z, 768.0, 8)?;
-    let r2 = (dx / 40.0).powi(2) + (dz / 30.0).powi(2);
-    (r2 < 1.0).then(|| (365.0 + (hash >> 27) as f32, 22.0 * (1.0 - r2)))
+    let (cx, cz) = island_cell(x, z);
+    let site = island_site(seed, cx, cz)?;
+    let r2 = ((x - site.center_x) / site.radius_x).powi(2)
+        + ((z - site.center_z) / site.radius_z).powi(2);
+    (r2 < 1.0).then(|| (site.center_y, 22.0 * (1.0 - r2)))
 }

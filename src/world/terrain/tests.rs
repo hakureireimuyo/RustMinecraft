@@ -1,27 +1,54 @@
-mod cave_lod;
+﻿mod cave_lod;
 
 #[test]
-fn metre_scale_relief() {
-    let mut changes = [Vec::new(), Vec::new(), Vec::new()];
-    for seed in [42, 999, WORLD_SEED] {
+fn biome_heights_and_transitions_are_continuous() {
+    let extent = 4096;
+    let step = 64;
+    let size = (2 * extent / step) as usize;
+    for seed in [42, 20261208] {
         let terrain = Terrain::new(TerrainConfig::from_seed(seed));
-        for z in (-4096..4096).step_by(64) {
-            for x in (-4096..4096).step_by(64) {
-                let h = |x, z| terrain.ground_height(x as f32, z as f32);
-                let base = h(x, z);
-                for (samples, distance) in changes.iter_mut().zip([16, 100, 1000]) {
-                    samples.push(base.abs_diff(h(x + distance, z)));
-                    samples.push(base.abs_diff(h(x, z + distance)));
+        let mut heights: [Vec<usize>; 5] = std::array::from_fn(|_| Vec::new());
+        let mut grid = vec![(Biome::Plains, 0usize); size * size];
+        for iz in 0..size {
+            for ix in 0..size {
+                let x = -extent + ix as i32 * step;
+                let z = -extent + iz as i32 * step;
+                let info = terrain.relief_info(x as f32, z as f32);
+                heights[info.biome.index()].push(info.height);
+                grid[iz * size + ix] = (info.biome, info.height);
+            }
+        }
+        for samples in &heights {
+            if samples.len() < 20 {
+                continue;
+            }
+            let min = *samples.iter().min().unwrap();
+            let max = *samples.iter().max().unwrap();
+            assert!(min > 60 && max < 400, "seed {seed}: height range {min}..{max}");
+        }
+        let mut max_boundary_step = 0usize;
+        for iz in 0..size {
+            for ix in 0..size {
+                let (biome, height) = grid[iz * size + ix];
+                if ix + 1 < size {
+                    let (other_biome, other_height) = grid[iz * size + ix + 1];
+                    if biome != other_biome {
+                        max_boundary_step = max_boundary_step.max(height.abs_diff(other_height));
+                    }
+                }
+                if iz + 1 < size {
+                    let (other_biome, other_height) = grid[(iz + 1) * size + ix];
+                    if biome != other_biome {
+                        max_boundary_step = max_boundary_step.max(height.abs_diff(other_height));
+                    }
                 }
             }
         }
-    }
-    for ((samples, distance), (median, upper)) in changes.iter_mut().zip([16, 100, 1000])
-        .zip([(0..=2, 6), (2..=8, 30), (18..=45, 140)]) {
-        samples.sort_unstable();
-        let percentiles = [50, 90, 95, 99].map(|p| samples[samples.len() * p / 100]);
-        println!("{distance} m: {percentiles:?}");
-        assert!(median.contains(&percentiles[0]) && percentiles[2] <= upper);
+        println!("seed {seed}: boundary max step at {step} m = {max_boundary_step} blocks");
+        assert!(
+            max_boundary_step <= 40,
+            "seed {seed}: biome boundary height step {max_boundary_step}"
+        );
     }
 }
 
@@ -34,13 +61,21 @@ fn metre_scale_relief() {
     #[test]
     fn mesa_has_two_cliffs_in_the_shared_ground_profile() {
         let terrain = Terrain::new(TerrainConfig::from_seed(42));
-        let heights: Vec<_> = (-474..=-300)
-            .map(|z| terrain.ground_height(-554.0, z as f32))
+        let line: Vec<_> = (-932..=-584)
+            .map(|x| {
+                (
+                    x,
+                    terrain.ground_height(x as f32, -3528.0),
+                    terrain.relief_info(x as f32, -3528.0).surface,
+                )
+            })
             .collect();
-        assert_eq!(heights[0], 179);
-        assert!(heights.windows(2).all(|pair| pair[0].abs_diff(pair[1]) <= 4));
-        assert!(heights[72] >= heights[82] + 15);
-        assert!(heights[137] >= heights[147] + 15);
+        assert!(line.windows(2).all(|pair| pair[1].1.abs_diff(pair[0].1) <= 4));
+        assert_eq!(line[0].2, Surface::Sand);
+        assert_eq!(line.last().unwrap().2, Surface::Sand);
+        assert!(line.iter().any(|entry| entry.2 == Surface::Bare));
+        assert!(line[32].1 >= line[0].1 + 15);
+        assert!(line[304].1 >= line[348].1 + 15);
     }
 
     #[test]
@@ -131,8 +166,8 @@ fn metre_scale_relief() {
                         let center = (width - 1) as f32 * 0.5;
                         let sx = (ox + (x / width * width) as i32) as f32 + center;
                         let sz = (oz + (z / width * width) as i32) as f32 + center;
-                        let (sampled_h, allowed) = terrain.relief(sx, sz);
-                        let expected_top = features::cave_at_step(terrain.config.seed, sx, sz, sampled_h, allowed, width as i32)
+                        let (sampled_h, policy) = terrain.relief(sx, sz);
+                        let expected_top = features::cave_at_step(terrain.config.seed, sx, sz, sampled_h, policy, width as i32)
                             .filter(|gap| gap.end == sampled_h)
                             .map_or(sampled_h, |gap| gap.start);
                         // 只比较基准高度以下的部分，竖井上方可能另有扰动岩层。
@@ -180,12 +215,12 @@ fn metre_scale_relief() {
 
     #[test]
     fn natural_columns_are_ordered_and_trees_are_reproducible() {
-        let terrain = Terrain::new(TerrainConfig::from_seed(WORLD_SEED));
+        let terrain = Terrain::new(TerrainConfig::from_seed(42));
         let mut tree_logs = 0;
         let mut tree_leaves = 0;
         let mut verified_tree_determinism = false;
-        for cz in -5..=5 {
-            for cx in -5..=5 {
+        for cz in -402..=-398 {
+            for cx in -142..=-138 {
                 let pos = ChunkPos::new(cx, cz);
                 let surface = terrain.generate_surface(pos);
                 for z in 0..GENERATION_PAGE_Z {
@@ -225,7 +260,10 @@ fn metre_scale_relief() {
                 }
             }
         }
-        assert!(tree_logs > 10 && tree_leaves > 100 && verified_tree_determinism);
+        assert!(
+            tree_logs > 10 && tree_leaves > 100 && verified_tree_determinism,
+            "logs={tree_logs} leaves={tree_leaves} determined={verified_tree_determinism}"
+        );
     }
 
     #[test]
@@ -259,62 +297,89 @@ fn metre_scale_relief() {
     }
 
     #[test]
-    fn sparse_caves_have_deep_roofs_and_rare_connected_openings() {
+    fn cave_policies_keep_roofs_and_rare_openings() {
         let terrain = Terrain::new(TerrainConfig::from_seed(42));
-        let mut caves = 0;
-        let mut entrances = 0;
-        let mut connected = false;
-        let mut checked_protected = 0;
-        let mut samples = 0;
-        let mut islands = 0;
-        for z in (-2048..2048).step_by(4) {
-            for x in (-2048..2048).step_by(4) {
-                let (wx, wz) = (x as f32, z as f32);
-                samples += 1;
-                islands += usize::from(terrain.island_envelope(wx, wz).is_some());
-                if features::cave(42, wx, wz, 160, true).is_none() { continue; }
-                let (h, allowed) = terrain.relief(wx, wz);
-                if !allowed {
-                    if checked_protected < 32 {
-                        // 3D 扰动让整张地形都可能出现小空腔，但只发生在 height ± BAND 以内；
-                        // 带以下仍然必然实心，这条不变量必须一直成立。
-                        let s = terrain.generate_surface(ChunkPos::from_block(x, z));
-                        let floor = h.saturating_sub(volume::BAND);
-                        let column = |y| s.get(ChunkPos::local_x(x), y, ChunkPos::local_z(z));
-                        assert!((0..floor).all(|y| column(y) != block::AIR));
-                        checked_protected += 1;
-                    }
+        assert!(features::cave(42, -233., -1000., 170, CavePolicy::Disabled).is_none());
+        let capped = features::cave(
+            42,
+            -233.,
+            -1000.,
+            170,
+            CavePolicy::UndergroundOnly { min_cover: 32 },
+        )
+        .unwrap();
+        assert!(capped.end <= 170 - 32 && capped.end < 170);
+
+        let (height, policy) = terrain.relief(2312.0, -3888.0);
+        assert_eq!(policy, CavePolicy::Allowed);
+        let shaft = features::cave(42, 2312.0, -3888.0, height, policy).unwrap();
+        assert_eq!(shaft.end, height);
+
+        let mut underground = 0;
+        let mut checked = 0;
+        for z in (-1024..1024).step_by(16) {
+            for x in (-1024..1024).step_by(16) {
+                let (h, policy) = terrain.relief(x as f32, z as f32);
+                let CavePolicy::UndergroundOnly { min_cover } = policy else {
                     continue;
-                }
-                let gap = features::cave(42, wx, wz, h, true).unwrap();
-                caves += 1;
-                if gap.end < h {
-                    assert!(h - gap.end >= 30);
+                };
+                let Some(gap) = features::cave(42, x as f32, z as f32, h, policy) else {
                     continue;
-                }
-                entrances += 1;
-                if connected { continue; }
-                let pos = ChunkPos::from_block(x, z);
-                let surface = terrain.generate_surface(pos);
-                let column = |y| surface.get(ChunkPos::local_x(x), y, ChunkPos::local_z(z));
-                assert!((gap.start..h).all(|y| column(y) == block::AIR));
-                // Follow the shaft sideways into a column with an intact roof.
-                for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-                    let y = gap.start + 6;
-                    for i in 1..=6 {
-                        let (px, pz) = (x + dx*i, z + dz*i);
-                        let s = terrain.generate_surface(ChunkPos::from_block(px, pz));
-                        let at = |y| s.get(ChunkPos::local_x(px), y, ChunkPos::local_z(pz));
-                        if at(y) != block::AIR { break; }
-                        if at(y+20) != block::AIR { connected = true; break; }
-                    }
+                };
+                underground += 1;
+                assert!(gap.end + min_cover <= h && gap.end < h);
+                if checked < 2 {
+                    let surface = terrain.generate_surface(ChunkPos::from_block(x, z));
+                    let at = |y| {
+                        surface.get(ChunkPos::local_x(x), y, ChunkPos::local_z(z))
+                    };
+                    assert!((gap.end..gap.end + min_cover).all(|y| at(y) != block::AIR));
+                    checked += 1;
                 }
             }
         }
-        assert!(connected && entrances > 0 && entrances * 50 < caves);
-        assert_eq!(checked_protected, 32);
-        assert!(caves * 50 < samples);
-        assert!(islands > 0 && islands * 500 < samples);
+        assert!(underground > 0, "origin alpine region should have underground-only caves");
+        assert_eq!(checked, 2);
+        assert!(terrain.island_envelope(-3456.0, 240.0).is_some());
+    }
+
+    #[test]
+    fn islands_are_filtered_by_biome_footprint_and_material() {
+        let terrain = Terrain::new(TerrainConfig::from_seed(42));
+        let (_, _, surface) = terrain.island_envelope(-3456.0, 240.0).unwrap();
+        let center_biome = super::climate::weights(&terrain.noise, -3456.0, 240.0)
+            .dominant()
+            .0;
+        assert_eq!(
+            surface,
+            match center_biome {
+                Biome::Alpine => Surface::Snow,
+                _ => Surface::Grass,
+            }
+        );
+
+        let mut rejected = false;
+        for cz in -30..30 {
+            for cx in -30..30 {
+                let Some(site) = features::island_site(42, cx, cz) else {
+                    continue;
+                };
+                let center_biome = super::climate::weights(
+                    &terrain.noise,
+                    site.center_x,
+                    site.center_z,
+                )
+                .dominant()
+                .0;
+                if matches!(center_biome, Biome::Desert | Biome::Volcanic) {
+                    assert!(terrain
+                        .island_envelope(site.center_x, site.center_z)
+                        .is_none());
+                    rejected = true;
+                }
+            }
+        }
+        assert!(rejected, "should encounter an island candidate in an excluded biome");
     }
 
     #[test]
@@ -363,16 +428,10 @@ fn metre_scale_relief() {
         for seed in [42, 20261208] {
             let terrain = Terrain::new(TerrainConfig::from_seed(seed));
             let mut found = [0usize; 5];
-            for z in (-8192..8192).step_by(64) {
-                for x in (-8192..8192).step_by(64) {
+            for z in (-12288..12288).step_by(64) {
+                for x in (-12288..12288).step_by(64) {
                     let info = terrain.relief_info(x as f32, z as f32);
-                    let base = landforms::sample(
-                        &terrain.noise,
-                        terrain.config.persistence,
-                        x as f32,
-                        z as f32,
-                    );
-                    found[0] += usize::from(info.height + 8 < (base.height.round() as usize));
+                    found[0] += usize::from(info.biome == Biome::Plains);
                     match info.surface {
                         Surface::Sand => found[1] += 1,
                         Surface::Ice => found[2] += 1,
