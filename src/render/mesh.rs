@@ -27,6 +27,8 @@ pub struct SharedMesh {
 
 /// 分页共享顶点/索引池：大缓冲按范围复用，替换旧网格先延迟退休再回收。
 pub struct SharedMeshPool {
+    #[cfg(test)]
+    pub(super) fail_at_write: Option<u64>,
     vertices: RangePool,
     indices: RangePool,
     vertex_pages: Vec<wgpu::Buffer>,
@@ -46,6 +48,8 @@ pub struct SharedMeshPoolStats {
 impl SharedMeshPool {
     pub fn new() -> Self {
         Self {
+            #[cfg(test)]
+            fail_at_write: None,
             vertices: RangePool::new(SHARED_VERTEX_PAGE_BYTES, SHARED_ALIGNMENT),
             indices: RangePool::new(SHARED_INDEX_PAGE_BYTES, SHARED_ALIGNMENT),
             vertex_pages: Vec::new(),
@@ -83,6 +87,11 @@ impl SharedMeshPool {
         vertices: &[Vertex],
         indices: &[u32],
     ) -> Option<SharedMesh> {
+        #[cfg(test)]
+        if self.fail_at_write == Some(self.writes) {
+            self.fail_at_write = None;
+            return None;
+        }
         let vertex_bytes = (vertices.len() * std::mem::size_of::<Vertex>()) as u64;
         let index_bytes = (indices.len() * std::mem::size_of::<u32>()) as u64;
         if vertex_bytes == 0 || index_bytes == 0 {

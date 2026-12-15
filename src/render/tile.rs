@@ -189,3 +189,89 @@ impl super::Renderer {
         self.tile_keys.clone()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::render::Renderer;
+    use crate::settings::Settings;
+    use crate::texture::MaterialLibrary;
+    use std::path::Path;
+
+    #[test]
+    #[ignore = "需要可用的 wgpu 离屏设备"]
+    fn tile_upload_rollback_and_recovery_across_camera_jumps() {
+        let gpu = GpuContext::headless(320, 180);
+        let names: Vec<_> = crate::world::block::names().collect();
+        let materials = MaterialLibrary::load(&names, Path::new("assets"), None).unwrap();
+        let mut renderer = Renderer::new(
+            &gpu,
+            materials,
+            &Settings::default(),
+            crate::render::RendererOptions {
+                preview: false,
+                greedy: true,
+                post: false,
+                terrain_seed: 42,
+            },
+        );
+        let mut world = World::new(42);
+        let mut camera = Camera::new(Vec3::new(-1.0, 100.0, -1.0), 0.0, -0.5);
+        let settle = |renderer: &mut Renderer, world: &mut World, camera: &Camera| {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            loop {
+                renderer.update_tiles(&gpu, world, camera, 96.0);
+                if world.tile_scheduler().convergence_status(0).converged
+                    && renderer.tile_retry_at.is_none()
+                {
+                    break;
+                }
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            let selection = world.tile_scheduler().visible_selection();
+            assert!(!selection.leaves.is_empty());
+            assert_eq!(renderer.tile_meshes.len(), selection.leaves.len());
+            for key in selection.leaves {
+                assert!(renderer.tile_meshes[&key].mesh.index_count > 0);
+            }
+        };
+        settle(&mut renderer, &mut world, &camera);
+        camera.position.x = 1.0;
+        settle(&mut renderer, &mut world, &camera);
+        let snapshot = |renderer: &Renderer| {
+            renderer.tile_meshes.iter().map(|(&key, tile)| {
+                (key, (tile.mesh.vertex, tile.mesh.index, tile.origin_slot))
+            }).collect::<HashMap<_, _>>()
+        };
+        let before = snapshot(&renderer);
+        let committed = renderer.tile_keys();
+        camera.position.x = 4096.0;
+        // 预先交付整批摘要，确保失败发生在同一批的第二次上传。
+        let scheduler = world.tile_scheduler_mut();
+        let config = TileSelectionConfig::for_view(
+            camera.position.to_array(), 180.0, camera.fov_y, 96.0, 512, 4096,
+        );
+        scheduler.set_view(config);
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            scheduler.advance(deadline);
+            if scheduler.convergence_status(0).converged {
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        renderer.tile_pool.fail_at_write = Some(renderer.tile_pool.stats().writes + 1);
+        renderer.update_tiles(&gpu, &mut world, &camera, 96.0);
+        assert!(renderer.tile_retry_at.is_some());
+        assert_eq!(renderer.tile_keys(), committed);
+        assert_eq!(snapshot(&renderer), before);
+        renderer.tile_retry_at = Some(Instant::now());
+        settle(&mut renderer, &mut world, &camera);
+        assert_ne!(renderer.tile_keys(), committed);
+        camera.position.x = 1.0;
+        settle(&mut renderer, &mut world, &camera);
+        assert_eq!(renderer.tile_keys(), committed);
+    }
+}
