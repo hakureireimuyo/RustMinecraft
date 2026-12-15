@@ -23,7 +23,7 @@ use super::{ISLAND_GAP, Terrain};
 
 const GRID: usize = TILE_SAMPLE_CELLS + 1;
 const MAX_GRID_LAYERS: usize = 4;
-pub const TILE_SUMMARY_VERSION: u16 = 1;
+pub const TILE_SUMMARY_VERSION: u16 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TileKey {
@@ -106,6 +106,14 @@ pub struct TileLayerGrid {
     pub top: Vec<u16>,
     /// 33×33 该层底面高度。
     pub bottom: Vec<u16>,
+    /// 单一材质只保存一项，混合材质按采样列索引。
+    pub materials: Vec<BlockId>,
+}
+
+impl TileLayerGrid {
+    fn material(&self, index: usize) -> BlockId {
+        self.materials[if self.materials.len() == 1 { 0 } else { index }]
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -136,6 +144,7 @@ impl TileSummary {
                 .map(|layer| {
                     layer.top.capacity() * size_of::<u16>()
                         + layer.bottom.capacity() * size_of::<u16>()
+                        + layer.materials.capacity() * size_of::<BlockId>()
                 })
                 .sum::<usize>()
     }
@@ -539,14 +548,14 @@ fn summarize(sampler: &impl TileColumnSampler, key: TileKey) -> TileSummary {
     let mut accum = Accum::new();
     let mut spans = Vec::with_capacity(4);
     let mut height_grid = vec![0u16; GRID * GRID];
-    let mut vertex_columns: Vec<Vec<(u16, u16)>> = Vec::with_capacity(GRID * GRID);
+    let mut vertex_columns = Vec::with_capacity(GRID * GRID);
 
     for iz in 0..GRID {
         for ix in 0..GRID {
             let wx = (ox + ix as i32 * step) as f32;
             let wz = (oz + iz as i32 * step) as f32;
             height_grid[iz * GRID + ix] = accum.sample(sampler, wx, wz, &mut spans);
-            vertex_columns.push(spans.iter().map(|span| (span.start, span.end)).collect());
+            vertex_columns.push(spans.clone());
         }
     }
     let layer_count = vertex_columns
@@ -559,13 +568,23 @@ fn summarize(sampler: &impl TileColumnSampler, key: TileKey) -> TileSummary {
     for layer_index in 0..layer_count {
         let mut top = vec![0u16; GRID * GRID];
         let mut bottom = vec![0u16; GRID * GRID];
+        let mut materials = Vec::new();
         for (vertex, column) in vertex_columns.iter().enumerate() {
-            if let Some(&(start, end)) = column.get(layer_index) {
-                bottom[vertex] = start;
-                top[vertex] = end;
+            if let Some(span) = column.get(layer_index) {
+                bottom[vertex] = span.start;
+                top[vertex] = span.end;
+                let material = span.material(span.end - 1);
+                if materials.is_empty() {
+                    materials.push(material);
+                } else if materials.len() == 1 && materials[0] != material {
+                    materials.resize(GRID * GRID, materials[0]);
+                }
+                if materials.len() > 1 {
+                    materials[vertex] = material;
+                }
             }
         }
-        layers.push(TileLayerGrid { top, bottom });
+        layers.push(TileLayerGrid { top, bottom, materials });
     }
 
     let mut max_height_delta = 0u16;

@@ -145,6 +145,8 @@ pub fn build_visible_tile_mesh(summary: &TileSummary, mask: &NearMask) -> TileMe
                 if h00 == 0 || h10 == 0 || h01 == 0 || h11 == 0 {
                     continue;
                 }
+                let material = summary.layers.get(layer_index)
+                    .map_or(material, |layer| layer.material(iz * GRID + ix));
                 let x0 = u16::try_from(ix * step).expect("瓦片边长超出 u16");
                 let x1 = u16::try_from((ix + 1) * step).expect("瓦片边长超出 u16");
                 let z0 = u16::try_from(iz * step).expect("瓦片边长超出 u16");

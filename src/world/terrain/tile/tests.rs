@@ -53,6 +53,29 @@ fn tile_keys_cover_parent_children_and_negative_origins() {
 }
 
 #[test]
+fn tile_materials_follow_individual_columns_and_compress_uniform_layers() {
+    struct Mixed;
+    impl TileColumnSampler for Mixed {
+        fn height_limit(&self) -> usize { 64 }
+        fn sample(&self, x: f32, _: f32, spans: &mut Vec<SolidSpan>) {
+            spans.clear();
+            push_span(spans, 0, 10, x < 16.0);
+            push_span(spans, 30, 32, false);
+        }
+    }
+    let summary = summarize(&Mixed, TileKey::new(0, 0, 0));
+    assert_eq!(summary.layers[0].material(15), block::GRASS);
+    assert_eq!(summary.layers[0].material(16), block::STONE);
+    assert_eq!(summary.layers[1].materials, vec![block::STONE]);
+    let mesh = mesh::build_tile_mesh(&summary);
+    for quad in mesh.vertices.chunks_exact(4).filter(|q| q[0].packed & 7 == 2) {
+        let [x, y, ..] = quad[0].pos;
+        let expected = if y == 10 && x < 16 { block::GRASS } else { block::STONE };
+        assert_eq!((quad[0].packed >> 8) as u16, expected);
+    }
+}
+
+#[test]
 fn generated_tile_summary_is_deterministic_and_shared_edges_match() {
     let terrain = Terrain::new(TerrainConfig::from_seed(42));
     let key = TileKey::new(1, 0, 0);

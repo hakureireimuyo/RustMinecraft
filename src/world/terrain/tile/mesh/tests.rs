@@ -208,10 +208,12 @@ fn partial_floating_layer_only_emits_present_cells_and_underside() {
             crate::world::terrain::tile::TileLayerGrid {
                 top: vec![10; grid],
                 bottom: vec![0; grid],
+                materials: vec![block::GRASS],
             },
             crate::world::terrain::tile::TileLayerGrid {
                 top: island_top,
                 bottom: island_bottom,
+                materials: vec![block::STONE],
             },
         ],
         min_height: 10,
@@ -286,10 +288,12 @@ fn multi_layer_summary_emits_top_and_floating_bottom_faces() {
             crate::world::terrain::tile::TileLayerGrid {
                 top: vec![10; grid],
                 bottom: vec![0; grid],
+                materials: vec![block::GRASS],
             },
             crate::world::terrain::tile::TileLayerGrid {
                 top: vec![30; grid],
                 bottom: vec![20; grid],
+                materials: vec![block::STONE],
             },
         ],
         min_height: 10,
