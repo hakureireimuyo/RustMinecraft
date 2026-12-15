@@ -94,6 +94,15 @@ impl RangePool {
         self.pages.len()
     }
 
+    /// 只裁剪连续空闲的尾页，保证在用网格的页号稳定。
+    pub fn trim_empty_tail(&mut self) {
+        while self.pages.last().is_some_and(|page| {
+            page.free.as_slice() == [(0, self.page_size)]
+        }) {
+            self.pages.pop();
+        }
+    }
+
     pub fn alloc(&mut self, len: u64) -> Option<PoolAlloc> {
         if len == 0 {
             return None;
@@ -252,6 +261,32 @@ impl RangePool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trimming_waits_for_retirement_and_preserves_live_page_handles() {
+        let mut pool = RangePool::new(256, 16);
+        let first = pool.alloc(256).unwrap();
+        let middle = pool.alloc(256).unwrap();
+        let tail = pool.alloc(256).unwrap();
+        assert!(pool.free(middle));
+        pool.release_after(tail, 5);
+        pool.reclaim(6, 2);
+        pool.trim_empty_tail();
+        assert_eq!(pool.page_count(), 3);
+        pool.reclaim(7, 2);
+        pool.trim_empty_tail();
+        assert_eq!(pool.stats().capacity_bytes, 256);
+        assert_eq!(pool.stats().peak_used_bytes, 768);
+        let replacement = pool.alloc(256).unwrap();
+        assert_eq!(replacement.page, middle.page);
+        assert_ne!(replacement.generation, middle.generation);
+        assert!(!pool.free(middle));
+        assert_eq!(pool.stats().used_bytes, 512);
+        assert!(pool.free(first));
+        assert!(pool.free(replacement));
+        pool.trim_empty_tail();
+        assert_eq!(pool.page_count(), 0);
+    }
 
     #[test]
     fn allocations_reuse_freed_ranges_and_coalesce() {

@@ -152,6 +152,10 @@ impl SharedMeshPool {
     pub fn reclaim(&mut self, frame: u64) {
         self.vertices.reclaim(frame, SHARED_RETIRE_DELAY_FRAMES);
         self.indices.reclaim(frame, SHARED_RETIRE_DELAY_FRAMES);
+        self.vertices.trim_empty_tail();
+        self.indices.trim_empty_tail();
+        self.vertex_pages.truncate(self.vertices.page_count());
+        self.index_pages.truncate(self.indices.page_count());
     }
 
     pub fn bind(&self, pass: &mut wgpu::RenderPass<'_>, mesh: &SharedMesh) {
