@@ -63,7 +63,7 @@ fn far_caves_match_undisturbed_ground_and_preserve_island_layers() {
     for (x, z) in [(-271, -207), (-270, -207), (741, -1886), (-160, 0)] {
         let page = terrain.generate_surface(ChunkPos::from_block(x, z));
         let exact = page.column(ChunkPos::local_x(x), ChunkPos::local_z(z));
-        terrain.sample_far_column(x as f32, z as f32, &mut spans);
+        terrain.sample_far_column(x as f32, z as f32, 1, &mut spans);
         assert_eq!(spans, exact, "({x},{z})");
         assert_eq!(
             tile_ranges(&terrain, x, z),
@@ -87,6 +87,41 @@ fn far_caves_match_undisturbed_ground_and_preserve_island_layers() {
 fn gap_at(terrain: &Terrain, x: i32, z: i32) -> Option<std::ops::Range<usize>> {
     let (height, allowed) = terrain.relief(x as f32, z as f32);
     features::cave(terrain.config.seed, x as f32, z as f32, height, allowed)
+}
+
+#[test]
+fn wide_cells_preserve_the_chamber_and_signal_a_missed_shaft() {
+    let terrain = Terrain::new(TerrainConfig::from_seed(42));
+    let mut spans = Vec::new();
+    for step in [8, 16, 32, 64, 128] {
+        assert!(!terrain.sample_far_column(-270.0, -207.0, step, &mut spans));
+        assert_eq!(spans.len(), 2);
+        assert_eq!(spans[0].end, 153);
+        assert_eq!(spans[1].end, 201);
+    }
+    let key = tile::TileKey::new(3, -2, -1);
+    let mut summary = terrain.tile_summary(key);
+    assert_eq!(summary.error.entrance_error, 6);
+    // Isolate the entrance signal from other relief in this tile.
+    summary.error.max_height_delta = 0;
+    let mut config = tile::TileSelectionConfig {
+        camera: [-512.0, 100.0, 1500.0],
+        viewport_height_px: 1080.0,
+        vertical_fov_rad: 70.0f32.to_radians(),
+        view_radius_blocks: 4096.0,
+        near_clusters: Default::default(),
+        world_height: 512,
+        max_tiles: 64,
+        near_plane_blocks: 0.5,
+    };
+    assert!(tile::tile_needs_refine(&config, 770.0, key, &summary));
+    config.camera[2] = 3000.0;
+    assert!(!tile::tile_needs_refine(&config, 770.0, key, &summary));
+    summary.error.max_height_delta = 166;
+    assert!(!tile::tile_needs_refine(&config, 770.0, key, &summary));
+    config.camera[2] = 1500.0;
+    summary.error.entrance_error = 0;
+    assert!(tile::tile_needs_refine(&config, 770.0, key, &summary));
 }
 
 // Search through face-adjacent air. A shaft must reach both sky and a roofed
@@ -160,6 +195,17 @@ fn cave_sampling_survey() {
         }
     }
     let mut hits = [0; STEPS.len()];
+    let mut candidates = HashSet::new();
+    features::any_entrance(42, [-1920, -1920], 3840, |x, z| {
+        let (height, allowed) = terrain.relief(x as f32, z as f32);
+        if features::cave(42, x as f32, z as f32, height, allowed)
+            .is_some_and(|gap| gap.end == height)
+        {
+            assert!(candidates.insert((x, z)));
+        }
+        false
+    });
+    assert_eq!(candidates, shafts.values().flatten().copied().collect());
     let mut direct_hits = [0; STEPS.len()];
     let mut open = 0;
     let mut checked = 0;
@@ -169,7 +215,7 @@ fn cave_sampling_survey() {
         for &(x, z) in columns {
             let page = terrain.generate_surface(ChunkPos::from_block(x, z));
             let exact = page.column(ChunkPos::local_x(x), ChunkPos::local_z(z));
-            terrain.sample_far_column(x as f32, z as f32, &mut spans);
+            terrain.sample_far_column(x as f32, z as f32, 1, &mut spans);
             let height = terrain.ground_height(x as f32, z as f32);
             let roof = |column: &[SolidSpan]| {
                 let mut layers = column.iter().filter(|span| {
@@ -197,6 +243,13 @@ fn cave_sampling_survey() {
                 exact.last().unwrap().end as usize == floor && connected(&terrain, x, z)
             })
             .collect();
+        if let Some(&(x, z)) = direct.first() {
+            for level in 3..=5 {
+                let width = crate::lod::tile_width_blocks(level);
+                let key = tile::TileKey::new(level, x.div_euclid(width), z.div_euclid(width));
+                assert_eq!(terrain.tile_summary(key).error.entrance_error, 6, "{key:?}");
+            }
+        }
         for (i, step) in STEPS.iter().enumerate() {
             let on_grid = |(x, z): &(i32, i32)| x % step == 0 && z % step == 0;
             hits[i] += usize::from(columns.iter().any(on_grid));

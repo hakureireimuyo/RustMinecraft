@@ -103,23 +103,26 @@ impl Terrain {
             for x in (0..GENERATION_PAGE_X).step_by(step) {
                 let wx = (ox + x as i32) as f32 + (step - 1) as f32 * 0.5;
                 let wz = (oz + z as i32) as f32 + (step - 1) as f32 * 0.5;
-                self.sample_far_column(wx, wz, &mut spans);
+                self.sample_far_column(wx, wz, step as i32, &mut spans);
                 surface.push_column(&spans);
             }
         }
         surface
     }
 
-    fn sample_far_column(&self, wx: f32, wz: f32, spans: &mut Vec<SolidSpan>) {
+    /// 返回竖井是否穿过地面及扰动岩层。空岛单独叠加。
+    fn sample_far_column(&self, wx: f32, wz: f32, step: i32, spans: &mut Vec<SolidSpan>) -> bool {
         let (height, caves_allowed) = self.relief(wx, wz);
         spans.clear();
         push_span(spans, 0, height, true);
-        if let Some(gap) = features::cave(self.config.seed, wx, wz, height, caves_allowed) {
+        let mut open = false;
+        if let Some(gap) = features::cave_at_step(self.config.seed, wx, wz, height, caves_allowed, step) {
             let shaft = gap.end == height;
             carve(spans, gap);
             if shaft && self.config.wobble {
                 self.append_shaft_roof(wx, wz, height, spans);
             }
+            open = shaft && spans.len() == 1;
         }
         // 岛底间距以挖洞前的基准高度计算，避免岛体随洞底下沉。
         if let Some((center, thickness)) = self.island_envelope(wx, wz) {
@@ -129,6 +132,7 @@ impl Terrain {
             let hi = ((center + thickness / 1.5).ceil() as usize).min(self.config.height);
             push_span(spans, lo, hi, true);
         }
+        open
     }
 
     // 竖井只挖到基准高度。上方的扰动仍可能封住入口，按同一采样坐标检查。

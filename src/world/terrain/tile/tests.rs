@@ -19,6 +19,7 @@ fn synthetic_summary(key: TileKey, error: u16) -> TileSummary {
         material_weights: vec![(block::GRASS, 1.0)],
         error: TileError {
             max_height_delta: error,
+            entrance_error: 0,
             missing_solid_samples: 0,
             probes: 1,
         },

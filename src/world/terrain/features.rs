@@ -1,15 +1,24 @@
 use super::cell_hash;
 use std::ops::Range;
 
+const CAVE_CELL: i32 = 160;
+const CAVE_SEED: u32 = 0xa317_621b;
+pub(super) const ENTRANCE_RADIUS: i32 = 3;
+
 // Keep centers in the middle half of their cell, so a finite footprint never needs neighbor lookups.
 fn candidate(seed: u32, x: f32, z: f32, side: f32, odds: u32) -> Option<(u32, f32, f32)> {
     let (cx, cz) = ((x / side).floor(), (z / side).floor());
-    let hash = cell_hash(seed, cx as i32, cz as i32);
+    let (hash, dx, dz) = candidate_offset(seed, cx as i32, cz as i32, side, odds)?;
+    Some((hash, x - cx * side - dx, z - cz * side - dz))
+}
+
+fn candidate_offset(seed: u32, cx: i32, cz: i32, side: f32, odds: u32) -> Option<(u32, f32, f32)> {
+    let hash = cell_hash(seed, cx, cz);
     if hash % odds != 0 {
         return None;
     }
     let offset = |bits| side * (0.25 + ((hash >> bits) & 255u32) as f32 / 512.0);
-    Some((hash, x - cx * side - offset(8), z - cz * side - offset(16)))
+    Some((hash, offset(8), offset(16)))
 }
 
 /// 双层台地。轮廓扰动的最大范围小于 256 格，崖线完全位于候选格内。
@@ -35,10 +44,21 @@ pub(super) fn cave(
     height: usize,
     allowed: bool,
 ) -> Option<Range<usize>> {
+    cave_at_step(seed, x, z, height, allowed, 1)
+}
+
+pub(super) fn cave_at_step(
+    seed: u32,
+    x: f32,
+    z: f32,
+    height: usize,
+    allowed: bool,
+    step: i32,
+) -> Option<Range<usize>> {
     if !allowed {
         return None;
     }
-    let (hash, dx, dz) = candidate(seed ^ 0xa317_621b, x, z, 160.0, 3)?;
+    let (hash, dx, dz) = candidate(seed ^ CAVE_SEED, x, z, CAVE_CELL as f32, 3)?;
     let (u, v) = if hash & 0x8000_0000 == 0 {
         (dx, dz)
     } else {
@@ -54,8 +74,51 @@ pub(super) fn cave(
     if half == 0 || center < half + 6 {
         return None;
     }
-    let entrance = hash & 3 == 0 && dx * dx + dz * dz < 9.0;
+    // A single wider cell would turn a narrow shaft into a square pit.
+    let entrance = step <= 2 * ENTRANCE_RADIUS && in_entrance(hash, dx, dz);
     Some(center - half..if entrance { height } else { center + half })
+}
+
+fn in_entrance(hash: u32, dx: f32, dz: f32) -> bool {
+    hash & 3 == 0 && dx * dx + dz * dz < (ENTRANCE_RADIUS * ENTRANCE_RADIUS) as f32
+}
+
+// Visit integer columns in the candidate disks, including partial disks at tile edges.
+pub(super) fn any_entrance(
+    seed: u32,
+    [ox, oz]: [i32; 2],
+    width: i32,
+    mut matches: impl FnMut(i32, i32) -> bool,
+) -> bool {
+    let cells = |start: i32| {
+        start.div_euclid(CAVE_CELL)..=start.saturating_add(width - 1).div_euclid(CAVE_CELL)
+    };
+    let bounds = |center: f32, origin: i32| {
+        let base = center.floor() as i32;
+        let lo = base.saturating_sub(ENTRANCE_RADIUS).max(origin);
+        let hi = base.saturating_add(ENTRANCE_RADIUS).min(origin.saturating_add(width - 1));
+        lo..=hi
+    };
+    for cz in cells(oz) {
+        for cx in cells(ox) {
+            let x = cx as f32 * CAVE_CELL as f32;
+            let z = cz as f32 * CAVE_CELL as f32;
+            let Some((hash, dx, dz)) = candidate_offset(seed ^ CAVE_SEED, cx, cz, CAVE_CELL as f32, 3) else {
+                continue;
+            };
+            if hash & 3 != 0 {
+                continue;
+            }
+            for pz in bounds(z + dz, oz) {
+                for px in bounds(x + dx, ox) {
+                    if in_entrance(hash, px as f32 - x - dx, pz as f32 - z - dz) && matches(px, pz) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
 }
 
 pub(super) fn island(seed: u32, x: f32, z: f32) -> Option<(f32, f32)> {

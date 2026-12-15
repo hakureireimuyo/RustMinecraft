@@ -106,7 +106,7 @@ mod cave_lod;
                         let sx = (ox + (x / width * width) as i32) as f32 + center;
                         let sz = (oz + (z / width * width) as i32) as f32 + center;
                         let (sampled_h, allowed) = terrain.relief(sx, sz);
-                        let expected_top = features::cave(terrain.config.seed, sx, sz, sampled_h, allowed)
+                        let expected_top = features::cave_at_step(terrain.config.seed, sx, sz, sampled_h, allowed, width as i32)
                             .filter(|gap| gap.end == sampled_h)
                             .map_or(sampled_h, |gap| gap.start);
                         // 只比较基准高度以下的部分，竖井上方可能另有扰动岩层。

@@ -272,7 +272,7 @@ impl TileScheduler {
             .leaves
             .iter()
             .filter_map(|key| self.published.get(key))
-            .map(|summary| summary.error.max_height_delta)
+            .map(|summary| summary.error.max_blocks())
             .max()
             .unwrap_or(0);
         let mut unfinished: Vec<TileKey> = self

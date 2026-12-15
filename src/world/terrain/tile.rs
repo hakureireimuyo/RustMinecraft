@@ -19,11 +19,11 @@ use crate::world::block::{self, BlockId};
 use crate::world::scene::Scene;
 use crate::world::surface::SolidSpan;
 
-use super::Terrain;
+use super::{Terrain, features};
 
 const GRID: usize = TILE_SAMPLE_CELLS + 1;
 const MAX_GRID_LAYERS: usize = 4;
-pub const TILE_SUMMARY_VERSION: u16 = 5;
+pub const TILE_SUMMARY_VERSION: u16 = 6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TileKey {
@@ -87,6 +87,8 @@ impl TileKey {
 pub struct TileError {
     /// 阶梯列与子级采样点的最大高度误差，内部空隙的贡献以格宽为限。
     pub max_height_delta: u16,
+    /// 粗格遗漏的竖井入口宽度上界，单位为方块。
+    pub entrance_error: u16,
     /// 探针与当前阶梯列在有无实体上判断相反的样本数。
     pub missing_solid_samples: u16,
     pub probes: u16,
@@ -249,8 +251,13 @@ pub(crate) fn tile_needs_refine(
 ) -> bool {
     let distance = tile_aabb_distance(config.camera, key, summary);
     let target_level = tile_level_for_distance(distance);
+    // A tall cliff can move by half a cell along each axis in one subdivision.
+    // Keep the full vertical discrepancy for diagnostics, but project the smaller
+    // of that discrepancy and the child-origin displacement for selection.
+    let displacement = key.sample_step() as f32 * std::f32::consts::FRAC_1_SQRT_2;
+    let profile_error = f32::from(summary.error.max_height_delta).min(displacement);
     let error_px = projected_error_px(
-        f32::from(summary.error.max_height_delta),
+        profile_error.max(f32::from(summary.error.entrance_error)),
         focal,
         distance,
         config.near_plane_blocks,
@@ -402,15 +409,18 @@ trait TileColumnSampler {
     fn sample(&self, wx: f32, wz: f32, out: &mut Vec<SolidSpan>);
 }
 
-struct GeneratedSampler<'a>(&'a Terrain);
+struct GeneratedSampler<'a> {
+    terrain: &'a Terrain,
+    step: i32,
+}
 
 impl TileColumnSampler for GeneratedSampler<'_> {
     fn height_limit(&self) -> usize {
-        self.0.config.height
+        self.terrain.config.height
     }
 
     fn sample(&self, wx: f32, wz: f32, out: &mut Vec<SolidSpan>) {
-        self.0.sample_far_column(wx, wz, out);
+        self.terrain.sample_far_column(wx, wz, self.step, out);
     }
 }
 
@@ -511,6 +521,10 @@ fn exposed_depth(solid: &[SolidSpan], other: &[SolidSpan]) -> u16 {
 }
 
 impl TileError {
+    fn max_blocks(&self) -> u16 {
+        self.max_height_delta.max(self.entrance_error)
+    }
+
     fn compare_column(&mut self, drawn: &[SolidSpan], probe: &[SolidSpan], step: u16) {
         self.probes += 1;
         self.missing_solid_samples += u16::from(drawn.is_empty() != probe.is_empty());
@@ -524,7 +538,25 @@ impl TileError {
 
 impl Terrain {
     pub(crate) fn tile_summary(&self, key: TileKey) -> TileSummary {
-        summarize(&GeneratedSampler(self), key)
+        let step = key.sample_step();
+        let mut summary = summarize(&GeneratedSampler { terrain: self, step }, key);
+        if step > 1 && self.misses_entrance(key) {
+            summary.error.entrance_error = step.min(2 * features::ENTRANCE_RADIUS) as u16;
+        }
+        summary
+    }
+
+    fn misses_entrance(&self, key: TileKey) -> bool {
+        let step = key.sample_step();
+        let mut spans = Vec::with_capacity(3);
+        features::any_entrance(self.config.seed, key.origin(), key.width_blocks(), |x, z| {
+            if !self.sample_far_column(x as f32, z as f32, 1, &mut spans) {
+                return false;
+            }
+            let sx = x.div_euclid(step) * step;
+            let sz = z.div_euclid(step) * step;
+            !self.sample_far_column(sx as f32, sz as f32, step, &mut spans)
+        })
     }
 }
 
