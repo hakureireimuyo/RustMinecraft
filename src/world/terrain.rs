@@ -17,7 +17,6 @@ use volume::Volume;
 
 mod biomes;
 mod climate;
-mod cover;
 mod density;
 mod features;
 pub mod tile;

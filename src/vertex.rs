@@ -41,12 +41,11 @@ use bytemuck::{Pod, Zeroable};
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub struct Vertex {
-    /// 局部坐标。自然地表上传前将第 4 分量的树冠覆盖率编码为气候和树冠，见 terrain/cover.rs。
+    /// 局部坐标（方块单位），第 4 个分量为远景草地顶面树冠覆盖率（0..=255）
     pub pos: [u16; 4],
     /// 打包字段：
     /// - bit 0..3   : 面序号 0..5（+X,-X,+Y,-Y,+Z,-Z）
     /// - bit 3..6   : AO 档位 0..4
-    /// - bit 6..8   : 树冠覆盖率的高两位
     /// - bit 8..24  : 方块 ID
     /// - bit 24..32 : 四边形面积（调试模式用）
     pub packed: u32,

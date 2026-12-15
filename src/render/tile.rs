@@ -140,7 +140,6 @@ impl super::Renderer {
                 summary, &mask, &neighbors, summaries,
             );
             tile.append_joins(&joins);
-            world.tint_tile(tile.origin, &mut tile.vertices);
             let Some((uploaded, bytes)) = TileRenderMesh::upload(
                 gpu,
                 &mut self.tile_pool,

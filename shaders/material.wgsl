@@ -147,25 +147,6 @@ fn block_color(in: VertexOutput, sampled: vec3<f32>) -> vec3<f32> {
             default: {}
         }
     }
-    // 草甸随水分和海拔变化，先进入干草原、苔原或灰土，再露出矿质地表。
-    if in.block == 3u && in.normal.y > 0.0 {
-        let climate = in.climate;
-        let total = dot(climate, vec3<f32>(1.0));
-        if total > 0.0 {
-            let weights = climate / total;
-            let meadow = vec3<f32>(0.26, 0.225, 0.070) * weights.x
-                + vec3<f32>(0.21, 0.26, 0.19) * weights.y
-                + vec3<f32>(0.14, 0.125, 0.092) * weights.z;
-            let mineral = vec3<f32>(0.46, 0.36, 0.20) * weights.x
-                + vec3<f32>(0.72, 0.75, 0.79) * weights.y
-                + vec3<f32>(0.055, 0.055, 0.064) * weights.z;
-            let xz = in.world_pos.xz + vec2<f32>(globals.camera_anchor.xz);
-            let exposure = value_noise(xz / 95.0) + 0.35 * value_noise(xz / 24.0) - 0.675;
-            let t = total + 0.48 * exposure * total * max(0.85 - total, 0.0);
-            let ground = mix(meadow, mineral, smoothstep(0.38, 0.85, t));
-            color = mix(color, ground, smoothstep(0.0, 0.53, t));
-        }
-    }
     return mix(color, leaves, in.forest_coverage);
 }
 

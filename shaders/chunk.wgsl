@@ -58,7 +58,6 @@ struct VertexOutput {
     @location(9) @interpolate(flat) world_i: vec3<i32>,
     @location(10) @interpolate(flat) block: u32,
     @location(11) @interpolate(flat) forest_coverage: f32,
-    @location(12) climate: vec3<f32>,
 };
 
 // 面序号 → 法线（顺序必须和 Rust 侧 FACES 一致）
@@ -118,18 +117,7 @@ fn vs_main(in: VertexInput, @builtin(instance_index) instance_index: u32) -> Ver
     out.ao = f32(ao_level) * 0.25;
     out.layer = material.layer;
     out.block = (in.packed >> 8u) & 0xffffu;
-    let cover = in.local_pos.w;
-    out.forest_coverage = f32((cover >> 12u) | ((in.packed >> 6u) & 3u) << 4u) / 63.0;
-    let channel = (cover >> 8u) & 15u;
-    let strength = f32(cover & 255u) / 255.0;
-    switch channel {
-        case 13u: { out.climate = vec3<f32>(strength, 0.0, 0.0); }
-        case 14u: { out.climate = vec3<f32>(0.0, strength, 0.0); }
-        case 15u: { out.climate = vec3<f32>(0.0, 0.0, strength); }
-        default: {
-            out.climate = vec3<f32>(f32(cover & 15u) / 15.0, f32((cover >> 4u) & 15u) / 15.0, f32(channel) / 12.0);
-        }
-    }
+    out.forest_coverage = f32(in.local_pos.w) / 255.0;
     out.world_pos = world;
     out.world_i = world_i;
     out.area = f32(area);
