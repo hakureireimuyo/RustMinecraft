@@ -1,4 +1,4 @@
-use crate::units::DEFAULT_WORLD_HEIGHT;
+﻿use crate::units::DEFAULT_WORLD_HEIGHT;
 use crate::world::vegetation::{
     FeatureDescriptor, FeatureKey, LavenderSource, PlantInstance, Species, SurfaceKind,
     SurfaceKey, VEGETATION_VERSION, VegetationSource, WorldRect, WorldXZ,
@@ -45,6 +45,7 @@ fn finite_preview_is_complete_and_its_outer_faces_can_be_meshed() {
 
 use super::*;
 use crate::world::coords::{GENERATION_PAGE_X, GENERATION_PAGE_Z};
+use crate::world::surface::Surface;
 
 #[test]
 fn occlusion_map_has_hidden_and_visible_targets_from_spawn() {
@@ -323,7 +324,7 @@ fn full_chunks_load_from_the_cache_instead_of_regenerating() {
             start: 0,
             end: 2,
             base: block::STONE,
-            grassy: false,
+            surface: Surface::Bare,
         }]);
     }
     ChunkStore::open(&name, cache_key(99))
@@ -441,7 +442,7 @@ fn world_with_wall(
                     start: 0,
                     end: DEFAULT_WORLD_HEIGHT as u16,
                     base: block_id,
-                    grassy: false,
+                    surface: Surface::Bare,
                 }]);
             } else {
                 surface.push_column(&[]);
@@ -497,13 +498,13 @@ fn occlusion_samples_include_cave_floor_and_ceiling_surfaces() {
             start: 0,
             end: 5,
             base: block::STONE,
-            grassy: false,
+            surface: Surface::Bare,
         },
         SolidSpan {
             start: 10,
             end: 20,
             base: block::STONE,
-            grassy: false,
+            surface: Surface::Bare,
         },
     ];
     for _ in 0..GENERATION_PAGE_X * GENERATION_PAGE_Z {
@@ -650,8 +651,8 @@ fn terrain_truth_512(seed: u32) -> (u64, u64) {
 fn frozen_terrain_truth_512_matches_baseline() {
     // 区域山地生成基线，种子、采样坐标与摘要算法见上方常量。
     const EXPECTED: [(u32, u64, u64); 2] = [
-        (42, 0x907e_ea39_5830_3166, 0x0619_42bc_dd37_9024),
-        (999, 0x0df7_d1f0_a4a0_5b26, 0x2c41_2440_9a1f_605e),
+        (42, 0x907e_ea39_5830_3166, 0xdbe5_b798_1dbe_18b8),
+        (999, 0x0df7_d1f0_a4a0_5b26, 0xf0c0_acc1_d0de_e0e6),
     ];
     let actual: Vec<_> = EXPECTED
         .iter()

@@ -431,7 +431,13 @@ impl Renderer {
                     }],
                 })
             });
-        let post = post::Post::new(&gpu.device, &gpu.queue, gpu.config.format, (width, height));
+        let post = post::Post::new(
+            &gpu.device,
+            &gpu.queue,
+            gpu.config.format,
+            (width, height),
+            &depth_view,
+        );
         let hud = Hud::new(&gpu.device, &gpu.queue, gpu.config.format);
         let (mesh_tx, mesh_rx) = std::sync::mpsc::channel();
 
@@ -571,7 +577,7 @@ impl Renderer {
         self.size = (width, height);
         self.depth_view = create_depth_view(&gpu.device, width, height);
         self.post
-            .rebuild(&gpu.device, &gpu.queue, (width, height));
+            .rebuild(&gpu.device, &gpu.queue, (width, height), &self.depth_view);
         if self.hiz.is_some() {
             self.hiz = Some(hiz::HiZ::new(&gpu.device, &self.depth_view, (width, height)));
         }

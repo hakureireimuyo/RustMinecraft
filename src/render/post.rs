@@ -1,9 +1,9 @@
-//! HDR 后处理：泛光、胶片曲线、FXAA、调色、暗角与抖动。
+﻿//! HDR 鍚庡鐞嗭細娉涘厜銆佽兌鐗囨洸绾裤€丗XAA銆佽皟鑹层€佹殫瑙掍笌鎶栧姩銆?
 //!
-//! 场景先画进 `Rgba16Float`，高光可以超过 1.0；这里统一曝光后再压缩到显示范围，
-//! 避免把线性 HDR 直接截断到 0..1 造成的高光硬边和远处地形「一块一块」的对比。
+//! 鍦烘櫙鍏堢敾杩?`Rgba16Float`锛岄珮鍏夊彲浠ヨ秴杩?1.0锛涜繖閲岀粺涓€鏇濆厜鍚庡啀鍘嬬缉鍒版樉绀鸿寖鍥达紝
+//! 閬垮厤鎶婄嚎鎬?HDR 鐩存帴鎴柇鍒?0..1 閫犳垚鐨勯珮鍏夌‖杈瑰拰杩滃鍦板舰銆屼竴鍧椾竴鍧椼€嶇殑瀵规瘮銆?
 //!
-//! 顺序：亮度提取到 1/4 分辨率 → 分离高斯模糊 → 合成时 FXAA + 调色 + 暗角。
+//! 椤哄簭锛氫寒搴︽彁鍙栧埌 1/4 鍒嗚鲸鐜?鈫?鍒嗙楂樻柉妯＄硦 鈫?鍚堟垚鏃?FXAA + 璋冭壊 + 鏆楄銆?
 
 use crate::render::pipeline::SCENE_FORMAT;
 
@@ -12,18 +12,22 @@ const BLOOM_DIVISOR: u32 = 4;
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct PostParams {
-    /// x 曝光、y 泛光强度、z 饱和度、w 对比度
+    /// x 鏇濆厜銆亂 娉涘厜寮哄害銆亃 楗卞拰搴︺€亀 瀵规瘮搴?
     a: [f32; 4],
-    /// x 暗角、y 泛光阈值、z 全分辨率宽、w 全分辨率高
+    /// x 鏆楄銆亂 娉涘厜闃堝€笺€亃 鍏ㄥ垎杈ㄧ巼瀹姐€亀 鍏ㄥ垎杈ㄧ巼楂?
     b: [f32; 4],
-    /// x 调试直通、y 日照、z 泛光宽、w 泛光高
+    /// x 璋冭瘯鐩撮€氥€亂 鏃ョ収銆亃 娉涘厜瀹姐€亀 娉涘厜楂?
     c: [f32; 4],
+    /// x 鎺ヨЕ閬斀寮哄害銆亂 閲囨牱鍗婂緞锛堟柟鍧楋級銆亃w 淇濈暀
+    d: [f32; 4],
+    /// 鍦烘櫙娣卞害閲嶅缓鐩告満鐩稿涓栫晫浣嶇疆銆?
+    inv_view_proj: [[f32; 4]; 4],
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct BlurParams {
-    /// xy = 一个纹素的 UV 步长
+    /// xy = 涓€涓汗绱犵殑 UV 姝ラ暱
     step: [f32; 4],
 }
 
@@ -58,6 +62,7 @@ impl Post {
         queue: &wgpu::Queue,
         surface_format: wgpu::TextureFormat,
         size: (u32, u32),
+        depth_view: &wgpu::TextureView,
     ) -> Self {
         let pipelines = create_pipelines(device, surface_format);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -86,6 +91,22 @@ impl Post {
         let blur_v = blur_buffer("post-blur-v");
 
         let placeholder = create_target(device, "post-placeholder", 1, 1);
+        let placeholder_depth = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("post-placeholder-depth"),
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: crate::render::pipeline::DEPTH_FORMAT,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&wgpu::TextureViewDescriptor::default());
         let dummy_group = |layout: &wgpu::BindGroupLayout, params: &wgpu::Buffer| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("post-dummy"),
@@ -107,10 +128,14 @@ impl Post {
                         binding: 3,
                         resource: wgpu::BindingResource::TextureView(&placeholder),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(&placeholder_depth),
+                    },
                 ],
             })
         };
-        // 先用占位资源满足构造；随后 rebuild 会换成真实尺寸。
+        // 鍏堢敤鍗犱綅璧勬簮婊¤冻鏋勯€狅紱闅忓悗 rebuild 浼氭崲鎴愮湡瀹炲昂瀵搞€?
         let bright_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("post-bright-dummy"),
             layout: &pipelines.bright_layout,
@@ -168,16 +193,22 @@ impl Post {
             size: (0, 0),
             bloom_size: (1, 1),
         };
-        post.rebuild(device, queue, size);
+        post.rebuild(device, queue, size, depth_view);
         post
     }
 
-    /// 场景 HDR 目标；天空和地形都画到这里。
+    /// 鍦烘櫙 HDR 鐩爣锛涘ぉ绌哄拰鍦板舰閮界敾鍒拌繖閲屻€?
     pub(crate) fn scene_view(&self) -> &wgpu::TextureView {
         &self.scene_view
     }
 
-    pub(crate) fn rebuild(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, size: (u32, u32)) {
+    pub(crate) fn rebuild(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        size: (u32, u32),
+        depth_view: &wgpu::TextureView,
+    ) {
         let width = size.0.max(1);
         let height = size.1.max(1);
         if self.size == (width, height) {
@@ -226,6 +257,10 @@ impl Post {
                 wgpu::BindGroupEntry {
                     binding: 3,
                     resource: wgpu::BindingResource::TextureView(&bloom_a),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(depth_view),
                 },
             ],
         });
@@ -276,7 +311,8 @@ impl Post {
         self.bloom_size = (bloom_width, bloom_height);
     }
 
-    /// 泛光 → 合成到交换链。`debug` 为真时只做直通拷贝，保持调试视图原值。
+    /// 娉涘厜 鈫?鍚堟垚鍒颁氦鎹㈤摼銆俙debug` 涓虹湡鏃跺彧鍋氱洿閫氭嫹璐濓紝淇濇寔璋冭瘯瑙嗗浘鍘熷€笺€?
+    #[allow(clippy::too_many_arguments)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn encode(
         &self,
@@ -285,10 +321,11 @@ impl Post {
         target: &wgpu::TextureView,
         debug: bool,
         daylight: f32,
+        inv_view_proj: [[f32; 4]; 4],
         begin_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
         end_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
     ) {
-        // 用太阳高度驱动曝光，转动镜头或经过树荫时保持稳定。
+        // 鐢ㄥお闃抽珮搴﹂┍鍔ㄦ洕鍏夛紝杞姩闀滃ご鎴栫粡杩囨爲鑽椂淇濇寔绋冲畾銆?
         let exposure = 1.08 + 0.54 * (1.0 - daylight);
         let params = PostParams {
             a: [exposure, 0.14, 1.02, 1.0],
@@ -304,6 +341,8 @@ impl Post {
                 self.bloom_size.0 as f32,
                 self.bloom_size.1 as f32,
             ],
+            d: [if debug { 0.0 } else { 2.8 }, 2.5, 0.0, 0.0],
+            inv_view_proj,
         };
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
 
@@ -435,6 +474,16 @@ fn create_pipelines(device: &wgpu::Device, surface_format: wgpu::TextureFormat) 
             sampler_entry(1),
             uniform_entry(2),
             texture_entry(3),
+            wgpu::BindGroupLayoutEntry {
+                binding: 4,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
         ],
     });
 

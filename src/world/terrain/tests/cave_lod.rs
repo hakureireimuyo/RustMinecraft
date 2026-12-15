@@ -42,8 +42,8 @@ fn cave_reference_profiles() {
         (-1542, -1519, vec![0..58]),           // vertical entrance
         (542, -1814, vec![0..53, 106..109]),  // displacement above the shaft
         (-15912, -21976, vec![0..58, 66..112, 365..381]), // island above a chamber
-        (-233, -1000, vec![0..128]),           // protected ground
-        (-160, 0, vec![0..104]),               // negative candidate boundary
+        (-233, -1000, vec![0..112]),           // protected ground
+        (-160, 0, vec![0..106]),               // negative candidate boundary
     ] {
         let exact = page_ranges(&terrain, x, z, ColumnStep::Exact);
         assert_eq!(exact, expected, "({x},{z})");

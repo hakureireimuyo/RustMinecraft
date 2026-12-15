@@ -1,13 +1,14 @@
-//! 地表由平原、高原、山脊和谷线共同塑形；稀疏洞室按地貌筛选，空岛单独选址。
+﻿//! 地表由平原、高原、山脊和谷线共同塑形；稀疏洞室按地貌筛选，空岛单独选址。
 //! 粗生成页与远景瓦片共享地面、洞穴减法和空岛包络。
 
 use crate::units::DEFAULT_WORLD_HEIGHT;
 use crate::world::block::{self, BlockId};
 use crate::world::coords::{GENERATION_PAGE_X, GENERATION_PAGE_Z, ChunkPos};
 use crate::world::noise::Perlin;
-use crate::world::surface::{ColumnStep, SolidSpan, SurfaceChunk};
+use crate::world::surface::{ColumnStep, SolidSpan, Surface, SurfaceChunk};
 use volume::Volume;
 
+mod biomes;
 mod density;
 mod features;
 mod landforms;
@@ -58,6 +59,12 @@ pub(crate) struct Terrain {
     noise: Perlin,
 }
 
+struct ReliefInfo {
+    height: usize,
+    caves_allowed: bool,
+    surface: Surface,
+}
+
 impl Terrain {
     pub(super) fn new(config: TerrainConfig) -> Self {
         assert!(
@@ -80,15 +87,29 @@ impl Terrain {
     }
 
     fn relief(&self, x: f32, z: f32) -> (usize, bool) {
+        let r = self.relief_info(x, z);
+        (r.height, r.caves_allowed)
+    }
+
+    fn relief_info(&self, x: f32, z: f32) -> ReliefInfo {
         let r = landforms::sample(&self.noise, self.config.persistence, x, z);
-        let mut height = r.height;
+        let b = biomes::sample(
+            self.config.seed,
+            &self.noise,
+            x,
+            z,
+            r.height,
+            r.caves_allowed,
+        );
+        let mut height = b.height;
         if let Some(plateau) = features::mesa(self.config.seed, &self.noise, x, z) {
             height += plateau;
         }
-        (
-            (height.round() as usize).clamp(1, self.config.height - 1),
-            r.caves_allowed,
-        )
+        ReliefInfo {
+            height: (height.round() as usize).clamp(1, self.config.height - 1),
+            caves_allowed: b.caves_allowed,
+            surface: b.surface,
+        }
     }
 
     pub(super) fn generate_far_surface(&self, pos: ChunkPos, step: ColumnStep) -> SurfaceChunk {
@@ -112,9 +133,10 @@ impl Terrain {
 
     /// 返回竖井是否穿过地面及扰动岩层。空岛单独叠加。
     fn sample_far_column(&self, wx: f32, wz: f32, step: i32, spans: &mut Vec<SolidSpan>) -> bool {
-        let (height, caves_allowed) = self.relief(wx, wz);
+        let info = self.relief_info(wx, wz);
+        let (height, caves_allowed) = (info.height, info.caves_allowed);
         spans.clear();
-        push_span(spans, 0, height, true);
+        push_span(spans, 0, height, info.surface);
         let mut open = false;
         if let Some(gap) = features::cave_at_step(self.config.seed, wx, wz, height, caves_allowed, step) {
             let shaft = gap.end == height;
@@ -130,7 +152,7 @@ impl Terrain {
                 .max(height + ISLAND_GAP)
                 .max(spans.last().unwrap().end as usize);
             let hi = ((center + thickness / 1.5).ceil() as usize).min(self.config.height);
-            push_span(spans, lo, hi, true);
+            push_span(spans, lo, hi, Surface::Grass);
         }
         open
     }
@@ -150,7 +172,7 @@ impl Terrain {
         );
         // 岩层只占一个摘要层，保留最低底面和最高顶面。
         if let (Some(first), Some(last)) = (ranges.first(), ranges.last()) {
-            push_span(spans, first.start, last.end, true);
+            push_span(spans, first.start, last.end, Surface::Grass);
         }
     }
 
@@ -172,7 +194,8 @@ impl Terrain {
         for z in 0..GENERATION_PAGE_Z {
             for x in 0..GENERATION_PAGE_X {
                 let (wx, wz) = ((ox + x as i32) as f32, (oz + z as i32) as f32);
-                let (height, caves_allowed) = self.relief(wx, wz);
+                let info = self.relief_info(wx, wz);
+                let (height, caves_allowed) = (info.height, info.caves_allowed);
                 spans.clear();
 
                 match volume.as_mut() {
@@ -181,13 +204,18 @@ impl Terrain {
                         let lo = height.saturating_sub(volume::BAND);
                         let hi = (height + volume::BAND).min(self.config.height);
                         volume.solid_ranges(x as f32, z as f32, height as f32, lo, hi, &mut ranges);
-                        push_span(&mut spans, 0, lo, false);
+                        push_span(&mut spans, 0, lo, Surface::Bare);
                         let top = ranges.len().saturating_sub(1);
                         for (index, range) in ranges.iter().enumerate() {
-                            push_span(&mut spans, range.start, range.end, index == top);
+                            let surface = if index == top {
+                                info.surface
+                            } else {
+                                Surface::Bare
+                            };
+                            push_span(&mut spans, range.start, range.end, surface);
                         }
                     }
-                    None => push_span(&mut spans, 0, height, true),
+                    None => push_span(&mut spans, 0, height, info.surface),
                 }
 
                 if let Some(gap) = features::cave(self.config.seed, wx, wz, height, caves_allowed) {
@@ -254,7 +282,11 @@ impl Terrain {
             return None;
         }
 
-        let (height, caves_allowed) = self.relief(wx, wz);
+        let info = self.relief_info(wx, wz);
+        if info.surface != Surface::Grass {
+            return None;
+        }
+        let (height, caves_allowed) = (info.height, info.caves_allowed);
         let trunk_height = 4 + ((hash >> 24) % 3) as usize;
         if height < 12 || height + trunk_height + 2 >= self.config.height {
             return None;
@@ -318,7 +350,7 @@ impl Terrain {
                     tree.base_y,
                     tree.base_y + tree.trunk_height,
                     block::JUNGLE_LOG,
-                    false,
+                    Surface::Bare,
                 );
             }
 
@@ -337,7 +369,7 @@ impl Terrain {
                         .iter()
                         .any(|span| span.start as i32 <= y && y < span.end as i32)
                 {
-                    push_material_span(spans, y as usize, y as usize + 1, block::OAK_LEAVES, false);
+                    push_material_span(spans, y as usize, y as usize + 1, block::OAK_LEAVES, Surface::Bare);
                 }
             }
         }
@@ -362,8 +394,8 @@ fn cell_hash(seed: u32, x: i32, z: i32) -> u32 {
     hash ^ (hash >> 16)
 }
 
-fn push_span(spans: &mut Vec<SolidSpan>, start: usize, end: usize, grassy: bool) {
-    push_material_span(spans, start, end, block::STONE, grassy);
+fn push_span(spans: &mut Vec<SolidSpan>, start: usize, end: usize, surface: Surface) {
+    push_material_span(spans, start, end, block::STONE, surface);
 }
 
 fn push_material_span(
@@ -371,14 +403,14 @@ fn push_material_span(
     start: usize,
     end: usize,
     base: BlockId,
-    grassy: bool,
+    surface: Surface,
 ) {
     if start < end {
         spans.push(SolidSpan {
             start: u16::try_from(start).expect("世界高度不超过 u16"),
             end: u16::try_from(end).expect("世界高度不超过 u16"),
             base,
-            grassy,
+            surface,
         });
     }
 }
@@ -395,7 +427,7 @@ fn carve(spans: &mut Vec<SolidSpan>, gap: std::ops::Range<usize>) {
         if start < gap.start {
             carved.push(SolidSpan {
                 end: gap.start as u16,
-                grassy: false,
+                surface: Surface::Bare,
                 ..span
             });
         }
@@ -410,17 +442,23 @@ fn carve(spans: &mut Vec<SolidSpan>, gap: std::ops::Range<usize>) {
 }
 
 fn normalize_spans(spans: &mut Vec<SolidSpan>) {
-    spans.sort_unstable_by_key(|span| (span.start, span.end, span.base, span.grassy));
+    spans.sort_unstable_by_key(|span| (span.start, span.end, span.base, span.surface));
     let mut write = 0;
     for read in 0..spans.len() {
         let span = spans[read];
         if write > 0 {
             let last = &mut spans[write - 1];
             // 相邻的同材质区间要并起来：区间之间只允许是空气。
-            // 草地标记取两者的或，草只会长在合并后区间的顶端。
             if span.start <= last.end && span.base == last.base {
-                last.end = last.end.max(span.end);
-                last.grassy |= span.grassy;
+                if span.end > last.end {
+                    last.end = span.end;
+                    last.surface = span.surface;
+                } else {
+                    last.end = last.end.max(span.end);
+                    if last.surface == Surface::Bare {
+                        last.surface = span.surface;
+                    }
+                }
                 continue;
             }
         }
@@ -453,12 +491,12 @@ fn island_spans(
             if thickness + detail * ISLAND_DETAIL > taper {
                 start.get_or_insert(y);
             } else if let Some(lo) = start.take() {
-                push_span(spans, lo, y, true);
+                push_span(spans, lo, y, Surface::Grass);
             }
         }
     });
     if let Some(lo) = start {
-        push_span(spans, lo, hi, true);
+        push_span(spans, lo, hi, Surface::Grass);
     }
 }
 

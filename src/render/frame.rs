@@ -169,6 +169,9 @@ impl Renderer {
         let (width, height) = gpu.size();
         let snapshot_backface_culling =
             snapshot_view && self.pipelines.culls_backfaces(self.settings.mode);
+        let keep_depth = self.settings.enhanced_lighting
+            && self.post_enabled
+            && self.settings.mode == RenderMode::Textured;
         // 预览保留原来的「按远裁剪面取比例」的雾；游戏内雾由 LOD 分层决定。
         // S5 远景瓦片启用后，雾延伸到新的粗覆盖半径，避免远瓦片被近景雾完全吞掉。
         let (fog_start, fog_end) = if self.preview {
@@ -217,7 +220,8 @@ impl Renderer {
         gpu.queue
             .write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&globals));
 
-        self.post.rebuild(&gpu.device, &gpu.queue, gpu.size());
+        self.post
+            .rebuild(&gpu.device, &gpu.queue, gpu.size(), &self.depth_view);
 
         let (view, frame) = if let Some(target) = &self.capture {
             (target.view.clone(), None)
@@ -362,7 +366,11 @@ impl Renderer {
                     view: &self.depth_view,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(1.0),
-                        store: if capture { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard },
+                        store: if capture || keep_depth {
+                            wgpu::StoreOp::Store
+                        } else {
+                            wgpu::StoreOp::Discard
+                        },
                     }),
                     stencil_ops: None,
                 }),
@@ -538,6 +546,7 @@ impl Renderer {
             &view,
             passthrough,
             daylight,
+            view_proj.inverse().to_cols_array_2d(),
             post_begin,
             post_end,
         );

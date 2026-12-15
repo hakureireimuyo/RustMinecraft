@@ -37,7 +37,7 @@ fn metre_scale_relief() {
         let heights: Vec<_> = (-474..=-300)
             .map(|z| terrain.ground_height(-554.0, z as f32))
             .collect();
-        assert_eq!(heights[0], 178);
+        assert_eq!(heights[0], 179);
         assert!(heights.windows(2).all(|pair| pair[0].abs_diff(pair[1]) <= 4));
         assert!(heights[72] >= heights[82] + 15);
         assert!(heights[137] >= heights[147] + 15);
@@ -355,6 +355,34 @@ fn metre_scale_relief() {
                     right.sample(0, z, level)
                 );
             }
+        }
+    }
+
+    #[test]
+    fn generated_terrain_contains_each_new_biome_material() {
+        for seed in [42, 20261208] {
+            let terrain = Terrain::new(TerrainConfig::from_seed(seed));
+            let mut found = [0usize; 5];
+            for z in (-8192..8192).step_by(64) {
+                for x in (-8192..8192).step_by(64) {
+                    let info = terrain.relief_info(x as f32, z as f32);
+                    let base = landforms::sample(
+                        &terrain.noise,
+                        terrain.config.persistence,
+                        x as f32,
+                        z as f32,
+                    );
+                    found[0] += usize::from(info.height + 8 < (base.height.round() as usize));
+                    match info.surface {
+                        Surface::Sand => found[1] += 1,
+                        Surface::Ice => found[2] += 1,
+                        Surface::Basalt => found[3] += 1,
+                        Surface::Bare => found[4] += 1,
+                        Surface::Grass | Surface::Snow => {}
+                    }
+                }
+            }
+            assert!(found.iter().all(|&count| count > 0), "seed {seed}: {found:?}");
         }
     }
 

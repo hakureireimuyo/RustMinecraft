@@ -1,4 +1,4 @@
-//! 世界地形缓存：把生成过的列数据按精度写进按内容身份隔离的目录。
+﻿//! 世界地形缓存：把生成过的列数据按精度写进按内容身份隔离的目录。
 //!
 //! 区块生成是纯函数，但重算要花 CPU；缓存只是同一份数据的磁盘副本，
 //! 所以任何精度（1/2/4/8）都单独保存，读回时按精度复用：
@@ -54,7 +54,7 @@ const ENTRIES: usize = (SIDE * SIDE) as usize;
 const OFFSET_TABLE: u64 = 8;
 const LENGTH_TABLE: u64 = OFFSET_TABLE + ENTRIES as u64 * 4;
 const CACHE_IDENTITY_VERSION: u32 = 2;
-const GENERATION_SEMANTICS_VERSION: u32 = 4;
+const GENERATION_SEMANTICS_VERSION: u32 = 5;
 
 /// 缓存身份：所有会影响精确列内容的参数。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -433,7 +433,7 @@ impl Region {
 
 #[cfg(test)]
 mod tests {
-    use super::super::surface::{ColumnStep, SolidSpan};
+    use super::super::surface::{ColumnStep, SolidSpan, Surface};
     use super::*;
     use crate::world::block;
     use crate::world::coords::{GENERATION_PAGE_X, GENERATION_PAGE_Z};
@@ -465,7 +465,7 @@ mod tests {
                 start: 40,
                 end: 64,
                 base: block::STONE,
-                grassy: true,
+                surface: Surface::Grass,
             }]);
         }
         surface
@@ -549,7 +549,7 @@ mod tests {
                 start: 0,
                 end: 8,
                 base: block::STONE,
-                grassy: false,
+                surface: Surface::Bare,
             }]);
         }
         store.save(pos, &coarse).unwrap();
@@ -574,7 +574,7 @@ mod tests {
                 start: y,
                 end: y + 1,
                 base: block::STONE,
-                grassy: false,
+                surface: Surface::Bare,
             })
             .collect();
         for i in 0..GENERATION_PAGE_X * GENERATION_PAGE_Z {

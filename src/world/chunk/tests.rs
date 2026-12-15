@@ -1,7 +1,7 @@
 use super::*;
 use crate::units::DEFAULT_WORLD_HEIGHT;
 use crate::world::coords::ChunkPos;
-use crate::world::surface::SolidSpan;
+use crate::world::surface::{SolidSpan, Surface};
 
 fn make_surface(mut column: impl FnMut(usize, usize) -> Vec<SolidSpan>) -> SurfaceChunk {
     let mut surface = SurfaceChunk::new();
@@ -13,12 +13,12 @@ fn make_surface(mut column: impl FnMut(usize, usize) -> Vec<SolidSpan>) -> Surfa
     surface
 }
 
-fn span(start: u16, end: u16, base: BlockId, grassy: bool) -> SolidSpan {
+fn span(start: u16, end: u16, base: BlockId, grass: bool) -> SolidSpan {
     SolidSpan {
         start,
         end,
         base,
-        grassy,
+        surface: if grass { Surface::Grass } else { Surface::Bare },
     }
 }
 

@@ -1,5 +1,6 @@
-    use super::*;
+﻿    use super::*;
     use crate::units::DEFAULT_WORLD_HEIGHT;
+    use crate::world::surface::Surface;
     use std::collections::BTreeSet;
     use std::hint::black_box;
     use std::time::{Duration, Instant};
@@ -19,7 +20,7 @@
             start,
             end,
             base: block::STONE,
-            grassy: false,
+            surface: Surface::Bare,
         }
     }
 
@@ -51,7 +52,7 @@
                 mesh.indices.len(),
             )
         };
-        assert_eq!(expected, (543, 61, 0, 244, 366));
+        assert_eq!(expected, (538, 72, 0, 288, 432));
         for _ in 0..WARMUP {
             let mesh = build_mesh(&world, pos, true, [0; 3], 1).unwrap();
             assert_eq!(
@@ -104,7 +105,7 @@
                     start: 8,
                     end: roof,
                     base: block::STONE,
-                    grassy: true,
+                    surface: Surface::Grass,
                 },
             ];
             if (3..8).contains(&x) && (4..9).contains(&z) {

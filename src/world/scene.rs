@@ -1,4 +1,4 @@
-//! 固定场景：一次性从二进制存档读入的不可变列调色板，没有每个夹具的特判。
+﻿//! 固定场景：一次性从二进制存档读入的不可变列调色板，没有每个夹具的特判。
 //!
 //! # 场景存档（`assets/scenes/<名字>.scene`）
 //!
@@ -26,7 +26,7 @@ use super::{
     binary::{Reader, Writer},
     block,
     coords::{GENERATION_PAGE_X, GENERATION_PAGE_Z, ChunkPos},
-    surface::{ColumnStep, SolidSpan, SurfaceChunk},
+    surface::{ColumnStep, SolidSpan, Surface, SurfaceChunk},
 };
 use crate::units::DEFAULT_WORLD_HEIGHT;
 
@@ -139,7 +139,7 @@ impl Scene {
                     start,
                     end,
                     base,
-                    grassy: false,
+                    surface: Surface::Bare,
                 });
                 previous_end = end;
             }
@@ -282,7 +282,7 @@ mod tests {
                     start: 2,
                     end: 3,
                     base: block::GRASS,
-                    grassy: false,
+                    surface: Surface::Bare,
                 }],
             ],
             grid: vec![vec![1, 0]],
@@ -337,13 +337,13 @@ mod tests {
                 start: 2,
                 end: 4,
                 base: block::STONE,
-                grassy: false,
+                surface: Surface::Bare,
             },
             SolidSpan {
                 start: 3,
                 end: 5,
                 base: block::STONE,
-                grassy: false,
+                surface: Surface::Bare,
             },
         ];
         assert!(Scene::from_bytes(&overlap.to_bytes().unwrap()).is_err());

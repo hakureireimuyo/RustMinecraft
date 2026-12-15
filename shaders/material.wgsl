@@ -127,17 +127,27 @@ fn sample_surface_blended(uv: vec2<f32>, layer: u32, dx: vec2<f32>, dy: vec2<f32
 }
 
 // ---------------- 模式 0：最终画面 ----------------
-// Layer zero is the missing texture. Keep resource pack colors on bound faces.
+// Layer zero is the missing texture. Keep resource pack colors on bound faces;
+// blocks without a material pack fall back to a flat linear color.
 fn block_color(in: VertexOutput, sampled: vec3<f32>) -> vec3<f32> {
     let leaves = vec3<f32>(0.027, 0.145, 0.019);
+    var color = sampled;
     if in.layer == 0u {
         switch in.block {
-            case 4u: { return vec3<f32>(0.19, 0.095, 0.039); } // jungle_log
-            case 5u: { return leaves; } // oak_leaves
+            case 1u: { color = vec3<f32>(0.20, 0.20, 0.21); } // stone
+            case 2u: { color = vec3<f32>(0.16, 0.085, 0.045); } // dirt
+            case 3u: { color = vec3<f32>(0.062, 0.17, 0.040); } // grass
+            case 4u: { color = vec3<f32>(0.19, 0.095, 0.039); } // jungle_log
+            case 5u: { color = leaves; } // oak_leaves
+            case 6u: { color = vec3<f32>(0.76, 0.52, 0.18); } // glowstone
+            case 7u: { color = vec3<f32>(0.46, 0.36, 0.20); } // sand
+            case 8u: { color = vec3<f32>(0.055, 0.055, 0.064); } // basalt
+            case 9u: { color = vec3<f32>(0.72, 0.75, 0.79); } // snow
+            case 10u: { color = vec3<f32>(0.30, 0.50, 0.62); } // ice
             default: {}
         }
     }
-    return mix(sampled, leaves, in.forest_coverage);
+    return mix(color, leaves, in.forest_coverage);
 }
 
 @fragment

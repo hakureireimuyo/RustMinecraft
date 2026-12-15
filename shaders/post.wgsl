@@ -10,12 +10,16 @@ struct PostParams {
     b: vec4<f32>,
     // x 调试直通、y 日照、z 泛光宽、w 泛光高
     c: vec4<f32>,
+    // x 接触遮蔽强度、y 采样半径（方块）、zw 保留
+    d: vec4<f32>,
+    inv_view_proj: mat4x4<f32>,
 };
 
 @group(0) @binding(0) var scene_tex: texture_2d<f32>;
 @group(0) @binding(1) var linear_sampler: sampler;
 @group(0) @binding(2) var<uniform> post: PostParams;
 @group(0) @binding(3) var bloom_tex: texture_2d<f32>;
+@group(0) @binding(4) var depth_tex: texture_depth_2d;
 
 @vertex
 fn vs_post(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
@@ -80,6 +84,87 @@ fn dither(pixel: vec2<f32>) -> f32 {
     return (noise - 0.5) / 255.0;
 }
 
+fn load_depth(coord: vec2<i32>) -> f32 {
+    let dim = vec2<i32>(textureDimensions(depth_tex));
+    return textureLoad(depth_tex, clamp(coord, vec2<i32>(0), dim - vec2<i32>(1)), 0);
+}
+
+fn depth_position(coord: vec2<i32>, depth: f32) -> vec3<f32> {
+    let dim = vec2<f32>(textureDimensions(depth_tex));
+    let uv = (vec2<f32>(coord) + vec2<f32>(0.5)) / dim;
+    let ndc = vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
+    let world = post.inv_view_proj * ndc;
+    return world.xyz / world.w;
+}
+
+fn neighbor_position(coord: vec2<i32>, center: vec3<f32>) -> vec3<f32> {
+    let d = load_depth(coord);
+    if d >= 0.99999 {
+        return center;
+    }
+    return depth_position(coord, d);
+}
+
+// 屏幕空间接触遮蔽：用深度重建近处表面，凹角和物体根部按半球遮挡压暗。
+fn contact_ao(pixel: vec2<f32>) -> f32 {
+    if post.d.x <= 0.0 {
+        return 1.0;
+    }
+    let coord = vec2<i32>(i32(pixel.x), i32(pixel.y));
+    let depth = load_depth(coord);
+    if depth >= 0.99999 {
+        return 1.0;
+    }
+    let center = depth_position(coord, depth);
+    let fade = 1.0 - smoothstep(60.0, 180.0, length(center));
+    if fade <= 0.0 {
+        return 1.0;
+    }
+    let right = neighbor_position(coord + vec2<i32>(1, 0), center);
+    let left = neighbor_position(coord + vec2<i32>(-1, 0), center);
+    let down = neighbor_position(coord + vec2<i32>(0, 1), center);
+    let up = neighbor_position(coord + vec2<i32>(0, -1), center);
+    let raw = cross(right - left, down - up);
+    let length_raw = length(raw);
+    if length_raw < 1e-6 {
+        return 1.0;
+    }
+    var normal = raw / length_raw;
+    if dot(normal, center) > 0.0 {
+        normal = -normal;
+    }
+    let dirs = array<vec2<f32>, 8>(
+        vec2<f32>(1.0, 0.0),
+        vec2<f32>(-1.0, 0.0),
+        vec2<f32>(0.0, 1.0),
+        vec2<f32>(0.0, -1.0),
+        vec2<f32>(0.7071, 0.7071),
+        vec2<f32>(-0.7071, 0.7071),
+        vec2<f32>(0.7071, -0.7071),
+        vec2<f32>(-0.7071, -0.7071),
+    );
+    let radius = post.d.y;
+    var occlusion = 0.0;
+    for (var i = 0u; i < 8u; i++) {
+        for (var step = 1u; step <= 3u; step++) {
+            let offset = dirs[i] * f32(step) * 2.0;
+            let q_coord = coord + vec2<i32>(i32(round(offset.x)), i32(round(offset.y)));
+            let q_depth = load_depth(q_coord);
+            if q_depth >= 0.99999 {
+                continue;
+            }
+            let delta = depth_position(q_coord, q_depth) - center;
+            let dist = length(delta);
+            if dist < 0.02 || dist > radius {
+                continue;
+            }
+            let above = dot(delta, normal) / dist;
+            occlusion += max(above - 0.06, 0.0) * (1.0 - dist / radius);
+        }
+    }
+    return 1.0 - clamp(occlusion * (post.d.x / 24.0), 0.0, 0.55) * fade;
+}
+
 @fragment
 fn fs_composite(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
     let uv = pixel.xy / post.b.zw;
@@ -87,7 +172,7 @@ fn fs_composite(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
         // 调试模式直通：AO / 法线 / 块色这类视图必须保持原值。
         return vec4<f32>(textureSample(scene_tex, linear_sampler, uv).rgb, 1.0);
     }
-    var color = fxaa(uv);
+    var color = fxaa(uv) * contact_ao(pixel.xy);
     color = mix(vec3<f32>(luma(color)), color, post.a.z);
     // 以 0.18 中灰为轴做（默认 1.0 时不动），保留暗部层次。
     color = (color - vec3<f32>(0.18)) * post.a.w + vec3<f32>(0.18);

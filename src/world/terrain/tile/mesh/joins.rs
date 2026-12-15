@@ -1,4 +1,4 @@
-use super::{
+﻿use super::{
     AO_LEVEL, AREA, BOTTOM_FACE, EdgeNeighbor, GRID, NearMask, TOP_FACE, TileKey, TileMesh,
     TileSummary,
 };
@@ -407,7 +407,7 @@ impl TileMesh {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world::surface::SolidSpan;
+    use crate::world::surface::{SolidSpan, Surface};
 
     #[test]
     fn island_joins_only_cover_exposed_parts_of_each_column() {
@@ -415,7 +415,7 @@ mod tests {
             start: 23,
             end: 28,
             base: block::STONE,
-            grassy: false,
+            surface: Surface::Bare,
         }];
         let mut joins = Vec::new();
         append_column(
@@ -439,7 +439,7 @@ mod tests {
             start,
             end,
             base: block::STONE,
-            grassy: false,
+            surface: Surface::Bare,
         };
         let column = [stone(0, 5), stone(8, 14)];
         let mut joins = Vec::new();

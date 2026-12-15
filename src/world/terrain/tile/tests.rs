@@ -1,4 +1,5 @@
 use super::*;
+use crate::world::surface::Surface;
 use crate::world::terrain::{TerrainConfig, push_span};
 use std::collections::HashMap;
 
@@ -61,8 +62,13 @@ fn tile_materials_follow_individual_columns_and_compress_uniform_layers() {
         fn height_limit(&self) -> usize { 64 }
         fn sample(&self, x: f32, _: f32, spans: &mut Vec<SolidSpan>) {
             spans.clear();
-            push_span(spans, 0, 10, x < 16.0);
-            push_span(spans, 30, 32, false);
+            push_span(
+                spans,
+                0,
+                10,
+                if x < 16.0 { Surface::Grass } else { Surface::Bare },
+            );
+            push_span(spans, 30, 32, Surface::Bare);
         }
     }
     let summary = summarize(&Mixed, TileKey::new(0, 0, 0));
@@ -143,13 +149,18 @@ fn step_error_respects_aligned_cliffs_and_detects_roofs_under_islands() {
         fn sample(&self, x: f32, _: f32, spans: &mut Vec<SolidSpan>) {
             spans.clear();
             if self.opening {
-                push_span(spans, 0, 108, false);
+                push_span(spans, 0, 108, Surface::Bare);
                 if x != 2.0 {
-                    push_span(spans, 124, 160, true);
+                    push_span(spans, 124, 160, Surface::Grass);
                 }
-                push_span(spans, 350, 372, true);
+                push_span(spans, 350, 372, Surface::Grass);
             } else {
-                push_span(spans, 0, if x < self.edge { 160 } else { 100 }, true);
+                push_span(
+                    spans,
+                    0,
+                    if x < self.edge { 160 } else { 100 },
+                    Surface::Grass,
+                );
             }
         }
     }

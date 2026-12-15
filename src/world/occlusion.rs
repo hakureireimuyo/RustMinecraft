@@ -1,4 +1,4 @@
-use super::{World, block, coords::ChunkPos};
+﻿use super::{World, block, coords::ChunkPos};
 
 impl World {
     /// 为保守的区块遮挡剔除采样地表与洞穴边界。
@@ -104,7 +104,7 @@ impl World {
             let ray_max_y = y0.max(y1);
 
             for span in self.column(cell_x, cell_z) {
-                if !block::info(span.base).blocks_sight && !span.grassy {
+                if !block::info(span.base).blocks_sight && span.is_bare() {
                     continue;
                 }
                 let span_min_y = span.start as f32;

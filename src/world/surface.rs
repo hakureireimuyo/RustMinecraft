@@ -1,4 +1,4 @@
-//! 逐列保存有序、不相交的实心区间；区间之间是洞穴或空岛下方的空气。
+﻿//! 逐列保存有序、不相交的实心区间；区间之间是洞穴或空岛下方的空气。
 //! 近景从这些区间填充方块，远景直接合并区间，不扫描整列体素。
 
 use std::mem::size_of;
@@ -8,23 +8,65 @@ use crate::world::coords::{GENERATION_PAGE_X, GENERATION_PAGE_Z};
 
 use super::binary::{Reader, Writer};
 
+/// 列顶覆盖层材质。覆盖厚度按材质固定，其余仍是 `base` 岩层。
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Surface {
+    Bare = 0,
+    Grass = 1,
+    Sand = 2,
+    Snow = 3,
+    Ice = 4,
+    Basalt = 5,
+}
+
+impl Surface {
+    pub(super) fn from_u8(value: u8) -> Option<Self> {
+        match value {
+            0 => Some(Self::Bare),
+            1 => Some(Self::Grass),
+            2 => Some(Self::Sand),
+            3 => Some(Self::Snow),
+            4 => Some(Self::Ice),
+            5 => Some(Self::Basalt),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct SolidSpan {
     pub start: u16,
     pub end: u16,
     pub base: BlockId,
-    pub grassy: bool,
+    pub surface: Surface,
 }
 
 impl SolidSpan {
     pub fn material(self, y: u16) -> BlockId {
-        if self.grassy && y + 1 == self.end {
-            block::GRASS
-        } else if self.grassy && y + 4 >= self.end {
-            block::DIRT
-        } else {
-            self.base
+        let depth = self.end.saturating_sub(1).saturating_sub(y);
+        if depth == 0 {
+            return match self.surface {
+                Surface::Bare => self.base,
+                Surface::Grass => block::GRASS,
+                Surface::Sand => block::SAND,
+                Surface::Snow => block::SNOW,
+                Surface::Ice => block::ICE,
+                Surface::Basalt => block::BASALT,
+            };
         }
+        match self.surface {
+            Surface::Grass if depth <= 4 => block::DIRT,
+            Surface::Sand if depth <= 4 => block::SAND,
+            Surface::Snow if depth <= 2 => block::SNOW,
+            Surface::Ice if depth <= 12 => block::ICE,
+            Surface::Basalt if depth <= 4 => block::BASALT,
+            _ => self.base,
+        }
+    }
+
+    pub(super) fn is_bare(self) -> bool {
+        self.surface == Surface::Bare
     }
 }
 
@@ -165,7 +207,7 @@ impl SurfaceChunk {
                 writer.u16(span.start);
                 writer.u16(span.end);
                 writer.u8(span.base as u8);
-                writer.u8(u8::from(span.grassy));
+                writer.u8(span.surface as u8);
             }
         }
         writer.finish()
@@ -190,7 +232,7 @@ impl SurfaceChunk {
                 let start = reader.u16()?;
                 let end = reader.u16()?;
                 let base = BlockId::from(reader.u8()?);
-                let flags = reader.u8()?;
+                let raw_surface = reader.u8()?;
                 if start >= end || end as usize > height {
                     return Err(format!("非法实心区间: {start}..{end}"));
                 }
@@ -200,15 +242,14 @@ impl SurfaceChunk {
                 if base as usize >= block::INFO.len() {
                     return Err(format!("未知方块编号: {base}"));
                 }
-                if flags & !1 != 0 {
-                    return Err(format!("未知区间标志: {flags:#04x}"));
-                }
+                let surface = Surface::from_u8(raw_surface)
+                    .ok_or_else(|| format!("未知覆盖材质: {raw_surface}"))?;
                 previous_end = end;
                 spans.push(SolidSpan {
                     start,
                     end,
                     base,
-                    grassy: flags & 1 != 0,
+                    surface,
                 });
             }
             surface.push_column(&spans);
@@ -223,9 +264,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cover_materials_round_trip_and_reject_unknown_ids() {
+        let spans = [
+            SolidSpan { start: 0, end: 10, base: block::STONE, surface: Surface::Sand },
+            SolidSpan { start: 20, end: 40, base: block::STONE, surface: Surface::Ice },
+            SolidSpan { start: 40, end: 50, base: block::STONE, surface: Surface::Basalt },
+        ];
+        let mut surface = SurfaceChunk::new();
+        for _ in 0..GENERATION_PAGE_X * GENERATION_PAGE_Z {
+            surface.push_column(&spans);
+        }
+        let record = surface.write_record();
+        let loaded = SurfaceChunk::from_record(&record, 64).unwrap();
+        assert_eq!(loaded.column(3, 5), spans);
+        assert_eq!(spans[0].material(9), block::SAND);
+        assert_eq!(spans[0].material(5), block::SAND);
+        assert_eq!(spans[0].material(4), block::STONE);
+        assert_eq!(spans[1].material(39), block::ICE);
+        assert_eq!(spans[1].material(27), block::ICE);
+        assert_eq!(spans[1].material(26), block::STONE);
+        assert_eq!(spans[2].material(49), block::BASALT);
+        assert_eq!(spans[2].material(44), block::STONE);
+        let mut bad = record.clone();
+        let surface_offset = 1 + 2 + 2 + 2 + 1;
+        bad[surface_offset] = 99;
+        assert!(SurfaceChunk::from_record(&bad, 64).is_err());
+    }
+
+    #[test]
     fn alternating_layers_do_not_wrap_the_last_column_offset() {
         let spans: Vec<_> = (1..512).step_by(2).map(|y| SolidSpan {
-            start: y, end: y + 1, base: block::STONE, grassy: false,
+            start: y, end: y + 1, base: block::STONE, surface: Surface::Bare,
         }).collect();
         let mut surface = SurfaceChunk::new();
         for _ in 0..GENERATION_PAGE_X * GENERATION_PAGE_Z { surface.push_column(&spans); }

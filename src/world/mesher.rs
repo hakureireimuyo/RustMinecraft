@@ -1,4 +1,4 @@
-//! 近景与远景都从实心区间提取外露面；近景仅对外露面计算逐体素 AO。
+﻿//! 近景与远景都从实心区间提取外露面；近景仅对外露面计算逐体素 AO。
 
 use crate::vertex::Vertex;
 use crate::world::World;
@@ -530,7 +530,7 @@ fn lod_column<'a>(
         if let [other] = candidate
             && other.start == 0
             && other.base == ground.base
-            && other.grassy == ground.grassy
+            && other.surface == ground.surface
             && ground.end.abs_diff(other.end) <= (width / 2) as u16
         {
             return candidate;

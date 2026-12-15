@@ -1,4 +1,4 @@
-//! 把一次地形预览导出到 Rerun，用于快速验证生成算法。
+﻿//! 把一次地形预览导出到 Rerun，用于快速验证生成算法。
 //!
 //! 只在 `--features rerun` 下编译，入口是 `--preview --rerun`（见 `main.rs`）。
 //! 导出内容：
@@ -278,6 +278,10 @@ fn block_color(id: BlockId) -> [u8; 3] {
         block::STONE => [128, 128, 128],
         block::JUNGLE_LOG => [86, 63, 40],
         block::OAK_LEAVES => [62, 130, 62],
+        block::SAND => [214, 188, 126],
+        block::BASALT => [62, 62, 70],
+        block::SNOW => [236, 240, 246],
+        block::ICE => [156, 202, 224],
         _ => [180, 180, 180],
     }
 }
