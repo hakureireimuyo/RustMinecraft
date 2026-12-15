@@ -124,7 +124,7 @@ fn tile_selection_refines_to_ready_children_and_honors_budget() {
         viewport_height_px: 1080.0,
         vertical_fov_rad: 70.0f32.to_radians(),
         view_radius_blocks: 512.0,
-        inner_radius_blocks: 0.0,
+        near_clusters: Default::default(),
         world_height: 512,
         max_tiles: 64,
         near_plane_blocks: 0.5,
@@ -136,7 +136,7 @@ fn tile_selection_refines_to_ready_children_and_honors_budget() {
     for child in children {
         summaries.insert(child, synthetic_summary(child, 0));
     }
-    let selection = select_visible_tiles(config, &summaries);
+    let selection = select_visible_tiles(&config, &summaries);
     assert!(!selection.leaves.contains(&root));
     for child in children {
         assert!(selection.leaves.contains(&child));
@@ -145,39 +145,37 @@ fn tile_selection_refines_to_ready_children_and_honors_budget() {
 
     let mut budgeted = config;
     budgeted.max_tiles = 2;
-    let selection = select_visible_tiles(budgeted, &summaries);
+    let selection = select_visible_tiles(&budgeted, &summaries);
     assert!(selection.leaves.len() <= 2);
     assert!(selection.leaves.contains(&root), "预算不足时必须保留父级覆盖");
     assert!(selection.rejected_budget > 0);
 }
 
 #[test]
-fn tile_selection_skips_tiles_fully_inside_the_inner_radius() {
-    let config = TileSelectionConfig {
-        camera: [32.0, 24.0, 32.0],
-        viewport_height_px: 1080.0,
-        vertical_fov_rad: 70.0f32.to_radians(),
-        view_radius_blocks: 512.0,
-        inner_radius_blocks: 200.0,
-        world_height: 512,
-        max_tiles: 64,
-        near_plane_blocks: 0.5,
-    };
-    let root = TileKey::new(1, 0, 0);
-    let children = root.children().unwrap();
-    let mut summaries = HashMap::new();
-    summaries.insert(root, synthetic_summary(root, 0));
-    for child in children {
-        summaries.insert(child, synthetic_summary(child, 0));
-    }
-    let selection = select_visible_tiles(config, &summaries);
-    assert!(!selection.leaves.contains(&root));
-    assert!(
-        selection
-            .leaves
-            .iter()
-            .all(|key| !tile_inside_inner(&config, *key))
-    );
+fn negative_boundary_keeps_far_geometry_until_near_cluster_is_committed() {
+    let mut config = TileSelectionConfig::for_view([0.0, 220.0, 0.0], 450.0, 1.2, 256.0, 512, 64);
+    let key = TileKey::new(0, -5, -3);
+    let summaries = HashMap::from([(key, synthetic_summary(key, 0))]);
+    config.near_clusters = Arc::new(HashSet::from([(-2, -1)]));
+    assert_eq!(select_visible_tiles(&config, &summaries).leaves, vec![key]);
+    Arc::make_mut(&mut config.near_clusters).insert((-3, -2));
+    assert!(select_visible_tiles(&config, &summaries).leaves.is_empty());
+    Arc::make_mut(&mut config.near_clusters).remove(&(-3, -2));
+    assert_eq!(select_visible_tiles(&config, &summaries).leaves, vec![key]);
+}
+
+#[test]
+fn partial_near_coverage_preserves_parent_until_remaining_children_are_ready() {
+    let mut config = TileSelectionConfig::for_view([0.0, 20.0, 0.0], 450.0, 1.2, 1024.0, 512, 64);
+    let root = TileKey::new(2, 0, 0);
+    let mut summaries = HashMap::from([(root, synthetic_summary(root, 0))]);
+    config.near_clusters = Arc::new(HashSet::from([(0, 0), (0, 1), (1, 0)]));
+    assert_eq!(select_visible_tiles(&config, &summaries).leaves, vec![root]);
+    let missing = TileKey::new(1, 1, 1);
+    summaries.insert(missing, synthetic_summary(missing, 0));
+    assert_eq!(select_visible_tiles(&config, &summaries).leaves, vec![missing]);
+    Arc::make_mut(&mut config.near_clusters).insert((1, 1));
+    assert!(select_visible_tiles(&config, &summaries).leaves.is_empty());
 }
 
 #[test]
@@ -187,7 +185,7 @@ fn tile_selection_keeps_parent_when_child_summaries_are_missing() {
         viewport_height_px: 1080.0,
         vertical_fov_rad: 70.0f32.to_radians(),
         view_radius_blocks: 512.0,
-        inner_radius_blocks: 0.0,
+        near_clusters: Default::default(),
         world_height: 512,
         max_tiles: 16,
         near_plane_blocks: 0.5,
@@ -195,7 +193,7 @@ fn tile_selection_keeps_parent_when_child_summaries_are_missing() {
     let root = TileKey::new(1, 0, 0);
     let mut summaries = HashMap::new();
     summaries.insert(root, synthetic_summary(root, 0));
-    let selection = select_visible_tiles(config, &summaries);
+    let selection = select_visible_tiles(&config, &summaries);
     assert!(selection.leaves.contains(&root));
     assert!(selection.missing_children >= 1);
 }

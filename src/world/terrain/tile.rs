@@ -6,13 +6,15 @@
 pub mod mesh;
 pub mod scheduler;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::mem::size_of;
+use std::sync::Arc;
 
 use crate::lod::{
     TILE_SAMPLE_CELLS, TILE_MAX_LEVEL, TileDecision, focal_px, projected_error_px,
     tile_decision, tile_level_for_distance, tile_sample_step, tile_width_blocks,
 };
+use crate::units::RENDER_CLUSTER_BLOCKS;
 use crate::world::block::{self, BlockId};
 use crate::world::scene::Scene;
 use crate::world::surface::SolidSpan;
@@ -139,14 +141,14 @@ impl TileSummary {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TileSelectionConfig {
     pub camera: [f32; 3],
     pub viewport_height_px: f32,
     pub vertical_fov_rad: f32,
     pub view_radius_blocks: f32,
-    /// 完全落在这个近景半径内的瓦片不再请求，交给现有近景区块渲染。
-    pub inner_radius_blocks: f32,
+    /// 本帧可绘制的近景聚簇，包括等待替换的旧网格。
+    pub near_clusters: Arc<HashSet<(i32, i32)>>,
     pub world_height: usize,
     pub max_tiles: usize,
     pub near_plane_blocks: f32,
@@ -177,32 +179,26 @@ impl TileSelectionConfig {
             viewport_height_px,
             vertical_fov_rad,
             view_radius_blocks,
-            inner_radius_blocks: 0.0,
+            near_clusters: Default::default(),
             world_height,
             max_tiles,
             near_plane_blocks: 0.5,
         }
     }
-
-    pub fn with_inner_radius(mut self, inner_radius_blocks: f32) -> Self {
-        self.inner_radius_blocks = inner_radius_blocks.max(0.0);
-        self
-    }
 }
 
-pub(crate) fn tile_inside_inner(config: &TileSelectionConfig, key: TileKey) -> bool {
-    if config.inner_radius_blocks <= 0.0 {
+fn covered_by_near(config: &TileSelectionConfig, key: TileKey) -> bool {
+    if config.near_clusters.is_empty() {
         return false;
     }
-    let [ox, oz] = key.origin();
-    let width = key.width_blocks() as f32;
-    let far_x = (config.camera[0] - ox as f32)
-        .abs()
-        .max((config.camera[0] - (ox as f32 + width)).abs());
-    let far_z = (config.camera[2] - oz as f32)
-        .abs()
-        .max((config.camera[2] - (oz as f32 + width)).abs());
-    (far_x * far_x + far_z * far_z).sqrt() <= config.inner_radius_blocks
+    // 半开区间，负坐标向下取整。跨聚簇瓦片需要所有相交聚簇就绪。
+    let [x, z] = key.origin();
+    let last = key.width_blocks() - 1;
+    let size = RENDER_CLUSTER_BLOCKS as i32;
+    (z.div_euclid(size)..=(z + last).div_euclid(size)).all(|cz| {
+        (x.div_euclid(size)..=(x + last).div_euclid(size))
+            .all(|cx| config.near_clusters.contains(&(cx, cz)))
+    })
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -269,9 +265,7 @@ pub(crate) fn root_tile_keys(config: &TileSelectionConfig) -> Vec<TileKey> {
     for z in min_z..=max_z {
         for x in min_x..=max_x {
             let key = TileKey::new(root_level, x, z);
-            if tile_inside_inner(config, key) {
-                continue;
-            }
+            // 保留根摘要，近景卸载时可以立即回退。
             let [ox, oz] = key.origin();
             let cx = ox as f32 + width * 0.5;
             let cz = oz as f32 + width * 0.5;
@@ -293,7 +287,7 @@ fn visit_tile(
     budget: &mut usize,
     reserved: usize,
 ) {
-    if tile_inside_inner(config, key) {
+    if covered_by_near(config, key) {
         return;
     }
     let Some(summary) = summaries.get(&key) else {
@@ -307,7 +301,7 @@ fn visit_tile(
     {
         let active_children: Vec<TileKey> = children
             .into_iter()
-            .filter(|child| !tile_inside_inner(config, *child))
+            .filter(|child| !covered_by_near(config, *child))
             .collect();
         if active_children.is_empty() {
             return;
@@ -357,7 +351,7 @@ fn visit_tile(
 
 /// 纯函数：从距离带建立有界根瓦片集合，按误差、距离和预算选出可绘制叶瓦片。
 pub fn select_visible_tiles(
-    config: TileSelectionConfig,
+    config: &TileSelectionConfig,
     summaries: &HashMap<TileKey, TileSummary>,
 ) -> TileSelection {
     let mut out = TileSelection::default();
@@ -365,7 +359,10 @@ pub fn select_visible_tiles(
         return out;
     }
     let focal = focal_px(config.viewport_height_px, config.vertical_fov_rad);
-    let roots = root_tile_keys(&config);
+    let roots: Vec<_> = root_tile_keys(config)
+        .into_iter()
+        .filter(|key| !covered_by_near(config, *key))
+        .collect();
     let drawable_roots = roots
         .iter()
         .filter(|key| summaries.contains_key(key))
@@ -380,7 +377,7 @@ pub fn select_visible_tiles(
         remaining_drawable = remaining_drawable.saturating_sub(1);
         visit_tile(
             key,
-            &config,
+            config,
             focal,
             summaries,
             &mut out,

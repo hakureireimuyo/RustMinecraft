@@ -1,16 +1,17 @@
 //! S5 远景水平瓦片的 GPU 提交：按帧快照替换叶瓦片，避免父子重复绘制。
 
 use std::collections::HashMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use glam::Vec3;
 
+use crate::camera::Camera;
 use crate::gpu::GpuContext;
 use crate::render::OriginSlots;
 use crate::render::mesh::{SharedMesh, SharedMeshPool};
-use crate::world::terrain::tile::TileKey;
+use crate::world::World;
+use crate::world::terrain::tile::{TileKey, TileSelectionConfig};
 use crate::world::terrain::tile::mesh;
-use crate::world::terrain::tile::scheduler::TileScheduler;
 
 pub(super) struct TileRenderMesh {
     pub(super) mesh: SharedMesh,
@@ -19,6 +20,7 @@ pub(super) struct TileRenderMesh {
     pub(super) min_local: Vec3,
     pub(super) max_local: Vec3,
     pub(super) fingerprint: u64,
+    joins: Vec<mesh::TerrainJoin>,
 }
 
 impl TileRenderMesh {
@@ -38,6 +40,7 @@ impl TileRenderMesh {
         origin_slots: &mut OriginSlots,
         mesh: mesh::TileMesh,
         fingerprint: u64,
+        joins: Vec<mesh::TerrainJoin>,
     ) -> Option<(Self, u64)> {
         let shared = pool.allocate_mesh(
             &gpu.device,
@@ -63,6 +66,7 @@ impl TileRenderMesh {
                     mesh.max_local[2] as f32,
                 ),
                 fingerprint,
+                joins,
             },
             bytes,
         ))
@@ -74,17 +78,31 @@ impl super::Renderer {
     pub fn update_tiles(
         &mut self,
         gpu: &GpuContext,
-        scheduler: &TileScheduler,
-        near_radius_blocks: f32,
+        world: &mut World,
+        camera: &Camera,
         far_radius_blocks: f32,
     ) {
-        self.tile_near_radius = near_radius_blocks;
+        let mut config = TileSelectionConfig::for_view(
+            camera.position.to_array(),
+            gpu.size().1 as f32,
+            camera.fov_y,
+            far_radius_blocks,
+            world.height(),
+            4096,
+        );
+        config.near_clusters = self.near_clusters.clone();
+        let scheduler = world.tile_scheduler_mut();
+        scheduler.advance_view(config, Instant::now() + Duration::from_millis(2));
         self.tile_far_radius = far_radius_blocks;
         self.tile_frame = self.tile_frame.wrapping_add(1);
         self.tile_pool.reclaim(self.tile_frame);
+        if self.tile_retry_at.is_some_and(|time| Instant::now() < time) {
+            return;
+        }
+        self.tile_retry_at = None;
         let selection = scheduler.visible_selection();
         let revision = scheduler.revision();
-        if selection.leaves == self.tile_keys && revision == self.tile_revision {
+        if selection.leaves == self.tile_keys && revision == self.tile_revision && !self.near_changed {
             return;
         }
         let (_, adjusted, _) =
@@ -99,43 +117,30 @@ impl super::Renderer {
         for summary in adjusted {
             let key = summary.key;
             let fingerprint = mesh::summary_mesh_fingerprint(&summary);
-            if let Some(existing) = previous.remove(&key) {
-                if existing.fingerprint == fingerprint {
-                    next.insert(key, existing);
-                    continue;
-                }
-                let tile = mesh::build_tile_mesh(&summary);
-                let Some((uploaded, bytes)) = TileRenderMesh::upload(
-                    gpu,
-                    &mut self.tile_pool,
-                    &mut self.origin_slots,
-                    tile,
-                    fingerprint,
-                ) else {
-                    previous.insert(key, existing);
-                    log::warn!("远景瓦片超出共享页大小，保留旧瓦片: {key:?}");
-                    failed = true;
-                    break;
-                };
-                self.upload_bytes += bytes as usize;
-                replaced.push((key, existing));
-                next.insert(key, uploaded);
-                fresh_keys.push(key);
-                built += 1;
+            let joins = mesh::terrain_joins(&summary, &self.near_clusters, world);
+            if previous.get(&key).is_some_and(|existing| {
+                existing.fingerprint == fingerprint && existing.joins == joins
+            }) {
+                next.insert(key, previous.remove(&key).unwrap());
                 continue;
             }
-            let tile = mesh::build_tile_mesh(&summary);
+            let mut tile = mesh::build_tile_mesh(&summary);
+            tile.append_joins(&joins);
             let Some((uploaded, bytes)) = TileRenderMesh::upload(
                 gpu,
                 &mut self.tile_pool,
                 &mut self.origin_slots,
                 tile,
                 fingerprint,
+                joins,
             ) else {
                 log::warn!("远景瓦片超出共享页大小，暂停精化: {key:?}");
                 failed = true;
                 break;
             };
+            if let Some(existing) = previous.remove(&key) {
+                replaced.push((key, existing));
+            }
             self.upload_bytes += bytes as usize;
             next.insert(key, uploaded);
             fresh_keys.push(key);
@@ -153,9 +158,8 @@ impl super::Renderer {
             }
             previous.extend(next);
             self.tile_meshes = previous;
-            // 同一视角与版本不再反复尝试失败的上传，继续绘制已就绪的父级/旧瓦片。
-            self.tile_keys = selection.leaves.clone();
-            self.tile_revision = revision;
+            // 保留已提交的键和版本，给共享池留出回收时间后重试。
+            self.tile_retry_at = Some(Instant::now() + Duration::from_millis(250));
         } else {
             for (_, old) in replaced {
                 self.tile_pool.retire_mesh(old.mesh, self.tile_frame);
@@ -167,10 +171,12 @@ impl super::Renderer {
                 self.origin_slots.free(mesh.origin_slot);
             }
             self.tile_meshes = next;
-            self.tile_keys = selection.leaves.clone();
+            self.near_changed = false;
+            self.tile_keys = selection.leaves;
             self.tile_revision = revision;
             if changed {
                 self.mark_geometry_changed();
+                self.invalidate_shadows();
             }
             if built > 0 {
                 log::debug!("远景瓦片上传: 新建/替换 {built} 块，当前 {}", self.tile_meshes.len());

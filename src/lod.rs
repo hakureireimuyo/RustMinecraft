@@ -33,7 +33,7 @@ use crate::units::{
 /// 近景聚簇为了等待 3×3 邻居生成页而保留的安全边距（方块）。
 pub const NEAR_CLUSTER_MARGIN_BLOCKS: f32 = 3.0 * GENERATION_PAGE_X as f32;
 
-/// 近景聚簇实际能覆盖的水平半径；远景瓦片的内半径与主绘制跳过条件都必须与它一致。
+/// 近景聚簇的候选半径。实际覆盖由已提交的网格决定。
 pub fn near_cluster_coverage_blocks(load_radius_blocks: i32) -> f32 {
     (load_radius_blocks as f32 - NEAR_CLUSTER_MARGIN_BLOCKS)
         .max(RENDER_CLUSTER_BLOCKS as f32)

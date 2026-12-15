@@ -822,24 +822,6 @@ impl ApplicationHandler for App {
                 };
                 let stream_ms = stream_start.elapsed().as_secs_f32() * 1000.0;
                 if !preview && !self.free.active() {
-                    let viewport_height = self
-                        .graphics
-                        .as_ref()
-                        .map_or(1080.0, |g| g.gpu.size().1 as f32);
-                    let tile_config = crate::world::terrain::tile::TileSelectionConfig::for_view(
-                        camera.position.to_array(),
-                        viewport_height,
-                        camera.fov_y,
-                        far_radius,
-                        self.world.height(),
-                        4096,
-                    )
-                    .with_inner_radius(crate::lod::near_cluster_coverage_blocks(
-                        layout.distance_blocks(),
-                    ));
-                    self.world
-                        .tile_scheduler_mut()
-                        .advance_view(tile_config, Instant::now() + Duration::from_millis(2));
                     self.world.vegetation_mut().advance_view(
                         crate::world::vegetation::WorldXZ::new(
                             camera.position.x,
@@ -954,12 +936,7 @@ impl ApplicationHandler for App {
                             layout.detail_blocks(),
                             layout.distance_blocks(),
                         );
-                        renderer.update_tiles(
-                            gpu,
-                            world.tile_scheduler(),
-                            crate::lod::near_cluster_coverage_blocks(layout.distance_blocks()),
-                            far_radius,
-                        );
+                        renderer.update_tiles(gpu, &mut self.world, camera, far_radius);
                     }
                     renderer.update_vegetation(gpu, &vegetation_plan);
                     mesh_ms = mesh_start.elapsed().as_secs_f32() * 1000.0;

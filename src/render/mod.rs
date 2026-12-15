@@ -17,8 +17,8 @@
 //!
 //! `cluster` 负责选择 LOD、拼装和上传网格；`frame` 负责逐帧剔除与绘制。
 
-use std::collections::{HashMap, VecDeque};
-use std::sync::Mutex;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Mutex};
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::Instant;
 
@@ -243,8 +243,10 @@ pub struct Renderer {
     tile_pool: SharedMeshPool,
     tile_keys: Vec<crate::world::terrain::tile::TileKey>,
     tile_revision: u64,
+    tile_retry_at: Option<Instant>,
     tile_frame: u64,
-    tile_near_radius: f32,
+    near_clusters: Arc<HashSet<(i32, i32)>>,
+    near_changed: bool,
     tile_far_radius: f32,
     /// 每次聚簇/瓦片网格内容变化时递增；Hi-Z 快照只在同一代几何内复用。
     geometry_generation: u64,
@@ -458,8 +460,10 @@ impl Renderer {
             tile_pool: SharedMeshPool::new(),
             tile_keys: Vec::new(),
             tile_revision: u64::MAX,
+            tile_retry_at: None,
             tile_frame: 0,
-            tile_near_radius: 0.0,
+            near_clusters: Default::default(),
+            near_changed: false,
             tile_far_radius: 0.0,
             geometry_generation: 0,
             origin_slots: OriginSlots::default(),
@@ -516,6 +520,8 @@ impl Renderer {
             self.origin_slots.free(cluster.origin_slot);
         }
         if cleared {
+            self.near_clusters = Default::default();
+            self.near_changed = true;
             self.mark_geometry_changed();
         }
     }

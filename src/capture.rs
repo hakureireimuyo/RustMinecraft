@@ -137,20 +137,6 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
                 BUDGET_SURFACE,
                 started + STREAM_TIME_BUDGET,
             );
-            let tile_config = crate::world::terrain::tile::TileSelectionConfig::for_view(
-                camera.position.to_array(),
-                height as f32,
-                camera.fov_y,
-                far_radius,
-                world.height(),
-                4096,
-            )
-            .with_inner_radius(crate::lod::near_cluster_coverage_blocks(
-                layout.distance_blocks(),
-            ));
-            world
-                .tile_scheduler_mut()
-                .advance_view(tile_config, Instant::now() + Duration::from_millis(2));
             renderer.update(
                 &gpu,
                 &world,
@@ -159,12 +145,7 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
                 layout.detail_blocks(),
                 layout.distance_blocks(),
             );
-            renderer.update_tiles(
-                &gpu,
-                world.tile_scheduler(),
-                crate::lod::near_cluster_coverage_blocks(layout.distance_blocks()),
-                far_radius,
-            );
+            renderer.update_tiles(&gpu, &mut world, &camera, far_radius);
             world.vegetation_mut().advance_view(
                 crate::world::vegetation::WorldXZ::new(camera.position.x, camera.position.z),
                 (layout.distance_blocks() as f32)

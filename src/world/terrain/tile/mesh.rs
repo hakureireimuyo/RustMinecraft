@@ -11,6 +11,9 @@ use crate::world::block::{self, BlockId};
 
 use super::{TileKey, TileSelection, TileSummary};
 
+mod joins;
+pub use joins::{TerrainJoin, terrain_joins};
+
 const GRID: usize = TILE_SAMPLE_CELLS + 1;
 const TOP_FACE: u32 = 2;
 const BOTTOM_FACE: u32 = 3;

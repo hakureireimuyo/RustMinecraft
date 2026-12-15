@@ -293,6 +293,7 @@ impl Renderer {
         detail_radius_blocks: i32,
         load_radius_blocks: i32,
     ) {
+        let previous_generation = self.geometry_generation;
         let deadline = Instant::now() + MESH_TIME_BUDGET;
         self.mesh_build_ms = 0.0;
         self.upload_ms = 0.0;
@@ -504,6 +505,15 @@ impl Renderer {
             self.upload_ms += start.elapsed().as_secs_f32() * 1000.0;
             uploaded_any = true;
         }
+        if self.geometry_generation != previous_generation {
+            let coverage = self.clusters.iter()
+                .filter_map(|(cp, mesh)| mesh.as_ref().map(|_| cp))
+                .chain(self.retired.keys())
+                .map(|cp| (cp.x, cp.z))
+                .collect();
+            self.near_clusters = std::sync::Arc::new(coverage);
+            self.near_changed = true;
+        }
     }
 
     fn drain_mesh_results(&mut self) {
@@ -541,33 +551,33 @@ impl Renderer {
     }
 
     fn upload_cluster(&mut self, gpu: &GpuContext, cp: ClusterPos, mut p: PartialCluster) {
+        let uploaded = if p.vertices.is_empty() {
+            None
+        } else {
+            let (indices, sections) = p.pack_cells(cp.origin());
+            let Some(mesh) = self.cluster_pool.allocate_mesh(
+                &gpu.device,
+                &gpu.queue,
+                &p.vertices,
+                &indices,
+            ) else {
+                log::warn!("聚簇 {cp:?} 超出共享页大小，跳过上传");
+                return;
+            };
+            Some((mesh, sections))
+        };
+
         self.mark_geometry_changed();
-        // 鏂板嚑浣曞氨缁紝鏃?LOD 鐨勮繃娓″嚑浣曞彲浠ラ€€鍦轰簡銆?
-        let replaced = if let Some(old) = self.retired.remove(&cp) {
+        if let Some(old) = self.retired.remove(&cp) {
             self.cluster_pool.retire_mesh(old.mesh, self.cluster_frame);
             self.origin_slots.free(old.origin_slot);
-            true
-        } else {
-            false
-        };
-        if replaced || !p.vertices.is_empty() {
             self.invalidate_shadows();
         }
-        if p.vertices.is_empty() {
+        let Some((mesh, sections)) = uploaded else {
             self.clusters.insert(cp, None);
             return;
-        }
-
-        let (indices, sections) = p.pack_cells(cp.origin());
-        let Some(mesh) = self.cluster_pool.allocate_mesh(
-            &gpu.device,
-            &gpu.queue,
-            &p.vertices,
-            &indices,
-        ) else {
-            log::warn!("聚簇 {cp:?} 超出共享页大小，跳过上传");
-            return;
         };
+        self.invalidate_shadows();
         self.upload_bytes += mesh.byte_size as usize;
         let origin = cp.origin();
         let origin_slot = self.origin_slots.alloc(origin);

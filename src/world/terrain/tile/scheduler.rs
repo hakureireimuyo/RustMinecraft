@@ -11,7 +11,7 @@ use crate::world::source::TerrainSource;
 
 use super::{
     TileKey, TileSelection, TileSelectionConfig, TileSummary, root_tile_keys,
-    select_visible_tiles, tile_inside_inner, tile_needs_refine,
+    select_visible_tiles, covered_by_near, tile_needs_refine,
 };
 
 pub const TILE_RESERVE_BYTES: usize = 8 * 1024;
@@ -221,7 +221,7 @@ impl TileScheduler {
     }
 
     pub fn visible_selection(&self) -> TileSelection {
-        self.config.map_or_else(TileSelection::default, |config| {
+        self.config.as_ref().map_or_else(TileSelection::default, |config| {
             select_visible_tiles(config, &self.published)
         })
     }
@@ -236,9 +236,9 @@ impl TileScheduler {
             .iter()
             .filter(|key| self.published.contains_key(key))
             .count();
-        let (coarse_coverage, target_coverage) = match self.config {
+        let (coarse_coverage, target_coverage) = match &self.config {
             Some(config) => {
-                let roots = root_tile_keys(&config);
+                let roots = root_tile_keys(config);
                 let coarse = if roots.is_empty() {
                     1.0
                 } else {
@@ -297,7 +297,7 @@ impl TileScheduler {
     }
 
     pub fn set_view(&mut self, config: TileSelectionConfig) {
-        if self.config == Some(config) {
+        if self.config.as_ref() == Some(&config) {
             return;
         }
         self.config = Some(config);
@@ -333,23 +333,24 @@ impl TileScheduler {
     }
 
     fn reconcile(&mut self) {
-        let Some(config) = self.config else {
+        let Some(config) = &self.config else {
             return;
         };
         let focal = focal_px(config.viewport_height_px, config.vertical_fov_rad);
         let mut desired = HashSet::new();
-        let mut stack = root_tile_keys(&config);
+        let mut stack = root_tile_keys(config);
         while let Some(key) = stack.pop() {
             if !desired.insert(key) {
                 continue;
             }
             if let Some(summary) = self.published.get(&key)
-                && tile_needs_refine(&config, focal, key, summary)
+                && !covered_by_near(config, key)
+                && tile_needs_refine(config, focal, key, summary)
                 && key.level > 0
                 && let Some(children) = key.children()
             {
                 for child in children {
-                    if !desired.contains(&child) && !tile_inside_inner(&config, child) {
+                    if !desired.contains(&child) && !covered_by_near(config, child) {
                         stack.push(child);
                     }
                 }

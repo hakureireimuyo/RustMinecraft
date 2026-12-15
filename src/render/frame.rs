@@ -448,17 +448,6 @@ impl Renderer {
                     culled += 1;
                     continue;
                 }
-                // 只有整块瓦片都落在近景覆盖半径内时才跳过；跨边界的瓦片必须绘制，
-                // 否则近景安全边距与远景内半径之间会出现环状空洞。
-                let far_x = (min.x - culling_eye.x)
-                    .abs()
-                    .max((max.x - culling_eye.x).abs());
-                let far_z = (min.z - culling_eye.z)
-                    .abs()
-                    .max((max.z - culling_eye.z).abs());
-                if (far_x * far_x + far_z * far_z).sqrt() <= self.tile_near_radius {
-                    continue;
-                }
                 draw_list.push(DrawRun {
                     pool: 1,
                     pipeline: 0,
