@@ -94,6 +94,34 @@ fn cascade_visibility(world: vec3<f32>, normal: vec3<f32>, layer: i32) -> f32 {
     return mix(filtered, 1.0, smoothstep(0.82, 1.0, edge));
 }
 
+// 天空背景和远景共用同一方向的散射色；日落时主要向太阳一侧染暖。
+fn air_color(ray: vec3<f32>) -> vec3<f32> {
+    let alignment = clamp(dot(ray, globals.sun.xyz), 0.0, 1.0);
+    let twilight = globals.sky_phase.y;
+    let cool_horizon = globals.zenith_color.rgb * 0.7 + globals.sky_light.rgb * 0.65;
+    let horizon = mix(globals.horizon_color.rgb, cool_horizon,
+        twilight * (1.0 - alignment * alignment) * 0.72);
+    let sky = mix(horizon, globals.zenith_color.rgb, smoothstep(-0.08, 0.72, ray.y));
+    let glow = pow(alignment, 48.0) * globals.sky_params.w * 0.22;
+    return sky + vec3<f32>(1.0, 0.48, 0.20) * glow;
+}
+
+fn atmosphere(color: vec3<f32>, world: vec3<f32>, dist: f32) -> vec3<f32> {
+    let delta = world - globals.camera_pos_far.xyz;
+    let ray = delta / max(dist, 0.0001);
+    // 每格一米。沿视线积分指数密度，从较低端起算，避免高空俯视时指数溢出。
+    let lower = f32(globals.camera_anchor.y) + min(world.y, globals.camera_pos_far.y);
+    let density = exp((100.0 - max(lower, -500.0)) / 900.0);
+    let span = abs(delta.y) / 900.0;
+    var mean = 1.0 - 0.5 * span;
+    if span > 0.001 {
+        mean = (1.0 - exp(-span)) / span;
+    }
+    let transmission = exp(-0.0002 * dist * density * mean);
+    let edge = smoothstep(globals.fog.y * 0.8, globals.fog.y, dist);
+    return mix(air_color(ray), color, transmission * (1.0 - edge));
+}
+
 fn hash21(p: vec2<f32>) -> f32 {
     var p3 = fract(vec3<f32>(p.x, p.y, p.x) * vec3<f32>(0.1031, 0.1030, 0.0973));
     p3 += vec3<f32>(dot(p3, p3.yzx + vec3<f32>(33.33)));

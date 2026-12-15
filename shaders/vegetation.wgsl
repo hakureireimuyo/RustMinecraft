@@ -63,5 +63,5 @@ fn fs_main(in: VegetationOutput) -> @location(0) vec4<f32> {
     let up = vec3<f32>(0.0, 1.0, 0.0);
     let visibility = sun_visibility(in.world_pos, up, dist);
     let light = ambient_light(up) + direct_light(up) * visibility;
-    return vec4<f32>(in.color * light, 1.0);
+    return vec4<f32>(atmosphere(in.color * light, in.world_pos, dist), 1.0);
 }

@@ -213,8 +213,5 @@ fn fs_textured(in: VertexOutput) -> @location(0) vec4<f32> {
             + specular + albedo * p.a;
     }
 
-    // 在同一线性色彩空间中混合雾色和天空清屏色。
-    // 雾的起止由渲染距离决定，和 LOD 最外层一起收尾，避免远裁剪面出现硬边。
-    let fog = smoothstep(globals.fog.x, globals.fog.y, dist);
-    return vec4<f32>(mix(lit_color, globals.sky_color.rgb, fog * fog), 1.0);
+    return vec4<f32>(atmosphere(lit_color, in.world_pos, dist), 1.0);
 }

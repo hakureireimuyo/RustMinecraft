@@ -238,17 +238,9 @@ fn fs_sky(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
         return vec4<f32>(mix(color, body, disc * smoothstep(-0.02, 0.02, ray.y)), 1.0);
     }
 
-    let sunset_band = twilight
-        * pow(max(dot(normalize(vec3<f32>(sun.x, 0.0, sun.z) + vec3<f32>(1e-5, 0.0, 0.0)),
-                    normalize(vec3<f32>(ray.x, 0.0, ray.z) + vec3<f32>(1e-5, 0.0, 0.0))), 0.0), 2.5)
-        * (1.0 - smoothstep(0.0, 0.16, ray.y))
-        * 0.85;
-    color = mix(color, vec3<f32>(0.95, 0.34, 0.12), sunset_band);
-
+    color = air_color(ray);
     let sun_dot = dot(ray, sun);
     let sun_disc = smoothstep(cos(0.012), cos(0.008), sun_dot) * smoothstep(-0.10, 0.0, sun.y);
-    let sun_halo = pow(max(sun_dot, 0.0), 48.0) * daylight * 0.22;
-    color += vec3<f32>(1.0, 0.48, 0.20) * sun_halo;
     let disc_color = mix(globals.sun_light.rgb, vec3<f32>(1.0, 0.94, 0.82), 0.45);
     color = mix(color, disc_color, sun_disc);
 
