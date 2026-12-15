@@ -74,13 +74,14 @@ fn initial_stream_loads_nearby_chunks_within_the_frame_budget() {
     assert_eq!(world.loaded_count(), 0);
     world.stream(center, 256, 3072, 2, 12, deadline);
     assert!(world.chunk(center).is_some());
-    assert_eq!((world.loaded_count(), world.full_count()), (2, 2));
+    assert_eq!((world.full_count(), world.surface_count()), (2, 12));
 
     for _ in 0..4 {
         world.stream(center, 256, 3072, 2, 12, deadline);
     }
     assert!(world.has_neighbors(center));
     assert_eq!(world.full_count(), 10);
+    assert_eq!(world.surface_count(), 60);
     assert!(world.pending_count() > 100_000);
 }
 

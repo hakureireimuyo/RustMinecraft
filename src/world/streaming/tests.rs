@@ -131,6 +131,30 @@ fn coarse_surface_upgrades_to_full_and_notifies_dependents() {
 }
 
 #[test]
+fn full_quota_and_byte_pressure_do_not_block_smaller_surface_jobs() {
+    for (budget, bytes, expected_full) in [
+        (0, 3 * RESERVE_SURFACE_BYTES, 0),
+        (1, 4 * RESERVE_FULL_BYTES, 1),
+        (8, RESERVE_FULL_BYTES + 3 * RESERVE_SURFACE_BYTES, 1),
+    ] {
+        let mut world = manual_world(42);
+        world.set_stream_limits(StreamLimits {
+            max_reserved_bytes: bytes,
+            ..StreamLimits::default()
+        });
+        world.advance_stream(ChunkPos::new(0, 0), 0, 112, budget, 3, deadline());
+        let jobs = &world.stream.manual_compute;
+        assert_eq!(jobs.len(), expected_full + 3);
+        let full = jobs.iter()
+            .filter(|job| job.token.target == GenerationTarget::Full)
+            .count();
+        assert_eq!(full, expected_full);
+        assert!(world.stream_stats().reserved_bytes <= bytes);
+        assert!(!world.stream.ready.full.is_empty());
+    }
+}
+
+#[test]
 fn queue_saturation_reserves_budget_and_eventually_converges() {
     let mut world = manual_world(7);
     world.set_stream_limits(StreamLimits {

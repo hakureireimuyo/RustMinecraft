@@ -95,7 +95,7 @@ cargo check --locked --features rerun
 
 最近结果：
 
-- `cargo test --locked`：**203 passed / 0 failed / 7 ignored**，其中离屏 GPU 上传失败回归已单独执行通过。
+- `cargo test --locked`：**204 passed / 0 failed / 7 ignored**，其中离屏 GPU 上传失败回归已单独执行通过。
 - `cargo check --locked --features rerun`：通过
 - S6 release capture 4096/8192 收敛通过；S7 植被 capture 冒烟通过。
 
@@ -110,7 +110,7 @@ cargo check --locked --features rerun
 
 ## 建议继续顺序
 
-1. 按 [R1 修复计划](r1-repair-plan.md) 第 5 项优化派发，复测吞吐与内存。第 3、4 项已覆盖远景失败恢复和网格范围验收，仍需连续移动逐帧深度检查。
+1. [R1 修复计划](r1-repair-plan.md) 第 5 项已拆分 Full 和 Surface 队列。下一步验证区块取消后的内存占用、按邻居就绪派发建网。第 3、4 项仍需连续移动逐帧深度检查。
 2. 验证植被承载面和精确页依赖，再完成 S7 覆盖纹理、地表混色与验收。
 3. S8 排期恢复后，先验证分级阴影失效，再按预算试验时间插值。动态实体阴影留待实体系统立项。
 4. S9 先验证跨块光场边界，再接入世界与渲染。S10 后续按预算安排。

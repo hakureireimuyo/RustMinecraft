@@ -86,11 +86,25 @@ struct Demand {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct ReadyKey {
-    tier: u8,
     dist_sq: u64,
     seq: u64,
     x: i32,
     z: i32,
+}
+
+#[derive(Default)]
+struct ReadyQueues {
+    full: BinaryHeap<Reverse<ReadyEntry>>,
+    surface: BinaryHeap<Reverse<ReadyEntry>>,
+}
+
+impl ReadyQueues {
+    fn push(&mut self, target: GenerationTarget, entry: ReadyEntry) {
+        match target {
+            GenerationTarget::Full => self.full.push(Reverse(entry)),
+            GenerationTarget::Surface(_) => self.surface.push(Reverse(entry)),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -238,7 +252,7 @@ pub(super) struct StreamState {
     load_blocks: i32,
     approximate_far: bool,
     demands: HashMap<ChunkPos, Demand>,
-    ready: BinaryHeap<Reverse<ReadyEntry>>,
+    ready: ReadyQueues,
     pub(super) pending: usize,
     active: HashMap<ChunkPos, ActiveTask>,
     reserved_bytes: usize,
@@ -277,7 +291,7 @@ impl StreamState {
             load_blocks: -1,
             approximate_far: false,
             demands: HashMap::new(),
-            ready: BinaryHeap::new(),
+            ready: ReadyQueues::default(),
             pending: 0,
             active: HashMap::new(),
             reserved_bytes: 0,
@@ -412,18 +426,13 @@ impl World {
         }
     }
 
-    fn ready_key(&self, pos: ChunkPos, target: GenerationTarget) -> ReadyKey {
-        let tier = match target {
-            GenerationTarget::Full => 0,
-            GenerationTarget::Surface(_) => 1,
-        };
+    fn ready_key(&self, pos: ChunkPos) -> ReadyKey {
         let dist_sq = self.stream.center.map_or(0, |center| {
             let dx = i64::from(pos.x) - i64::from(center.x);
             let dz = i64::from(pos.z) - i64::from(center.z);
             (dx * dx + dz * dz) as u64
         });
         ReadyKey {
-            tier,
             dist_sq,
             seq: self.stream.next_ready_seq,
             x: pos.x,
@@ -432,13 +441,13 @@ impl World {
     }
 
     fn push_ready(&mut self, pos: ChunkPos, target: GenerationTarget, demand_id: u64) {
-        let key = self.ready_key(pos, target);
+        let key = self.ready_key(pos);
         self.stream.next_ready_seq = self.stream.next_ready_seq.wrapping_add(1);
-        self.stream.ready.push(Reverse(ReadyEntry {
+        self.stream.ready.push(target, ReadyEntry {
             key,
             demand_id,
             pos,
-        }));
+        });
     }
 
     fn add_demand_at(&mut self, pos: ChunkPos, target: GenerationTarget) {
@@ -492,7 +501,8 @@ impl World {
     fn clear_stream_demand(&mut self) {
         self.cancel_all_active();
         self.stream.demands.clear();
-        self.stream.ready.clear();
+        self.stream.ready.full.clear();
+        self.stream.ready.surface.clear();
         self.stream.pending = 0;
         self.stream.oldest_pending_at = None;
         self.stream.center = None;
@@ -702,9 +712,13 @@ impl World {
         }
     }
 
-    fn pop_valid_ready(&mut self) -> Option<ReadyEntry> {
-        loop {
-            let Reverse(entry) = self.stream.ready.pop()?;
+    fn pop_valid_ready(&mut self, full: bool, deadline: Instant) -> Option<ReadyEntry> {
+        while Instant::now() < deadline {
+            let Reverse(entry) = if full {
+                self.stream.ready.full.pop()?
+            } else {
+                self.stream.ready.surface.pop()?
+            };
             let Some(demand) = self.stream.demands.get(&entry.pos) else {
                 continue;
             };
@@ -719,6 +733,7 @@ impl World {
             }
             return Some(entry);
         }
+        None
     }
 
     fn requeue_if_needed(&mut self, pos: ChunkPos) {
@@ -742,12 +757,20 @@ impl World {
     ) -> (usize, usize) {
         let mut made_full = 0usize;
         let mut made_surface = 0usize;
+        let mut full_blocked = false;
         let limits = self.stream.limits;
         loop {
             if Instant::now() >= deadline {
                 break;
             }
-            let Some(entry) = self.pop_valid_ready() else {
+            let full = !full_blocked && made_full < budget_full && !self.stream.ready.full.is_empty();
+            if !full && made_surface >= budget_surface {
+                break;
+            }
+            let Some(entry) = self.pop_valid_ready(full, deadline) else {
+                if full {
+                    continue;
+                }
                 break;
             };
             let pos = entry.pos;
@@ -755,27 +778,23 @@ impl World {
                 continue;
             };
             let target = demand.target;
-            let over_budget = match target {
-                GenerationTarget::Full => made_full >= budget_full,
-                GenerationTarget::Surface(_) => made_surface >= budget_surface,
-            };
-            if over_budget {
-                self.stream.ready.push(Reverse(entry));
-                break;
-            }
             let reserve = Self::reserve_for(target);
-            if self.stream.active.len() >= limits.max_in_flight
-                || self.stream.reserved_bytes.saturating_add(reserve)
-                    > limits.max_reserved_bytes
-            {
+            if self.stream.reserved_bytes.saturating_add(reserve) > limits.max_reserved_bytes {
                 self.stream.deferred_backpressure += 1;
-                self.stream.ready.push(Reverse(entry));
+                self.stream.ready.push(target, entry);
+                // 剩余字节可能仍能容纳较小的地表任务。
+                if full {
+                    full_blocked = true;
+                    continue;
+                }
                 break;
             }
             let needs_io = self.store.is_some();
-            if needs_io && self.stream.io_in_flight >= limits.max_io_in_flight {
+            if self.stream.active.len() >= limits.max_in_flight
+                || (needs_io && self.stream.io_in_flight >= limits.max_io_in_flight)
+            {
                 self.stream.deferred_backpressure += 1;
-                self.stream.ready.push(Reverse(entry));
+                self.stream.ready.push(target, entry);
                 break;
             }
             self.stream.next_task_id = self.stream.next_task_id.wrapping_add(1);
@@ -801,18 +820,18 @@ impl World {
                 } else {
                     self.ensure_io_worker();
                     let Some(worker) = self.stream.io_worker.as_ref() else {
-                        self.stream.ready.push(Reverse(entry));
+                        self.stream.ready.push(target, entry);
                         break;
                     };
                     match worker.try_send(request) {
                         Ok(()) => self.stream.io_in_flight += 1,
                         Err(TrySendError::Full(_)) => {
                             self.stream.deferred_backpressure += 1;
-                            self.stream.ready.push(Reverse(entry));
+                            self.stream.ready.push(target, entry);
                             break;
                         }
                         Err(TrySendError::Disconnected(_)) => {
-                            self.stream.ready.push(Reverse(entry));
+                            self.stream.ready.push(target, entry);
                             break;
                         }
                     }
