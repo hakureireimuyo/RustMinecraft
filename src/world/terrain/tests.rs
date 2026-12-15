@@ -5,6 +5,17 @@
     };
 
     #[test]
+    fn mesa_has_two_cliffs_in_the_shared_ground_profile() {
+        let terrain = Terrain::new(TerrainConfig::from_seed(42));
+        let heights: Vec<_> = (-474..=-300)
+            .map(|z| terrain.ground_height(-554.0, z as f32))
+            .collect();
+        assert_eq!(heights[0], 304);
+        assert!(heights.windows(2).any(|pair| pair == [304, 262]));
+        assert!(heights.windows(2).any(|pair| pair[0] == 262 && pair[1] < 200));
+    }
+
+    #[test]
     fn lavender_fixture_is_compatible_with_terrain_scale_and_masks() {
         let source = LavenderSource::fixture(42);
         let feature = fixture_feature(42);

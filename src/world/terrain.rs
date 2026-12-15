@@ -81,8 +81,12 @@ impl Terrain {
 
     fn relief(&self, x: f32, z: f32) -> (usize, bool) {
         let r = landforms::sample(&self.noise, self.config.persistence, x, z);
+        let mut height = r.height;
+        if let Some(plateau) = features::mesa(self.config.seed, x, z) {
+            height = height.max(plateau);
+        }
         (
-            (r.height.round() as usize).clamp(1, self.config.height - 1),
+            (height.round() as usize).clamp(1, self.config.height - 1),
             r.caves_allowed,
         )
     }

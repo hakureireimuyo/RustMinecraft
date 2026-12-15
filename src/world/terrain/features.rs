@@ -12,6 +12,22 @@ fn candidate(seed: u32, x: f32, z: f32, side: f32, odds: u32) -> Option<(u32, f3
     Some((hash, x - cx * side - offset(8), z - cz * side - offset(16)))
 }
 
+/// 双层台地。轮廓扰动的最大范围小于 256 格，崖线完全位于候选格内。
+pub(super) fn mesa(seed: u32, x: f32, z: f32) -> Option<f32> {
+    let (hash, dx, dz) = candidate(seed ^ 0xb441_3d2a, x, z, 1024.0, 4)?;
+    if dx.abs() > 220.0 || dz.abs() > 180.0 {
+        return None;
+    }
+    let u = (dx + 12.0 * (dz / 32.0).sin()) / 192.0;
+    let v = (dz + 9.0 * (dx / 23.0).sin()) / 152.0;
+    let radius = u.powi(4) + v.powi(4);
+    if radius > 1.0 {
+        return None;
+    }
+    let summit = 276.0 + (hash >> 28) as f32 * 2.0;
+    Some(if radius > 0.48 { summit - 42.0 } else { summit })
+}
+
 pub(super) fn cave(
     seed: u32,
     x: f32,
