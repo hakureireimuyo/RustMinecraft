@@ -1,6 +1,6 @@
 # 重构进度记录
 
-记录日期：2026-12-15。实现基线 `fd0f502`，集成审查基线 `e496d20`。下一轮先读 [R1 集成审查](r1-review.md)。
+记录日期：2026-12-15。集成审查基线 `e496d20`，本轮修复基线 `2c08007`。下一轮先读 [R1 修复顺序与验收](r1-repair-plan.md)。
 
 本文件用于交接当前真实完成度；各阶段详细实现与数字见对应的 `s*-results.md`。
 
@@ -8,13 +8,13 @@
 
 | 阶段 | 状态 | 说明 |
 |---|---|---|
-| S0 可复现基准 | 待复核 | 当前仓库默认绑定 0/42，需复核资源布局；见 [s0-results.md](s0-results.md) |
+| S0 可复现基准 | 资源已复核 | 仓库默认包及显式包均绑定 6/42，解码失败 0，见 [R1 复测](r1-repair-plan.md) |
 | S1 坐标与世界尺度 | 完成 | 方块半径、缓存锚点与远景坐标；见 [s1-results.md](s1-results.md) |
 | S2 稀疏立方体与尺寸实验 | 完成 | `SectionColumn`、16³/32³/64³ 对照；见 [s2-results.md](s2-results.md) |
 | S3 高度与存档 | 完成 | 512/1024/2048、存档和缓存隔离；见 [s3-results.md](s3-results.md) |
 | S3.5 分层生态生成与植被 LOD | 完成（数据层） | 稳定特征/植株、摘要、实例调度原型；见 [s3-5-results.md](s3-5-results.md) |
 | S4 异步流式与背压 | 完成 | 取消、版本、预算、背压；见 [s4-results.md](s4-results.md) |
-| S5 四叉树远景与连续 LOD | 重新打开 | 远景摘要收敛，近远景交界仍有空洞；见 [R1](r1-review.md) 和 [s5-results.md](s5-results.md) |
+| S5 四叉树远景与连续 LOD | 静态机位通过 | 已按提交网格交接并补基础地表侧壁，待移动和上传失败验收，见 [R1 复测](r1-repair-plan.md) |
 | S6 共享 GPU 缓冲与可见性 | 完成 | 分页共享池、原点 storage、页排序绑定、Hi-Z 相机/几何代次、回收；见 [s6-results.md](s6-results.md) |
 | S7 材质与植被绘制 | **部分完成** | 材质语义 Mip、各向异性采样、宏观调色、植被 LOD 规划和实例绘制已做；覆盖纹理与验收未做 |
 | S8 级联阴影与大气透视 | 未实现 | 按用户要求先跳过，直接开始 S9 |
@@ -95,7 +95,7 @@ cargo check --locked --features rerun
 
 最近结果：
 
-- `cargo test --locked`：**199 passed / 0 failed / 6 ignored**
+- `cargo test --locked`：**202 passed / 0 failed / 6 ignored**
 - `cargo check --locked --features rerun`：通过
 - S6 release capture 4096/8192 收敛通过；S7 植被 capture 冒烟通过。
 
@@ -110,7 +110,7 @@ cargo check --locked --features rerun
 
 ## 建议继续顺序
 
-1. 按 [R1](r1-review.md) 修复覆盖、验收口径和资源发现，复测区块吞吐与内存。
+1. 从 [R1 修复计划](r1-repair-plan.md) 第 3 项继续，验证移动与失败恢复，补齐完整画面验收，复测区块吞吐与内存。
 2. 验证植被承载面和精确页依赖，再完成 S7 覆盖纹理、地表混色与验收。
 3. S8 排期恢复后，先验证分级阴影失效，再按预算试验时间插值。动态实体阴影留待实体系统立项。
 4. S9 先验证跨块光场边界，再接入世界与渲染。S10 后续按预算安排。
