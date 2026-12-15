@@ -3,6 +3,10 @@ name = "minecraft"
 version = "0.1.0"
 edition = "2024"
 
+# 直接 cargo run 时也优化地形采样、建网和调度，保留开发构建的调试信息与断言。
+[profile.dev.package.minecraft]
+opt-level = 2
+
 [features]
 # 地形生成算法的离线可视化验证：cargo run --release --features rerun -- --preview --rerun
 rerun = ["dep:rerun"]
