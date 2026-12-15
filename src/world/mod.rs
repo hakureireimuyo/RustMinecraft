@@ -8,7 +8,7 @@
 //! - `mesher`  : 区块 → 顶点/索引（面剔除 + 贪心合并 + AO）
 //! - `streaming`：按帧预算加载、升级和卸载区块
 //! - `occlusion`：区块遮挡采样与视线查询
-//! - `vegetation`：分层生态与植被查询原型（薰衣草花田）
+//! - `vegetation`：分层生态与植被查询（树木、草本与花田）
 //!
 //! # 流式加载
 //!
@@ -63,7 +63,7 @@ use terrain::tile::{
 };
 use streaming::StreamState;
 use vegetation::{
-    LavenderSource, VEGETATION_VERSION,
+    PlantSource, VEGETATION_VERSION,
     scheduler::{SharedVegetationSource, VegetationIdentity, VegetationScheduler},
 };
 
@@ -201,9 +201,10 @@ impl World {
     pub fn with_map(config: TerrainConfig, kind: MapKind) -> Self {
         let height = config.height;
         let world_id = vegetation_world_id(config.seed, height, &kind);
-        let vegetation_source: SharedVegetationSource = match &kind {
-            MapKind::Fixed(_) => Arc::new(LavenderSource::empty(config.seed)),
-            _ => Arc::new(LavenderSource::natural(config.seed)),
+        let terrain = Arc::new(TerrainSource::new(config, kind));
+        let vegetation_source: SharedVegetationSource = match terrain.as_ref() {
+            TerrainSource::Stored { .. } => Arc::new(PlantSource::empty(config.seed)),
+            TerrainSource::Generated { terrain, .. } => Arc::new(PlantSource::on_terrain(config.seed, terrain.clone())),
         };
         let vegetation = VegetationScheduler::new(
             vegetation_source,
@@ -213,7 +214,6 @@ impl World {
                 version: VEGETATION_VERSION,
             },
         );
-        let terrain = Arc::new(TerrainSource::new(config, kind));
         let tiles = TileScheduler::new(
             terrain.clone(),
             TileIdentity {
@@ -361,11 +361,17 @@ impl World {
         })
     }
 
-    /// 已加载地表的最高实心面高度；未加载或无实心区间时返回 None。
+    /// 草本只依附实际草面，树干、树冠和空岛都不能作为地面。
     pub fn ground_height_at(&self, x: f32, z: f32) -> Option<f32> {
         let wx = x.floor() as i32;
         let wz = z.floor() as i32;
-        self.column(wx, wz).last().map(|span| f32::from(span.end))
+        let column = self.column(wx, wz);
+        let ground = column.iter().find(|span| span.surface == surface::Surface::Grass)?;
+        let top = ground.end;
+        if column.iter().any(|span| span.start <= top && span.end > top) {
+            return None;
+        }
+        Some(f32::from(top))
     }
 
     /// 8 个邻居是否都已加载。网格生成必须等这个条件成立，

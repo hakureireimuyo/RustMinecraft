@@ -1,28 +1,34 @@
 //! 群系地貌：大尺度气候权重决定五种主导地貌。
 //!
-//! 每个群系先给出连续母体高度 `B_i`，局部子地貌 `F_ij` 只在对应主导权重
-//! 超过 0.5 后通过启用曲线平滑出现。高度按权重混合，精确列、粗生成页和
-//! 远景瓦片共用同一个纯函数。
+//! 高度按连续权重叠加，山麓和草原在相邻气候之间独立塑形。
+//! 主导群系保留给洞穴、空岛等区域许可。
 
+mod tuning;
+use tuning::*;
 use super::cell_hash;
-use super::climate::{self, feature_activation, Biome};
+use super::climate::{self, Biome, BiomeWeights};
 use super::density::smoothstep;
 use super::features::{self, CavePolicy};
 use crate::world::noise::Perlin;
 use crate::world::surface::Surface;
 
-const DUNE_WAVELENGTH: f32 = 84.0;
-const KARST_CELL: f32 = 150.0;
 const KARST_SEED: u32 = 0x6b2f_91d3;
-const VOLCANO_CELL: f32 = 1100.0;
 const VOLCANO_SEED: u32 = 0x51e7_2a4f;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(in crate::world) struct Habitat {
+    pub trees: f32,
+    pub grass: f32,
+    pub lavender: f32,
+    pub grass_color: [f32; 3],
+}
 
 pub(super) struct BiomeSample {
     pub height: f32,
     pub surface: Surface,
     pub cave_policy: CavePolicy,
     pub biome: Biome,
-    pub tree_density: f32,
+    pub habitat: Habitat,
 }
 
 pub(super) fn sample(
@@ -38,7 +44,7 @@ pub(super) fn sample(
     let mut feature = 0.0;
     let mut mesa_active = false;
     let mut karst_rock = false;
-    let mut alpine_ice = false;
+    let mut ice_cover = 0.0;
 
     let w_plains = weights.get(Biome::Plains);
     if w_plains > 0.0 {
@@ -48,60 +54,80 @@ pub(super) fn sample(
     let w_desert = weights.get(Biome::Desert);
     if w_desert > 0.0 {
         base += w_desert * desert_base(noise, persistence, x, z);
-        let activation = feature_activation(w_desert);
-        if activation > 0.0 {
-            let dunes = dunes(seed, noise, x, z);
+        let sand = DUNES.contribution(w_desert);
+        if sand > 0.0 {
+            feature += sand * dunes(seed, noise, x, z);
+        }
+        let plateau = MESA.contribution(w_desert);
+        if plateau > 0.0 {
             let rock = smoothstep(
-                noise.get(x / 2600.0 + 43.1, z / 2600.0 - 28.7),
-                0.05,
-                0.35,
+                noise.get(x / MESA_REGION + 43.1, z / MESA_REGION - 28.7),
+                0.05, 0.35,
             );
-            let mesa = features::mesa(seed, noise, x, z).unwrap_or(0.0) * rock;
-            feature += w_desert * activation * (dunes + mesa);
-            mesa_active = mesa * activation > 6.0;
+            let mesa = features::mesa(seed, noise, x, z).unwrap_or(0.0) * rock * plateau * MESA_GAIN;
+            feature += mesa;
+            mesa_active = mesa > MESA_ROCK_HEIGHT;
         }
     }
 
     let w_karst = weights.get(Biome::Karst);
     if w_karst > 0.0 {
         base += w_karst * karst_base(noise, persistence, x, z);
-        let activation = feature_activation(w_karst);
-        if activation > 0.0 {
-            let towers = karst(seed, noise, x, z);
-            feature += w_karst * activation * towers;
-            karst_rock = towers * activation > 6.0;
+        let strength = TOWERS.contribution(w_karst);
+        if strength > 0.0 {
+            let towers = strength * karst(seed, noise, x, z);
+            feature += towers;
+            karst_rock = towers > TOWER_ROCK_HEIGHT;
         }
     }
 
     let w_alpine = weights.get(Biome::Alpine);
     if w_alpine > 0.0 {
         base += w_alpine * alpine_base(noise, persistence, x, z);
-        let activation = feature_activation(w_alpine);
-        if activation > 0.0 {
+        let strength = VALLEYS.contribution(w_alpine);
+        if strength > 0.0 {
             let (valley, depth) = alpine_valley(noise, x, z);
-            feature -= w_alpine * activation * depth * valley;
-            alpine_ice = valley > 0.55 && activation > 0.5;
+            feature -= strength * depth * valley;
+            ice_cover = smoothstep(strength * valley, ICE_COVER.start, ICE_COVER.full);
         }
     }
 
     let w_volcanic = weights.get(Biome::Volcanic);
     if w_volcanic > 0.0 {
         base += w_volcanic * volcanic_base(noise, persistence, x, z);
-        let activation = feature_activation(w_volcanic);
-        if activation > 0.0 {
-            feature += w_volcanic * activation * volcanic_cones(seed, noise, x, z);
+        let strength = CONES.contribution(w_volcanic);
+        if strength > 0.0 {
+            feature += strength * volcanic_cones(seed, noise, x, z);
         }
     }
 
-    let surface = match biome {
-        Biome::Plains => Surface::Grass,
-        Biome::Desert if mesa_active => Surface::Bare,
-        Biome::Desert => Surface::Sand,
-        Biome::Karst if karst_rock => Surface::Bare,
-        Biome::Karst => Surface::Grass,
-        Biome::Alpine if alpine_ice => Surface::Ice,
-        Biome::Alpine => Surface::Snow,
-        Biome::Volcanic => Surface::Basalt,
+    // 交界处形成独立的宽缓丘陵，山麓先起伏，再进入深切谷和陡峭塔峰。
+    let temperate = w_plains + w_karst;
+    let mut transition = 0.0;
+    for (overlap, (scale, amplitude)) in [
+        (w_desert * temperate, STEPPE),
+        (w_alpine * (1.0 - w_alpine), FOOTHILLS),
+        (w_karst * w_plains, LIMESTONE_HILLS),
+        (w_volcanic * (1.0 - w_volcanic), ASH_SLOPES),
+    ] {
+        if overlap > 0.0 {
+            let hills = noise.fbm(x / scale + 8.3, z / scale - 26.9, 3, 2.0, persistence);
+            transition += 4.0 * overlap * amplitude * hills;
+        }
+    }
+    let height = base + transition + feature;
+    let surface = if mesa_active || karst_rock {
+        Surface::Bare
+    } else if ice_cover > 0.65 {
+        Surface::Ice
+    } else if w_alpine >= 0.85 {
+        Surface::Snow
+    } else if w_volcanic >= 0.85 {
+        Surface::Basalt
+    } else if w_desert >= 0.85 {
+        Surface::Sand
+    } else {
+        Surface::Grass
     };
     let cave_policy = match biome {
         Biome::Volcanic => CavePolicy::Disabled,
@@ -110,36 +136,48 @@ pub(super) fn sample(
         Biome::Desert => CavePolicy::UndergroundOnly { min_cover: 24 },
         Biome::Plains | Biome::Karst => CavePolicy::Allowed,
     };
-    let tree_density = match (biome, surface) {
-        (Biome::Plains, Surface::Grass) => 1.0,
-        (Biome::Karst, Surface::Grass) => 0.35,
-        _ => 0.0,
+    let habitat = if surface == Surface::Grass {
+        habitat(weights, noise, x, z, height, feature)
+    } else {
+        Habitat::default()
     };
+    BiomeSample { height, surface, cave_policy, biome, habitat }
+}
 
-    BiomeSample {
-        height: base + feature,
-        surface,
-        cave_policy,
-        biome,
-        tree_density,
-    }
+// 先求气候适生度，再扣除高海拔、岩坡与冠层占用，最后由各物种采样。
+fn habitat(weights: BiomeWeights, noise: &Perlin, x: f32, z: f32, height: f32, feature: f32) -> Habitat {
+    let plains = weights.get(Biome::Plains);
+    let karst = weights.get(Biome::Karst);
+    let moisture = smoothstep(plains + karst, 0.15, 0.94);
+    let shelter = (1.0 - smoothstep(height, 155.0, 225.0))
+        * (1.0 - smoothstep(feature, 2.0, 8.0));
+    let grove = noise.get(x / WOODLAND_SCALE + 19.7, z / WOODLAND_SCALE - 5.3);
+    let woodland = smoothstep(grove, -0.34, 0.25);
+    let trees = (plains * PLAINS_TREES + karst * KARST_TREES) * moisture * shelter * woodland;
+    let exposure = noise.get(x / MEADOW_SCALE - 12.7, z / MEADOW_SCALE + 21.3);
+    let meadow = smoothstep(exposure, -0.45, 0.35) * (1.0 - trees);
+    let grass = moisture * (0.12 + 0.50 * meadow);
+    let lavender = moisture * shelter * (plains + 0.25 * karst) * (1.0 - woodland * 0.9);
+    let dry = weights.get(Biome::Desert);
+    let grass_color = [0.10 + dry * 0.32, 0.23 + dry * 0.09, 0.038 + dry * 0.08];
+    Habitat { trees, grass, lavender, grass_color }
 }
 
 fn plains_base(noise: &Perlin, persistence: f32, x: f32, z: f32) -> f32 {
-    let rolling = noise.fbm(x / 1800.0 + 8.7, z / 1800.0 - 4.3, 2, 2.0, persistence);
-    let detail = noise.fbm(x / 520.0 - 13.1, z / 520.0 + 21.6, 2, 2.0, persistence);
+    let rolling = noise.fbm(x / PLAINS.scale + 8.7, z / PLAINS.scale - 4.3, 2, 2.0, persistence);
+    let detail = noise.fbm(x / PLAINS.detail_scale - 13.1, z / PLAINS.detail_scale + 21.6, 2, 2.0, persistence);
     let basin = smoothstep(
-        noise.get(x / 1500.0 - 71.3, z / 1500.0 + 33.7),
+        noise.get(x / BASIN_SCALE - 71.3, z / BASIN_SCALE + 33.7),
         0.18,
         0.55,
     );
-    112.0 + 20.0 * rolling + 4.0 * detail - 16.0 * basin
+    PLAINS.elevation + PLAINS.amplitude * rolling + PLAINS.detail_amplitude * detail - BASIN_DEPTH * basin
 }
 
 fn desert_base(noise: &Perlin, persistence: f32, x: f32, z: f32) -> f32 {
-    let swell = noise.fbm(x / 2300.0 + 17.2, z / 2300.0 - 9.8, 2, 2.0, persistence);
-    let detail = noise.get(x / 780.0 + 26.4, z / 780.0 - 5.3);
-    124.0 + 16.0 * swell + 3.0 * detail
+    let swell = noise.fbm(x / DESERT.scale + 17.2, z / DESERT.scale - 9.8, 2, 2.0, persistence);
+    let detail = noise.get(x / DESERT.detail_scale + 26.4, z / DESERT.detail_scale - 5.3);
+    DESERT.elevation + DESERT.amplitude * swell + DESERT.detail_amplitude * detail
 }
 
 fn dunes(seed: u32, noise: &Perlin, x: f32, z: f32) -> f32 {
@@ -149,19 +187,19 @@ fn dunes(seed: u32, noise: &Perlin, x: f32, z: f32) -> f32 {
     let phase = across / DUNE_WAVELENGTH
         + 0.38 * noise.get(across / 230.0 + 12.3, along / 520.0 - 8.6);
     let p = phase - phase.floor();
-    let ridge = if p < 0.68 {
-        smoothstep(p, 0.0, 0.68)
+    let ridge = if p < DUNE_CREST {
+        smoothstep(p, 0.0, DUNE_CREST)
     } else {
-        1.0 - smoothstep(p, 0.68, 1.0)
+        1.0 - smoothstep(p, DUNE_CREST, 1.0)
     };
     let amplitude = 0.72 + 0.28 * noise.get(x / 420.0 + 7.2, z / 420.0 - 33.9);
-    ridge * amplitude * 22.0
+    ridge * amplitude * DUNE_HEIGHT
 }
 
 fn karst_base(noise: &Perlin, persistence: f32, x: f32, z: f32) -> f32 {
-    let swell = noise.fbm(x / 2000.0 - 31.6, z / 2000.0 + 64.8, 2, 2.0, persistence);
-    let detail = noise.get(x / 520.0 + 11.4, z / 520.0 - 22.7);
-    140.0 + 15.0 * swell + 3.0 * detail
+    let swell = noise.fbm(x / KARST.scale - 31.6, z / KARST.scale + 64.8, 2, 2.0, persistence);
+    let detail = noise.get(x / KARST.detail_scale + 11.4, z / KARST.detail_scale - 22.7);
+    KARST.elevation + KARST.amplitude * swell + KARST.detail_amplitude * detail
 }
 
 fn karst(seed: u32, noise: &Perlin, x: f32, z: f32) -> f32 {
@@ -179,12 +217,12 @@ fn karst(seed: u32, noise: &Perlin, x: f32, z: f32) -> f32 {
             let jitter = |bits: u32| 0.25 + ((hash >> bits) & 255u32) as f32 / 510.0;
             let center_x = (cx as f32 + jitter(8)) * KARST_CELL;
             let center_z = (cz as f32 + jitter(16)) * KARST_CELL;
-            let radius = 34.0 + ((hash >> 24) & 31u32) as f32 * 0.85;
+            let radius = TOWER_RADIUS.0 + ((hash >> 24) & 31u32) as f32 * ((TOWER_RADIUS.1 - TOWER_RADIUS.0) / 31.0);
             let distance = (x - center_x).hypot(z - center_z);
             if distance >= radius {
                 continue;
             }
-            let tower = 44.0 + ((hash >> 29) & 7u32) as f32 * 7.0;
+            let tower = TOWER_HEIGHT.0 + ((hash >> 29) & 7u32) as f32 * ((TOWER_HEIGHT.1 - TOWER_HEIGHT.0) / 7.0);
             let shape = 1.0 - smoothstep(distance, radius * 0.28, radius);
             let detail = 0.88 + 0.12 * noise.get(x / 96.0 + 2.7, z / 96.0 - 14.1);
             peak = peak.max(tower * detail * shape.powf(0.8));
@@ -194,26 +232,26 @@ fn karst(seed: u32, noise: &Perlin, x: f32, z: f32) -> f32 {
 }
 
 fn alpine_base(noise: &Perlin, persistence: f32, x: f32, z: f32) -> f32 {
-    let broad = noise.fbm(x / 2600.0 + 29.4, z / 2600.0 - 11.6, 2, 2.0, persistence);
-    let spine = noise.get(x / 1100.0 - 8.2, z / 1100.0 + 15.9);
+    let broad = noise.fbm(x / ALPINE.scale + 29.4, z / ALPINE.scale - 11.6, 2, 2.0, persistence);
+    let spine = noise.get(x / ALPINE.detail_scale - 8.2, z / ALPINE.detail_scale + 15.9);
     let ridge = (1.0 - spine.abs()).powi(2);
-    215.0 + 52.0 * broad + 30.0 * ridge
+    ALPINE.elevation + ALPINE.amplitude * broad + ALPINE.detail_amplitude * ridge
 }
 
 fn alpine_valley(noise: &Perlin, x: f32, z: f32) -> (f32, f32) {
     let wx = x + 420.0 * noise.get(x / 2200.0 + 14.8, z / 2200.0 - 27.1);
     let wz = z + 420.0 * noise.get(x / 2500.0 - 33.6, z / 2500.0 + 6.4);
-    let curve = noise.get(wx / 1700.0 + 7.3, wz / 1700.0 - 19.4);
+    let curve = noise.get(wx / VALLEY_SCALE + 7.3, wz / VALLEY_SCALE - 19.4);
     let width = 0.85 + 0.30 * noise.get(x / 900.0 - 2.9, z / 900.0 + 11.2);
-    let valley = 1.0 - smoothstep(curve.abs(), 0.055 * width, 0.32 * width);
-    let depth = (58.0 + 16.0 * noise.get(x / 850.0 + 18.5, z / 850.0 - 4.7)).clamp(55.0, 80.0);
+    let valley = 1.0 - smoothstep(curve.abs(), VALLEY_WIDTH.0 * width, VALLEY_WIDTH.1 * width);
+    let depth = (58.0 + 16.0 * noise.get(x / 850.0 + 18.5, z / 850.0 - 4.7)).clamp(VALLEY_DEPTH.0, VALLEY_DEPTH.1);
     (valley, depth)
 }
 
 fn volcanic_base(noise: &Perlin, persistence: f32, x: f32, z: f32) -> f32 {
-    let swell = noise.fbm(x / 2300.0 + 37.6, z / 2300.0 - 16.3, 2, 2.0, persistence);
-    let detail = noise.get(x / 720.0 - 12.8, z / 720.0 + 29.5);
-    162.0 + 22.0 * swell + 4.0 * detail
+    let swell = noise.fbm(x / VOLCANIC.scale + 37.6, z / VOLCANIC.scale - 16.3, 2, 2.0, persistence);
+    let detail = noise.get(x / VOLCANIC.detail_scale - 12.8, z / VOLCANIC.detail_scale + 29.5);
+    VOLCANIC.elevation + VOLCANIC.amplitude * swell + VOLCANIC.detail_amplitude * detail
 }
 
 fn volcanic_cones(seed: u32, noise: &Perlin, x: f32, z: f32) -> f32 {
@@ -228,17 +266,17 @@ fn volcanic_cones(seed: u32, noise: &Perlin, x: f32, z: f32) -> f32 {
     let jitter = |bits: u32| 0.25 + ((hash >> bits) & 255u32) as f32 / 510.0;
     let center_x = (cx as f32 + jitter(8)) * VOLCANO_CELL;
     let center_z = (cz as f32 + jitter(16)) * VOLCANO_CELL;
-    let radius = 105.0 + ((hash >> 24) & 31u32) as f32 * 2.5;
+    let radius = CONE_RADIUS.0 + ((hash >> 24) & 31u32) as f32 * ((CONE_RADIUS.1 - CONE_RADIUS.0) / 31.0);
     let distance = (x - center_x).hypot(z - center_z);
     if distance >= radius {
         return 0.0;
     }
-    let height = 70.0 + ((hash >> 20) & 15u32) as f32 * 3.5;
+    let height = CONE_HEIGHT.0 + ((hash >> 20) & 15u32) as f32 * ((CONE_HEIGHT.1 - CONE_HEIGHT.0) / 15.0);
     let t = 1.0 - distance / radius;
     let rim = radius * 0.23;
     let cone = height * t.powf(1.35);
     let bowl = 1.0 - smoothstep(distance, rim * 0.5, rim * 1.05);
-    let delta = cone - height * 0.56 * bowl;
+    let delta = cone - height * CRATER_DEPTH_RATIO * bowl;
     let ridges = delta * 0.08 * noise.get(x / 64.0 + 6.3, z / 64.0 - 11.7) * t;
     (delta + ridges).max(0.0)
 }
@@ -252,6 +290,30 @@ fn axis(seed: u32, salt: u32) -> (f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transition_profiles_have_independent_fades_and_intermediate_relief() {
+        assert!(DUNES.contribution(0.4) > 0.0);
+        assert!(VALLEYS.contribution(0.4) > 0.0);
+        assert!(TOWERS.contribution(0.4) > 0.0);
+        assert_eq!(MESA.contribution(0.4), 0.0);
+        assert_eq!(CONES.contribution(0.4), 0.0);
+        for fade in [DUNES, MESA, TOWERS, VALLEYS, CONES] {
+            assert_eq!(fade.contribution(fade.start), 0.0);
+            assert_eq!(fade.contribution(1.0), 1.0);
+        }
+        let noise = Perlin::new(42);
+        let (x, z) = (-3176.0, -8192.0);
+        let weights = climate::weights(&noise, x, z);
+        let dry = weights.get(Biome::Desert);
+        assert!((0.45..0.55).contains(&dry));
+        let steppe = sample(42, &noise, 0.5, x, z);
+        let simple_mix = weights.get(Biome::Plains) * plains_base(&noise, 0.5, x, z)
+            + dry * desert_base(&noise, 0.5, x, z)
+            + DUNES.contribution(dry) * dunes(42, &noise, x, z);
+        assert!((steppe.height - simple_mix).abs() > 0.01);
+        assert!(steppe.habitat.grass > 0.0 && steppe.habitat.trees < 0.5);
+    }
 
     #[test]
     fn biome_samples_are_deterministic() {

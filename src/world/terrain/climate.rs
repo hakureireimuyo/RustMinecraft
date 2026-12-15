@@ -2,7 +2,7 @@
 //!
 //! 所有场都是 `(x, z)` 的纯函数：先做固定幅度的 domain warp，再用约 9–15 km
 //! 尺度的低频噪声划分温度、湿度和火山省。五个群系权重非负、和为 1，边界由
-//! smoothstep 形成约 1–2 km 宽的连续过渡带。
+//! smoothstep 控制过渡，实际宽度随气候梯度变化。
 
 use super::density::smoothstep;
 use crate::world::noise::Perlin;
@@ -13,10 +13,10 @@ const TEMPERATURE_SCALE: f32 = 11500.0;
 const MOISTURE_SCALE: f32 = 9000.0;
 const PROVINCE_SCALE: f32 = 15000.0;
 
-const VOLCANIC_RAMP: (f32, f32) = (0.24, 0.38);
-const COLD_RAMP: (f32, f32) = (-0.18, -0.02);
-const DRY_RAMP: (f32, f32) = (-0.18, -0.04);
-const WET_RAMP: (f32, f32) = (0.10, 0.26);
+const VOLCANIC_RAMP: (f32, f32) = (0.19, 0.43);
+const COLD_RAMP: (f32, f32) = (-0.24, 0.04);
+const DRY_RAMP: (f32, f32) = (-0.22, 0.0);
+const WET_RAMP: (f32, f32) = (0.06, 0.30);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Biome {
@@ -104,11 +104,6 @@ pub(super) fn weights(noise: &Perlin, x: f32, z: f32) -> BiomeWeights {
     let karst = warm * wet;
     let plains = (warm - desert - karst).max(0.0);
     BiomeWeights::new(plains, desert, karst, alpine, volcanic)
-}
-
-/// 主导子地貌特征是否启用：严格从主导权重 0.5 起步。
-pub(super) fn feature_activation(weight: f32) -> f32 {
-    smoothstep(weight, 0.5, 0.85)
 }
 
 #[cfg(test)]
@@ -277,14 +272,5 @@ mod tests {
                 let _ = p50_diameter;
             }
         }
-    }
-
-    #[test]
-    fn features_are_strictly_disabled_outside_the_dominant_region() {
-        assert_eq!(feature_activation(0.0), 0.0);
-        assert_eq!(feature_activation(0.49), 0.0);
-        assert_eq!(feature_activation(0.5), 0.0);
-        assert!(feature_activation(0.6) > 0.0);
-        assert!(feature_activation(0.85) == 1.0);
     }
 }

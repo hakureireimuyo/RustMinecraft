@@ -1,6 +1,6 @@
-//! 薰衣草花田原型：同一密度场同时服务区域摘要与近景单株查询。
+//! 地表植被：同一密度场同时服务区域摘要与近景单株查询。
 //!
-//! 原型只处理 `SurfaceKind::Ground` 上的草地承载面；特征按世界坐标划分的
+//! 处理 `SurfaceKind::Ground` 上的草地承载面；特征按世界坐标划分的
 //! 512×512 区域生成，或由测试夹具显式提供。所有随机量都从稳定键哈希派生，
 //! 与遍历顺序、线程数和任务调度无关。
 
@@ -9,7 +9,7 @@ use std::f32::consts::PI;
 pub mod scheduler;
 
 pub const VEGETATION_VERSION: u16 = 1;
-/// 近景候选植株格边长（方块）。每个候选格最多产生一株薰衣草。
+/// 近景候选植株格边长（方块）。每个候选格最多产生一株草或花。
 pub const PLANT_CELL: f32 = 2.0;
 
 const REGION_SIZE: f32 = 512.0;
@@ -37,6 +37,7 @@ const PLANT_WIND: u32 = 18;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Species {
     Lavender,
+    Grass,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -116,6 +117,7 @@ impl FeatureKey {
             &mut hash,
             match self.species {
                 Species::Lavender => 1,
+                Species::Grass => 2,
             },
         );
         feed(&mut hash, self.region_x as u32 as u64);
@@ -146,6 +148,7 @@ impl PlantKey {
             &mut hash,
             match self.species {
                 Species::Lavender => 1,
+                Species::Grass => 2,
             },
         );
         feed(&mut hash, surface_code(self.surface.kind));
@@ -607,6 +610,11 @@ struct Placement {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct VegetationSample {
+    flowers: f32,
+    flower_color: [f32; 3],
+    flower_height: f32,
+    grass_color: [f32; 3],
+    grass_height: f32,
     /// 单株放置接受概率，同时校准为单位面积可见花冠覆盖率。
     pub density: f32,
     pub coverage: f32,
@@ -736,30 +744,35 @@ pub trait VegetationSource {
     fn instances_in(&self, surface: SurfaceKey, bounds: WorldRect) -> Vec<PlantInstance>;
 }
 
-#[derive(Clone, Debug)]
-pub struct LavenderSource {
+#[derive(Clone)]
+pub struct PlantSource {
     seed: u32,
     version: u16,
-    natural: bool,
+    terrain: Option<super::terrain::Terrain>,
     features: Vec<FeatureDescriptor>,
     masks: Vec<ExclusionMask>,
     support: SupportProfile,
 }
 
-impl LavenderSource {
+impl PlantSource {
     pub fn empty(seed: u32) -> Self {
         Self {
             seed,
             version: VEGETATION_VERSION,
-            natural: false,
+            terrain: None,
             features: Vec::new(),
             masks: Vec::new(),
             support: SupportProfile::flat(120.0),
         }
     }
 
+    pub(super) fn on_terrain(seed: u32, terrain: super::terrain::Terrain) -> Self {
+        Self { terrain: Some(terrain), ..Self::empty(seed) }
+    }
+
+    #[cfg(test)]
     pub fn natural(seed: u32) -> Self {
-        Self::empty(seed).with_natural(true)
+        Self::on_terrain(seed, super::terrain::Terrain::new(super::terrain::TerrainConfig::from_seed(seed)))
     }
 
     /// 验收夹具：种子 42、中心 (1024,1024)、半径 240/130、旋转 37°、密度 0.75。
@@ -817,11 +830,6 @@ impl LavenderSource {
                 },
                 0.08,
             ))
-    }
-
-    pub fn with_natural(mut self, natural: bool) -> Self {
-        self.natural = natural;
-        self
     }
 
     pub fn with_support(mut self, support: SupportProfile) -> Self {
@@ -896,7 +904,20 @@ impl LavenderSource {
         point: WorldXZ,
         features: &[FeatureDescriptor],
     ) -> VegetationSample {
-        let Some(placement) = self.support.placement(surface, point.x, point.z) else {
+        let (suitability, grass, grass_color) = if let Some(terrain) = &self.terrain {
+            if surface.kind != SurfaceKind::Ground {
+                return VegetationSample::default();
+            }
+            let Some((height, habitat)) = terrain.plant_site(point.x.floor(), point.z.floor()) else {
+                return VegetationSample::default();
+            };
+            if surface.top_y != 0 && surface.top_y as usize != height {
+                return VegetationSample::default();
+            }
+            (habitat.lavender, habitat.grass, habitat.grass_color)
+        } else if let Some(placement) = self.support.placement(surface, point.x, point.z) {
+            (placement.suitability, 0.0, [0.0; 3])
+        } else {
             return VegetationSample::default();
         };
         let retention = self.masks_retention(point.x, point.z);
@@ -913,7 +934,7 @@ impl LavenderSource {
             if !feature.bounds.contains(point) {
                 continue;
             }
-            let raw = feature.coverage_at(point.x, point.z) * placement.suitability * retention;
+            let raw = feature.coverage_at(point.x, point.z) * suitability * retention;
             let p = raw.clamp(0.0, 1.0);
             if p <= 0.0 {
                 continue;
@@ -929,17 +950,22 @@ impl LavenderSource {
                 best = Some((p, feature.key));
             }
         }
-        if weight_sum <= 0.0 {
+        // 花优先占据候选格，空余部分按草本覆盖率补齐。摘要按同一概率求期望。
+        let flowers = (1.0 - miss).clamp(0.0, 1.0);
+        let herbs = miss * grass * retention;
+        let density = flowers + herbs;
+        if density <= 0.0 {
             return VegetationSample::default();
         }
-        let density = (1.0 - miss).clamp(0.0, 1.0);
+        let flower_color = color_sum.map(|v| v / weight_sum.max(f32::EPSILON));
+        let flower_height = height_sum / weight_sum.max(f32::EPSILON);
+        let grass_height = 0.43;
         VegetationSample {
-            density,
-            coverage: density,
-            mean_height: height_sum / weight_sum,
-            color: color_sum.map(|value| value / weight_sum),
-            feature_count,
-            feature: best.map(|(_, key)| key),
+            density, coverage: density,
+            mean_height: (flowers * flower_height + herbs * grass_height) / density,
+            color: std::array::from_fn(|i| (flowers * flower_color[i] + herbs * grass_color[i]) / density),
+            feature_count, feature: best.map(|(_, key)| key),
+            flowers, flower_color, flower_height, grass_color, grass_height,
         }
     }
 
@@ -952,7 +978,7 @@ impl LavenderSource {
     ) -> VegetationSummary {
         let area = bounds.area();
         let features = self.features_in(bounds);
-        if features.is_empty() || area <= 0.0 || surface.kind != SurfaceKind::Ground {
+        if (features.is_empty() && self.terrain.is_none()) || area <= 0.0 || surface.kind != SurfaceKind::Ground {
             return VegetationSummary {
                 bounds,
                 area,
@@ -1068,7 +1094,8 @@ impl LavenderSource {
                 stats.coverage_sum += sample.coverage;
                 stats.height_moment_sum += sample.coverage * sample.mean_height;
                 stats.height_square_moment_sum +=
-                    sample.coverage * sample.mean_height * sample.mean_height;
+                    sample.flowers * sample.flower_height.powi(2)
+                        + (sample.coverage - sample.flowers) * sample.grass_height.powi(2);
                 for axis in 0..3 {
                     stats.color_moment_sum[axis] += sample.coverage * sample.color[axis];
                 }
@@ -1121,7 +1148,7 @@ impl Default for CellStats {
     }
 }
 
-impl VegetationSource for LavenderSource {
+impl VegetationSource for PlantSource {
     fn features_in(&self, bounds: WorldRect) -> Vec<FeatureDescriptor> {
         let mut out = Vec::new();
         if bounds.width() <= 0.0 || bounds.depth() <= 0.0 {
@@ -1132,7 +1159,7 @@ impl VegetationSource for LavenderSource {
                 out.push(feature.clone());
             }
         }
-        if self.natural {
+        if self.terrain.is_some() {
             let min_rx = ((bounds.min_x - MAX_FEATURE_REACH) / REGION_SIZE).floor() as i32;
             let max_rx = ((bounds.max_x + MAX_FEATURE_REACH) / REGION_SIZE).floor() as i32;
             let min_rz = ((bounds.min_z - MAX_FEATURE_REACH) / REGION_SIZE).floor() as i32;
@@ -1179,7 +1206,7 @@ impl VegetationSource for LavenderSource {
 
     fn instances_in(&self, surface: SurfaceKey, bounds: WorldRect) -> Vec<PlantInstance> {
         let features = self.features_in(bounds);
-        if features.is_empty()
+        if (features.is_empty() && self.terrain.is_none())
             || bounds.width() <= 0.0
             || bounds.depth() <= 0.0
             || surface.kind != SurfaceKind::Ground
@@ -1213,29 +1240,30 @@ impl VegetationSource for LavenderSource {
                     continue;
                 }
                 let sample = self.sample_point_with(surface, point, &features);
-                if sample.density <= 0.0 || hash01(stream, PLANT_ACCEPT) >= sample.density {
+                let roll = hash01(stream, PLANT_ACCEPT);
+                if roll >= sample.density {
                     continue;
                 }
-                let Some(placement) = self.support.placement(surface, px, pz) else {
-                    continue;
+                let (species, feature, height, color) = if roll < sample.flowers {
+                    (Species::Lavender, sample.feature, sample.flower_height, sample.flower_color)
+                } else {
+                    (Species::Grass, None, sample.grass_height, sample.grass_color)
                 };
-                if sample.coverage <= 0.0 || placement.suitability <= 0.0 {
-                    continue;
-                }
+                let key = PlantKey { species, ..key };
                 let scale = 0.8 + 0.4 * hash01(stream, PLANT_SCALE);
                 let tone = (hash01(stream, PLANT_TONE) - 0.5) * 0.12;
                 out.push(PlantInstance {
                     key,
-                    feature: sample.feature,
+                    feature,
                     position: [px, pz],
-                    height: sample.mean_height * scale,
+                    height: height * scale,
                     yaw: hash01(stream, PLANT_YAW) * 2.0 * PI,
                     scale,
                     variant: (hash01(stream, PLANT_VARIANT) * 4.0) as u8,
                     color: [
-                        (sample.color[0] + tone).clamp(0.0, 1.0),
-                        (sample.color[1] + tone * 0.6).clamp(0.0, 1.0),
-                        (sample.color[2] - tone * 0.4).clamp(0.0, 1.0),
+                        (color[0] + tone).clamp(0.0, 1.0),
+                        (color[1] + tone * 0.6).clamp(0.0, 1.0),
+                        (color[2] - tone * 0.4).clamp(0.0, 1.0),
                     ],
                     wind_phase: hash01(stream, PLANT_WIND) * 2.0 * PI,
                 });

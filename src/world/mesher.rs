@@ -283,6 +283,7 @@ pub(crate) fn build_loaded_mesh_range(
 }
 
 trait MeshInput {
+    fn terrain_source(&self) -> &super::TerrainSource;
     fn height(&self) -> usize;
     fn surface(&self, pos: ChunkPos) -> Option<&SurfaceChunk>;
     fn chunk(&self, pos: ChunkPos) -> Option<&Chunk>;
@@ -291,6 +292,9 @@ trait MeshInput {
 }
 
 impl MeshInput for World {
+    fn terrain_source(&self) -> &super::TerrainSource {
+        &self.terrain
+    }
     fn height(&self) -> usize {
         self.height()
     }
@@ -313,6 +317,7 @@ impl MeshInput for World {
 }
 
 pub(crate) struct MeshSnapshot {
+    terrain: std::sync::Arc<super::TerrainSource>,
     pos: ChunkPos,
     origin: [i32; 3],
     step: i32,
@@ -329,6 +334,9 @@ fn snapshot_index(pos: ChunkPos, center: ChunkPos) -> Option<usize> {
 }
 
 impl MeshInput for MeshSnapshot {
+    fn terrain_source(&self) -> &super::TerrainSource {
+        &self.terrain
+    }
     fn height(&self) -> usize {
         self.height
     }
@@ -372,6 +380,7 @@ pub(crate) fn snapshot(
         return None;
     };
     Some(MeshSnapshot {
+        terrain: world.terrain.clone(),
         pos,
         origin,
         step,
@@ -458,7 +467,25 @@ fn build_mesh_input<T: MeshInput + ?Sized>(
     } else {
         mesh_spans_range(&mut mesh, pos, surface, step, column, None, range);
     }
-    Some(mesh.finish())
+    let mut data = mesh.finish();
+    if let super::TerrainSource::Generated { terrain, .. } = input.terrain_source() {
+        let corners = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(x, z)| {
+            terrain.cover_weights(ox + x * GENERATION_PAGE_X as i32, oz + z * GENERATION_PAGE_Z as i32)
+        });
+        for vertex in &mut data.vertices {
+            if !vertex.has_ground_cover() {
+                continue;
+            }
+            let x = (origin[0] + i32::from(vertex.pos[0]) - ox) as f32 / GENERATION_PAGE_X as f32;
+            let z = (origin[2] + i32::from(vertex.pos[2]) - oz) as f32 / GENERATION_PAGE_Z as f32;
+            vertex.set_cover(std::array::from_fn(|i| {
+                let north = corners[0][i] * (1.0 - x) + corners[1][i] * x;
+                let south = corners[2][i] * (1.0 - x) + corners[3][i] * x;
+                north * (1.0 - z) + south * z
+            }));
+        }
+    }
+    Some(data)
 }
 
 fn exposed_key(

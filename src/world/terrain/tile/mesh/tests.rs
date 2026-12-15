@@ -199,7 +199,7 @@ fn generated_summary_builds_full_top_heightfield_mesh() {
     assert!(mesh.max_local[1] <= i32::from(summary.max_height));
     assert!(mesh.byte_size() > 0);
     let material = (mesh.vertices[0].packed >> 8) & 0xffff;
-    assert_eq!(material as u16, summary.material_weights[0].0);
+    assert_eq!(material as u16, summary.layers[0].material(0));
 }
 
 #[test]

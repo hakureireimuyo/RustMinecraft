@@ -10,12 +10,14 @@ use crate::world::block::{self, BlockId};
 use crate::world::coords::{GENERATION_PAGE_X, GENERATION_PAGE_Z, ChunkPos};
 use crate::world::noise::Perlin;
 use crate::world::surface::{ColumnStep, SolidSpan, Surface, SurfaceChunk};
+pub(super) use biomes::Habitat;
 use climate::Biome;
 use features::CavePolicy;
 use volume::Volume;
 
 mod biomes;
 mod climate;
+mod cover;
 mod density;
 mod features;
 pub mod tile;
@@ -72,7 +74,7 @@ struct ReliefInfo {
     cave_policy: CavePolicy,
     surface: Surface,
     biome: Biome,
-    tree_density: f32,
+    habitat: Habitat,
 }
 
 impl Terrain {
@@ -115,7 +117,7 @@ impl Terrain {
             cave_policy: b.cave_policy,
             surface: b.surface,
             biome: b.biome,
-            tree_density: b.tree_density,
+            habitat: b.habitat,
         }
     }
 
@@ -352,19 +354,22 @@ impl Terrain {
         let z = grid_z * TREE_GRID + ((hash >> 16) % 5) as i32 - 2;
         let wx = x as f32;
         let wz = z as f32;
-        let info = self.relief_info(wx, wz);
-        if info.surface != Surface::Grass || info.tree_density <= 0.0 {
+        let (height, habitat) = self.plant_site(wx, wz)?;
+        let threshold = (habitat.trees * 48.0).round() as u32;
+        let trunk_height = 4 + ((hash >> 24) % 3) as usize;
+        if hash % 100 >= threshold || height < 12 || height + trunk_height + 2 >= self.config.height {
             return None;
         }
-        let threshold = ((info.tree_density * 48.0).round() as u32).max(1);
-        if hash % 100 >= threshold {
+        Some(Tree { x, z, base_y: height, trunk_height })
+    }
+
+    /// 树干、草本和花田共用真实地表与坡度，独立于生成页的加载顺序。
+    pub(super) fn plant_site(&self, wx: f32, wz: f32) -> Option<(usize, Habitat)> {
+        let info = self.relief_info(wx, wz);
+        if info.surface != Surface::Grass || info.habitat.grass <= 0.0 {
             return None;
         }
         let height = info.height;
-        let trunk_height = 4 + ((hash >> 24) % 3) as usize;
-        if height < 12 || height + trunk_height + 2 >= self.config.height {
-            return None;
-        }
         let nearby = [
             self.ground_height(wx - 2.0, wz - 2.0),
             self.ground_height(wx + 2.0, wz - 2.0),
@@ -383,7 +388,12 @@ impl Terrain {
         if self.island_envelope(wx, wz).is_some() {
             return None;
         }
-        Some(Tree { x, z, base_y: height, trunk_height })
+        let mut habitat = info.habitat;
+        let stable = 1.0 - density::smoothstep((highest - lowest) as f32, 1.0, 7.0);
+        habitat.trees *= stable;
+        habitat.lavender *= stable;
+        habitat.grass *= stable.sqrt();
+        Some((height, habitat))
     }
 
     /// 该列最高实心方块之上的高度，用与本区块相同的插值，所以跨区块时树冠不会错位。

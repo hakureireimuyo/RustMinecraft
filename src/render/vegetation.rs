@@ -196,7 +196,7 @@ pub fn plan_view<'a>(
     ground_y: impl Fn(f32, f32) -> Option<f32>,
 ) -> VegetationPlan {
     let mut batches: BTreeMap<VegetationBatchKey, Vec<PlantDrawInstance>> = BTreeMap::new();
-    let mut proxy_cells: BTreeMap<(i32, i32), (PlantDrawInstance, u16, f32, [f32; 3])> =
+    let mut proxy_cells: BTreeMap<(Species, i32, i32), (PlantDrawInstance, u16, f32, [f32; 3])> =
         BTreeMap::new();
 
     for instance in instances {
@@ -228,6 +228,7 @@ pub fn plan_view<'a>(
         };
         if lod == VegetationLod::ClusterProxy {
             let cell = (
+                instance.key.species,
                 (x / PROXY_CELL_BLOCKS).floor() as i32,
                 (z / PROXY_CELL_BLOCKS).floor() as i32,
             );
@@ -270,7 +271,7 @@ pub fn plan_view<'a>(
     }
 
     let mut proxy_batches: BTreeMap<VegetationBatchKey, Vec<PlantDrawInstance>> = BTreeMap::new();
-    for (_, (mut draw, count, height_sum, color_sum)) in proxy_cells {
+    for ((species, _, _), (mut draw, count, height_sum, color_sum)) in proxy_cells {
         let count = count.max(1);
         draw.represented = count;
         draw.height = height_sum / f32::from(count);
@@ -279,7 +280,7 @@ pub fn plan_view<'a>(
         }
         let key = VegetationBatchKey {
             lod: VegetationLod::ClusterProxy,
-            species: Species::Lavender,
+            species,
             variant: 0,
             material: 0,
         };

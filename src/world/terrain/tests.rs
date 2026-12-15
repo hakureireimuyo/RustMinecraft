@@ -55,7 +55,7 @@ fn biome_heights_and_transitions_are_continuous() {
     use super::*;
     use crate::world::block;
     use crate::world::vegetation::{
-        fixture_feature, LavenderSource, SurfaceKey, VegetationSource, WorldXZ,
+        fixture_feature, PlantSource, SurfaceKey, VegetationSource, WorldXZ,
     };
 
     #[test]
@@ -80,7 +80,7 @@ fn biome_heights_and_transitions_are_continuous() {
 
     #[test]
     fn lavender_fixture_is_compatible_with_terrain_scale_and_masks() {
-        let source = LavenderSource::fixture(42);
+        let source = PlantSource::fixture(42);
         let feature = fixture_feature(42);
         assert_eq!(feature.center, [1024.0, 1024.0]);
         assert_eq!(feature.radii, [240.0, 130.0]);

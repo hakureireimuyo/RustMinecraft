@@ -1,5 +1,5 @@
 use super::*;
-use crate::world::vegetation::{LavenderSource, PlantKey, VEGETATION_VERSION};
+use crate::world::vegetation::{PlantSource, PlantKey, VEGETATION_VERSION};
 use std::time::{Duration, Instant};
 
 fn identity(seed: u32) -> VegetationIdentity {
@@ -11,7 +11,7 @@ fn identity(seed: u32) -> VegetationIdentity {
 }
 
 fn fixture(seed: u32) -> SharedVegetationSource {
-    Arc::new(LavenderSource::fixture(seed))
+    Arc::new(PlantSource::fixture(seed))
 }
 
 fn deadline() -> Instant {
@@ -229,7 +229,7 @@ fn exact_page_invalidation_cancels_inflight_instances_and_recovers() {
 
 #[test]
 fn repeated_teleports_keep_queue_reservations_and_cache_bounded() {
-    let source: SharedVegetationSource = Arc::new(LavenderSource::empty(42));
+    let source: SharedVegetationSource = Arc::new(PlantSource::empty(42));
     let mut scheduler = VegetationScheduler::new(source, identity(42));
     scheduler.use_manual();
     let limits = VegetationLimits {

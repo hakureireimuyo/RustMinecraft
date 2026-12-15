@@ -1,6 +1,6 @@
 ﻿use crate::units::DEFAULT_WORLD_HEIGHT;
 use crate::world::vegetation::{
-    FeatureDescriptor, FeatureKey, LavenderSource, PlantInstance, Species, SurfaceKind,
+    FeatureDescriptor, FeatureKey, PlantSource, PlantInstance, Species, SurfaceKind,
     SurfaceKey, VEGETATION_VERSION, VegetationSource, WorldRect, WorldXZ,
 };
 use crate::world::{Algorithm, CacheKey};
@@ -88,7 +88,7 @@ fn initial_stream_loads_nearby_chunks_within_the_frame_budget() {
 
 #[test]
 fn lavender_fixture_instances_match_across_partitions_threads_and_reload() {
-    let source = LavenderSource::fixture(42);
+    let source = PlantSource::fixture(42);
     let ground = SurfaceKey::ground();
     let bounds = WorldRect::from_center_radius([1024.0, 1024.0], [270.0, 210.0]);
     let full = source.instances_in(ground, bounds);
@@ -141,7 +141,7 @@ fn lavender_fixture_instances_match_across_partitions_threads_and_reload() {
     );
 
     drop(source);
-    let reloaded = LavenderSource::fixture(42);
+    let reloaded = PlantSource::fixture(42);
     assert_eq!(
         reloaded.instances_in(ground, bounds),
         full,
@@ -151,7 +151,7 @@ fn lavender_fixture_instances_match_across_partitions_threads_and_reload() {
 
 #[test]
 fn lavender_field_across_four_tile_corner_has_no_duplicates() {
-    let source = LavenderSource::empty(42)
+    let source = PlantSource::empty(42)
         .with_support(crate::world::vegetation::SupportProfile::flat(80.0))
         .add_feature(FeatureDescriptor::new(
             FeatureKey::new(
@@ -651,7 +651,7 @@ fn terrain_truth_512(seed: u32) -> (u64, u64) {
 fn frozen_terrain_truth_512_matches_baseline() {
     // 区域山地生成基线，种子、采样坐标与摘要算法见上方常量。
     const EXPECTED: [(u32, u64, u64); 2] = [
-        (42, 0x77ed_0945_5a95_8c86, 0x2a9a_f80c_6f7d_a3f8),
+        (42, 0x77ed_0945_5a95_8c86, 0x4fe5_8be2_811c_d4b3),
         (999, 0x7621_15ea_6e9f_2925, 0x36bc_e8e8_6e4d_e3f7),
     ];
     let actual: Vec<_> = EXPECTED

@@ -1,8 +1,8 @@
 use super::*;
 use std::collections::HashSet;
 
-fn tiny_field_source() -> (LavenderSource, FeatureKey) {
-    let mut source = LavenderSource::empty(42)
+fn tiny_field_source() -> (PlantSource, FeatureKey) {
+    let mut source = PlantSource::empty(42)
         .with_support(SupportProfile::flat(80.0))
         .add_feature(FeatureDescriptor::new(
             FeatureKey::new(
@@ -79,7 +79,7 @@ fn tiny_field_budget_truncation_is_reported() {
 
 #[test]
 fn fixture_masks_reject_road_water_rock_and_shade_canopy() {
-    let source = LavenderSource::fixture(42);
+    let source = PlantSource::fixture(42);
     let ground = SurfaceKey::ground();
     let road = WorldXZ::new(1030.0, 950.0);
     let water = WorldXZ::new(1110.0, 1070.0);
@@ -126,7 +126,7 @@ fn inside_ellipse(point: WorldXZ, center: [f32; 2], radii: [f32; 2]) -> bool {
 
 #[test]
 fn island_above_field_keeps_ground_layer_and_rejects_wrong_layer() {
-    let source = LavenderSource::fixture(42);
+    let source = PlantSource::fixture(42);
     let point = WorldXZ::new(1060.0, 1040.0);
     let ground_y = source.support.ground_height(point.x, point.z);
     let island_y = source.support.island_surface_y(point.x, point.z).unwrap();
@@ -159,8 +159,48 @@ fn island_above_field_keeps_ground_layer_and_rejects_wrong_layer() {
 }
 
 #[test]
+fn natural_meadows_share_the_tree_habitat_and_reject_barren_ground() {
+    let terrain = crate::world::terrain::Terrain::new(
+        crate::world::terrain::TerrainConfig::from_seed(42),
+    );
+    let source = PlantSource::on_terrain(42, terrain.clone());
+    let ground = SurfaceKey::ground();
+    let desert = WorldRect::from_center_radius([-5760.0, -8192.0], [24.0, 24.0]);
+    assert!(source.instances_in(ground, desert).is_empty());
+    assert_eq!(source.summarize_area(ground, desert, 8.0).coverage(), 0.0);
+
+    let region = WorldRect::from_center_radius([-2816.0, -8192.0], [900.0, 900.0]);
+    let mut found = [false; 2];
+    for field in source.features_in(region) {
+        let bounds = WorldRect::from_center_radius(field.center, [32.0, 32.0]);
+        let plants = source.instances_in(ground, bounds);
+        for plant in plants {
+            let [x, z] = plant.position;
+            let (height, habitat) = terrain.plant_site(x.floor(), z.floor()).unwrap();
+            match plant.key.species {
+                Species::Grass => {
+                    assert!(habitat.grass > 0.0 && plant.feature.is_none());
+                    found[0] = true;
+                }
+                Species::Lavender => {
+                    assert!(habitat.lavender > 0.0 && plant.feature.is_some());
+                    if !found[1] {
+                        println!("lavender at {x},{height},{z}");
+                    }
+                    found[1] = true;
+                }
+            }
+        }
+        if found == [true, true] {
+            break;
+        }
+    }
+    assert_eq!(found, [true, true]);
+}
+
+#[test]
 fn natural_features_are_seed_stable_and_work_at_negative_coordinates() {
-    let source = LavenderSource::natural(42);
+    let source = PlantSource::natural(42);
     let bounds = WorldRect::new(-768.0, -768.0, 256.0, 256.0);
     let features = source.features_in(bounds);
     assert!(!features.is_empty());
@@ -193,7 +233,7 @@ fn natural_features_are_seed_stable_and_work_at_negative_coordinates() {
         a.feature_keys,
         discovered.iter().map(|f| f.key).collect::<Vec<_>>()
     );
-    let reloaded = LavenderSource::natural(42);
+    let reloaded = PlantSource::natural(42);
     let b = reloaded.summarize_area(SurfaceKey::ground(), query, 4.0);
     assert_eq!(a.coverage().to_bits(), b.coverage().to_bits());
     assert_eq!(a.covered_area.to_bits(), b.covered_area.to_bits());
@@ -202,7 +242,7 @@ fn natural_features_are_seed_stable_and_work_at_negative_coordinates() {
 
 #[test]
 fn main_field_summary_matches_exact_mask_and_merged_children() {
-    let source = LavenderSource::fixture(42);
+    let source = PlantSource::fixture(42);
     let bounds = WorldRect::new(768.0, 768.0, 1280.0, 1280.0);
     let ground = SurfaceKey::ground();
     let footprint = 16.0;
@@ -283,7 +323,7 @@ fn main_field_summary_matches_exact_mask_and_merged_children() {
 }
 
 fn reference_coverage(
-    source: &LavenderSource,
+    source: &PlantSource,
     features: &[FeatureDescriptor],
     bounds: WorldRect,
     cells: usize,
@@ -309,7 +349,7 @@ fn reference_coverage(
 }
 
 fn reference_cell(
-    source: &LavenderSource,
+    source: &PlantSource,
     features: &[FeatureDescriptor],
     rect: WorldRect,
     samples_per_axis: usize,
@@ -335,7 +375,7 @@ fn reference_cell(
 fn vegetation_summary_benchmark() {
     use std::time::Instant;
     const RUNS: usize = 80;
-    let source = LavenderSource::fixture(42);
+    let source = PlantSource::fixture(42);
     let bounds = WorldRect::new(768.0, 768.0, 1280.0, 1280.0);
     let mut micros = Vec::with_capacity(RUNS);
     for _ in 0..RUNS {

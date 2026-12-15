@@ -85,9 +85,9 @@ impl TileSummary {
             }
             let x = ox + (index % GRID) as i32 * step;
             let z = oz + (index / GRID) as i32 * step;
-            let ground = terrain.ground_height(x as f32, z as f32);
+            let ground = terrain.relief_info(x as f32, z as f32);
             let covered = i32::from(*count) * 21 * stride * stride;
-            *count = if ground == self.height_grid[index] as usize {
+            *count = if ground.habitat.trees > 0.0 && ground.height == self.height_grid[index] as usize {
                 ((covered * 255 + area / 2) / area).min(255) as u8
             } else {
                 0
