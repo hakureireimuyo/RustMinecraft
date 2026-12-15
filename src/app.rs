@@ -45,10 +45,23 @@ use crate::world::{MapKind, terrain::{TerrainConfig, WORLD_SEED}};
 const MOUSE_SENSITIVITY: f32 = 0.0022;
 /// 飞行速度：单位 / 秒
 const FLY_SPEED: f32 = 8.0;
-/// 每帧最多生成多少个区块（完整 / 仅表面）。
-/// 表面生成包含共享 3D 密度采样；已加载的表面区块升级时复用实心区间。
-pub(crate) const BUDGET_FULL: usize = 2;
-pub(crate) const BUDGET_SURFACE: usize = 12;
+pub(crate) struct FrameBudget {
+    pub full: usize,
+    pub surface: usize,
+    pub mesh: usize,
+}
+
+impl FrameBudget {
+    pub fn for_elapsed(seconds: f32) -> Self {
+        // 低帧率时优先补近景。限制单帧突发量，窗口恢复时也遵守原有时间和在途上限。
+        let frames = (seconds * 60.0).clamp(1.0, 4.0);
+        Self {
+            full: (2.0 * frames).round() as usize,
+            surface: (12.0 * frames.min(2.0)).round() as usize,
+            mesh: (4.0 * frames).round() as usize,
+        }
+    }
+}
 pub(crate) const STREAM_TIME_BUDGET: Duration = Duration::from_millis(3);
 
 /// 窗口 + GPU 上下文 + 渲染器。三者同时创建、同时销毁，所以绑成一个状态，
@@ -818,14 +831,15 @@ impl ApplicationHandler for App {
                 let cam_chunk = chunk_of(camera);
                 let stream_chunk = chunk_of(&self.camera);
                 let stream_start = Instant::now();
+                let budget = FrameBudget::for_elapsed(frame_time);
                 // 自由视角检查激活时的世界与 LOD 快照，不再加载或重建几何。
                 let refined = if !preview && !self.free.active() {
                     self.world.advance_stream(
                         stream_chunk,
                         layout.detail_blocks(),
                         layout.distance_blocks(),
-                        BUDGET_FULL,
-                        BUDGET_SURFACE,
+                        budget.full,
+                        budget.surface,
                         stream_start + STREAM_TIME_BUDGET,
                     )
                 } else {
@@ -944,6 +958,7 @@ impl ApplicationHandler for App {
                             world,
                             &refined,
                             stream_chunk,
+                            budget.mesh,
                             layout.detail_blocks(),
                             layout.distance_blocks(),
                         );
@@ -1106,6 +1121,20 @@ fn chunk_of(camera: &Camera) -> ChunkPos {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slow_frames_prioritize_near_work_with_a_bounded_burst() {
+        for (elapsed, expected) in [
+            (1.0 / 144.0, (2, 12, 4)),
+            (1.0 / 60.0, (2, 12, 4)),
+            (1.0 / 30.0, (4, 24, 8)),
+            (1.0 / 15.0, (8, 24, 16)),
+            (10.0, (8, 24, 16)),
+        ] {
+            let budget = FrameBudget::for_elapsed(elapsed);
+            assert_eq!((budget.full, budget.surface, budget.mesh), expected);
+        }
+    }
 
     #[test]
     fn free_view_toggles_between_active_and_suspended_and_keeps_the_observer() {

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use glam::Vec3;
 
-use crate::app::{BUDGET_FULL, BUDGET_SURFACE, STREAM_TIME_BUDGET, initial_camera};
+use crate::app::{FrameBudget, STREAM_TIME_BUDGET, initial_camera};
 use crate::camera::Camera;
 use crate::config;
 use crate::gpu::GpuContext;
@@ -148,18 +148,21 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
     let mut frame_complete = false;
     let mut converged = preview.is_some();
     let mut submit_samples = Vec::new();
+    let mut previous_frame = Instant::now();
     loop {
         if preview.is_some() {
             renderer.update_preview(&gpu, &world, camera.position);
         } else {
             let center = chunk_at(&camera);
             let started = Instant::now();
+            let budget = FrameBudget::for_elapsed((started - previous_frame).as_secs_f32());
+            previous_frame = started;
             let refined = world.advance_stream(
                 center,
                 layout.detail_blocks(),
                 layout.distance_blocks(),
-                BUDGET_FULL,
-                BUDGET_SURFACE,
+                budget.full,
+                budget.surface,
                 started + STREAM_TIME_BUDGET,
             );
             renderer.update(
@@ -167,6 +170,7 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
                 &world,
                 &refined,
                 center,
+                budget.mesh,
                 layout.detail_blocks(),
                 layout.distance_blocks(),
             );

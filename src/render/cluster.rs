@@ -29,8 +29,8 @@ const CLUSTER_CHUNKS: i32 = RENDER_CLUSTER_CHUNKS as i32;
 fn cull_edge(step: i32) -> usize {
     16 * step.clamp(1, 4) as usize
 }
-/// 姣忓抚鏈€澶氱儤鐒欏灏戜釜鍖哄潡鐨勭綉鏍?
-const MESH_BUDGET_CHUNKS: usize = 4;
+/// 跨帧累计的建网任务上限。
+const MAX_MESH_IN_FLIGHT: usize = 16;
 const MESH_TIME_BUDGET: Duration = Duration::from_millis(3);
 const MESH_RESERVED_BYTES_LIMIT: usize = 8 * 1024 * 1024;
 const UPLOAD_BUDGET_BYTES: usize = 4 * 1024 * 1024;
@@ -353,6 +353,7 @@ impl Renderer {
         world: &World,
         refined: &[ChunkPos],
         camera_chunk: ChunkPos,
+        mesh_budget: usize,
         detail_radius_blocks: i32,
         load_radius_blocks: i32,
     ) {
@@ -446,7 +447,8 @@ impl Renderer {
                     )
         });
 
-        for i in 0..MESH_BUDGET_CHUNKS {
+        let available = MAX_MESH_IN_FLIGHT.saturating_sub(self.mesh_in_flight);
+        for i in 0..mesh_budget.min(available) {
             if i > 0 && Instant::now() >= deadline {
                 break;
             }
