@@ -146,6 +146,45 @@ fn spans(summary: &TileSummary, index: usize) -> impl Iterator<Item = (u16, u16)
 }
 
 impl TileMesh {
+    pub(super) fn append_forest(&mut self, summary: &TileSummary, mask: &NearMask) {
+        let step = self.key.sample_step() as usize;
+        let width = self.key.width_blocks() as u16;
+        let masked = mask.0.iter().any(|&row| row != 0);
+        for tree in &summary.forest.trees {
+            let (x, z) = (tree.x, tree.z);
+            if mask.covered(x as usize / step, z as usize / step) {
+                continue;
+            }
+            let bottom = tree.top - 3;
+            self.tree_box([x, tree.base, z], [x + 1, bottom, z + 1], block::JUNGLE_LOG);
+            let bounds = |v: u16| {
+                let cluster = RENDER_CLUSTER_BLOCKS as u16;
+                let start = v / cluster * cluster;
+                let (lo, hi) = (v.saturating_sub(2), (v + 3).min(width));
+                if masked {
+                    (lo.max(start), hi.min(start + cluster))
+                } else {
+                    (lo, hi)
+                }
+            };
+            let (x0, x1) = bounds(x);
+            let (z0, z1) = bounds(z);
+            self.tree_box([x0, bottom, z0], [x1, tree.top, z1], block::OAK_LEAVES);
+        }
+    }
+
+    fn tree_box(&mut self, lo: [u16; 3], hi: [u16; 3], material: block::BlockId) {
+        for (face, corners) in crate::world::mesher::face_corners().enumerate() {
+            if material == block::JUNGLE_LOG && matches!(face, 2 | 3) {
+                continue;
+            }
+            let points = corners.map(|corner| {
+                std::array::from_fn(|axis| if corner[axis] == 0 { lo[axis] } else { hi[axis] })
+            });
+            self.quad(points, face as u32, material);
+        }
+    }
+
     // 沿扫描方向延长上一个侧壁。共边两端都重合时，合并不会跨过空列或高度台阶。
     fn extend_wall(
         &mut self,

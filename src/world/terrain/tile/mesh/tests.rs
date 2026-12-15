@@ -11,12 +11,46 @@ fn generated_summary(level: u8, x: i32, z: i32) -> TileSummary {
 fn top_area(mesh: &TileMesh) -> u32 {
     mesh.vertices
         .chunks_exact(4)
-        .filter(|q| q[0].packed & 7 == TOP_FACE)
+        .filter(|q| {
+            q[0].packed & 7 == TOP_FACE
+                && !matches!((q[0].packed >> 8) as u16, block::OAK_LEAVES | block::JUNGLE_LOG)
+        })
         .map(|q| {
             u32::from(q[0].pos[0].abs_diff(q[2].pos[0]))
                 * u32::from(q[0].pos[2].abs_diff(q[2].pos[2]))
         })
         .sum()
+}
+
+#[test]
+fn forest_proxies_share_trunk_positions_and_respect_near_mask() {
+    use crate::world::coords::ChunkPos;
+    let terrain = Terrain::new(TerrainConfig::from_seed(42));
+    let key = TileKey::new(2, -1, -1);
+    let summary = terrain.tile_summary(key);
+    let [ox, oz] = key.origin();
+    let mut trunks = HashSet::new();
+    for tree in &summary.forest.trees {
+        let x = ox + i32::from(tree.x);
+        let z = oz + i32::from(tree.z);
+        let page = terrain.generate_surface(ChunkPos::from_block(x, z));
+        let column = page.column(ChunkPos::local_x(x), ChunkPos::local_z(z));
+        assert!(column.iter().any(|span| span.base == block::JUNGLE_LOG));
+        assert!(trunks.insert((x, z)));
+        let index = tree.z as usize / 4 * GRID + tree.x as usize / 4;
+        assert!(summary.layers.iter().any(|layer| {
+            layer.top[index] == tree.base && layer.material(index) == block::GRASS
+        }));
+    }
+    let near = HashSet::from([(-1, -1)]);
+    let mesh = build_visible_tile_mesh(&summary, &NearMask::new(key, &near));
+    let crowns = mesh.vertices.chunks_exact(4).filter(|q| {
+        q[0].packed & 7 == TOP_FACE && (q[0].packed >> 8) as u16 == block::OAK_LEAVES
+    });
+    let visible = trunks.iter().filter(|&&(x, z)| x < -64 || z < -64).count();
+    assert!(visible > 0 && visible < trunks.len());
+    assert_eq!(crowns.count(), visible);
+    assert!(mesh.vertices.iter().all(|v| v.pos[0] <= 64 || v.pos[2] <= 64));
 }
 
 #[test]
@@ -71,6 +105,7 @@ fn generated_summary_builds_full_top_heightfield_mesh() {
 #[test]
 fn top_quad_winding_faces_upward() {
     let summary = TileSummary {
+        forest: Default::default(),
         key: TileKey::new(0, 0, 0),
         height_grid: vec![10; (TILE_SAMPLE_CELLS + 1) * (TILE_SAMPLE_CELLS + 1)],
         layers: Vec::new(),
@@ -104,6 +139,7 @@ fn top_quad_winding_faces_upward() {
 
 fn flat_summary(key: TileKey, height: u16) -> TileSummary {
     TileSummary {
+        forest: Default::default(),
         key,
         height_grid: vec![height; (TILE_SAMPLE_CELLS + 1) * (TILE_SAMPLE_CELLS + 1)],
         layers: Vec::new(),
@@ -250,6 +286,7 @@ fn partial_floating_layer_only_emits_present_cells_and_underside() {
         }
     }
     let summary = TileSummary {
+        forest: Default::default(),
         key,
         height_grid: vec![10; grid],
         layers: vec![
@@ -344,6 +381,7 @@ fn multi_layer_summary_emits_top_and_floating_bottom_faces() {
     let cells = (TILE_SAMPLE_CELLS * TILE_SAMPLE_CELLS) as u32;
     let grid = GRID * GRID;
     let summary = TileSummary {
+        forest: Default::default(),
         key,
         height_grid: vec![30; grid],
         layers: vec![

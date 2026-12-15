@@ -4,6 +4,7 @@
 //! 瓦片坐标使用全局整数格点，因此同级相邻瓦片在公共边上得到相同高度。
 
 pub mod mesh;
+mod forest;
 pub mod scheduler;
 
 use std::collections::{HashMap, HashSet};
@@ -23,7 +24,7 @@ use super::{Terrain, features};
 
 const GRID: usize = TILE_SAMPLE_CELLS + 1;
 const MAX_GRID_LAYERS: usize = 4;
-pub const TILE_SUMMARY_VERSION: u16 = 6;
+pub const TILE_SUMMARY_VERSION: u16 = 7;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TileKey {
@@ -121,6 +122,7 @@ impl TileLayerGrid {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TileSummary {
     pub key: TileKey,
+    forest: forest::Forest,
     /// 33×33 顶点的最高实心面高度（空列为 0）。
     pub height_grid: Vec<u16>,
     /// 按高度自下而上的简化实体层；最多保留 `MAX_GRID_LAYERS` 层。
@@ -137,7 +139,8 @@ pub struct TileSummary {
 
 impl TileSummary {
     pub fn byte_size(&self) -> usize {
-        self.height_grid.capacity() * size_of::<u16>()
+        self.forest.byte_size()
+            + self.height_grid.capacity() * size_of::<u16>()
             + self.solid_bands.capacity() * size_of::<TileSolidBand>()
             + self.material_weights.capacity() * size_of::<(BlockId, f32)>()
             + self
@@ -540,6 +543,7 @@ impl Terrain {
     pub(crate) fn tile_summary(&self, key: TileKey) -> TileSummary {
         let step = key.sample_step();
         let mut summary = summarize(&GeneratedSampler { terrain: self, step }, key);
+        summary.sample_forest(self);
         if step > 1 && self.misses_entrance(key) {
             summary.error.entrance_error = step.min(2 * features::ENTRANCE_RADIUS) as u16;
         }
@@ -684,6 +688,7 @@ fn summarize(sampler: &impl TileColumnSampler, key: TileKey) -> TileSummary {
     };
     TileSummary {
         key,
+        forest: Default::default(),
         height_grid,
         layers,
         min_height,

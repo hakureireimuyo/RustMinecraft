@@ -66,6 +66,10 @@ struct Face {
 }
 
 // 顺序与着色器里的 face_normal / face_uv 一致。
+pub(super) fn face_corners() -> impl Iterator<Item = [[i32; 3]; 4]> {
+    FACES.iter().map(|face| face.corners)
+}
+
 const FACES: [Face; 6] = [
     Face {
         dir: [1, 0, 0],

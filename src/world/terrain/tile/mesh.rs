@@ -106,6 +106,7 @@ pub(crate) fn build_leaf_mesh(
         quads: 0,
     };
     mesh.append_columns(summary, mask, edges, summaries);
+    mesh.append_forest(summary, mask);
     mesh
 }
 

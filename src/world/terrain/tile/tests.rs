@@ -5,6 +5,7 @@ use std::collections::HashMap;
 fn synthetic_summary(key: TileKey, error: u16) -> TileSummary {
     TileSummary {
         key,
+        forest: Default::default(),
         height_grid: vec![32; GRID * GRID],
         layers: Vec::new(),
         min_height: 32,

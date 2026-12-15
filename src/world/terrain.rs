@@ -223,58 +223,58 @@ impl Terrain {
 
         for grid_z in min_z..=max_z {
             for grid_x in min_x..=max_x {
-                let hash = cell_hash(self.config.seed, grid_x, grid_z);
-                if hash % 100 >= 48 {
-                    continue;
-                }
-
-                let x = grid_x * TREE_GRID + ((hash >> 8) % 5) as i32 - 2;
-                let z = grid_z * TREE_GRID + ((hash >> 16) % 5) as i32 - 2;
-                let wx = x as f32;
-                let wz = z as f32;
-                let biome = self.noise.get(wx * 0.006 + 113.0, wz * 0.006 - 75.0);
-                if biome < -0.25 {
-                    continue;
-                }
-
-                let (height, caves_allowed) = self.relief(wx, wz);
-                let trunk_height = 4 + ((hash >> 24) % 3) as usize;
-                if height < 12 || height + trunk_height + 2 >= self.config.height {
-                    continue;
-                }
-                let nearby = [
-                    self.ground_height(wx - 2.0, wz - 2.0),
-                    self.ground_height(wx + 2.0, wz - 2.0),
-                    self.ground_height(wx - 2.0, wz + 2.0),
-                    self.ground_height(wx + 2.0, wz + 2.0),
-                ];
-                let lowest = nearby.iter().copied().chain([height]).min().unwrap();
-                let highest = nearby.iter().copied().chain([height]).max().unwrap();
-                if highest - lowest > 6 || features::cave(self.config.seed, wx, wz, height, caves_allowed).is_some_and(|gap| gap.end == height) {
-                    continue;
-                }
-
-                if self.island_envelope(wx, wz).is_some() {
-                    continue;
-                }
-
-                // 树要栽在真正的表面上（高度场 + 3D 扰动），否则会浮空或埋进地里。
-                let Some(base_y) = self.tree_base(volume.as_deref_mut(), x, z, height) else {
+                let Some(mut tree) = self.tree_site(grid_x, grid_z) else {
                     continue;
                 };
-                if base_y + trunk_height + 2 >= self.config.height {
+                let Some(base_y) = self.tree_base(volume.as_deref_mut(), tree.x, tree.z, tree.base_y) else {
                     continue;
+                };
+                if base_y + tree.trunk_height + 2 < self.config.height {
+                    tree.base_y = base_y;
+                    trees.push(tree);
                 }
-
-                trees.push(Tree {
-                    x,
-                    z,
-                    base_y,
-                    trunk_height,
-                });
             }
         }
         trees
+    }
+
+    // Shared deterministic placement. Each representation supplies its own support height.
+    fn tree_site(&self, grid_x: i32, grid_z: i32) -> Option<Tree> {
+        let hash = cell_hash(self.config.seed, grid_x, grid_z);
+        if hash % 100 >= 48 {
+            return None;
+        }
+
+        let x = grid_x * TREE_GRID + ((hash >> 8) % 5) as i32 - 2;
+        let z = grid_z * TREE_GRID + ((hash >> 16) % 5) as i32 - 2;
+        let wx = x as f32;
+        let wz = z as f32;
+        let biome = self.noise.get(wx * 0.006 + 113.0, wz * 0.006 - 75.0);
+        if biome < -0.25 {
+            return None;
+        }
+
+        let (height, caves_allowed) = self.relief(wx, wz);
+        let trunk_height = 4 + ((hash >> 24) % 3) as usize;
+        if height < 12 || height + trunk_height + 2 >= self.config.height {
+            return None;
+        }
+        let nearby = [
+            self.ground_height(wx - 2.0, wz - 2.0),
+            self.ground_height(wx + 2.0, wz - 2.0),
+            self.ground_height(wx - 2.0, wz + 2.0),
+            self.ground_height(wx + 2.0, wz + 2.0),
+        ];
+        let lowest = nearby.iter().copied().chain([height]).min().unwrap();
+        let highest = nearby.iter().copied().chain([height]).max().unwrap();
+        if highest - lowest > 6 || features::cave(self.config.seed, wx, wz, height, caves_allowed).is_some_and(|gap| gap.end == height) {
+            return None;
+        }
+
+        if self.island_envelope(wx, wz).is_some() {
+            return None;
+        }
+        Some(Tree { x, z, base_y: height, trunk_height })
     }
 
     /// 该列最高实心方块之上的高度，用与本区块相同的插值，所以跨区块时树冠不会错位。
@@ -344,7 +344,7 @@ impl Terrain {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Tree {
     x: i32,
     z: i32,
