@@ -149,7 +149,7 @@ impl TileMesh {
     pub(super) fn append_forest(&mut self, summary: &TileSummary, mask: &NearMask) {
         let step = self.key.sample_step() as usize;
         let width = self.key.width_blocks() as u16;
-        let masked = mask.0.iter().any(|&row| row != 0);
+        let cluster = RENDER_CLUSTER_BLOCKS as u16;
         for tree in &summary.forest.trees {
             let (x, z) = (tree.x, tree.z);
             if mask.covered(x as usize / step, z as usize / step) {
@@ -157,19 +157,28 @@ impl TileMesh {
             }
             let bottom = tree.top - 3;
             self.tree_box([x, tree.base, z], [x + 1, bottom, z + 1], block::JUNGLE_LOG);
-            let bounds = |v: u16| {
-                let cluster = RENDER_CLUSTER_BLOCKS as u16;
-                let start = v / cluster * cluster;
-                let (lo, hi) = (v.saturating_sub(2), (v + 3).min(width));
-                if masked {
-                    (lo.max(start), hi.min(start + cluster))
-                } else {
-                    (lo, hi)
-                }
+            let (x0, x1) = (x.saturating_sub(2), (x + 3).min(width));
+            let (z0, z1) = (z.saturating_sub(2), (z + 3).min(width));
+            // 树冠最多跨 2×2 个聚簇。仅实际碰到近景时才按边界切开。
+            let covered = |x: u16, z: u16| mask.covered(x as usize / step, z as usize / step);
+            let mut crown = |a, b, c, d| {
+                self.tree_box([a, bottom, c], [b, tree.top, d], block::OAK_LEAVES);
             };
-            let (x0, x1) = bounds(x);
-            let (z0, z1) = bounds(z);
-            self.tree_box([x0, bottom, z0], [x1, tree.top, z1], block::OAK_LEAVES);
+            if ![x0, x1 - 1].iter().any(|&cx| covered(cx, z0) || covered(cx, z1 - 1)) {
+                crown(x0, x1, z0, z1);
+                continue;
+            }
+            let split = |lo: u16, hi: u16| {
+                let edge = ((lo / cluster + 1) * cluster).min(hi);
+                [(lo, edge), (edge, hi)]
+            };
+            for (a, b) in split(x0, x1) {
+                for (c, d) in split(z0, z1) {
+                    if a < b && c < d && !covered(a, c) {
+                        crown(a, b, c, d);
+                    }
+                }
+            }
         }
     }
 

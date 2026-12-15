@@ -44,13 +44,39 @@ fn forest_proxies_share_trunk_positions_and_respect_near_mask() {
     }
     let near = HashSet::from([(-1, -1)]);
     let mesh = build_visible_tile_mesh(&summary, &NearMask::new(key, &near));
-    let crowns = mesh.vertices.chunks_exact(4).filter(|q| {
-        q[0].packed & 7 == TOP_FACE && (q[0].packed >> 8) as u16 == block::OAK_LEAVES
+    let trunks_drawn = mesh.vertices.chunks_exact(4).filter(|q| {
+        q[0].packed & 7 == 0 && (q[0].packed >> 8) as u16 == block::JUNGLE_LOG
     });
     let visible = trunks.iter().filter(|&&(x, z)| x < -64 || z < -64).count();
     assert!(visible > 0 && visible < trunks.len());
-    assert_eq!(crowns.count(), visible);
+    assert_eq!(trunks_drawn.count(), visible);
     assert!(mesh.vertices.iter().all(|v| v.pos[0] <= 64 || v.pos[2] <= 64));
+}
+
+#[test]
+fn canopy_only_loses_the_area_inside_a_near_cluster() {
+    use crate::world::terrain::tile::forest::Canopy;
+    let mut summary = generated_summary(3, -1, -1);
+    summary.forest.trees = vec![Canopy { x: 63, z: 63, base: 80, top: 86 }];
+    for (cluster, expected) in [((-1, -1), 25), ((-3, -3), 21), ((-3, -4), 19), ((-4, -4), 0)] {
+        let mask = NearMask::new(summary.key, &HashSet::from([cluster]));
+        let mesh = build_visible_tile_mesh(&summary, &mask);
+        let mut footprint = HashSet::new();
+        for q in mesh.vertices.chunks_exact(4) {
+            if q[0].packed & 7 != TOP_FACE || (q[0].packed >> 8) as u16 != block::OAK_LEAVES {
+                continue;
+            }
+            let [x0, _, z0, _] = q[0].pos;
+            let [x1, _, z1, _] = q[2].pos;
+            for x in x0.min(x1)..x0.max(x1) {
+                for z in z0.min(z1)..z0.max(z1) {
+                    assert!(!mask.covered(x as usize / 8, z as usize / 8));
+                    assert!(footprint.insert((x, z)));
+                }
+            }
+        }
+        assert_eq!(footprint.len(), expected);
+    }
 }
 
 #[test]
