@@ -48,6 +48,11 @@ fn direct_light(n: vec3<f32>) -> vec3<f32> {
 }
 
 fn sun_visibility(world: vec3<f32>, normal: vec3<f32>, dist: f32) -> f32 {
+    let cloud = cloud_shadow(world);
+    return cloud * terrain_visibility(world, normal, dist);
+}
+
+fn terrain_visibility(world: vec3<f32>, normal: vec3<f32>, dist: f32) -> f32 {
     if globals.sun.w == 0.0 || dot(normal, globals.sun.xyz) <= 0.0 {
         return 1.0;
     }
@@ -119,7 +124,8 @@ fn atmosphere(color: vec3<f32>, world: vec3<f32>, dist: f32) -> vec3<f32> {
     }
     let transmission = exp(-0.0002 * dist * density * mean);
     let edge = smoothstep(globals.fog.y * 0.8, globals.fog.y, dist);
-    return mix(air_color(ray), color, transmission * (1.0 - edge));
+    let surface = mix(air_color(ray), color, transmission * (1.0 - edge));
+    return overlay_clouds(surface, ray, dist);
 }
 
 fn hash21(p: vec2<f32>) -> f32 {
@@ -137,4 +143,60 @@ fn value_noise(p: vec2<f32>) -> f32 {
     let c = hash21(cell + vec2<f32>(0.0, 1.0));
     let d = hash21(cell + vec2<f32>(1.0, 1.0));
     return mix(mix(a, b, local.x), mix(c, d, local.x), local.y);
+}
+
+// 风沿 X 轴每天移动一个周期。先在整数锚点处取模，保持远离原点时的精度。
+const CLOUD_HEIGHT: f32 = 680.0;
+const CLOUD_PERIOD: f32 = 16384.0;
+
+fn cloud_noise(uv: vec2<f32>, cells: f32) -> f32 {
+    let p = uv * cells;
+    let low = floor(p);
+    let a = low - floor(low / cells) * cells;
+    let b = (a + 1.0) % vec2<f32>(cells);
+    let f = smoothstep(vec2<f32>(0.0), vec2<f32>(1.0), fract(p));
+    return mix(
+        mix(hash21(a), hash21(vec2<f32>(b.x, a.y)), f.x),
+        mix(hash21(vec2<f32>(a.x, b.y)), hash21(b), f.x), f.y);
+}
+
+fn cloud_density(local: vec2<f32>) -> f32 {
+    let anchor = globals.camera_anchor.xz & vec2<i32>(i32(CLOUD_PERIOD) - 1);
+    let uv = (vec2<f32>(anchor) + local) / CLOUD_PERIOD - vec2<f32>(globals.sky_phase.z, 0.0);
+    let weather = cloud_noise(uv, 4.0);
+    let broad = cloud_noise(uv, 20.0);
+    let detail = cloud_noise(uv, 96.0);
+    return smoothstep(0.49, 0.73, weather * 0.22 + broad * 0.60 + detail * 0.18);
+}
+
+fn cloud_shadow(world: vec3<f32>) -> f32 {
+    let height = CLOUD_HEIGHT - (f32(globals.camera_anchor.y) + world.y);
+    let sun = globals.sun.xyz;
+    if height <= 0.0 || sun.y <= 0.035 {
+        return 1.0;
+    }
+    let hit = world.xz + sun.xz * (height / sun.y);
+    let strength = smoothstep(0.035, 0.18, sun.y) * smoothstep(0.0, 30.0, height);
+    return 1.0 - 0.58 * strength * cloud_density(hit);
+}
+
+// 穿过云面时，天空和地形沿同一条视线合成；靠近云面时淡出薄层。
+fn overlay_clouds(base: vec3<f32>, ray: vec3<f32>, dist: f32) -> vec3<f32> {
+    let camera = globals.camera_pos_far.xyz;
+    let height = CLOUD_HEIGHT - (f32(globals.camera_anchor.y) + camera.y);
+    if height * ray.y <= 0.0 || abs(ray.y) < 0.001 {
+        return base;
+    }
+    let travel = height / ray.y;
+    if travel >= dist || travel >= 12000.0 {
+        return base;
+    }
+    let density = cloud_density(camera.xz + ray.xz * travel);
+    let fade = smoothstep(0.0, 45.0, abs(height)) * smoothstep(0.0, 40.0, dist - travel)
+        * (1.0 - smoothstep(3500.0, 12000.0, travel));
+    let day = globals.sky_params.w;
+    let cloud = mix(vec3<f32>(0.032, 0.045, 0.10), vec3<f32>(1.12, 1.16, 1.22), day);
+    let warm = mix(cloud, vec3<f32>(1.24, 0.51, 0.26), globals.sky_phase.y * day);
+    let shade = select(1.0, 1.0 - 0.27 * density, height > 0.0);
+    return mix(base, warm * shade, density * fade * 0.85);
 }

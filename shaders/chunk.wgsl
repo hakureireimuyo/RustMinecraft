@@ -226,7 +226,6 @@ fn fs_sky(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
     let sun = normalize(globals.sun.xyz);
     let daylight = globals.sky_params.w;
     let night = globals.sky_phase.x;
-    let twilight = globals.sky_phase.y;
     let vertical = smoothstep(-0.08, 0.72, ray.y);
 
     let horizon = globals.horizon_color.rgb;
@@ -257,22 +256,7 @@ fn fs_sky(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
         color += vec3<f32>(0.64, 0.76, 1.0) * star.x * twinkle * night * horizon_fade;
     }
 
-    if ray.y > -0.04 {
-        let cloud_uv = ray.xz / max(ray.y + 0.24, 0.16) * 1.25
-            + vec2<f32>(globals.sky_params.z * 0.008, globals.sky_params.z * 0.002);
-        let broad = value_noise(cloud_uv * 2.2);
-        let detail = value_noise(cloud_uv * 4.7 + vec2<f32>(13.7, 5.2));
-        let cloud_shape = smoothstep(0.48, 0.74, broad * 0.74 + detail * 0.26);
-        let cloud_alpha = cloud_shape * smoothstep(-0.04, 0.18, ray.y) * 0.68;
-        let cloud_day = vec3<f32>(0.92, 0.94, 0.98);
-        let cloud_night = vec3<f32>(0.045, 0.060, 0.12);
-        var cloud_color = mix(cloud_night, cloud_day, daylight);
-        // 霞光只染被太阳照到的云；太阳落下后云层转为暗蓝灰。
-        cloud_color = mix(cloud_color, vec3<f32>(1.0, 0.40, 0.20), twilight * 0.38 * daylight);
-        color = mix(color, cloud_color, cloud_alpha);
-    }
-
-    return vec4<f32>(color, 1.0);
+    return vec4<f32>(overlay_clouds(color, ray, 12000.0), 1.0);
 }
 
 // ---------------- 模式 1/2：纯几何 ----------------

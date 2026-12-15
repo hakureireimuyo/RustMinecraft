@@ -198,7 +198,12 @@ impl Renderer {
             sun: sun.extend(if shadows { 1.0 } else { 0.0 }).to_array(),
             inv_view_proj: view_proj.inverse().to_cols_array_2d(),
             sky_params: [width as f32, height as f32, time_seconds, daylight],
-            sky_phase: [atmosphere.night, atmosphere.twilight, 0.0, 0.0],
+            sky_phase: [
+                atmosphere.night,
+                atmosphere.twilight,
+                time_seconds / super::DAY_CYCLE_SECONDS,
+                0.0,
+            ],
             fog: [fog_start, fog_end, 0.0, 0.0],
             shadow_splits: shadow::splits(),
             material_flags: [
