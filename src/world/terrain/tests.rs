@@ -1,3 +1,5 @@
+mod cave_lod;
+
     use super::*;
     use crate::world::block;
     use crate::world::vegetation::{
