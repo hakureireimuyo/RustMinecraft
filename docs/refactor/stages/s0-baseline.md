@@ -1,10 +1,10 @@
 # S0 建立可复现基准，确认资源生效
 
-[路线图](../world-render-refactor.md) · [验收与交付](acceptance.md) · [技术参考](references.md)
+[路线图](../../world-render-refactor.md) · [验收与交付](../acceptance.md) · [技术参考](../references.md)
 
-前置阅读 [源码基线](baseline-notes.md)。本阶段交付目标为冻结地形真值、资源绑定和性能基线。
+前置阅读 [源码基线](../results/baseline-notes.md)。本阶段交付目标为冻结地形真值、资源绑定和性能基线。
 
-**改动入口**为 [assets](../../src/assets.rs)、[材质加载](../../src/texture/source.rs)、[capture](../../src/capture.rs)、[metrics](../../src/metrics.rs)、[GPU 计时](../../src/render/timing.rs)。
+**改动入口**为 [assets](../../../src/assets.rs)、[材质加载](../../../src/texture/source.rs)、[capture](../../../src/capture.rs)、[metrics](../../../src/metrics.rs)、[GPU 计时](../../../src/render/timing.rs)。
 
 1. 记录 `git rev-parse HEAD`、`git status --short`、CPU、GPU、驱动、后端、分辨率、FOV、线程数、VSync、画质和电源模式。用固定种子 42、999，固定上午、正午、日落和夜间的相机。每组冷、热各跑三次，保留每次原始结果。
 2. 基线工作区的未跟踪资源在 `assets/assets/pbr/exports/`。程序先找可执行文件旁的 `assets`，再找工作目录 `assets` 下的 `pbr/*`。核对 `blocks.json`、`manifest.json`、贴图和实际绑定层。用显式资源包做对照，再决定是否调整本地资源布局或打包步骤。资源提供者和分发权限由维护者确认。避免将本机嵌套路径写进加载规则。
@@ -51,7 +51,7 @@ $env:MC_STAGE = 'S0-lod-42'
 
 提供两条算法的三轮记录、能证明实际加载的材质清单摘要、同机位原始与后处理图、近景真值样本。若环境缺少 GPU，继续 CPU 验证，GPU 项标为待测。基线失败附复现命令和错误信息。
 
-本次执行记录见 [S0 基线记录](s0-results.md)。
+本次执行记录见 [S0 基线记录](../results/s0-results.md)。
 
 ---
 

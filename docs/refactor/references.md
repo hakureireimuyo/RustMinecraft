@@ -1,6 +1,6 @@
 # 技术参考与适用边界
 
-[路线图](../world-render-refactor.md) · [S0 基准](s0-baseline.md)
+[路线图](../world-render-refactor.md) · [S0 基准](stages/s0-baseline.md)
 
 
 下列链接用于理解算法与接口。实现时以项目 `Cargo.lock` 和实际设备能力为准，尤其要核对 wgpu 的版本和后端差异。

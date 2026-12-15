@@ -1,6 +1,6 @@
 # S9 天空光、方块光与环境反射
 
-[路线图](../world-render-refactor.md) · [验收与交付](acceptance.md) · [技术参考](references.md)
+[路线图](../../world-render-refactor.md) · [验收与交付](../acceptance.md) · [技术参考](../references.md)
 
 前置阅读 [S8](s8-shadows-atmosphere.md)。本阶段交付目标为天空光、方块光与环境反射。
 

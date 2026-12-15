@@ -1,6 +1,6 @@
 # S1 坐标与世界尺度记录
 
-[路线图](../world-render-refactor.md) · [S1 任务](s1-coordinates.md) · [S0 基线](s0-results.md)
+[路线图](../../world-render-refactor.md) · [S1 任务](../stages/s1-coordinates.md) · [S0 基线](s0-results.md)
 
 执行日期：2026-12-14。前置提交：`ff9503a`（S0 基线）。
 

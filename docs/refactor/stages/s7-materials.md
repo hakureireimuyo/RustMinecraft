@@ -1,10 +1,10 @@
 # S7 材质绘制和纹理过滤
 
-[路线图](../world-render-refactor.md) · [验收与交付](acceptance.md) · [技术参考](references.md)
+[路线图](../../world-render-refactor.md) · [验收与交付](../acceptance.md) · [技术参考](../references.md)
 
 前置阅读 [S0](s0-baseline.md)、[S3.5](s3-5-vegetation.md)、[S5](s5-terrain-lod.md)。纹理过滤可在 S0 后独立开始，植被合成依赖 S3.5 与 S5。本阶段交付目标为过滤贴图、混合宏观材质与植被覆盖。
 
-**入口**。[通道约定](../materials.md)、[解码](../../src/texture/source.rs)、[Mip 生成](../../src/texture/mipmap.rs)、[上传与采样器](../../src/texture/gpu.rs)、[管线](../../src/render/pipeline.rs)、[材质 Shader](../../shaders/material.wgsl)。
+**入口**。[通道约定](../../materials.md)、[解码](../../../src/texture/source.rs)、[Mip 生成](../../../src/texture/mipmap.rs)、[上传与采样器](../../../src/texture/gpu.rs)、[管线](../../../src/render/pipeline.rs)、[材质 Shader](../../../shaders/material.wgsl)。
 
 1. 用材质语义区分 Mip 生成函数。先测试纯色、黑白棋盘、倾斜法线、透明边缘和不同源分辨率。CPU 在浮点域过滤，每层写回 GPU 期望的编码。保持 PBR v2 的打包规则与各面绑定。
 

@@ -1,6 +1,6 @@
 # S3.5 分层生态生成与植被 LOD 记录
 
-[路线图](../world-render-refactor.md) · [S3.5 任务](s3-5-vegetation.md) · [S3 记录](s3-results.md)
+[路线图](../../world-render-refactor.md) · [S3.5 任务](../stages/s3-5-vegetation.md) · [S3 记录](s3-results.md)
 
 执行日期：2026-12-14。前置提交：`08c46d8`（S3）。
 
@@ -53,4 +53,4 @@ cargo test --release --locked vegetation_summary_benchmark -- --ignored --nocapt
 
 ---
 
-下一阶段 [S4 异步流式、局部建网和背压](s4-streaming.md)
+下一阶段 [S4 异步流式、局部建网和背压](../stages/s4-streaming.md)

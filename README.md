@@ -1,5 +1,7 @@
 # Minecraft：Rust 体素地形实验
 
+[开发进度与文档索引](docs/refactor/progress.md) · [开发原则](AGENT.md) · [材质包](docs/materials.md)
+
 一个用 Rust、wgpu 和 winit 构建的桌面体素世界。**游戏模式**随玩家移动加载区块；**地形预览**一次性生成有边界的世界，适合从高处比较地貌、种子和采样精度。
 
 两种模式都使用 CPU 线程池并行生成区块。游戏模式按由近到远的顺序分批加载，每批之间检查帧预算；线程数不改变同一种子的地形。需要限制线程数时，可在启动前设置 `RAYON_NUM_THREADS`。
@@ -113,10 +115,10 @@ cargo run --release -- capture --map grass-parallax --time noon --output capture
 
 ## 携带材质的发行包
 
-材质目录不进入 Git。把 Blender 的导出目录传给打包脚本即可在本机构建发行 ZIP：
+仓库附带草地示例包。运行以下命令可将它打入发行 ZIP，也可将路径换成自己的 Blender 导出目录。
 
 ```powershell
-python tools/package_release.py --pack assets/pbr/exports
+python tools/package_release.py --pack assets/assets/pbr/exports
 ```
 
 默认输出 `dist/minecraft.zip`。如有多个包，重复传 `--pack`：后一个只覆盖它声明的面。玩家将 ZIP 解压后直接运行，不需要 Git、Python、环境变量或联网下载。程序不记录材质版本。

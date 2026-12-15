@@ -1,6 +1,6 @@
 # S6 共享 GPU 缓冲与可见性记录
 
-[路线图](../world-render-refactor.md) · [S6 任务](s6-gpu.md) · [S5 记录](s5-results.md)
+[路线图](../../world-render-refactor.md) · [S6 任务](../stages/s6-gpu.md) · [S5 记录](s5-results.md)
 
 执行日期：2026-12-14。前置提交：`c3e3efc`（S5 文档）。
 

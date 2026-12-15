@@ -1,6 +1,6 @@
 # 按生成过程构建多尺度 LOD
 
-2026-12-15 · 设计草案 · 代码基线 `4a17943`
+2026-12-15 · P1–P6 设计与复测 · 起始基线 `4a17943` · [当前进度](../progress.md)
 
 ## 目标与取舍
 
@@ -8,14 +8,14 @@
 
 每个生成过程手写自己的粗尺度求值规则。公共部分负责传递世界坐标、采样范围和步长，按明确的依赖顺序组合结果。先用现有函数和 `SolidSpan` 验证几何，再用薰衣草验证覆盖率。等两者都有真实调用者后，再决定哪些接口值得抽取。
 
-## 1. 先定位细节在哪里消失
+## 1. 初始基线的细节损失
 
 | 路径 | 当前行为 | 可观察的后果 |
 | --- | --- | --- |
-| [精确生成页](../../src/world/terrain.rs) `generate_surface` | `relief` 取基础高度与台地的较高值，按配置加入三维扰动，挖洞，追加空岛、树木，整理实体区间 | 同一列可能同时有洞底、洞顶和岛体。作为比对依据 |
-| [粗生成页](../../src/world/terrain.rs) `generate_far_surface` | 非精确步长取覆盖方块的中心，生成地面和空岛包络 | 地面变成连续实心柱。检查时需记录 `generation_lod` 开关 |
-| [中景网格](../../src/world/mesher.rs) `coarse_columns` | 页内汇总多列的实心区间，页边保留精确列 | 一列实心就能填掉相邻列的洞，树冠可能铺满粗格，页边和内部精度不同 |
-| [远景瓦片](../../src/world/terrain/tile.rs) `GeneratedSampler` | 在瓦片网格点重新生成地面和空岛包络 | 即使步长为 1，缺失的生成过程仍然缺失 |
+| [精确生成页](../../../src/world/terrain.rs) `generate_surface` | `relief` 取基础高度与台地的较高值，按配置加入三维扰动，挖洞，追加空岛、树木，整理实体区间 | 同一列可能同时有洞底、洞顶和岛体。作为比对依据 |
+| [粗生成页](../../../src/world/terrain.rs) `generate_far_surface` | 非精确步长取覆盖方块的中心，生成地面和空岛包络 | 地面变成连续实心柱。检查时需记录 `generation_lod` 开关 |
+| [中景网格](../../../src/world/mesher.rs) `coarse_columns` | 页内汇总多列的实心区间，页边保留精确列 | 一列实心就能填掉相邻列的洞，树冠可能铺满粗格，页边和内部精度不同 |
+| [远景瓦片](../../../src/world/terrain/tile.rs) `GeneratedSampler` | 在瓦片网格点重新生成地面和空岛包络 | 即使步长为 1，缺失的生成过程仍然缺失 |
 | 同文件 `summarize`、`probe_sample` | 每列按区间序号保留至多四层。中心探针将最高点与四角高度均值比较 | 上方有岛时，地面开洞可能完全不改变最高点。阶梯崖壁也可能被误判为偏离斜面 |
 
 诊断时依次记录生成列、摘要层、网格剖面和最终截图。先找到首次丢失细节的位置，再改对应环节。单独调远视距或细化阈值无法补回采样器跳过的过程。
@@ -35,7 +35,7 @@
 
 最后两列最高点都是 372，洞顶却只存在于其中一列。按区间序号对齐还会把一列的洞顶与另一列的岛体配对。比较剖面时按高度检查实体与空气的差集，检查材质时再识别承载面。
 
-实现时沿用 [features::cave](../../src/world/terrain/features.rs) 的种子、坐标、`relief` 返回的基准高度与 `caves_allowed`。精确路径先计算扰动后的地面区间，再用基准高度确定洞穴范围并调用 `carve`，最后加岛。洞口减到基准高度时，扰动可能在上方留下实体，验收以精确列实际连通性为准。
+实现时沿用 [features::cave](../../../src/world/terrain/features.rs) 的种子、坐标、`relief` 返回的基准高度与 `caves_allowed`。精确路径先计算扰动后的地面区间，再用基准高度确定洞穴范围并调用 `carve`，最后加岛。洞口减到基准高度时，扰动可能在上方留下实体，验收以精确列实际连通性为准。
 
 ### 2.2 一个粗格覆盖多个点
 
@@ -52,7 +52,7 @@
 
 ## 3. 用薰衣草验证分布与表现
 
-[植被模块](../../src/world/vegetation.rs) 已有 `LavenderSource`、`SurfaceKey`、`sample_point`、`summarize_area` 和 `instances_in`。先用 `fixture(42)` 的固定花田，随后把 `SupportProfile` 的示例表面与实际地形承载面做对照。
+[植被模块](../../../src/world/vegetation.rs) 已有 `LavenderSource`、`SurfaceKey`、`sample_point`、`summarize_area` 和 `instances_in`。先用 `fixture(42)` 的固定花田，随后把 `SupportProfile` 的示例表面与实际地形承载面做对照。
 
 | 可分辨的对象 | 取样与表现 | 验收重点 |
 | --- | --- | --- |
@@ -97,7 +97,7 @@
 
 ## 6. P1 实测：入口连通性和规则网格漏采
 
-运行 `cargo test --locked --quiet cave_lod -- --include-ignored --nocapture` 重现[剖面与扫描](../../src/world/terrain/tests/cave_lod.rs)。以下是 `a1fca0c` 运行时代码的基线。
+运行 `cargo test --locked --quiet cave_lod -- --include-ignored --nocapture` 重现[剖面与扫描](../../../src/world/terrain/tests/cave_lod.rs)。以下是 `a1fca0c` 运行时代码的基线。
 
 种子 42，默认三维扰动，X、Z 各取 `[-1920,1920)`，共 24×24 个完整候选区。按 160 格候选区合并同一入口的竖井列。对每列从洞底上方 6 格出发，在水平 25×25 格窗口内沿空气方块的六个面搜索，要求同时到达有顶洞室和某列最高实体上方。
 

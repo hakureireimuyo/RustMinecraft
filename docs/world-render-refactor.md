@@ -1,10 +1,6 @@
-# RustMinecraft 世界、远景与光照重构设计说明书
+# 世界、远景与光照重构路线图
 
-交接对象为 DeepSeek 和项目维护者。设计基线为 `3bfa35b`，记录日期为 2026-12-14。本页汇总三轮设计讨论，阶段文档描述待实施方案。所有性能数字均标明计算条件或目标，实测栏由执行者填写。
-
-## 交接任务与决策
-
-> 从 [AGENT.md](../AGENT.md) 和本文开始。核对当前提交与基线的差异，先执行 S0，再按依赖顺序推进。每阶段先写清输入、输出、所有权和失败处理，再调整代码。每次交付一个能独立运行和验证的改动，附测试、图像或测量记录。出现回归时复现并修复，记录尚未验证的设备和场景。接续工作时从最近一个有证据的验收点恢复。保护已有存档、未跟踪资源和用户本地设置。
+2026-12-14 · 原始设计基线 `3bfa35b`。本页保留阶段依赖和最初的候选参数。接续开发请先查[当前进度与实测入口](refactor/progress.md)和[开发原则](../AGENT.md)。
 
 ## 目标与范围
 
@@ -26,21 +22,21 @@
 
 ## 阶段导航
 
-先读[源码基线与预算估算](refactor/baseline-notes.md)。每个阶段按[统一验收协议](refactor/acceptance.md)记录结果。论文、接口和算法示例见 [技术参考](refactor/references.md)。当前各阶段真实完成度见[重构进度记录](refactor/progress.md)。
+先读[源码基线与预算估算](refactor/results/baseline-notes.md)。每个阶段按[统一验收协议](refactor/acceptance.md)记录结果。论文、接口和算法示例见 [技术参考](refactor/references.md)。当前各阶段真实完成度见[重构进度记录](refactor/progress.md)。
 
 | 阶段文档 | 前置阶段 | 交付目标 |
 |---|---|---|
-| [S0 建立可复现基准，确认资源生效](refactor/s0-baseline.md) | 当前仓库 | 冻结地形真值、资源绑定和性能基线 |
-| [S1 解耦坐标与世界尺度](refactor/s1-coordinates.md) | S0 | 把距离统一为方块，分离生成页与渲染尺寸 |
-| [S2 稀疏立方体与尺寸实验](refactor/s2-sections.md) | S1 | 比较 16³、32³、64³，验证近景面集和材质 |
-| [S3 世界高度、生成与存档](refactor/s3-height-storage.md) | S2 | 验证 512/1024/2048 高度、存档和缓存隔离 |
-| [S3.5 分层生态生成与植被 LOD](refactor/s3-5-vegetation.md) | S3 | 用同一片薰衣草田验证远景覆盖率与近景单株位置 |
-| [S4 异步流式、局部建网和背压](refactor/s4-streaming.md) | S3、S3.5 | 调度地形、生态和网格任务，限制内存与延迟 |
-| [S5 四叉树远景与连续 LOD](refactor/s5-terrain-lod.md) | S3.5、S4 | 4096/8192 方块覆盖、接缝和精度收敛 |
-| [S6 共享 GPU 缓冲与可见性](refactor/s6-gpu.md) | S5 | 共享缓冲并验证可见性与资源回收 |
-| [S7 材质绘制和纹理过滤](refactor/s7-materials.md) | S0、S3.5、S5 | 过滤贴图、混合宏观材质与植被覆盖 |
-| [S8 级联阴影与大气透视](refactor/s8-shadows-atmosphere.md) | S3、S5、S6、S7 | 分级更新阴影并统一天空和远景散射 |
-| [S9 天空光、方块光与环境反射](refactor/s9-lighting.md) | S8 | 天空光、方块光与环境反射 |
-| [S10 时间稳定性与可选增强](refactor/s10-temporal.md) | S9 | 抗锯齿、遮蔽和可选体积效果 |
+| [S0 建立可复现基准，确认资源生效](refactor/stages/s0-baseline.md) | 当前仓库 | 冻结地形真值、资源绑定和性能基线 |
+| [S1 解耦坐标与世界尺度](refactor/stages/s1-coordinates.md) | S0 | 把距离统一为方块，分离生成页与渲染尺寸 |
+| [S2 稀疏立方体与尺寸实验](refactor/stages/s2-sections.md) | S1 | 比较 16³、32³、64³，验证近景面集和材质 |
+| [S3 世界高度、生成与存档](refactor/stages/s3-height-storage.md) | S2 | 验证 512/1024/2048 高度、存档和缓存隔离 |
+| [S3.5 分层生态生成与植被 LOD](refactor/stages/s3-5-vegetation.md) | S3 | 用同一片薰衣草田验证远景覆盖率与近景单株位置 |
+| [S4 异步流式、局部建网和背压](refactor/stages/s4-streaming.md) | S3、S3.5 | 调度地形、生态和网格任务，限制内存与延迟 |
+| [S5 四叉树远景与连续 LOD](refactor/stages/s5-terrain-lod.md) | S3.5、S4 | 4096/8192 方块覆盖、接缝和精度收敛 |
+| [S6 共享 GPU 缓冲与可见性](refactor/stages/s6-gpu.md) | S5 | 共享缓冲并验证可见性与资源回收 |
+| [S7 材质绘制和纹理过滤](refactor/stages/s7-materials.md) | S0、S3.5、S5 | 过滤贴图、混合宏观材质与植被覆盖 |
+| [S8 级联阴影与大气透视](refactor/stages/s8-shadows-atmosphere.md) | S3、S5、S6、S7 | 分级更新阴影并统一天空和远景散射 |
+| [S9 天空光、方块光与环境反射](refactor/stages/s9-lighting.md) | S8 | 天空光、方块光与环境反射 |
+| [S10 时间稳定性与可选增强](refactor/stages/s10-temporal.md) | S9 | 抗锯齿、遮蔽和可选体积效果 |
 
 S7 的纹理过滤可以在 S0 后独立开发，宏观颜色与 S5 合流。S6 先测 CPU 提交，间接绘制按收益决定。S8 的按级联失效可以在现有渲染器上提前验证。首个里程碑包括 S0～S7 的基础路径和 4096 验收，第二个里程碑包括 8192、S8、S9。S10 中体积光和云影按剩余预算排期。

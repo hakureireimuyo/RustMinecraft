@@ -1,6 +1,6 @@
 # S3 世界高度、生成与存档记录
 
-[路线图](../world-render-refactor.md) · [S3 任务](s3-height-storage.md) · [S2 记录](s2-results.md)
+[路线图](../../world-render-refactor.md) · [S3 任务](../stages/s3-height-storage.md) · [S2 记录](s2-results.md)
 
 执行日期：2026-12-14。前置提交：`a5021fb`（S2 文档结论）。
 
@@ -72,4 +72,4 @@ cargo run --locked -- delete s3-smoke-<pid>
 
 ---
 
-下一阶段 [S3.5 分层生态生成与植被 LOD](s3-5-vegetation.md)
+下一阶段 [S3.5 分层生态生成与植被 LOD](../stages/s3-5-vegetation.md)

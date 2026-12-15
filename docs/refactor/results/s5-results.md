@@ -1,6 +1,6 @@
 # S5 四叉树远景与连续 LOD 记录
 
-[路线图](../world-render-refactor.md) · [S5 任务](s5-terrain-lod.md) · [S4 记录](s4-results.md)
+[路线图](../../world-render-refactor.md) · [S5 任务](../stages/s5-terrain-lod.md) · [S4 记录](s4-results.md)
 
 执行日期：2026-12-14。相关提交：`fa4294d`、`c62a11b`、`432864f`、`c75b9ac`、`0a90303`、`5181308`、`946de6d`、`da3c212`、`049b68f`、`2deb885`。
 
