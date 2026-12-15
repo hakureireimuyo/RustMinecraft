@@ -146,6 +146,31 @@ fn spans(summary: &TileSummary, index: usize) -> impl Iterator<Item = (u16, u16)
 }
 
 impl TileMesh {
+    // 沿扫描方向延长上一个侧壁。共边两端都重合时，合并不会跨过空列或高度台阶。
+    fn extend_wall(
+        &mut self,
+        previous: &mut Option<usize>,
+        corners: [[u16; 3]; 4],
+        face: u32,
+        material: block::BlockId,
+    ) {
+        if let Some(base) = *previous {
+            let quad = &mut self.vertices[base..base + 4];
+            let end = usize::from(matches!(face, 1 | 4));
+            let start = 1 - end;
+            if quad[0].packed == Vertex::new(corners[0], face, AO_LEVEL, material, AREA).packed
+                && quad[end].pos[..3] == corners[start]
+                && quad[3 - end].pos[..3] == corners[3 - start]
+            {
+                quad[end].pos[..3].copy_from_slice(&corners[end]);
+                quad[3 - end].pos[..3].copy_from_slice(&corners[3 - end]);
+                return;
+            }
+        }
+        *previous = Some(self.vertices.len());
+        self.quad(corners, face, material);
+    }
+
     fn quad(&mut self, corners: [[u16; 3]; 4], face: u32, material: block::BlockId) {
         let base = self.vertices.len() as u32;
         if base == 0 {
@@ -181,6 +206,8 @@ impl TileMesh {
         let slots = width / TILE_BASE_BLOCKS;
         let fallback = super::dominant_material(summary);
         for level in 0..summary.layers.len().max(1) {
+            // 各方向按所在行或列保存候选面，分别跟踪悬空实体上下露出的部分。
+            let mut walls = [[[None; 2]; TILE_SAMPLE_CELLS]; 4];
             let layer = summary.layers.get(level);
             let column = |i: usize| match layer {
                 Some(layer) => (layer.bottom[i], layer.top[i], layer.material(i)),
@@ -243,7 +270,9 @@ impl TileMesh {
                             } else {
                                 rock
                             };
-                            self.quad(
+                            let line = if side < 2 { ix } else { iz };
+                            self.extend_wall(
+                                &mut walls[side][line][usize::from(b == hi)],
                                 [
                                     point(start, a),
                                     point(end, a),
@@ -263,9 +292,12 @@ impl TileMesh {
                             }
                             continue;
                         }
+                        // 细邻居将一格拆为多段时，按世界坐标递增顺序处理，绕序仍朝外。
+                        let reverse = dx < 0 || dz < 0;
                         let mut t = 0;
                         while t < step {
-                            let (px, pz) = (nx + dx * t, nz + dz * t);
+                            let sample = if reverse { step - 1 - t } else { t };
+                            let (px, pz) = (nx + dx * sample, nz + dz * sample);
                             let (wx, wz) = (ox + px, oz + pz);
                             let along = if side < 2 { pz } else { px };
                             let slot = side * slots as usize + (along / TILE_BASE_BLOCKS) as usize;
@@ -297,7 +329,12 @@ impl TileMesh {
                                         + ((wx - ax) / scale) as usize,
                                 )
                             });
-                            exposed(lo, hi, adjacent, |a, b| wall(t, end, a, b));
+                            let (from, to) = if reverse {
+                                (step - end, step - t)
+                            } else {
+                                (t, end)
+                            };
+                            exposed(lo, hi, adjacent, |a, b| wall(from, to, a, b));
                             t = end;
                         }
                     }

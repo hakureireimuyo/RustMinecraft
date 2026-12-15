@@ -223,9 +223,14 @@ fn seams_cover_fine_edges_for_all_levels_directions_and_negative_origins() {
                 .chunks_exact(4)
                 .filter(|q| q.iter().all(on_edge))
                 .collect();
-            assert_eq!(walls.len(), TILE_SAMPLE_CELLS);
+            assert_eq!(walls.len(), 1);
             for wall in walls {
                 assert_eq!((wall[0].pos[1], wall[2].pos[1]), (40, 80));
+                assert_eq!(
+                    wall[0].pos[0].abs_diff(wall[1].pos[0])
+                        + wall[0].pos[2].abs_diff(wall[1].pos[2]),
+                    width
+                );
             }
         }
     }
@@ -285,7 +290,7 @@ fn partial_floating_layer_only_emits_present_cells_and_underside() {
         assert!(normal.dot(position(0) - glam::vec3(8.5, 27.0, 8.5)) > 0.0);
         assert_eq!((quad[0].pos[1], quad[2].pos[1]), (24, 30));
     }
-    assert_eq!(counts, [9, 9, 0, 0, 9, 9]);
+    assert_eq!(counts, [1, 1, 0, 0, 1, 1]);
     let face = |vertex: &Vertex| (vertex.packed >> 0) & 7;
     assert_eq!(mesh.vertices.iter().filter(|v| face(v) == 3).count(), 9 * 4);
     assert!(
@@ -363,7 +368,7 @@ fn multi_layer_summary_emits_top_and_floating_bottom_faces() {
     };
     let mesh = build_tile_mesh(&summary);
     assert_eq!(top_area(&mesh), cells * 2);
-    assert_eq!(mesh.quads, 32 * 3 + 4 * 32);
+    assert_eq!(mesh.quads, 32 * 3 + 4);
     let face = |vertex: &Vertex| (vertex.packed >> 0) & 7;
     assert!(
         mesh.vertices
@@ -382,6 +387,45 @@ fn multi_layer_summary_emits_top_and_floating_bottom_faces() {
     );
     assert_eq!(mesh.min_local[1], 10);
     assert_eq!(mesh.max_local[1], 30);
+}
+
+#[test]
+fn cliff_runs_stop_at_gaps_material_changes_and_steps() {
+    let mut summary = flat_summary(TileKey::new(0, 0, 0), 10);
+    let mut top = summary.height_grid.clone();
+    top[..8].copy_from_slice(&[20, 20, 10, 20, 20, 20, 21, 21]);
+    let mut materials = vec![block::STONE; GRID * GRID];
+    materials[5] = block::DIRT;
+    summary
+        .layers
+        .push(crate::world::terrain::tile::TileLayerGrid {
+            top,
+            bottom: vec![0; GRID * GRID],
+            materials,
+        });
+    let mesh = build_tile_mesh(&summary);
+    let walls: Vec<_> = mesh
+        .vertices
+        .chunks_exact(4)
+        .filter(|q| q[0].packed & 7 == 4)
+        .map(|q| {
+            (
+                q[0].pos[0],
+                q[1].pos[0],
+                q[2].pos[1],
+                (q[0].packed >> 8) as u16,
+            )
+        })
+        .collect();
+    assert_eq!(
+        walls,
+        [
+            (0, 2, 20, block::STONE),
+            (3, 5, 20, block::STONE),
+            (5, 6, 20, block::DIRT),
+            (6, 8, 21, block::STONE),
+        ]
+    );
 }
 
 #[test]
@@ -412,7 +456,7 @@ fn shared_island_edge_only_exposes_the_difference_between_spans() {
             .map(|q| (q[0].packed & 7, q[0].pos[1], q[2].pos[1]))
             .collect();
         if mesh.key == left {
-            assert_eq!(shared, [(0, 20, 24), (0, 30, 32)].repeat(TILE_SAMPLE_CELLS));
+            assert_eq!(shared, [(0, 20, 24), (0, 30, 32)]);
         } else {
             assert!(shared.is_empty());
         }
@@ -438,10 +482,10 @@ fn coarse_cliff_faces_finer_neighbor_without_duplicate_wall() {
         .flat_map(|mesh| mesh.vertices.chunks_exact(4))
         .filter(|q| q[0].packed & 7 != TOP_FACE)
         .collect();
-    assert_eq!(walls.len(), 32);
+    assert_eq!(walls.len(), 1);
     for wall in walls {
         assert_eq!(wall[0].packed & 7, 0);
         assert_eq!((wall[0].pos[1], wall[2].pos[1]), (30, 100));
-        assert_eq!(wall[0].pos[2].abs_diff(wall[1].pos[2]), 1);
+        assert_eq!(wall[0].pos[2].abs_diff(wall[1].pos[2]), 32);
     }
 }
