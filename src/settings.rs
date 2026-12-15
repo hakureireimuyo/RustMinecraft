@@ -15,6 +15,7 @@ use crate::units::{
 #[serde(default)]
 pub struct Settings {
     pub hiz: bool,
+    pub enhanced_lighting: bool,
     pub parallax: bool,
     pub surface_shading: bool,
     pub shadows: bool,
@@ -29,6 +30,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             hiz: true,
+            enhanced_lighting: false,
             parallax: true,
             surface_shading: true,
             shadows: true,
@@ -83,6 +85,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn classic_lighting_keeps_saved_effect_preferences() {
+        let legacy: Settings = serde_json::from_str(r#"{"shadows":true,"parallax":false}"#).unwrap();
+        assert!(!legacy.enhanced_lighting);
+        assert!(legacy.shadows);
+        assert!(!legacy.parallax);
+    }
+
+    #[test]
     fn saves_and_replaces_preferences_and_normalizes_loaded_radii() {
         let path = std::env::temp_dir().join(format!(
             "minecraft-settings-test-{}-{}.json",
@@ -93,6 +103,7 @@ mod tests {
                 .as_nanos()
         ));
         let mut s = Settings {
+            enhanced_lighting: true,
             hiz: true,
             vsync: false,
             generation_lod: true,

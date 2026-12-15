@@ -68,12 +68,12 @@ const COMMON: &str = "\
         持续移动 3 秒加速到 10 倍；R 换随机种子，Home 回到起点。
   游戏：左键抓鼠标；Space 跳跃或展翼，双击 Space 自由飞行；G 收/展鞘翅；
         F4 快照视角；Esc 打开设置。
-  两种模式：P 切换视差，O 切换 PBR 表面光照，F3 调试面板，F6 性能曲线。
+  两种模式：F7 切换经典/增强光影，增强时 P 切换视差、O 切换 PBR，F3 调试面板，F6 性能曲线。
 
 环境变量：
   MC_STAGE / MC_METRICS_DIR / MC_ANISOTROPY / MC_VIEW_RADIUS / MC_LOAD_RADIUS / MC_FAR_RADIUS / MC_PERSISTENCE /
   MC_WOBBLE / MC_NO_GREEDY / MC_OCCLUSION / MC_NO_SHADOWS / MC_NO_VSYNC / MC_MODE /
-  MC_RESOURCE_PACK
+  MC_RESOURCE_PACK / MC_LIGHTING (classic 或 enhanced)
 
 示例：
   minecraft new hills --seed 999 --algorithm generation-lod

@@ -163,6 +163,7 @@ struct CaptureTarget {
 /// 两者只在 [`Renderer::apply_settings`] 处单向同步，避免多处字段各存一份。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct RenderSettings {
+    enhanced_lighting: bool,
     parallax: bool,
     surface_shading: bool,
     shadows: bool,
@@ -172,9 +173,10 @@ struct RenderSettings {
 impl RenderSettings {
     fn from(settings: &Settings) -> Self {
         Self {
-            parallax: settings.parallax,
-            surface_shading: settings.surface_shading,
-            shadows: settings.shadows,
+            enhanced_lighting: settings.enhanced_lighting,
+            parallax: settings.enhanced_lighting && settings.parallax,
+            surface_shading: settings.enhanced_lighting && settings.surface_shading,
+            shadows: settings.enhanced_lighting && settings.shadows,
             mode: settings.mode,
         }
     }

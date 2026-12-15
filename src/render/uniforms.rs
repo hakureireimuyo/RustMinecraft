@@ -45,7 +45,7 @@ pub struct Globals {
     pub fog: [f32; 4],
     /// xyz = 三级级联的结束距离，w = 级联混合宽度（方块）。
     pub shadow_splits: [f32; 4],
-    /// x: pixel height parallax; y: normal/AO, reflectance and emission.
+    /// x 为视差，y 为 PBR 表面效果，z 为增强光影。
     pub material_flags: [u32; 4],
     /// x = 地形种子，用于宏观材质的确定性相位。
     pub terrain_seed: [u32; 4],

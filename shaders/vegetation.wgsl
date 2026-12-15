@@ -71,7 +71,10 @@ fn vs_main(
 
     var out: VegetationOutput;
     out.clip_position = globals.view_proj * vec4<f32>(world, 1.0);
-    let light = globals.sky_light.rgb * 0.75 + globals.sun_light.rgb * 0.45;
+    var light = vec3<f32>(mix(0.14, 1.0, globals.sky_params.w));
+    if globals.material_flags.z != 0u {
+        light = globals.sky_light.rgb * 0.75 + globals.sun_light.rgb * 0.45;
+    }
     out.color = plant.color.rgb * light;
     return out;
 }

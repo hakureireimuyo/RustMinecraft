@@ -133,6 +133,19 @@ fn fs_textured(in: VertexOutput) -> @location(0) vec4<f32> {
     let dx = dpdx(in.uv);
     let dy = dpdy(in.uv);
     let dist = distance(globals.camera_pos_far.xyz, in.world_pos);
+    if globals.material_flags.z == 0u {
+        let color = textureSampleGrad(block_textures, block_sampler, in.uv, in.layer, dx, dy);
+        if color.a < ALPHA_CUTOFF {
+            discard;
+        }
+        // 面亮度按显示空间设计，在线性颜色中近似平方后相乘。
+        let shade = face_shade(in.normal);
+        let corner = mix(0.48, 1.0, in.ao);
+        let daylight = mix(0.14, 1.0, globals.sky_params.w);
+        let lit = color.rgb * (shade * shade * corner * daylight);
+        let fog = smoothstep(globals.fog.x, globals.fog.y, dist);
+        return vec4<f32>(mix(lit, globals.sky_color.rgb, fog * fog), 1.0);
+    }
     let world_abs = in.world_pos + vec3<f32>(globals.camera_anchor.xyz);
     let macro_color = macro_tint(world_abs, in.normal);
     let texel_footprint = max(length(dx), length(dy)) * f32(in.face_info.y);

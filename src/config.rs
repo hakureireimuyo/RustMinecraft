@@ -23,6 +23,13 @@ pub fn load_settings(path: &Path) -> Settings {
 }
 
 fn apply_environment(settings: &mut Settings) {
+    if let Ok(mode) = std::env::var("MC_LIGHTING") {
+        match mode.as_str() {
+            "classic" => settings.enhanced_lighting = false,
+            "enhanced" => settings.enhanced_lighting = true,
+            _ => log::warn!("MC_LIGHTING 可选 classic 或 enhanced"),
+        }
+    }
     settings.hiz |= std::env::var_os("MC_OCCLUSION").is_some();
     settings.shadows &= std::env::var_os("MC_NO_SHADOWS").is_none();
     settings.vsync &= std::env::var_os("MC_NO_VSYNC").is_none();

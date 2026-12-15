@@ -201,7 +201,12 @@ impl Renderer {
             sky_phase: [atmosphere.night, atmosphere.twilight, 0.0, 0.0],
             fog: [fog_start, fog_end, 0.0, 0.0],
             shadow_splits: shadow::splits(),
-            material_flags: [self.settings.parallax as u32, self.settings.surface_shading as u32, 0, 0],
+            material_flags: [
+                self.settings.parallax as u32,
+                self.settings.surface_shading as u32,
+                self.settings.enhanced_lighting as u32,
+                0,
+            ],
             terrain_seed: [self.terrain_seed, 0, 0, 0],
         };
         gpu.queue
@@ -508,7 +513,11 @@ impl Renderer {
         }
 
         // 场景先写进 HDR，再统一曝光、泛光和色调映射；调试模式只做直通拷贝。
-        let (post_begin, post_end) = if let (true, Some(timers)) = (record_gpu, timers) {
+        let passthrough = !self.settings.enhanced_lighting
+            || !self.post_enabled || self.settings.mode != RenderMode::Textured;
+        let (post_begin, post_end) = if passthrough {
+            (None, render_stamp(timers, record_gpu, &mut stamp_mask, timing::Span::Post))
+        } else if let (true, Some(timers)) = (record_gpu, timers) {
             stamp_mask |= timing::Span::Post.bit();
             (
                 Some(timers.begin_writes(timing::Span::Post)),
@@ -521,7 +530,7 @@ impl Renderer {
             &gpu.queue,
             &mut encoder,
             &view,
-            !self.post_enabled || self.settings.mode != RenderMode::Textured,
+            passthrough,
             time_seconds,
             post_begin,
             post_end,

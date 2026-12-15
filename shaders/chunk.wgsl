@@ -163,8 +163,10 @@ fn vs_main(in: VertexInput, @builtin(instance_index) instance_index: u32) -> Ver
     out.world_i = world_i;
     out.area = f32(area);
     out.face_info = vec4<u32>(face, material.resolution, material.height, material.normal_ao);
-    out.sky_light = ambient_light(normal);
-    out.sun_light = direct_light(normal);
+    if globals.material_flags.z != 0u {
+        out.sky_light = ambient_light(normal);
+        out.sun_light = direct_light(normal);
+    }
     return out;
 }
 
@@ -335,6 +337,11 @@ fn fs_sky(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
     let horizon = globals.horizon_color.rgb;
     let zenith = globals.zenith_color.rgb;
     var color = mix(horizon, zenith, vertical);
+    if globals.material_flags.z == 0u {
+        let disc = smoothstep(0.9993, 0.9995, abs(dot(ray, sun)));
+        let body = select(vec3<f32>(0.74, 0.82, 1.0), vec3<f32>(1.0, 0.96, 0.82), dot(ray, sun) > 0.0);
+        return vec4<f32>(mix(color, body, disc * smoothstep(-0.02, 0.02, ray.y)), 1.0);
+    }
 
     let sunset_band = twilight
         * pow(max(dot(normalize(vec3<f32>(sun.x, 0.0, sun.z) + vec3<f32>(1e-5, 0.0, 0.0)),

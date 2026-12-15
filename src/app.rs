@@ -242,9 +242,12 @@ impl App {
 
     fn window_title(&self) -> String {
         let title = self.map_kind.name();
+        if !self.settings.enhanced_lighting {
+            return format!("{title} | Classic lighting (F7)");
+        }
         let effect = if self.settings.parallax { "ON" } else { "OFF" };
         let surface = if self.settings.surface_shading { "ON" } else { "OFF" };
-        format!("{title} | Parallax {effect} (P) | PBR surface {surface} (O)")
+        format!("{title} | Enhanced lighting (F7) | Parallax {effect} (P) | PBR surface {surface} (O)")
     }
 
     /// F3 面板用的太阳高度角与天文阶段。
@@ -346,8 +349,12 @@ impl App {
 
     fn activate(&mut self, action: Action, direction: i32) {
         let s = &mut self.settings;
+        if action.needs_enhanced_lighting() && !s.enhanced_lighting {
+            return;
+        }
         let old = *s;
         match action {
+            Action::Lighting => s.enhanced_lighting = !s.enhanced_lighting,
             Action::Parallax => s.parallax = !s.parallax,
             Action::Surface => s.surface_shading = !s.surface_shading,
             Action::Hiz => s.hiz = !s.hiz,
@@ -376,8 +383,8 @@ impl App {
         }
         // 与 CSV 里的开关列对应，便于在控制台日志里对齐「什么时候换了配置」。
         log::info!(
-            "设置变更: hi-z={} shadows={} vsync={} gen_lod={} detail={} distance={} mode={}",
-            s.hiz, s.shadows, s.vsync, s.generation_lod, s.detail, s.distance, s.mode.name()
+            "设置变更: hi-z={} enhanced={} shadows={} vsync={} gen_lod={} detail={} distance={} mode={}",
+            s.hiz, s.enhanced_lighting, s.enhanced_lighting && s.shadows, s.vsync, s.generation_lod, s.detail, s.distance, s.mode.name()
         );
         if let Some(graphics) = &self.graphics {
             graphics.window.set_title(&self.window_title());
@@ -492,7 +499,8 @@ impl ApplicationHandler for App {
                 ),
                 ("vsync", self.settings.vsync.to_string()),
                 ("hiz", self.settings.hiz.to_string()),
-                ("shadows", self.settings.shadows.to_string()),
+                ("enhanced_lighting", self.settings.enhanced_lighting.to_string()),
+                ("shadows", (self.settings.enhanced_lighting && self.settings.shadows).to_string()),
                 ("detail", self.settings.detail.to_string()),
                 ("distance", self.settings.distance.to_string()),
                 ("detail_blocks", self.settings.detail_blocks().to_string()),
@@ -687,6 +695,9 @@ impl ApplicationHandler for App {
                 // ---- 2. F3 开关 / 视距调整 ----
                 if self.input.just_pressed(KeyCode::F3) {
                     self.show_debug = !self.show_debug;
+                }
+                if self.input.just_pressed(KeyCode::F7) {
+                    self.activate(Action::Lighting, 1);
                 }
                 if self.input.just_pressed(KeyCode::KeyP) {
                     self.activate(Action::Parallax, 1);
@@ -1002,7 +1013,7 @@ impl ApplicationHandler for App {
                         stats,
                         mode: self.settings.mode.name(),
                         hiz: self.settings.hiz,
-                        shadows: self.settings.shadows,
+                        shadows: self.settings.enhanced_lighting && self.settings.shadows,
                         vsync: self.settings.vsync,
                         generation_lod: self.preview.as_ref().map_or(self.settings.generation_lod, |s| s.profile.generation as usize > 1),
                         detail: self.settings.detail,

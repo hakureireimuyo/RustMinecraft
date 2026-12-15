@@ -305,23 +305,25 @@ impl Post {
         };
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
 
-        {
-            let mut pass = pass(encoder, "bloom-bright", &self.bloom_views[0], begin_writes);
-            pass.set_pipeline(&self.pipelines.bright);
-            pass.set_bind_group(0, &self.bright_group, &[]);
-            pass.draw(0..3, 0..1);
-        }
-        {
-            let mut pass = pass(encoder, "bloom-blur-h", &self.bloom_views[1], None);
-            pass.set_pipeline(&self.pipelines.blur);
-            pass.set_bind_group(0, &self.blur_h_group, &[]);
-            pass.draw(0..3, 0..1);
-        }
-        {
-            let mut pass = pass(encoder, "bloom-blur-v", &self.bloom_views[0], None);
-            pass.set_pipeline(&self.pipelines.blur);
-            pass.set_bind_group(0, &self.blur_v_group, &[]);
-            pass.draw(0..3, 0..1);
+        if !debug {
+            {
+                let mut pass = pass(encoder, "bloom-bright", &self.bloom_views[0], begin_writes);
+                pass.set_pipeline(&self.pipelines.bright);
+                pass.set_bind_group(0, &self.bright_group, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            {
+                let mut pass = pass(encoder, "bloom-blur-h", &self.bloom_views[1], None);
+                pass.set_pipeline(&self.pipelines.blur);
+                pass.set_bind_group(0, &self.blur_h_group, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            {
+                let mut pass = pass(encoder, "bloom-blur-v", &self.bloom_views[0], None);
+                pass.set_pipeline(&self.pipelines.blur);
+                pass.set_bind_group(0, &self.blur_v_group, &[]);
+                pass.draw(0..3, 0..1);
+            }
         }
         {
             let mut pass = pass(encoder, "post-composite", target, end_writes);

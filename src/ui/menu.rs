@@ -9,6 +9,7 @@ use crate::settings::Settings;
 /// 菜单里的一行。左半边 `-`、右半边 `+`（`direction` 的正负）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action {
+    Lighting,
     Hiz,
     Shadows,
     Parallax,
@@ -22,7 +23,8 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ROWS: [Self; 10] = [
+    pub const ROWS: [Self; 11] = [
+        Self::Lighting,
         Self::Hiz,
         Self::Shadows,
         Self::Parallax,
@@ -35,9 +37,14 @@ impl Action {
         Self::Resume,
     ];
 
+    pub fn needs_enhanced_lighting(self) -> bool {
+        matches!(self, Self::Parallax | Self::Surface | Self::Shadows)
+    }
+
     pub fn label(self, s: &Settings, natural: bool) -> String {
         let on = |b| if b { "ON" } else { "OFF" };
         match self {
+            Self::Lighting => format!("LIGHTING: {} (F7)", if s.enhanced_lighting { "ENHANCED" } else { "CLASSIC" }),
             Self::Parallax => format!("HEIGHT PARALLAX: {}", on(s.parallax)),
             Self::Surface => format!("PBR SURFACE: {}", on(s.surface_shading)),
             Self::Hiz => format!("HI-Z OCCLUSION: {}", on(s.hiz)),
@@ -107,7 +114,8 @@ pub fn draw(hud: &mut Hud, screen: (u32, u32), view: MenuView<'_>) {
     hud.text(x + (width - 64.0) * s / 2.0, y + 5.0 * s, s, [1.0; 4], "SETTINGS");
     for (i, action) in Action::ROWS.into_iter().enumerate() {
         let top = y + (MenuLayout::HEADER + i as f32 * MenuLayout::ROW) * s;
-        let disabled = action == Action::Generation && !view.natural;
+        let disabled = (action == Action::Generation && !view.natural)
+            || (action.needs_enhanced_lighting() && !view.settings.enhanced_lighting);
         let color = if !disabled && Some(action) == view.hover {
             [0.23, 0.36, 0.46, 1.0]
         } else {
