@@ -255,6 +255,8 @@ pub(super) struct StreamState {
     ready: ReadyQueues,
     pub(super) pending: usize,
     active: HashMap<ChunkPos, ActiveTask>,
+    // Cancelled workers retain their slots and bytes until the result arrives.
+    retiring: HashMap<u64, usize>,
     reserved_bytes: usize,
     max_reserved_bytes_seen: usize,
     io_in_flight: usize,
@@ -294,6 +296,7 @@ impl StreamState {
             ready: ReadyQueues::default(),
             pending: 0,
             active: HashMap::new(),
+            retiring: HashMap::new(),
             reserved_bytes: 0,
             max_reserved_bytes_seen: 0,
             io_in_flight: 0,
@@ -483,10 +486,7 @@ impl World {
             }
         }
         if let Some(active) = self.stream.active.remove(&pos) {
-            self.stream.reserved_bytes = self
-                .stream
-                .reserved_bytes
-                .saturating_sub(active.reserved_bytes);
+            self.stream.retiring.insert(active.token.task_id, active.reserved_bytes);
             if count_as_camera_move {
                 self.stream.dropped_camera_move += 1;
             }
@@ -494,8 +494,17 @@ impl World {
     }
 
     fn cancel_all_active(&mut self) {
-        self.stream.active.clear();
-        self.stream.reserved_bytes = 0;
+        for (_, task) in self.stream.active.drain() {
+            self.stream.retiring.insert(task.token.task_id, task.reserved_bytes);
+        }
+    }
+
+    fn discard_stale_result(&mut self, token: TaskToken) {
+        if let Some(bytes) = self.stream.retiring.remove(&token.task_id) {
+            self.stream.reserved_bytes -= bytes;
+        }
+        self.stream.dropped_stale += 1;
+        self.requeue_if_needed(token.pos);
     }
 
     fn clear_stream_demand(&mut self) {
@@ -531,7 +540,7 @@ impl World {
             dropped_radius_change: self.stream.dropped_radius_change,
             cache_hits: self.stream.cache_hits,
             cache_misses: self.stream.cache_misses,
-            in_flight: self.stream.active.len(),
+            in_flight: self.active_task_count(),
             io_in_flight: self.stream.io_in_flight,
             reserved_bytes: self.stream.reserved_bytes,
             max_reserved_bytes_seen: self.stream.max_reserved_bytes_seen,
@@ -790,7 +799,7 @@ impl World {
                 break;
             }
             let needs_io = self.store.is_some();
-            if self.stream.active.len() >= limits.max_in_flight
+            if self.active_task_count() >= limits.max_in_flight
                 || (needs_io && self.stream.io_in_flight >= limits.max_io_in_flight)
             {
                 self.stream.deferred_backpressure += 1;
@@ -916,8 +925,7 @@ impl World {
                         active.token == token && active.stage == TaskStage::Loading
                     });
                 if !valid {
-                    self.stream.dropped_stale += 1;
-                    self.requeue_if_needed(token.pos);
+                    self.discard_stale_result(token);
                     return;
                 }
                 let mut cached_step = self
@@ -1009,8 +1017,7 @@ impl World {
                 active.token == token && active.stage == TaskStage::Computing
             });
         if !valid {
-            self.stream.dropped_stale += 1;
-            self.requeue_if_needed(token.pos);
+            self.discard_stale_result(token);
             return;
         }
         let cached_step = result.cached_step;
@@ -1105,7 +1112,7 @@ impl World {
                 self.dispatch_tasks(remaining_full, remaining_surface, deadline);
             used_full += made_full;
             used_surface += made_surface;
-            if self.stream.active.is_empty() {
+            if self.active_task_count() == 0 {
                 if made_full == 0 && made_surface == 0 {
                     break;
                 }
@@ -1123,9 +1130,9 @@ impl World {
             }
             thread::sleep(Duration::from_micros(50));
         }
-        while !self.stream.active.is_empty() && Instant::now() < deadline {
+        while self.active_task_count() != 0 && Instant::now() < deadline {
             self.drain_completions(&mut refined, usize::MAX);
-            if self.stream.active.is_empty() {
+            if self.active_task_count() == 0 {
                 break;
             }
             thread::sleep(Duration::from_micros(50));
@@ -1376,7 +1383,7 @@ impl World {
     }
 
     pub(super) fn active_task_count(&self) -> usize {
-        self.stream.active.len()
+        self.stream.active.len() + self.stream.retiring.len()
     }
 }
 

@@ -75,12 +75,13 @@ fn stale_results_and_cancelled_tasks_never_publish() {
     // 瞬移会重建需求并取消旧任务。
     let moved = ChunkPos::new(32, 0);
     world.advance_stream(moved, 0, 0, 100, 100, deadline());
-    assert_eq!(world.stream_stats().in_flight, 5);
+    assert_eq!(world.stream_stats().in_flight, 10);
     assert!(world.chunk(old_pos).is_none());
     world.deliver_manual_compute(old_result);
     world.advance_stream(moved, 0, 0, 0, 0, deadline());
     let stats = world.stream_stats();
     assert!(stats.dropped_stale >= 1);
+    assert_eq!(stats.in_flight, 9);
     assert!(world.chunk(old_pos).is_none(), "旧结果不得发布");
     assert_ne!(world.stream.world_generation, old_generation);
 
@@ -183,16 +184,26 @@ fn queue_saturation_reserves_budget_and_eventually_converges() {
 #[test]
 fn repeated_teleports_return_to_bounded_state() {
     let mut world = manual_world(9);
+    world.set_stream_limits(StreamLimits {
+        max_in_flight: 2,
+        max_reserved_bytes: 2 * RESERVE_FULL_BYTES,
+        ..StreamLimits::default()
+    });
     for i in 0..100 {
         let center = ChunkPos::new(i * 16, -i * 3);
-        world.advance_stream(center, 0, 0, 0, 0, deadline());
+        world.advance_stream(center, 0, 0, 5, 0, deadline());
         let stats = world.stream_stats();
-        assert!(stats.in_flight <= world.stream_limits().max_in_flight);
-        assert!(stats.reserved_bytes <= world.stream_limits().max_reserved_bytes);
-        assert_eq!(stats.in_flight, 0);
-        assert_eq!(stats.reserved_bytes, 0);
+        assert_eq!(stats.in_flight, 2);
+        assert_eq!(stats.reserved_bytes, 2 * RESERVE_FULL_BYTES);
+        assert_eq!(world.manual_compute_job_count(), 2);
         assert!(stats.queue_depth <= 5);
     }
+    let origin = ChunkPos::new(0, 0);
+    world.advance_stream(origin, 0, 0, 5, 0, deadline());
+    pump_manual(&mut world, origin, 0, 0, &mut Vec::new());
+    assert_eq!(world.stream_stats().reserved_bytes, 0);
+    assert_eq!(world.stream_stats().dropped_stale, 2);
+    assert_eq!(world.loaded_count(), 5);
 }
 
 #[test]
@@ -236,6 +247,16 @@ fn disk_full_and_queue_failures_do_not_break_publication() {
     assert_eq!(world.stream_stats().io_errors, 2);
     assert!(world.chunk(center).is_some(), "磁盘写失败不应影响已发布地形");
 
+    let moved = ChunkPos::new(32, 0);
+    world.advance_stream(moved, 0, 0, 0, 0, deadline());
+    while let Some(IoRequest::Load { token }) = take_io_matching(&mut world, true) {
+        world.deliver_manual_io(IoOutcome::Load { token, result: Ok(None) });
+    }
+    world.advance_stream(moved, 0, 0, 0, 0, deadline());
+    assert_eq!(world.stream_stats().io_in_flight, 0);
+    assert_eq!(world.stream_stats().in_flight, 0);
+    assert_eq!(world.stream_stats().reserved_bytes, 0);
+    assert_eq!(world.manual_compute_job_count(), 0);
     drop(world);
     let _ = std::fs::remove_dir_all(dir);
 }
