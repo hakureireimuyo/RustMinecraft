@@ -116,9 +116,9 @@ mod cave_lod;
                         assert_eq!(ground_top, expected_top);
                         let error = h.abs_diff(sampled_h);
                         let plateau = features::mesa(
-                            terrain.config.seed, (ox + x as i32) as f32, (oz + z as i32) as f32,
+                            terrain.config.seed, &terrain.noise, (ox + x as i32) as f32, (oz + z as i32) as f32,
                         );
-                        if plateau != features::mesa(terrain.config.seed, sx, sz) {
+                        if plateau != features::mesa(terrain.config.seed, &terrain.noise, sx, sz) {
                             cliff_worst = cliff_worst.max(error);
                         } else {
                             worst = worst.max(error);

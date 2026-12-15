@@ -1,4 +1,4 @@
-use super::cell_hash;
+use super::{Perlin, cell_hash, density::smoothstep};
 use std::ops::Range;
 
 const CAVE_CELL: i32 = 160;
@@ -21,20 +21,36 @@ fn candidate_offset(seed: u32, cx: i32, cz: i32, side: f32, odds: u32) -> Option
     Some((hash, offset(8), offset(16)))
 }
 
-/// 双层台地。轮廓扰动的最大范围小于 256 格，崖线完全位于候选格内。
-pub(super) fn mesa(seed: u32, x: f32, z: f32) -> Option<f32> {
+/// 候选格中心到边界至少 256 格。外围碎石坡在半径 240 格内淡出。
+pub(super) fn mesa(seed: u32, noise: &Perlin, x: f32, z: f32) -> Option<f32> {
     let (hash, dx, dz) = candidate(seed ^ 0xb441_3d2a, x, z, 1024.0, 4)?;
-    if dx.abs() > 220.0 || dz.abs() > 180.0 {
+    let distance_sq = dx * dx + dz * dz;
+    if distance_sq >= 240.0 * 240.0 {
         return None;
     }
-    let u = (dx + 12.0 * (dz / 32.0).sin()) / 192.0;
-    let v = (dz + 9.0 * (dx / 23.0).sin()) / 152.0;
-    let radius = u.powi(4) + v.powi(4);
-    if radius > 1.0 {
+    let (sin, cos) = ((hash & 255) as f32 * std::f32::consts::PI / 256.0).sin_cos();
+    let major = 155.0 + ((hash >> 24) & 15) as f32 * 2.5;
+    let minor = 102.0 + ((hash >> 4) & 15) as f32 * 4.0;
+    let u = (dx * cos + dz * sin) / major;
+    let v = (dz * cos - dx * sin) / minor;
+    // 大尺度侵蚀形成突出岬角，小尺度侵蚀打断崖线。两层岩壁共用轮廓。
+    let lobes = noise.get(x / 86.0 + 3.7, z / 86.0 - 18.3);
+    let notches = noise.get(x / 34.0 - 51.6, z / 34.0 + 7.8);
+    let radius = (u * u + v * v).sqrt() + 0.28 * lobes + 0.09 * notches;
+    if radius >= 1.36 {
         return None;
     }
     let summit = 276.0 + (hash >> 28) as f32 * 2.0;
-    Some(if radius > 0.48 { summit - 42.0 } else { summit })
+    let shelf = summit - 42.0;
+    let rim = 0.64 + 0.16 * notches;
+    let height = if radius < rim {
+        summit
+    } else if radius < 1.0 {
+        shelf
+    } else {
+        (shelf - 78.0) * (1.0 - smoothstep(radius, 1.0, 1.36))
+    };
+    Some(height * (1.0 - smoothstep(distance_sq, 210.0 * 210.0, 240.0 * 240.0)))
 }
 
 pub(super) fn cave(
