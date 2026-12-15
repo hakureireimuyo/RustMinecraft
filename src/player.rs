@@ -215,6 +215,9 @@ pub struct Elytra {
 }
 
 impl Elytra {
+    const MAX_SPEED: f32 = 64.0;
+    const GRAVITY: f32 = 18.0;
+
     pub fn open(camera: &Camera) -> Self {
         Self {
             direction: camera.forward(),
@@ -234,7 +237,7 @@ impl Elytra {
         for _ in 0..std::mem::take(&mut self.pending_boosts) {
             let boosted = self.velocity() + nose * 12.0;
             self.direction = boosted.normalize_or(nose);
-            self.speed = boosted.length().min(self.speed.max(40.0));
+            self.speed = boosted.length().min(Self::MAX_SPEED);
         }
         let steps = (dt * 120.0).ceil().max(1.0) as u32;
         let h = dt / steps as f32;
@@ -252,8 +255,10 @@ impl Elytra {
             } else {
                 (Quat::IDENTITY.slerp(turn, fraction) * self.direction).normalize()
             };
-            let acceleration = -18.0 * self.direction.y - 0.009 * self.speed * self.speed;
-            self.speed = (self.speed + acceleration * h).max(0.0);
+            // 垂直俯冲达到速度上限时，平方阻力与重力平衡。
+            let speed_ratio = self.speed / Self::MAX_SPEED;
+            let acceleration = Self::GRAVITY * (-self.direction.y - speed_ratio * speed_ratio);
+            self.speed = (self.speed + acceleration * h).clamp(0.0, Self::MAX_SPEED);
             let next = camera.position + self.velocity() * h;
             let feet = next - Vec3::Y * HALF_WIDTH;
             if occupied(world, feet, 2.0 * HALF_WIDTH) {
@@ -437,7 +442,22 @@ mod tests {
             movement.boost();
         }
         movement.advance(&mut camera, Vec3::ZERO, 8.0, false, 0.0, &world);
-        assert!(matches!(&movement, Movement::Glide(g) if g.speed == 40.0));
+        assert!(matches!(&movement, Movement::Glide(g) if g.speed == 64.0));
+    }
+
+    #[test]
+    fn sustained_dive_exceeds_old_terminal_speed_and_stays_bounded() {
+        let world = World::new(0);
+        for fps in [30, 144] {
+            let mut camera = Camera::new(Vec3::Y * 1200.0, 0.0, -1.5);
+            camera.begin_glide();
+            let mut glider = Elytra::open(&camera);
+            for _ in 0..10 * fps {
+                glider.advance(&mut camera, 1.0 / fps as f32, &world).unwrap();
+                assert!(glider.speed <= Elytra::MAX_SPEED);
+            }
+            assert!(glider.speed > 60.0);
+        }
     }
 
     #[test]
@@ -455,7 +475,7 @@ mod tests {
         camera.begin_glide();
         camera.roll(1.0, 0.5);
         let mut glider = Elytra::open(&camera);
-        glider.speed = 40.0;
+        glider.speed = Elytra::MAX_SPEED;
         let mut movement = Movement::Glide(glider);
         movement.advance(&mut camera, Vec3::ZERO, 8.0, false, 0.1, &world);
         assert!(matches!(&movement, Movement::Walk(w) if !w.grounded));
