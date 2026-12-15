@@ -225,8 +225,24 @@ fn partial_floating_layer_only_emits_present_cells_and_underside() {
         error: Default::default(),
     };
     let mesh = build_tile_mesh(&summary);
-    let island_cells = 8usize * 8;
-    assert_eq!(mesh.quads, cell_quads + island_cells as u32 * 2);
+    let island_cells = 9usize * 9;
+    assert_eq!(mesh.quads, cell_quads + island_cells as u32 * 2 + 36);
+    let mut counts = [0; 6];
+    for quad in mesh.vertices.chunks_exact(4) {
+        let face = (quad[0].packed & 7) as usize;
+        if matches!(face, 2 | 3) {
+            continue;
+        }
+        counts[face] += 1;
+        let position = |i: usize| {
+            let [x, y, z, _] = quad[i].pos;
+            glam::Vec3::new(x as f32, y as f32, z as f32)
+        };
+        let normal = (position(1) - position(0)).cross(position(2) - position(0));
+        assert!(normal.dot(position(0) - glam::vec3(8.5, 27.0, 8.5)) > 0.0);
+        assert_eq!((quad[0].pos[1], quad[2].pos[1]), (24, 30));
+    }
+    assert_eq!(counts, [9, 9, 0, 0, 9, 9]);
     let face = |vertex: &Vertex| (vertex.packed >> 0) & 7;
     assert_eq!(
         mesh.vertices.iter().filter(|v| face(v) == 3).count(),
@@ -236,7 +252,7 @@ fn partial_floating_layer_only_emits_present_cells_and_underside() {
         .vertices
         .iter()
         .filter(|v| face(v) == 2 && v.pos[1] == 30)
-        .all(|v| v.pos[0] >= 4 && v.pos[0] <= 12 && v.pos[2] >= 4 && v.pos[2] <= 12));
+        .all(|v| v.pos[0] >= 4 && v.pos[0] <= 13 && v.pos[2] >= 4 && v.pos[2] <= 13));
 }
 
 #[test]
@@ -305,7 +321,7 @@ fn multi_layer_summary_emits_top_and_floating_bottom_faces() {
         error: Default::default(),
     };
     let mesh = build_tile_mesh(&summary);
-    assert_eq!(mesh.quads, cells * 3);
+    assert_eq!(mesh.quads, cells * 3 + 4 * 32);
     let face = |vertex: &Vertex| (vertex.packed >> 0) & 7;
     assert!(mesh
         .vertices

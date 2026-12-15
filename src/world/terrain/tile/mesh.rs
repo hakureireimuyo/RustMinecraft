@@ -107,6 +107,21 @@ impl NearMask {
 }
 
 pub fn build_visible_tile_mesh(summary: &TileSummary, mask: &NearMask) -> TileMesh {
+    build_leaf_mesh(summary, mask, &HashSet::new(), &HashMap::new(), &HashSet::new())
+}
+
+pub(crate) fn has_islands(summary: &TileSummary) -> bool {
+    summary.layers.len() > 1 || summary.min_solid > 0
+        || summary.layers.first().is_some_and(|layer| layer.bottom.iter().any(|&y| y > 0))
+}
+
+pub(crate) fn build_leaf_mesh(
+    summary: &TileSummary,
+    mask: &NearMask,
+    leaves: &HashSet<TileKey>,
+    summaries: &HashMap<TileKey, TileSummary>,
+    near: &HashSet<(i32, i32)>,
+) -> TileMesh {
     let key = summary.key;
     let step = key.sample_step() as usize;
     let width = key.width_blocks();
@@ -119,97 +134,34 @@ pub fn build_visible_tile_mesh(summary: &TileSummary, mask: &NearMask) -> TileMe
     let mut min_y = u16::MAX;
     let mut max_y = 0u16;
 
-    let fallback_top;
-    let layers: Vec<(&[u16], &[u16])> = if summary.layers.is_empty() {
-        fallback_top = summary.height_grid.clone();
-        vec![(&fallback_top, &[]) ]
-    } else {
-        summary
-            .layers
-            .iter()
-            .map(|layer| (layer.top.as_slice(), layer.bottom.as_slice()))
-            .collect()
-    };
-
-    for (layer_index, (top, bottom)) in layers.into_iter().enumerate() {
-        let has_bottom = layer_index > 0 || bottom.iter().any(|&height| height > 0);
-        for iz in 0..TILE_SAMPLE_CELLS {
-            for ix in 0..TILE_SAMPLE_CELLS {
-                if mask.covered(ix, iz) {
-                    continue;
-                }
-                let h00 = top[iz * GRID + ix];
-                let h10 = top[iz * GRID + ix + 1];
-                let h01 = top[(iz + 1) * GRID + ix];
-                let h11 = top[(iz + 1) * GRID + ix + 1];
-                if h00 == 0 || h10 == 0 || h01 == 0 || h11 == 0 {
-                    continue;
-                }
-                let material = summary.layers.get(layer_index)
-                    .map_or(material, |layer| layer.material(iz * GRID + ix));
-                let x0 = u16::try_from(ix * step).expect("瓦片边长超出 u16");
-                let x1 = u16::try_from((ix + 1) * step).expect("瓦片边长超出 u16");
-                let z0 = u16::try_from(iz * step).expect("瓦片边长超出 u16");
-                let z1 = u16::try_from((iz + 1) * step).expect("瓦片边长超出 u16");
-
-                // 顶面顺序与 mesher FACES[2] 一致：(0,1),(1,1),(1,0),(0,0)。
-                let top_corners = [
-                    [x0, h01, z1],
-                    [x1, h11, z1],
-                    [x1, h10, z0],
-                    [x0, h00, z0],
-                ];
-                let base = vertices.len() as u32;
-                for corner in top_corners {
-                    min_y = min_y.min(corner[1]);
-                    max_y = max_y.max(corner[1]);
-                    vertices.push(Vertex::new(corner, TOP_FACE, AO_LEVEL, material, AREA));
-                }
-                indices.extend([
-                    base + 1,
-                    base + 2,
-                    base + 3,
-                    base + 1,
-                    base + 3,
-                    base,
-                ]);
-                quads += 1;
-
-                if has_bottom && bottom.len() == GRID * GRID {
-                    let b00 = bottom[iz * GRID + ix];
-                    let b10 = bottom[iz * GRID + ix + 1];
-                    let b01 = bottom[(iz + 1) * GRID + ix];
-                    let b11 = bottom[(iz + 1) * GRID + ix + 1];
-                    // 底面顺序与 mesher FACES[3] 一致：(0,0),(1,0),(1,1),(0,1)。
-                    let bottom_corners = [
-                        [x0, b00, z0],
-                        [x1, b10, z0],
-                        [x1, b11, z1],
-                        [x0, b01, z1],
-                    ];
-                    let base = vertices.len() as u32;
-                    for corner in bottom_corners {
-                        min_y = min_y.min(corner[1]);
-                        max_y = max_y.max(corner[1]);
-                        vertices.push(Vertex::new(corner, BOTTOM_FACE, AO_LEVEL, material, AREA));
-                    }
-                    indices.extend([
-                        base + 1,
-                        base + 2,
-                        base + 3,
-                        base + 1,
-                        base + 3,
-                        base,
-                    ]);
-                    quads += 1;
-                }
+    let ground = summary.layers.first();
+    let top = ground.map_or(&summary.height_grid, |layer| &layer.top);
+    for iz in 0..TILE_SAMPLE_CELLS {
+        for ix in 0..TILE_SAMPLE_CELLS {
+            if mask.covered(ix, iz) {
+                continue;
             }
+            let i = iz * GRID + ix;
+            let corners = [i + GRID, i + GRID + 1, i + 1, i];
+            if corners.iter().any(|&j| top[j] == 0 || ground.is_some_and(|g| g.bottom[j] > 0)) {
+                continue;
+            }
+            let material = ground.map_or(material, |layer| layer.material(i));
+            let base = vertices.len() as u32;
+            for j in corners {
+                let pos = [((j % GRID) * step) as u16, top[j], ((j / GRID) * step) as u16];
+                min_y = min_y.min(top[j]);
+                max_y = max_y.max(top[j]);
+                vertices.push(Vertex::new(pos, TOP_FACE, AO_LEVEL, material, AREA));
+            }
+            indices.extend([base + 1, base + 2, base + 3, base + 1, base + 3, base]);
+            quads += 1;
         }
     }
     if min_y == u16::MAX {
         min_y = 0;
     }
-    TileMesh {
+    let mut mesh = TileMesh {
         key,
         origin: [ox, 0, oz],
         vertices,
@@ -217,7 +169,11 @@ pub fn build_visible_tile_mesh(summary: &TileSummary, mask: &NearMask) -> TileMe
         min_local: [0, i32::from(min_y), 0],
         max_local: [width, i32::from(max_y), width],
         quads,
+    };
+    if has_islands(summary) {
+        mesh.append_islands(summary, mask, leaves, summaries, near);
     }
+    mesh
 }
 
 pub struct TileFrame {
@@ -395,21 +351,11 @@ pub(crate) fn constrain_edges(
                 fine_fixed,
             );
         } else {
-            for layer_index in 0..summary.layers.len() {
-                let coarse_grid = if layer_index < coarse.layers.len() {
-                    coarse.layers[layer_index].top.as_slice()
-                } else if layer_index == 0 {
-                    coarse.height_grid.as_slice()
-                } else {
-                    continue;
-                };
+            let ground = &mut summary.layers[0];
+            if ground.bottom.iter().all(|&y| y == 0) {
+                let coarse_top = coarse.layers.first().map_or(&coarse.height_grid, |g| &g.top);
                 constrain_grid_edge(
-                    &mut summary.layers[layer_index].top,
-                    coarse_grid,
-                    offset,
-                    along_z,
-                    coarse_fixed,
-                    fine_fixed,
+                    &mut ground.top, coarse_top, offset, along_z, coarse_fixed, fine_fixed,
                 );
             }
         }
@@ -451,9 +397,11 @@ pub fn build_tile_frame(
 ) -> TileFrame {
     let (leaves, adjusted_summaries, missing_children) =
         adjusted_tile_summaries(selection, summaries);
+    let leaf_set = leaves.iter().copied().collect();
+    let near = HashSet::new();
     let meshes = adjusted_summaries
         .iter()
-        .map(build_tile_mesh)
+        .map(|s| build_leaf_mesh(s, &NearMask::default(), &leaf_set, summaries, &near))
         .collect();
     TileFrame {
         leaves,

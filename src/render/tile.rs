@@ -113,6 +113,7 @@ impl super::Renderer {
             return;
         }
         let summaries = world.tile_scheduler().summaries();
+        let selection_changed = selection.leaves != self.tile_keys || revision != self.tile_revision;
         let (leaves, _) = mesh::enforce_2_to_1(selection.leaves.iter().copied(), summaries);
         let leaf_set: HashSet<_> = leaves.iter().copied().collect();
         let start = Instant::now();
@@ -125,7 +126,9 @@ impl super::Renderer {
         for key in leaves {
             // 同一地形源中，瓦片高度固定。只有粗邻边和近景交界会改变已有网格。
             let neighbors = mesh::coarse_neighbors(key, &leaf_set);
-            let reusable = same_source && previous.get(&key)
+            let island_edges_changed = (selection_changed || self.near_changed)
+                && mesh::has_islands(&summaries[&key]);
+            let reusable = same_source && !island_edges_changed && previous.get(&key)
                 .is_some_and(|existing| existing.coarse_neighbors == neighbors);
             if reusable && !self.near_changed {
                 next.insert(key, previous.remove(&key).unwrap());
@@ -141,7 +144,9 @@ impl super::Renderer {
                 next.insert(key, previous.remove(&key).unwrap());
                 continue;
             }
-            let mut tile = mesh::build_visible_tile_mesh(&summary, &mask);
+            let mut tile = mesh::build_leaf_mesh(
+                &summary, &mask, &leaf_set, summaries, &self.near_clusters,
+            );
             tile.append_joins(&joins);
             let Some((uploaded, bytes)) = TileRenderMesh::upload(
                 gpu,
