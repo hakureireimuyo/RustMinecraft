@@ -41,7 +41,7 @@ use bytemuck::{Pod, Zeroable};
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub struct Vertex {
-    /// 簇内局部坐标（方块单位），第 4 个分量未使用（对齐用）
+    /// 局部坐标（方块单位），第 4 个分量为远景草地顶面树冠覆盖率（0..=255）
     pub pos: [u16; 4],
     /// 打包字段：
     /// - bit 0..3   : 面序号 0..5（+X,-X,+Y,-Y,+Z,-Z）

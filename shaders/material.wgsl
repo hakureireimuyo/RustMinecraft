@@ -129,14 +129,15 @@ fn sample_surface_blended(uv: vec2<f32>, layer: u32, dx: vec2<f32>, dy: vec2<f32
 // ---------------- 模式 0：最终画面 ----------------
 // Layer zero is the missing texture. Keep resource pack colors on bound faces.
 fn block_color(in: VertexOutput, sampled: vec3<f32>) -> vec3<f32> {
+    let leaves = vec3<f32>(0.027, 0.145, 0.019);
     if in.layer == 0u {
         switch in.block {
             case 4u: { return vec3<f32>(0.19, 0.095, 0.039); } // jungle_log
-            case 5u: { return vec3<f32>(0.027, 0.145, 0.019); } // oak_leaves
+            case 5u: { return leaves; } // oak_leaves
             default: {}
         }
     }
-    return sampled;
+    return mix(sampled, leaves, in.forest_coverage);
 }
 
 @fragment

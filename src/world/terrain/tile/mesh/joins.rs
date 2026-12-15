@@ -248,15 +248,23 @@ impl TileMesh {
             // 各方向按所在行或列保存候选面，分别跟踪悬空实体上下露出的部分。
             let mut walls = [[[None; 2]; TILE_SAMPLE_CELLS]; 4];
             let layer = summary.layers.get(level);
-            let column = |i: usize| match layer {
-                Some(layer) => (layer.bottom[i], layer.top[i], layer.material(i)),
-                None => (0, summary.height_grid[i], fallback),
+            let column = |i: usize| {
+                let (lo, hi, material) = match layer {
+                    Some(layer) => (layer.bottom[i], layer.top[i], layer.material(i)),
+                    None => (0, summary.height_grid[i], fallback),
+                };
+                let coverage = if material == block::GRASS && hi == summary.height_grid[i] {
+                    summary.forest.coverage.get(i).copied().unwrap_or(0)
+                } else {
+                    0
+                };
+                (lo, hi, material, coverage)
             };
             for iz in 0..TILE_SAMPLE_CELLS {
                 let mut run_end = 0;
                 for ix in 0..TILE_SAMPLE_CELLS {
                     let i = iz * GRID + ix;
-                    let (lo, hi, material) = column(i);
+                    let (lo, hi, material, coverage) = column(i);
                     if lo >= hi || mask.covered(ix, iz) {
                         continue;
                     }
@@ -275,16 +283,20 @@ impl TileMesh {
                         run_end = ix + 1;
                         while run_end < TILE_SAMPLE_CELLS
                             && !mask.covered(run_end, iz)
-                            && column(iz * GRID + run_end) == (lo, hi, material)
+                            && column(iz * GRID + run_end) == (lo, hi, material, coverage)
                         {
                             run_end += 1;
                         }
                         let (x0, x1) = (x as u16, (run_end as i32 * step) as u16);
+                        let first = self.vertices.len();
                         self.quad(
                             [[x0, hi, z1], [x1, hi, z1], [x1, hi, z0], [x0, hi, z0]],
                             TOP_FACE,
                             material,
                         );
+                        for vertex in &mut self.vertices[first..] {
+                            vertex.pos[3] = u16::from(coverage);
+                        }
                         if lo > 0 {
                             self.quad(
                                 [[x0, lo, z0], [x1, lo, z0], [x1, lo, z1], [x0, lo, z1]],

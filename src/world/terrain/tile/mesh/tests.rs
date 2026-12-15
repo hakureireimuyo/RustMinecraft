@@ -54,6 +54,59 @@ fn forest_proxies_share_trunk_positions_and_respect_near_mask() {
 }
 
 #[test]
+fn forest_coverage_tracks_sites_and_only_tints_ground_tops() {
+    let terrain = Terrain::new(TerrainConfig::from_seed(42));
+    for level in 4..=7 {
+        let key = TileKey::new(level, -1, -1);
+        let summary = terrain.tile_summary(key);
+        let coverage = &summary.forest.coverage;
+        assert!(summary.forest.trees.is_empty());
+        assert_eq!(*coverage, terrain.tile_summary(key).forest.coverage);
+        let [ox, oz] = key.origin();
+        let step = key.sample_step();
+        let mesh = build_visible_tile_mesh(&summary, &NearMask::default());
+        let mut tinted = 0;
+        for quad in mesh.vertices.chunks_exact(4) {
+            let v = quad[0];
+            let value = v.pos[3];
+            assert!(quad.iter().all(|v| v.pos[3] == value));
+            if v.packed & 7 != TOP_FACE || (v.packed >> 8) as u16 != block::GRASS {
+                assert_eq!(value, 0);
+                continue;
+            }
+            let z = i32::from(quad[2].pos[2]);
+            for x in (i32::from(v.pos[0])..i32::from(quad[2].pos[0])).step_by(step as usize) {
+                let index = (z / step) as usize * GRID + (x / step) as usize;
+                let ground = terrain.ground_height((ox + x) as f32, (oz + z) as f32);
+                if v.pos[1] as usize != ground || v.pos[1] != summary.height_grid[index] {
+                    assert_eq!(value, 0);
+                    continue;
+                }
+                assert_eq!(value, u16::from(coverage[index]));
+                if level == 4 {
+                    let sites = |start: i32| (start - 2).div_euclid(9)..=(start + step + 1).div_euclid(9);
+                    let mut count = 0;
+                    for gz in sites(oz + z) {
+                        for gx in sites(ox + x) {
+                            if let Some(tree) = terrain.tree_site(gx, gz) {
+                                if (0..step).contains(&(tree.x - ox - x))
+                                    && (0..step).contains(&(tree.z - oz - z))
+                                {
+                                    count += 1;
+                                }
+                            }
+                        }
+                    }
+                    assert_eq!(value, ((count * 21 * 255 + 128) / 256) as u16);
+                }
+                tinted += usize::from(value > 0);
+            }
+        }
+        assert!(tinted > 0 && tinted < TILE_SAMPLE_CELLS * TILE_SAMPLE_CELLS);
+    }
+}
+
+#[test]
 fn mesa_renders_vertical_stone_cliffs_at_multiple_distances() {
     for level in 0..=4 {
         let width = tile_width_blocks(level);
