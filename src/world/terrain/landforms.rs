@@ -1,9 +1,7 @@
 //! 地貌参数表：气候噪声 → 地表高度与洞穴许可。
 //!
 //! 结构对齐 Minecraft 1.18+ 的 noise router：几条 2D 气候噪声各自负责一件事，
-//! 用 [`super::density`] 的三种曲线原语按固定顺序组合。本文件只放**参数**
-//! （噪声尺度、控制点、阈值），求值顺序就是下面 `sample` 里的语句顺序，
-//! 每个中间量正好算一次。
+//! 用 [`super::density`] 的曲线原语生成基础剖面，再按区域塑造丘陵与山系。
 //!
 //! | 噪声 | 作用 | 对应 MC |
 //! | --- | --- | --- |
@@ -13,10 +11,8 @@
 //! | `valleys` | 谷线距离，切出宽谷与窄峡谷 | 河道侵蚀 |
 //! | `detail` | fBm 细节，避免控制点之间过于光滑 | `base_3d_noise` |
 //!
-//! 参数沿用上一版逐点校准的结果，所以重构前后同一位置的高度不变；
-//! 之后调地貌只改这张表，不用碰求值逻辑。
 
-use super::density::{Climate, curve, ramp, smoothstep};
+use super::density::{Climate, curve, smoothstep};
 use crate::world::noise::Perlin;
 
 // ---- 噪声尺度与相位 ----
@@ -87,6 +83,37 @@ pub(super) struct Relief {
 
 pub(super) fn sample(noise: &Perlin, persistence: f32, x: f32, z: f32) -> Relief {
     let climate = climate(noise, persistence, x, z);
+    let range = smoothstep(climate.erosion, RANGE_RAMP.0, RANGE_RAMP.1);
+    let variation = if range > CAVE_RANGE_LIMIT {
+        mountain_variation(noise, x, z, climate, range)
+    } else {
+        0.0
+    };
+    profile(climate, variation)
+}
+
+/// 山地的区域变化，在主谷侵蚀前混入山体。相邻区域共享连续的低频权重。
+fn mountain_variation(noise: &Perlin, x: f32, z: f32, climate: Climate, range: f32) -> f32 {
+    let region = noise.get(x / 870.0 + 17.6, z / 870.0 - 23.2);
+    let alpine = smoothstep(region, -0.32, 0.32);
+    // 沿两个方向偏移采样位置，避免次级山脊沿噪声格点排列。
+    let u = x + 49.0 * climate.detail;
+    let v = z + 63.0 * noise.get(x / 168.0 - 9.4, z / 168.0 + 71.6);
+    let hills = noise.get(u / 137.0 + 8.1, v / 137.0 - 33.7);
+    let crest = curve(CREST_CURVE, climate.ridges.abs());
+    let rolling = 24.0 + 44.0 * hills - 80.0 * crest;
+
+    // 两组不同走向的山脊相交，主脊附近的支脊更高。沟谷沿坡向主谷逐渐加深。
+    let spine = (1.0 - (climate.ridges + 0.24 * hills).abs()).max(0.0);
+    let spur = noise.get((u + v) / 118.0 + 12.3, (u - v) / 176.0 - 4.7);
+    let ribs = (1.0 - spur.abs()).powi(3);
+    let gully = 1.0 - smoothstep(hills.abs(), 0.0, 0.24);
+    let cut = 48.0 * gully * (1.0 - smoothstep(climate.valleys.abs(), 0.26, 0.75));
+    let peaks = 91.0 * spine.powi(3) + 62.0 * ribs * spine - 48.0 * crest - cut;
+    smoothstep(range, CAVE_RANGE_LIMIT, 0.55) * (rolling + alpine * (peaks - rolling))
+}
+
+fn profile(climate: Climate, variation: f32) -> Relief {
     let detail = climate.detail;
 
     // 平台基准高度：两个平台加上细节起伏。
@@ -94,18 +121,12 @@ pub(super) fn sample(noise: &Perlin, persistence: f32, x: f32, z: f32) -> Relief
     let base = PLAINS_HEIGHT + PLATEAU_LIFT * plateau + DETAIL_LIFT * detail;
 
     // 山带：脊线形状决定满幅起伏，侵蚀噪声决定抬多少。
-    // 这就是 MC 那种 `continents → erosion → ridges` 的嵌套样条，
-    // 只是外层控制点的值由内层曲线算出来，所以用 `ramp` 而不是固定控制点。
     let crest = curve(CREST_CURVE, climate.ridges.abs());
     let range_inner = RANGE_LIFT + RIDGE_HEIGHT * crest + RANGE_DETAIL * detail;
-    let relief = ramp(
-        climate.erosion,
-        RANGE_RAMP.0,
-        RANGE_RAMP.1,
-        0.0,
-        range_inner,
-    );
-    let uncut = base + relief;
+    let range = smoothstep(climate.erosion, RANGE_RAMP.0, RANGE_RAMP.1);
+    let relief = range * range_inner;
+    // 支脊改变谷肩高度，主谷宽度仅由大尺度山带决定。
+    let uncut = base + relief + range * variation;
 
     // 谷地：谷壁权重在河床与原始地形之间插值，高原再沿谷线额外下切。
     let valleys = climate.valleys.abs();
@@ -116,7 +137,6 @@ pub(super) fn sample(noise: &Perlin, persistence: f32, x: f32, z: f32) -> Relief
     let height = floor + wall * (uncut - floor) - incision;
 
     // 只有高原内部和已被切开的谷底，开阔平原与山带都不长洞穴。
-    let range = smoothstep(climate.erosion, RANGE_RAMP.0, RANGE_RAMP.1);
     Relief {
         height,
         caves_allowed: range < CAVE_RANGE_LIMIT
@@ -183,7 +203,7 @@ mod tests {
     fn curve_rewrite_matches_previous_implementation() {
         let noise = Perlin::new(42);
         for (x, z, height, caves) in BEFORE {
-            let relief = sample(&noise, 0.5, x, z);
+            let relief = profile(climate(&noise, 0.5, x, z), 0.0);
             assert!(
                 (relief.height - height).abs() < 2e-3,
                 "({x}, {z}) 高度 {} 与旧实现的 {height} 不一致",
@@ -195,6 +215,28 @@ mod tests {
                 "({x}, {z}) 洞穴许可不一致"
             );
         }
+    }
+
+    #[test]
+    fn regional_relief_lowers_hills_and_raises_peaks_away_from_caves() {
+        let noise = Perlin::new(42);
+        let mut lowered = 0;
+        let mut raised = 0;
+        for z in (-2048..2048).step_by(32) {
+            for x in (-2048..2048).step_by(32) {
+                let (x, z) = (x as f32, z as f32);
+                let base = profile(climate(&noise, 0.5, x, z), 0.0);
+                let actual = sample(&noise, 0.5, x, z);
+                assert_eq!(base.caves_allowed, actual.caves_allowed);
+                if base.caves_allowed {
+                    assert_eq!(base.height, actual.height);
+                }
+                assert!((1.0..500.0).contains(&actual.height));
+                lowered += usize::from(actual.height < base.height - 20.0);
+                raised += usize::from(actual.height > base.height + 20.0);
+            }
+        }
+        assert!(lowered > 50 && raised > 50, "{lowered} lowered, {raised} raised");
     }
 
     #[test]
