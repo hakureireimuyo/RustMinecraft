@@ -537,7 +537,7 @@ impl Renderer {
             &mut encoder,
             &view,
             passthrough,
-            time_seconds,
+            daylight,
             post_begin,
             post_end,
         );

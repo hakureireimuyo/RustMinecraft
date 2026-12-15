@@ -1,4 +1,4 @@
-//! HDR 后处理：泛光、ACES 色调映射、FXAA、调色、暗角与抖动。
+//! HDR 后处理：泛光、胶片曲线、FXAA、调色、暗角与抖动。
 //!
 //! 场景先画进 `Rgba16Float`，高光可以超过 1.0；这里统一曝光后再压缩到显示范围，
 //! 避免把线性 HDR 直接截断到 0..1 造成的高光硬边和远处地形「一块一块」的对比。
@@ -16,7 +16,7 @@ struct PostParams {
     a: [f32; 4],
     /// x 暗角、y 泛光阈值、z 全分辨率宽、w 全分辨率高
     b: [f32; 4],
-    /// x 调试直通、y 时间、z 泛光宽、w 泛光高
+    /// x 调试直通、y 日照、z 泛光宽、w 泛光高
     c: [f32; 4],
 }
 
@@ -284,21 +284,23 @@ impl Post {
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
         debug: bool,
-        time: f32,
+        daylight: f32,
         begin_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
         end_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
     ) {
+        // 用太阳高度驱动曝光，转动镜头或经过树荫时保持稳定。
+        let exposure = 1.08 + 0.54 * (1.0 - daylight);
         let params = PostParams {
-            a: [1.0, 0.35, 1.05, 1.0],
+            a: [exposure, 0.14, 1.02, 1.0],
             b: [
-                0.12,
-                1.0,
+                0.075,
+                1.1,
                 self.size.0 as f32,
                 self.size.1 as f32,
             ],
             c: [
                 if debug { 1.0 } else { 0.0 },
-                time,
+                daylight,
                 self.bloom_size.0 as f32,
                 self.bloom_size.1 as f32,
             ],

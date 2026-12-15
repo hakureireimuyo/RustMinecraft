@@ -1,15 +1,14 @@
 // HDR 后处理：泛光阈值、软高光压缩、FXAA、调色、暗角与抖动。
 //
 // 场景先画进 Rgba16Float，高光（太阳、反射）可以超过 1.0。
-// 这里只压超过 1 的部分：暗部和中间调保持原值，交给交换链的 sRGB 编码，
-// 这样不会像直接套 ACES 那样把阴影压成一片黑。
+// 色调映射输出线性值，交给交换链做 sRGB 编码。
 
 struct PostParams {
     // x 曝光、y 泛光强度、z 饱和度、w 对比度
     a: vec4<f32>,
     // x 暗角、y 泛光阈值、z 全分辨率宽、w 全分辨率高
     b: vec4<f32>,
-    // x 调试直通、y 时间、z 泛光宽、w 泛光高
+    // x 调试直通、y 日照、z 泛光宽、w 泛光高
     c: vec4<f32>,
 };
 
@@ -24,20 +23,27 @@ fn vs_post(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
     return vec4<f32>(corner * 2.0 - 1.0, 0.0, 1.0);
 }
 
-// 一半分辨率的亮度提取；软阈值避免泛光阈值边缘出现一圈硬边。
+// 低分辨率亮度提取，阈值两侧用二次曲线平滑过渡。
 @fragment
 fn fs_bright(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
     let uv = pixel.xy / post.c.zw;
     let color = max(textureSample(scene_tex, linear_sampler, uv).rgb * post.a.x, vec3<f32>(0.0));
     let luma = max(dot(color, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-5);
-    let weight = max(luma - post.b.y, 0.0) / luma;
+    let knee = 0.28;
+    let excess = luma - post.b.y;
+    let soft = clamp(excess + knee, 0.0, 2.0 * knee);
+    let weight = max(excess, soft * soft / (4.0 * knee)) / luma;
     return vec4<f32>(color * weight, 1.0);
 }
 
-// 只把超过 1.0 的高光往回收，0..1 的暗部与中间调完全不动。
-fn soft_clip(color: vec3<f32>) -> vec3<f32> {
-    let over = max(color - vec3<f32>(1.0), vec3<f32>(0.0));
-    return min(color, vec3<f32>(1.0)) + over / (vec3<f32>(1.0) + over * 0.6);
+// AgX 风格近似：收窄色域后在对数曝光域做 S 曲线，18% 灰映射回 18%。
+fn filmic(color: vec3<f32>) -> vec3<f32> {
+    let gray = vec3<f32>(luma(color));
+    let inset = mix(gray, color, 0.86);
+    let stops = log2(max(inset, vec3<f32>(1e-8)) / 0.18);
+    let mapped = 1.0 / (1.0 + (0.82 / 0.18) * exp2(-1.22 * stops));
+    let saturation = mix(1.0 / 0.86, 1.0, smoothstep(0.55, 0.95, luma(mapped)));
+    return max(mix(vec3<f32>(luma(mapped)), mapped, saturation), vec3<f32>(0.0));
 }
 
 fn scene_hdr(uv: vec2<f32>) -> vec3<f32> {
@@ -47,7 +53,7 @@ fn scene_hdr(uv: vec2<f32>) -> vec3<f32> {
 }
 
 fn display(uv: vec2<f32>) -> vec3<f32> {
-    return soft_clip(scene_hdr(uv));
+    return filmic(scene_hdr(uv));
 }
 
 fn luma(color: vec3<f32>) -> f32 {
@@ -85,8 +91,8 @@ fn fs_composite(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
     color = mix(vec3<f32>(luma(color)), color, post.a.z);
     // 以 0.18 中灰为轴做（默认 1.0 时不动），保留暗部层次。
     color = (color - vec3<f32>(0.18)) * post.a.w + vec3<f32>(0.18);
-    // 极轻的暖色偏移，让直射光和环境光不在中间灰上打架。
-    color *= vec3<f32>(1.02, 1.0, 0.985);
+    let balance = mix(vec3<f32>(0.95, 0.99, 1.04), vec3<f32>(1.015, 1.0, 0.985), post.c.y);
+    color *= balance;
     let centered = uv - vec2<f32>(0.5);
     let vignette = 1.0 - post.b.x * smoothstep(0.32, 0.86, length(centered) * 1.35);
     color = max(color * vignette + dither(pixel.xy), vec3<f32>(0.0));

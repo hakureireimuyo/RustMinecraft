@@ -241,7 +241,7 @@ fn fs_sky(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
     let sun_dot = dot(ray, sun);
     let sun_disc = smoothstep(cos(0.012), cos(0.008), sun_dot) * smoothstep(-0.10, 0.0, sun.y);
     let disc_color = mix(globals.sun_light.rgb, vec3<f32>(1.0, 0.94, 0.82), 0.45);
-    color = mix(color, disc_color, sun_disc);
+    color = mix(color, disc_color * (1.0 + 5.0 * globals.sun_light.w), sun_disc);
 
     let moon_dot = dot(ray, -sun);
     let moon_disc = smoothstep(cos(0.014), cos(0.009), moon_dot) * night;
