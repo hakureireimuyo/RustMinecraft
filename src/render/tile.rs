@@ -20,6 +20,7 @@ pub(super) struct TileRenderMesh {
     pub(super) min_local: Vec3,
     pub(super) max_local: Vec3,
     pub(super) fingerprint: u64,
+    mask: mesh::NearMask,
     joins: Vec<mesh::TerrainJoin>,
 }
 
@@ -40,6 +41,7 @@ impl TileRenderMesh {
         origin_slots: &mut OriginSlots,
         mesh: mesh::TileMesh,
         fingerprint: u64,
+        mask: mesh::NearMask,
         joins: Vec<mesh::TerrainJoin>,
     ) -> Option<(Self, u64)> {
         let shared = pool.allocate_mesh(
@@ -66,6 +68,7 @@ impl TileRenderMesh {
                     mesh.max_local[2] as f32,
                 ),
                 fingerprint,
+                mask,
                 joins,
             },
             bytes,
@@ -117,14 +120,15 @@ impl super::Renderer {
         for summary in adjusted {
             let key = summary.key;
             let fingerprint = mesh::summary_mesh_fingerprint(&summary);
-            let joins = mesh::terrain_joins(&summary, &self.near_clusters, world);
+            let mask = mesh::NearMask::new(key, &self.near_clusters);
+            let joins = mesh::terrain_joins(&summary, &self.near_clusters, &mask, world);
             if previous.get(&key).is_some_and(|existing| {
-                existing.fingerprint == fingerprint && existing.joins == joins
+                existing.fingerprint == fingerprint && existing.mask == mask && existing.joins == joins
             }) {
                 next.insert(key, previous.remove(&key).unwrap());
                 continue;
             }
-            let mut tile = mesh::build_tile_mesh(&summary);
+            let mut tile = mesh::build_visible_tile_mesh(&summary, &mask);
             tile.append_joins(&joins);
             let Some((uploaded, bytes)) = TileRenderMesh::upload(
                 gpu,
@@ -132,6 +136,7 @@ impl super::Renderer {
                 &mut self.origin_slots,
                 tile,
                 fingerprint,
+                mask,
                 joins,
             ) else {
                 log::warn!("远景瓦片超出共享页大小，暂停精化: {key:?}");

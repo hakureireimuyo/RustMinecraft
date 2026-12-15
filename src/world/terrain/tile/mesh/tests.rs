@@ -85,6 +85,32 @@ fn flat_summary(key: TileKey, height: u16) -> TileSummary {
 }
 
 #[test]
+fn fallback_parent_leaves_committed_blocks_uncovered_and_seals_internal_edges() {
+    let key = TileKey::new(2, -1, -1);
+    let summary = flat_summary(key, 1);
+    let near = HashSet::from([(-1, -1)]);
+    let mask = NearMask::new(key, &near);
+    let mesh = build_visible_tile_mesh(&summary, &mask);
+    assert_eq!(mesh.quads, 3 * 16 * 16);
+    for quad in mesh.vertices.chunks_exact(4) {
+        assert!(quad.iter().all(|v| v.pos[0] <= 64) || quad.iter().all(|v| v.pos[2] <= 64));
+    }
+    let mut world = crate::world::World::new(42);
+    world.stream(
+        crate::world::coords::ChunkPos::new(-4, -4),
+        0, 0, 5, 0,
+        std::time::Instant::now() + std::time::Duration::from_secs(5),
+    );
+    let joins = terrain_joins(&summary, &near, &mask, &world);
+    assert!(!joins.is_empty());
+    let mut walls = mesh;
+    let start = walls.vertices.len();
+    walls.append_joins(&joins);
+    assert!(walls.vertices[start..].iter().all(|v| v.pos[0] == 64 || v.pos[2] == 64));
+    assert_eq!(build_tile_mesh(&summary).quads, 32 * 32);
+}
+
+#[test]
 fn enforce_2_to_1_splits_a_coarse_neighbor_with_ready_children() {
     let coarse = TileKey::new(2, 1, 0);
     let fine = TileKey::new(0, 3, 0);

@@ -6,6 +6,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::lod::{TILE_MAX_LEVEL, TILE_SAMPLE_CELLS, tile_width_blocks};
+use crate::units::RENDER_CLUSTER_BLOCKS;
 use crate::vertex::Vertex;
 use crate::world::block::{self, BlockId};
 
@@ -70,6 +71,42 @@ fn dominant_material(summary: &TileSummary) -> BlockId {
 /// 由摘要构建远景瓦片网格：各实体层顶面 + 悬空层底面。
 /// 边界 2∶1 约束由调用方在共享边上预先处理高度网格。
 pub fn build_tile_mesh(summary: &TileSummary) -> TileMesh {
+    build_visible_tile_mesh(summary, &NearMask::default())
+}
+
+/// 每行一个位图。只有已提交的近景才能裁掉回退父瓦片的对应单元。
+#[derive(Default, PartialEq, Eq)]
+pub struct NearMask([u32; TILE_SAMPLE_CELLS]);
+
+impl NearMask {
+    pub fn new(key: TileKey, near: &HashSet<(i32, i32)>) -> Self {
+        let mut mask = Self::default();
+        let size = RENDER_CLUSTER_BLOCKS as i32;
+        let width = key.width_blocks();
+        let step = key.sample_step();
+        if near.is_empty() || width <= size || step > size {
+            return mask;
+        }
+        let [ox, oz] = key.origin();
+        let cells = size / step;
+        for z in 0..width / size {
+            for x in 0..width / size {
+                if near.contains(&(ox.div_euclid(size) + x, oz.div_euclid(size) + z)) {
+                    let bits = ((1u32 << cells) - 1) << (x * cells);
+                    let start = (z * cells) as usize;
+                    mask.0[start..start + cells as usize].iter_mut().for_each(|row| *row |= bits);
+                }
+            }
+        }
+        mask
+    }
+
+    fn covered(&self, x: usize, z: usize) -> bool {
+        self.0[z] & (1 << x) != 0
+    }
+}
+
+pub fn build_visible_tile_mesh(summary: &TileSummary, mask: &NearMask) -> TileMesh {
     let key = summary.key;
     let step = key.sample_step() as usize;
     let width = key.width_blocks();
@@ -98,6 +135,9 @@ pub fn build_tile_mesh(summary: &TileSummary) -> TileMesh {
         let has_bottom = layer_index > 0 || bottom.iter().any(|&height| height > 0);
         for iz in 0..TILE_SAMPLE_CELLS {
             for ix in 0..TILE_SAMPLE_CELLS {
+                if mask.covered(ix, iz) {
+                    continue;
+                }
                 let h00 = top[iz * GRID + ix];
                 let h10 = top[iz * GRID + ix + 1];
                 let h01 = top[(iz + 1) * GRID + ix];

@@ -1,4 +1,4 @@
-use super::{AO_LEVEL, AREA, GRID, TileMesh, TileSummary};
+use super::{AO_LEVEL, AREA, GRID, NearMask, TileMesh, TileSummary};
 use crate::units::RENDER_CLUSTER_BLOCKS;
 use crate::vertex::Vertex;
 use crate::world::World;
@@ -15,6 +15,7 @@ pub struct TerrainJoin {
 pub fn terrain_joins(
     summary: &TileSummary,
     near: &HashSet<(i32, i32)>,
+    mask: &NearMask,
     world: &World,
 ) -> Vec<TerrainJoin> {
     let mut joins = Vec::new();
@@ -27,47 +28,59 @@ pub fn terrain_joins(
         .first()
         .map_or(&summary.height_grid, |layer| &layer.top);
     // 沿边方向与向上向量的叉积指向近景。最后两个值为近景第一列的局部坐标。
-    for (face, x, z, dx, dz, nx, nz) in [
-        (0, width, width, 0, -1, width, width - 1),
-        (1, 0, 0, 0, 1, -1, 0),
-        (4, 0, width, 1, 0, 0, width),
-        (5, width, 0, -1, 0, width - 1, -1),
-    ] {
-        let point = |i| (x + dx * i, z + dz * i);
-        let height = |i| {
-            let (px, pz) = point(i);
-            top[(pz / step) as usize * GRID + (px / step) as usize]
-        };
-        for start in (0..width).step_by(size as usize) {
-            let wx = ox + nx + dx * start;
-            let wz = oz + nz + dz * start;
-            if !near.contains(&(wx.div_euclid(size), wz.div_euclid(size))) {
-                continue;
-            }
-            for i in start..(start + size).min(width) {
-                let offset = i % step;
-                let a = height(i - offset);
-                let b = height(i - offset + step);
-                if a == 0 || b == 0 {
+    let depth_limit = if *mask == NearMask::default() { 1 } else { width };
+    for depth in (0..depth_limit).step_by(size as usize) {
+        for (face, x, z, dx, dz, nx, nz) in [
+            (0, width, width, 0, -1, width, width - 1),
+            (1, 0, 0, 0, 1, -1, 0),
+            (4, 0, width, 1, 0, 0, width),
+            (5, width, 0, -1, 0, width - 1, -1),
+        ] {
+            let shift_x = dz * depth;
+            let shift_z = -dx * depth;
+            let (x, z) = (x + shift_x, z + shift_z);
+            let (nx, nz) = (nx + shift_x, nz + shift_z);
+            let point = |i| (x + dx * i, z + dz * i);
+            let height = |i| {
+                let (px, pz) = point(i);
+                top[(pz / step) as usize * GRID + (px / step) as usize]
+            };
+            for start in (0..width).step_by(size as usize) {
+                let inside_x = nx + dx * start + dz;
+                let inside_z = nz + dz * start - dx;
+                if mask.covered((inside_x / step) as usize, (inside_z / step) as usize) {
                     continue;
                 }
-                let interpolate =
-                    |t| ((i32::from(a) * (step - t) + i32::from(b) * t + step / 2) / step) as u16;
-                let h0 = interpolate(offset);
-                let h1 = interpolate(offset + 1);
-                let column = world.column(ox + nx + dx * i, oz + nz + dz * i);
-                if column.is_empty() {
+                let wx = ox + nx + dx * start;
+                let wz = oz + nz + dz * start;
+                if !near.contains(&(wx.div_euclid(size), wz.div_euclid(size))) {
                     continue;
                 }
-                if summary.layers.first().is_some_and(|layer| {
-                    let (px, pz) = point(i - offset);
-                    layer.bottom[(pz / step) as usize * GRID + (px / step) as usize] != 0
-                }) {
-                    continue;
+                for i in start..(start + size).min(width) {
+                    let offset = i % step;
+                    let a = height(i - offset);
+                    let b = height(i - offset + step);
+                    if a == 0 || b == 0 {
+                        continue;
+                    }
+                    let interpolate =
+                        |t| ((i32::from(a) * (step - t) + i32::from(b) * t + step / 2) / step) as u16;
+                    let h0 = interpolate(offset);
+                    let h1 = interpolate(offset + 1);
+                    let column = world.column(ox + nx + dx * i, oz + nz + dz * i);
+                    if column.is_empty() {
+                        continue;
+                    }
+                    if summary.layers.first().is_some_and(|layer| {
+                        let (px, pz) = point(i - offset);
+                        layer.bottom[(pz / step) as usize * GRID + (px / step) as usize] != 0
+                    }) {
+                        continue;
+                    }
+                    let (x0, z0) = point(i);
+                    let (x1, z1) = point(i + 1);
+                    append_column(&mut joins, column, face, [x0, z0], [x1, z1], [h0, h1]);
                 }
-                let (x0, z0) = point(i);
-                let (x1, z1) = point(i + 1);
-                append_column(&mut joins, column, face, [x0, z0], [x1, z1], [h0, h1]);
             }
         }
     }
