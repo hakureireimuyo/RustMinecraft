@@ -7,29 +7,6 @@
 // 世界坐标 = 局部坐标 + 聚簇原点（@group(2) 的 uniform）
 // 法线和 UV 都不再存储，而是从「面序号 + 世界坐标」推导出来。
 
-struct Globals {
-    view_proj: mat4x4<f32>,
-    camera_pos_far: vec4<f32>,
-    camera_anchor: vec4<i32>,
-    snapshot_face_camera: vec4<f32>,
-    sky_color: vec4<f32>,
-    sky_light: vec4<f32>,
-    sun_light: vec4<f32>,
-    horizon_color: vec4<f32>,
-    zenith_color: vec4<f32>,
-    light_view_proj: array<mat4x4<f32>, 3>,
-    sun: vec4<f32>,
-    inv_view_proj: mat4x4<f32>,
-    sky_params: vec4<f32>,
-    sky_phase: vec4<f32>,
-    fog: vec4<f32>,
-    shadow_splits: vec4<f32>,
-    material_flags: vec4<u32>,
-    terrain_seed: vec4<u32>,
-};
-
-@group(0) @binding(0) var<uniform> globals: Globals;
-
 @group(1) @binding(0) var block_textures: texture_2d_array<f32>;
 @group(1) @binding(1) var block_sampler: sampler;
 
@@ -39,9 +16,6 @@ struct ClusterOrigin {
 };
 
 @group(2) @binding(0) var<storage, read> cluster_origins: array<ClusterOrigin>;
-@group(3) @binding(0) var shadow_map: texture_depth_2d_array;
-@group(3) @binding(1) var shadow_sampler: sampler_comparison;
-
 struct MaterialFace {
     layer: u32,
     resolution: u32,
@@ -116,25 +90,6 @@ fn face_uv(f: u32, p: vec3<f32>) -> vec2<f32> {
 }
 
 // 轴对齐的法线在整张面上不变，冷暖光照在顶点阶段算一次。
-// 颜色与强度由 CPU 的太阳高度角调色板给出（见 src/render/sky.rs）。
-const GROUND_BOUNCE: vec3<f32> = vec3<f32>(0.21, 0.17, 0.14);
-const MOON_LIGHT: vec3<f32> = vec3<f32>(0.20, 0.30, 0.58);
-
-fn ambient_light(n: vec3<f32>) -> vec3<f32> {
-    let ground = GROUND_BOUNCE * globals.sky_light.w;
-    return mix(ground, globals.sky_light.rgb, n.y * 0.5 + 0.5);
-}
-
-fn sun_color() -> vec3<f32> {
-    return globals.sun_light.rgb;
-}
-
-fn direct_light(n: vec3<f32>) -> vec3<f32> {
-    let ndl = dot(n, globals.sun.xyz);
-    return sun_color() * (globals.sun_light.w * max(ndl, 0.0))
-        + MOON_LIGHT * (0.14 * (1.0 - globals.sky_params.w) * max(-ndl, 0.0));
-}
-
 @vertex
 fn vs_main(in: VertexInput, @builtin(instance_index) instance_index: u32) -> VertexOutput {
     var out: VertexOutput;
@@ -209,70 +164,6 @@ fn fs_shadow(in: ShadowVertexOutput) {
     if alpha < ALPHA_CUTOFF {
         discard;
     }
-}
-
-fn sun_visibility(world: vec3<f32>, normal: vec3<f32>, dist: f32) -> f32 {
-    if globals.sun.w == 0.0 || dot(normal, globals.sun.xyz) <= 0.0 {
-        return 1.0;
-    }
-    let s0 = globals.shadow_splits.x;
-    let s1 = globals.shadow_splits.y;
-    let band = max(globals.shadow_splits.w, 0.001);
-    if dist <= s0 - band {
-        return cascade_visibility(world, normal, 0);
-    }
-    if dist <= s0 + band {
-        let t = smoothstep(s0 - band, s0 + band, dist);
-        return mix(cascade_visibility(world, normal, 0), cascade_visibility(world, normal, 1), t);
-    }
-    if dist <= s1 - band {
-        return cascade_visibility(world, normal, 1);
-    }
-    if dist <= s1 + band {
-        let t = smoothstep(s1 - band, s1 + band, dist);
-        return mix(cascade_visibility(world, normal, 1), cascade_visibility(world, normal, 2), t);
-    }
-    // 最远一级在地形边缘淡出，避免「突然没有影子」的硬边。
-    let far = cascade_visibility(world, normal, 2);
-    return mix(far, 1.0, smoothstep(globals.shadow_splits.z * 0.82, globals.shadow_splits.z, dist));
-}
-
-fn cascade_visibility(world: vec3<f32>, normal: vec3<f32>, layer: i32) -> f32 {
-    let p = (globals.light_view_proj[layer] * vec4<f32>(world + normal * 0.12, 1.0)).xyz;
-    let edge = max(abs(p.x), abs(p.y));
-    if edge >= 1.0 || p.z <= 0.0 || p.z >= 1.0 {
-        return 1.0;
-    }
-    let uv = p.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
-    let texel = 1.0 / vec2<f32>(textureDimensions(shadow_map));
-    let radius = texel * 0.75;
-    let ndotl = max(dot(normal, globals.sun.xyz), 0.0);
-    let depth_bias = 0.00012 + (1.0 - ndotl) * 0.00012;
-    let depth = p.z - depth_bias;
-    let visible =
-        textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-radius.x, -radius.y), layer, depth)
-        + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>( radius.x, -radius.y), layer, depth)
-        + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-radius.x,  radius.y), layer, depth)
-        + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>( radius.x,  radius.y), layer, depth);
-    let filtered = visible * 0.25;
-    return mix(filtered, 1.0, smoothstep(0.82, 1.0, edge));
-}
-
-fn hash21(p: vec2<f32>) -> f32 {
-    var p3 = fract(vec3<f32>(p.x, p.y, p.x) * vec3<f32>(0.1031, 0.1030, 0.0973));
-    p3 += vec3<f32>(dot(p3, p3.yzx + vec3<f32>(33.33)));
-    return fract((p3.x + p3.y) * p3.z);
-}
-
-fn value_noise(p: vec2<f32>) -> f32 {
-    let cell = floor(p);
-    var local = fract(p);
-    local = local * local * (3.0 - 2.0 * local);
-    let a = hash21(cell);
-    let b = hash21(cell + vec2<f32>(1.0, 0.0));
-    let c = hash21(cell + vec2<f32>(0.0, 1.0));
-    let d = hash21(cell + vec2<f32>(1.0, 1.0));
-    return mix(mix(a, b, local.x), mix(c, d, local.x), local.y);
 }
 
 struct SkyVertexOutput {

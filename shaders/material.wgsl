@@ -193,15 +193,14 @@ fn fs_textured(in: VertexOutput) -> @location(0) vec4<f32> {
     // 粗 LOD 没有 AO。近处缝隙压暗，远处平滑过渡到无遮挡。
     let occlusion = (1.0 - in.ao * in.ao) * (1.0 - smoothstep(100.0, 210.0, dist));
     let visibility = sun_visibility(in.world_pos, in.normal, dist);
-    let ambient_shadow = mix(0.58, 1.0, visibility);
     var sky_light = in.sky_light;
     var sun_light = in.sun_light;
     if any(surface_normal != in.normal) {
         sky_light = ambient_light(surface_normal);
         sun_light = direct_light(surface_normal);
     }
-    let ambient = sky_light * (1.0 - 0.78 * occlusion) * ambient_shadow * material_ao;
-    let direct = sun_light * (1.0 - 0.62 * occlusion) * visibility;
+    let ambient = sky_light * (1.0 - 0.68 * occlusion) * material_ao;
+    let direct = sun_light * (1.0 - 0.32 * occlusion) * visibility;
     var lit_color = albedo * (ambient + direct);
     if globals.material_flags.y != 0u {
         let p = sample_surface_blended(uv, in.layer, dx, dy, linear_weight);

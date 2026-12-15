@@ -1,26 +1,3 @@
-struct Globals {
-    view_proj: mat4x4<f32>,
-    camera_pos_far: vec4<f32>,
-    camera_anchor: vec4<i32>,
-    snapshot_face_camera: vec4<f32>,
-    sky_color: vec4<f32>,
-    sky_light: vec4<f32>,
-    sun_light: vec4<f32>,
-    horizon_color: vec4<f32>,
-    zenith_color: vec4<f32>,
-    light_view_proj: array<mat4x4<f32>, 3>,
-    sun: vec4<f32>,
-    inv_view_proj: mat4x4<f32>,
-    sky_params: vec4<f32>,
-    sky_phase: vec4<f32>,
-    fog: vec4<f32>,
-    shadow_splits: vec4<f32>,
-    material_flags: vec4<u32>,
-    terrain_seed: vec4<u32>,
-};
-
-@group(0) @binding(0) var<uniform> globals: Globals;
-
 struct PlantGpu {
     position: vec4<f32>,
     color: vec4<f32>,
@@ -32,6 +9,7 @@ struct PlantGpu {
 struct VegetationOutput {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) @interpolate(flat) color: vec3<f32>,
+    @location(1) world_pos: vec3<f32>,
 };
 
 @vertex
@@ -71,15 +49,19 @@ fn vs_main(
 
     var out: VegetationOutput;
     out.clip_position = globals.view_proj * vec4<f32>(world, 1.0);
-    var light = vec3<f32>(mix(0.14, 1.0, globals.sky_params.w));
-    if globals.material_flags.z != 0u {
-        light = globals.sky_light.rgb * 0.75 + globals.sun_light.rgb * 0.45;
-    }
-    out.color = plant.color.rgb * light;
+    out.world_pos = world;
+    out.color = plant.color.rgb;
     return out;
 }
 
 @fragment
 fn fs_main(in: VegetationOutput) -> @location(0) vec4<f32> {
-    return vec4<f32>(in.color, 1.0);
+    if globals.material_flags.z == 0u {
+        return vec4<f32>(in.color * mix(0.14, 1.0, globals.sky_params.w), 1.0);
+    }
+    let dist = distance(globals.camera_pos_far.xyz, in.world_pos);
+    let up = vec3<f32>(0.0, 1.0, 0.0);
+    let visibility = sun_visibility(in.world_pos, up, dist);
+    let light = ambient_light(up) + direct_light(up) * visibility;
+    return vec4<f32>(in.color * light, 1.0);
 }

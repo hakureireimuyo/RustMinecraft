@@ -59,7 +59,9 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
         .create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("chunk-shader"),
             source: wgpu::ShaderSource::Wgsl(concat!(
-                include_str!("../../shaders/chunk.wgsl"), "\n", include_str!("../../shaders/material.wgsl")
+                include_str!("../../shaders/lighting.wgsl"), "\n",
+                include_str!("../../shaders/chunk.wgsl"), "\n",
+                include_str!("../../shaders/material.wgsl")
             ).into()),
         });
 
@@ -80,9 +82,36 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
             }],
         });
 
+    let shadow_layout = gpu
+        .device
+        .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("shadow-map-layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                    count: None,
+                },
+            ],
+        });
+
     let vegetation_shader = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("vegetation-shader"),
-        source: wgpu::ShaderSource::Wgsl(include_str!("../../shaders/vegetation.wgsl").into()),
+        source: wgpu::ShaderSource::Wgsl(concat!(
+            include_str!("../../shaders/lighting.wgsl"), "\n",
+            include_str!("../../shaders/vegetation.wgsl")
+        ).into()),
     });
     let vegetation_layout = gpu.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("vegetation-instance-layout"),
@@ -99,7 +128,7 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
     });
     let vegetation_pipeline_layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("vegetation-pipeline-layout"),
-        bind_group_layouts: &[Some(&globals_layout), Some(&vegetation_layout)],
+        bind_group_layouts: &[Some(&globals_layout), Some(&vegetation_layout), None, Some(&shadow_layout)],
         immediate_size: 0,
     });
     let vegetation_pipeline = gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -204,30 +233,6 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
                 },
                 count: None,
             }],
-        });
-
-    let shadow_layout = gpu
-        .device
-        .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("shadow-map-layout"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2Array,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
-                    count: None,
-                },
-            ],
         });
 
     let shadow_pass_layout = gpu

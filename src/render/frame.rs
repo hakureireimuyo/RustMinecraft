@@ -500,6 +500,7 @@ impl Renderer {
                 pass.set_pipeline(&self.pipelines.vegetation_pipeline);
                 pass.set_bind_group(0, &self.globals_bind_group, &[]);
                 pass.set_bind_group(1, &self.vegetation_bind_group, &[]);
+                pass.set_bind_group(3, &self.shadow_bind_group, &[]);
                 for draw in &self.vegetation_draws {
                     if draw.count == 0 {
                         continue;
