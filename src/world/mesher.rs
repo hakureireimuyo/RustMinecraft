@@ -525,6 +525,10 @@ struct CoarseColumns {
     spans: Vec<SolidSpan>,
 }
 
+fn tree_span(span: &SolidSpan) -> bool {
+    matches!(span.base, block::JUNGLE_LOG | block::OAK_LEAVES)
+}
+
 fn coarse_columns(surface: &SurfaceChunk, step: usize) -> CoarseColumns {
     if step == 1 {
         return CoarseColumns {
@@ -543,7 +547,7 @@ fn coarse_columns(surface: &SurfaceChunk, step: usize) -> CoarseColumns {
             pending.clear();
             for z in z0.max(1)..(z0 + step).min(GENERATION_PAGE_Z - 1) {
                 for x in x0.max(1)..(x0 + step).min(GENERATION_PAGE_X - 1) {
-                    pending.extend_from_slice(surface.column(x, z));
+                    pending.extend(surface.column(x, z).iter().copied().filter(|span| !tree_span(span)));
                 }
             }
             pending.sort_unstable_by_key(|span| (span.start, span.end, span.base, span.grassy));
@@ -617,8 +621,10 @@ fn mesh_spans_range<'a>(
         }
         let (x, z) = (x as usize, z as usize);
         // 边缘保留原列：无论邻块使用哪个 LOD，两侧在边界都减去同一份占用。
-        if step == 1 || is_border(x, z) {
-            surface.column(x, z)
+        let original = surface.column(x, z);
+        // 保留树木所在列及其支撑面，防止一根树干或一片树叶占满整个粗格。
+        if step == 1 || is_border(x, z) || original.iter().any(tree_span) {
+            original
         } else {
             let i = z / step * stride + x / step;
             &coarse.spans[coarse.offsets[i] as usize..coarse.offsets[i + 1] as usize]

@@ -218,6 +218,27 @@
     }
 
     #[test]
+    fn tree_footprints_and_support_survive_coarsening() {
+        let surface = make_surface(|x, z| {
+            let mut column = vec![span(0, 10)];
+            if (x, z) == (5, 5) {
+                column.push(SolidSpan { base: block::JUNGLE_LOG, ..span(10, 18) });
+            } else if (x, z) == (6, 5) {
+                column.push(SolidSpan { base: block::OAK_LEAVES, ..span(16, 17) });
+            }
+            column
+        });
+        for step in [1, 2, 4, 8, 16] {
+            let mut mesh = MeshBuilder::new([0; 3], true, DEFAULT_WORLD_HEIGHT);
+            mesh_spans(&mut mesh, &surface, step, |_, _| &[], None);
+            assert_eq!(plane_cells(&mesh.data, 2, 18), BTreeSet::from([(5, 5)]));
+            assert_eq!(plane_cells(&mesh.data, 2, 17), BTreeSet::from([(6, 5)]));
+            assert_eq!(plane_cells(&mesh.data, 3, 16), BTreeSet::from([(6, 5)]));
+            assert_eq!(mesh.data.holes, 0);
+        }
+    }
+
+    #[test]
     fn mixed_lod_boundary_matches_exact_voxel_faces() {
         let left =
             make_surface(|_, z| vec![span(0, 11), span(20 + z as u16 % 4, 37), span(100, 113)]);
