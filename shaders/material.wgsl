@@ -127,6 +127,18 @@ fn sample_surface_blended(uv: vec2<f32>, layer: u32, dx: vec2<f32>, dy: vec2<f32
 }
 
 // ---------------- 模式 0：最终画面 ----------------
+// Layer zero is the missing texture. Keep resource pack colors on bound faces.
+fn block_color(in: VertexOutput, sampled: vec3<f32>) -> vec3<f32> {
+    if in.layer == 0u {
+        switch in.block {
+            case 4u: { return vec3<f32>(0.19, 0.095, 0.039); } // jungle_log
+            case 5u: { return vec3<f32>(0.027, 0.145, 0.019); } // oak_leaves
+            default: {}
+        }
+    }
+    return sampled;
+}
+
 @fragment
 fn fs_textured(in: VertexOutput) -> @location(0) vec4<f32> {
     // 梯度必须在视差偏移前取得，高度读取保持独立且不参与颜色/法线的采样器过渡。
@@ -142,7 +154,7 @@ fn fs_textured(in: VertexOutput) -> @location(0) vec4<f32> {
         // 面亮度按显示空间设计，在线性颜色中近似平方后相乘。
         let corner = mix(0.48, 1.0, in.ao);
         let daylight = mix(0.14, 1.0, globals.sky_params.w);
-        let lit = color.rgb * (shade * shade * corner * daylight);
+        let lit = block_color(in, color.rgb) * (shade * shade * corner * daylight);
         let fog = smoothstep(globals.fog.x, globals.fog.y, dist);
         return vec4<f32>(mix(lit, globals.sky_color.rgb, fog * fog), 1.0);
     }
@@ -175,7 +187,7 @@ fn fs_textured(in: VertexOutput) -> @location(0) vec4<f32> {
     if texel.a < ALPHA_CUTOFF {
         discard;
     }
-    let albedo = texel.rgb * macro_color;
+    let albedo = block_color(in, texel.rgb) * macro_color;
 
     // 粗 LOD 没有 AO。近处缝隙压暗，远处平滑过渡到无遮挡。
     let occlusion = (1.0 - in.ao * in.ao) * (1.0 - smoothstep(100.0, 210.0, dist));
