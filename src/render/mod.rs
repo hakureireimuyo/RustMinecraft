@@ -237,6 +237,7 @@ pub struct Renderer {
     layout: LodLayout,
     clusters: HashMap<ClusterPos, Option<ClusterMesh>>,
     partial: HashMap<ClusterPos, PartialCluster>,
+    mesh_candidates: cluster::MeshCandidates,
     stale_clusters: Vec<ClusterPos>,
     cluster_pool: SharedMeshPool,
     cluster_frame: u64,
@@ -454,6 +455,7 @@ impl Renderer {
             },
             clusters: HashMap::new(),
             partial: HashMap::new(),
+            mesh_candidates: Default::default(),
             stale_clusters: Vec::with_capacity(64),
             cluster_pool: SharedMeshPool::new(),
             cluster_frame: 0,
@@ -511,6 +513,7 @@ impl Renderer {
     }
 
     pub(super) fn retire_all_cluster_meshes(&mut self) {
+        self.mesh_candidates = Default::default();
         let cleared = !self.clusters.is_empty() || !self.retired.is_empty();
         for cluster in self.clusters.drain().filter_map(|(_, mesh)| mesh) {
             self.cluster_pool.retire_mesh(cluster.mesh, self.cluster_frame);

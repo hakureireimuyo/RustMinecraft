@@ -1,4 +1,5 @@
-﻿use std::time::{Duration, Instant};
+﻿use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
 
 use glam::Vec3;
 
@@ -101,6 +102,66 @@ fn nearest_ready_cluster(
         }
     }
     None
+}
+
+#[derive(Default)]
+pub(super) struct MeshCandidates {
+    view: Option<(ClusterPos, i32, i32)>,
+    cursor: u64,
+    // Preserve the original ring, row, column priority and deduplicate wakeups.
+    queue: BTreeSet<(i32, i32, i32)>,
+}
+
+impl MeshCandidates {
+    fn enqueue(&mut self, cp: ClusterPos) {
+        let Some((center, _, load)) = self.view else { return };
+        let dx = (cp.x - center.x).abs();
+        let dz = (cp.z - center.z).abs();
+        let distance = cluster_ring_distance_blocks((cp.x, cp.z), (center.x, center.z));
+        if distance <= crate::lod::near_cluster_coverage_blocks(load) {
+            self.queue.insert((dx.max(dz), cp.z, cp.x));
+        }
+    }
+
+    fn refresh(&mut self, world: &World, center: ClusterPos, detail: i32, load: i32) {
+        let view = Some((center, detail, load));
+        let published = world.published_since(&mut self.cursor);
+        if self.view == view && let Some(pages) = published {
+            for pos in pages {
+                let first = ClusterPos::from_chunk(ChunkPos::new(pos.x - 1, pos.z - 1));
+                let last = ClusterPos::from_chunk(ChunkPos::new(pos.x + 1, pos.z + 1));
+                for z in first.z..=last.z {
+                    for x in first.x..=last.x {
+                        self.enqueue(ClusterPos { x, z });
+                    }
+                }
+            }
+            return;
+        }
+        self.view = view;
+        self.queue.clear();
+        let radius = crate::lod::near_cluster_coverage_blocks(load) as i32 / CLUSTER_WIDTH as i32;
+        for z in center.z - radius..=center.z + radius {
+            for x in center.x - radius..=center.x + radius {
+                self.enqueue(ClusterPos { x, z });
+            }
+        }
+    }
+
+    fn next_ready(
+        &mut self,
+        mut ready: impl FnMut(ClusterPos) -> Option<usize>,
+    ) -> Option<(ClusterPos, usize)> {
+        while let Some(&(_, z, x)) = self.queue.first() {
+            let cp = ClusterPos { x, z };
+            if let Some(idx) = ready(cp) {
+                // Keep the candidate for the next page or a budget retry.
+                return Some((cp, idx));
+            }
+            self.queue.pop_first();
+        }
+        None
+    }
 }
 
 pub(super) struct ClusterMesh {
@@ -310,6 +371,7 @@ impl Renderer {
         let keep_dist = crate::lod::near_cluster_coverage_blocks(load_radius_blocks);
         let in_range = |cp: &ClusterPos| chunk_dist(cp) <= keep_dist;
 
+        self.mesh_candidates.refresh(world, center, detail_radius_blocks, load_radius_blocks);
         self.stale_clusters.clear();
         for pos in refined {
             for dz in -1..=1 {
@@ -338,6 +400,7 @@ impl Renderer {
         let mut shadows_stale = false;
         let mut geometry_changed = false;
         for cp in self.stale_clusters.drain(..) {
+            self.mesh_candidates.enqueue(cp);
             self.pending_uploads.retain(|upload| upload.cp != cp);
             if let Some(Some(m)) = self.clusters.remove(&cp) {
                 if in_range(&cp) {
@@ -387,26 +450,19 @@ impl Renderer {
             if i > 0 && Instant::now() >= deadline {
                 break;
             }
-            let Some(cp) = nearest_ready_cluster(center, keep_dist, |cp| {
+            let Some((cp, idx)) = self.mesh_candidates.next_ready(|cp| {
                 if self.clusters.contains_key(&cp)
                     || self.pending_uploads.iter().any(|upload| upload.cp == cp)
                 {
-                    return false;
+                    return None;
                 }
                 let idx = match self.partial.get(&cp) {
-                    Some(p) => match p
-                        .meshed
-                        .iter()
-                        .zip(p.pending.iter())
-                        .position(|(&done, &pending)| !done && !pending)
-                    {
-                        Some(idx) => idx,
-                        None => return false,
-                    },
+                    Some(p) => p.meshed.iter().zip(&p.pending)
+                        .position(|(&done, &pending)| !done && !pending)?,
                     None => 0,
                 };
                 let pos = cp.chunk_at(idx);
-                world.slot(pos).is_some() && world.has_neighbors(pos)
+                (world.slot(pos).is_some() && world.has_neighbors(pos)).then_some(idx)
             }) else {
                 break;
             };
@@ -424,24 +480,11 @@ impl Renderer {
                 }
             };
 
-            let idx = {
-                let Some(p) = self.partial.get(&cp) else { break };
-                match p
-                    .meshed
-                    .iter()
-                    .zip(p.pending.iter())
-                    .position(|(&done, &pending)| !done && !pending)
-                {
-                    Some(idx) => idx,
-                    None => break,
-                }
-            };
-
             let pos = cp.chunk_at(idx);
             let origin = cp.origin();
             let snapshot_start = Instant::now();
             let Some(snapshot) = mesher::snapshot(world, pos, origin, step) else {
-                log::warn!("????? {:?} ??????", pos);
+                log::warn!("聚簇快照构建失败: {pos:?}");
                 break;
             };
             self.mesh_build_ms += snapshot_start.elapsed().as_secs_f32() * 1000.0;
@@ -563,6 +606,7 @@ impl Renderer {
                 &p.vertices,
                 &indices,
             ) else {
+                self.mesh_candidates.enqueue(cp);
                 log::warn!("聚簇 {cp:?} 超出共享页大小，跳过上传");
                 return;
             };
@@ -605,6 +649,31 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mesh_candidates_sleep_until_neighbor_publication_and_retry_on_budget_pressure() {
+        let mut world = World::new(42);
+        let mut candidates = MeshCandidates::default();
+        let center = ClusterPos { x: 0, z: 0 };
+        candidates.refresh(&world, center, 0, 256);
+        assert_eq!(candidates.next_ready(|_| None), None);
+        candidates.refresh(&world, center, 0, 256);
+        assert!(candidates.queue.is_empty());
+
+        world.stream(ChunkPos::new(0, 0), 0, 0, 1, 0, Instant::now() + Duration::from_secs(5));
+        candidates.refresh(&world, center, 0, 256);
+        assert_eq!(candidates.queue.len(), 4);
+        let diagonal = ClusterPos { x: -1, z: -1 };
+        for _ in 0..2 {
+            assert_eq!(
+                candidates.next_ready(|cp| (cp == diagonal).then_some(0)),
+                Some((diagonal, 0))
+            );
+        }
+        candidates.refresh(&world, diagonal, 0, 256);
+        assert_eq!(candidates.next_ready(|_| Some(0)), Some((diagonal, 0)));
+        assert!(candidates.queue.len() > 4);
+    }
 
     #[test]
     fn cave_section_bounds_exclude_empty_space_and_other_sections() {

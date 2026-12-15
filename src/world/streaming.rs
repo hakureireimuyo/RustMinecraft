@@ -257,6 +257,8 @@ pub(super) struct StreamState {
     active: HashMap<ChunkPos, ActiveTask>,
     // Cancelled workers retain their slots and bytes until the result arrives.
     retiring: HashMap<u64, usize>,
+    published: VecDeque<ChunkPos>,
+    publication_count: u64,
     reserved_bytes: usize,
     max_reserved_bytes_seen: usize,
     io_in_flight: usize,
@@ -297,6 +299,8 @@ impl StreamState {
             pending: 0,
             active: HashMap::new(),
             retiring: HashMap::new(),
+            published: VecDeque::new(),
+            publication_count: 0,
             reserved_bytes: 0,
             max_reserved_bytes_seen: 0,
             io_in_flight: 0,
@@ -1141,6 +1145,14 @@ impl World {
         refined
     }
 
+    /// 返回游标之后的页。渲染器落后超过历史窗口时需重新检查整个视野。
+    pub(crate) fn published_since(&self, cursor: &mut u64) -> Option<impl Iterator<Item = ChunkPos> + '_> {
+        let count = self.stream.publication_count.wrapping_sub(*cursor);
+        *cursor = self.stream.publication_count;
+        let start = self.stream.published.len().checked_sub(usize::try_from(count).ok()?)?;
+        Some(self.stream.published.range(start..).copied())
+    }
+
     pub(super) fn insert_slot(&mut self, pos: ChunkPos, slot: ChunkSlot) {
         self.memory_bytes += slot.byte_size();
         match slot.kind() {
@@ -1148,6 +1160,11 @@ impl World {
             ChunkKind::Surface => self.surface_count += 1,
         }
         self.chunks.insert(pos, slot);
+        if self.stream.published.len() == 1024 {
+            self.stream.published.pop_front();
+        }
+        self.stream.published.push_back(pos);
+        self.stream.publication_count = self.stream.publication_count.wrapping_add(1);
     }
 
     /// 同步批处理入口：预览、bake 和需要确定顺序的工具仍一次生成一批。
