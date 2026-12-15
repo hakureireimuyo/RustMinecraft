@@ -145,8 +145,8 @@ fn mesa_renders_vertical_stone_cliffs_at_multiple_distances() {
         assert!(
             mesh.vertices.chunks_exact(4).any(|q| {
                 q[0].packed & 7 == 4
-                    && q[2].pos[1] == 262
-                    && q[0].pos[1] < 200
+                    && (135..=160).contains(&q[2].pos[1])
+                    && q[2].pos[1] >= q[0].pos[1] + 2
                     && (q[0].packed >> 8) as u16 == block::STONE
                     && q.iter().all(|v| v.pos[2] == q[0].pos[2])
             }),

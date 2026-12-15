@@ -36,20 +36,16 @@ pub(super) fn mesa(seed: u32, noise: &Perlin, x: f32, z: f32) -> Option<f32> {
     // 大尺度侵蚀形成突出岬角，小尺度侵蚀打断崖线。两层岩壁共用轮廓。
     let lobes = noise.get(x / 86.0 + 3.7, z / 86.0 - 18.3);
     let notches = noise.get(x / 34.0 - 51.6, z / 34.0 + 7.8);
-    let radius = (u * u + v * v).sqrt() + 0.28 * lobes + 0.09 * notches;
+    let radius = (u * u + v * v).sqrt() + 0.14 * lobes + 0.045 * notches;
     if radius >= 1.36 {
         return None;
     }
-    let summit = 276.0 + (hash >> 28) as f32 * 2.0;
-    let shelf = summit - 42.0;
-    let rim = 0.64 + 0.16 * notches;
-    let height = if radius < rim {
-        summit
-    } else if radius < 1.0 {
-        shelf
-    } else {
-        (shelf - 78.0) * (1.0 - smoothstep(radius, 1.0, 1.36))
-    };
+    // 相对当地地面抬升。崖脚与台面平滑衔接，只在两条岩层边界留短崖。
+    let rim = 0.55 + 0.08 * notches;
+    let summit = 12.0 + (hash >> 28) as f32 * 0.5;
+    let height = 22.0 * (1.0 - smoothstep(radius, 0.82, 1.36))
+        + 15.0 * (1.0 - smoothstep(radius, 0.93, 0.99))
+        + summit * (1.0 - smoothstep(radius, rim, rim + 0.08));
     Some(height * (1.0 - smoothstep(distance_sq, 210.0 * 210.0, 240.0 * 240.0)))
 }
 

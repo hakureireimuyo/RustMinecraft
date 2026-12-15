@@ -650,8 +650,8 @@ fn terrain_truth_512(seed: u32) -> (u64, u64) {
 fn frozen_terrain_truth_512_matches_baseline() {
     // 区域山地生成基线，种子、采样坐标与摘要算法见上方常量。
     const EXPECTED: [(u32, u64, u64); 2] = [
-        (42, 0xa56b_5775_951c_d436, 0x5981_1056_1120_15fa),
-        (999, 0x0df7_d1f0_a4a0_5b26, 0x8c08_830d_337e_cdf3),
+        (42, 0x907e_ea39_5830_3166, 0x0619_42bc_dd37_9024),
+        (999, 0x0df7_d1f0_a4a0_5b26, 0x2c41_2440_9a1f_605e),
     ];
     let actual: Vec<_> = EXPECTED
         .iter()

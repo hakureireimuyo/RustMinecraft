@@ -7,8 +7,7 @@
 //! ```
 //!
 //! 想折出悬垂，等值面必须在竖直方向多值，也就是 `|dWobble/dy| > 1`。
-//! 所以噪声的竖直波长必须明显小于位移幅度：这里位移约 ±14 方块、竖直尺度 12 方块。
-//! 水平尺度取得大得多（80 方块），悬崖和拱洞才是连贯的形体而不是噪点。
+//! 普通地面只做小幅扰动，岩层发育区才使用足以形成悬垂的振幅。
 //!
 //! # 为什么按粗网格采样
 //!
@@ -48,7 +47,7 @@ const MAX_DISPLACEMENT: f32 = 16.0;
 pub(super) const BAND: usize = 18;
 
 /// 水平特征尺度大一些，保证形体连贯。
-const HORIZONTAL_SCALE: f32 = 80.0;
+const HORIZONTAL_SCALE: f32 = 128.0;
 /// 竖直特征尺度要小到让 `|dWobble/dy|` 超过 1，否则只能得到起伏而折不出悬垂。
 const VERTICAL_SCALE: f32 = 12.0;
 
@@ -186,7 +185,9 @@ fn displacement(noise: &Perlin, x: f32, y: f32, z: f32) -> f32 {
     // 每层加不同的相位偏移，避免两个八度在格点上重合出条纹（同 noise.rs 的 fbm）。
     let base = noise.get3(sx + 11.3, sy - 21.8, sz + 38.4);
     let detail = noise.get3(sx * 2.0 - 47.1, sy * 2.0 + 63.7, sz * 2.0 - 14.2);
-    ((base + 0.5 * detail) / 1.5 * AMPLITUDE).clamp(-MAX_DISPLACEMENT, MAX_DISPLACEMENT)
+    let rock = noise.get(x / 380.0 - 13.7, z / 380.0 + 4.3);
+    let strength = 0.16 + 0.84 * super::density::smoothstep(rock, 0.22, 0.56);
+    ((base + 0.5 * detail) / 1.5 * AMPLITUDE * strength).clamp(-MAX_DISPLACEMENT, MAX_DISPLACEMENT)
 }
 
 #[cfg(test)]
@@ -231,7 +232,7 @@ mod tests {
         let (mut overhangs, mut columns) = (0, 0);
         for chunk_z in -8..8 {
             for chunk_x in -8..8 {
-                let (ox, oz) = (chunk_x * 16, chunk_z * 16);
+                let (ox, oz) = (chunk_x * 160, chunk_z * 160);
                 let mut volume = Volume::new(&noise, ox, oz, DEFAULT_WORLD_HEIGHT);
                 let mut ranges = Vec::new();
                 let lo = (SURFACE as usize).saturating_sub(BAND);
@@ -246,7 +247,7 @@ mod tests {
             }
         }
         assert!(
-            overhangs > columns / 100,
+            (columns / 1000..columns / 20).contains(&overhangs),
             "16x16 区块里只有 {overhangs}/{columns} 列出现悬垂"
         );
     }

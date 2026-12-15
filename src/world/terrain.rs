@@ -83,7 +83,7 @@ impl Terrain {
         let r = landforms::sample(&self.noise, self.config.persistence, x, z);
         let mut height = r.height;
         if let Some(plateau) = features::mesa(self.config.seed, &self.noise, x, z) {
-            height = height.max(plateau);
+            height += plateau;
         }
         (
             (height.round() as usize).clamp(1, self.config.height - 1),

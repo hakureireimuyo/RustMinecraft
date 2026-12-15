@@ -1,5 +1,30 @@
 mod cave_lod;
 
+#[test]
+fn metre_scale_relief() {
+    let mut changes = [Vec::new(), Vec::new(), Vec::new()];
+    for seed in [42, 999, WORLD_SEED] {
+        let terrain = Terrain::new(TerrainConfig::from_seed(seed));
+        for z in (-4096..4096).step_by(64) {
+            for x in (-4096..4096).step_by(64) {
+                let h = |x, z| terrain.ground_height(x as f32, z as f32);
+                let base = h(x, z);
+                for (samples, distance) in changes.iter_mut().zip([16, 100, 1000]) {
+                    samples.push(base.abs_diff(h(x + distance, z)));
+                    samples.push(base.abs_diff(h(x, z + distance)));
+                }
+            }
+        }
+    }
+    for ((samples, distance), (median, upper)) in changes.iter_mut().zip([16, 100, 1000])
+        .zip([(0..=2, 6), (2..=8, 30), (18..=45, 140)]) {
+        samples.sort_unstable();
+        let percentiles = [50, 90, 95, 99].map(|p| samples[samples.len() * p / 100]);
+        println!("{distance} m: {percentiles:?}");
+        assert!(median.contains(&percentiles[0]) && percentiles[2] <= upper);
+    }
+}
+
     use super::*;
     use crate::world::block;
     use crate::world::vegetation::{
@@ -12,9 +37,10 @@ mod cave_lod;
         let heights: Vec<_> = (-474..=-300)
             .map(|z| terrain.ground_height(-554.0, z as f32))
             .collect();
-        assert_eq!(heights[0], 304);
-        assert!(heights.windows(2).any(|pair| pair == [304, 262]));
-        assert!(heights.windows(2).any(|pair| pair[0] == 262 && pair[1] < 200));
+        assert_eq!(heights[0], 178);
+        assert!(heights.windows(2).all(|pair| pair[0].abs_diff(pair[1]) <= 4));
+        assert!(heights[72] >= heights[82] + 15);
+        assert!(heights[137] >= heights[147] + 15);
     }
 
     #[test]
@@ -216,7 +242,8 @@ mod cave_lod;
                         let h =
                             terrain.ground_height((ox + x as i32) as f32, (oz + z as i32) as f32);
                         let spans = surface.column(x, z);
-                        let top = spans.last().map_or(0, |span| span.end as usize);
+                        let top = spans.iter().rev().find(|span| span.base == block::STONE)
+                            .map_or(0, |span| span.end as usize);
                         // 扰动只是折出少量悬垂，不应该把每列切成很多段。
                         assert!(spans.len() <= 6, "{spans:?}");
                         columns += 1;
@@ -226,21 +253,9 @@ mod cave_lod;
                 }
             }
         }
-        // 3D 扰动让表面在两个方向上都偏离高度场；抬高的列更多，因为最高实心
-        // 取的是整个扫描带里的局部极值，这是这种「表面位移」写法的固有偏置。
-        assert!(
-            raised + lowered > columns / 3,
-            "只有 {} / {columns} 列被扰动",
-            raised + lowered
-        );
-        assert!(
-            lowered > columns / 10,
-            "只有 {lowered}/{columns} 列被扰动压低"
-        );
-        assert!(
-            raised > columns / 10,
-            "只有 {raised}/{columns} 列被扰动抬高"
-        );
+        // 普通地面应以小幅扰动为主，仍允许少量岩层抬升和下陷。
+        assert!(raised > 0 && lowered > 0 && raised + lowered < columns / 5,
+            "raised={raised} lowered={lowered} columns={columns}");
     }
 
     #[test]

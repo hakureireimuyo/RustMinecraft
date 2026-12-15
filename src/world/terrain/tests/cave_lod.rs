@@ -27,23 +27,23 @@ fn tile_ranges(terrain: &Terrain, x: i32, z: i32) -> Vec<std::ops::Range<u16>> {
 #[test]
 fn cave_reference_profiles() {
     let terrain = Terrain::new(TerrainConfig::from_seed(42));
-    assert!(connected(&terrain, -270, -207));
-    assert_eq!(gap_at(&terrain, -266, 270), Some(124..172));
-    assert_eq!(tile_ranges(&terrain, -266, 270), [0..124, 172..174]);
+    assert!(connected(&terrain, -1542, -1519));
+    assert_eq!(gap_at(&terrain, 542, -1814), Some(53..106));
+    assert_eq!(tile_ranges(&terrain, 542, -1814), [0..53, 106..109]);
     assert_eq!(
-        page_ranges(&terrain, -266, 270, ColumnStep::Two),
-        [0..124, 172..174]
+        page_ranges(&terrain, 542, -1814, ColumnStep::Two),
+        [0..53, 106..109]
     );
-    assert_eq!(tile_ranges(&terrain, -270, -207), [0..153]);
-    assert!(features::cave(42, 741., -1886., 170, true).is_some());
-    assert_eq!(gap_at(&terrain, 741, -1886), None);
+    assert_eq!(tile_ranges(&terrain, -1542, -1519), [0..58]);
+    assert!(features::cave(42, -233., -1000., 170, true).is_some());
+    assert_eq!(gap_at(&terrain, -233, -1000), None);
     for (x, z, expected) in [
-        (-271, -207, vec![0..153, 169..200]), // roofed chamber
-        (-270, -207, vec![0..153]),           // vertical entrance
-        (-266, 270, vec![0..124, 172..174]),  // displacement above the shaft
-        (-10184, -15632, vec![0..95, 97..143, 355..386]), // island above a chamber
-        (741, -1886, vec![0..173]),           // protected ground
-        (-160, 0, vec![0..83]),               // negative candidate boundary
+        (-1543, -1519, vec![0..58, 74..104]), // roofed chamber
+        (-1542, -1519, vec![0..58]),           // vertical entrance
+        (542, -1814, vec![0..53, 106..109]),  // displacement above the shaft
+        (-15912, -21976, vec![0..58, 66..112, 365..381]), // island above a chamber
+        (-233, -1000, vec![0..128]),           // protected ground
+        (-160, 0, vec![0..104]),               // negative candidate boundary
     ] {
         let exact = page_ranges(&terrain, x, z, ColumnStep::Exact);
         assert_eq!(exact, expected, "({x},{z})");
@@ -60,7 +60,7 @@ fn far_caves_match_undisturbed_ground_and_preserve_island_layers() {
         ..TerrainConfig::from_seed(42)
     });
     let mut spans = Vec::new();
-    for (x, z) in [(-271, -207), (-270, -207), (741, -1886), (-160, 0)] {
+    for (x, z) in [(-1543, -1519), (-1542, -1519), (-233, -1000), (-160, 0)] {
         let page = terrain.generate_surface(ChunkPos::from_block(x, z));
         let exact = page.column(ChunkPos::local_x(x), ChunkPos::local_z(z));
         terrain.sample_far_column(x as f32, z as f32, 1, &mut spans);
@@ -70,17 +70,17 @@ fn far_caves_match_undisturbed_ground_and_preserve_island_layers() {
             page_ranges(&terrain, x, z, ColumnStep::Exact)
         );
     }
-    let coarse = terrain.generate_far_surface(ChunkPos::from_block(-270, -207), ColumnStep::Two);
-    let column = |x| coarse.column(ChunkPos::local_x(x), ChunkPos::local_z(-207));
-    assert_eq!(column(-270).len(), 1);
-    assert_eq!(column(-270)[0].material(152), block::STONE);
-    assert_eq!(column(-270)[0].end, 153);
-    assert_eq!(column(-271).len(), 2);
-    assert_eq!(column(-271)[1].start, 168);
-    assert_eq!(column(-271)[1].material(199), block::GRASS);
+    let coarse = terrain.generate_far_surface(ChunkPos::from_block(-1542, -1519), ColumnStep::Two);
+    let column = |x| coarse.column(ChunkPos::local_x(x), ChunkPos::local_z(-1519));
+    assert_eq!(column(-1542).len(), 1);
+    assert_eq!(column(-1542)[0].material(57), block::STONE);
+    assert_eq!(column(-1542)[0].end, 58);
+    assert_eq!(column(-1543).len(), 2);
+    assert_eq!(column(-1543)[1].start, 74);
+    assert_eq!(column(-1543)[1].material(103), block::GRASS);
     assert_eq!(
-        tile_ranges(&terrain, -10184, -15632),
-        [0..95, 97..144, 356..386]
+        tile_ranges(&terrain, -15912, -21976),
+        [0..58, 66..111, 365..381]
     );
 }
 
@@ -94,18 +94,18 @@ fn wide_cells_preserve_the_chamber_and_signal_a_missed_shaft() {
     let terrain = Terrain::new(TerrainConfig::from_seed(42));
     let mut spans = Vec::new();
     for step in [8, 16, 32, 64, 128] {
-        assert!(!terrain.sample_far_column(-270.0, -207.0, step, &mut spans));
+        assert!(!terrain.sample_far_column(-1542.0, -1519.0, step, &mut spans));
         assert_eq!(spans.len(), 2);
-        assert_eq!(spans[0].end, 153);
-        assert_eq!(spans[1].end, 201);
+        assert_eq!(spans[0].end, 58);
+        assert_eq!(spans[1].end, 104);
     }
-    let key = tile::TileKey::new(3, -2, -1);
+    let key = tile::TileKey::new(3, -7, -6);
     let mut summary = terrain.tile_summary(key);
     assert_eq!(summary.error.entrance_error, 6);
     // Isolate the entrance signal from other relief in this tile.
     summary.error.max_height_delta = 0;
     let mut config = tile::TileSelectionConfig {
-        camera: [-512.0, 100.0, 1500.0],
+        camera: [-1600.0, 100.0, 220.0],
         viewport_height_px: 1080.0,
         vertical_fov_rad: 70.0f32.to_radians(),
         view_radius_blocks: 4096.0,
@@ -119,7 +119,7 @@ fn wide_cells_preserve_the_chamber_and_signal_a_missed_shaft() {
     assert!(!tile::tile_needs_refine(&config, 770.0, key, &summary));
     summary.error.max_height_delta = 166;
     assert!(!tile::tile_needs_refine(&config, 770.0, key, &summary));
-    config.camera[2] = 1500.0;
+    config.camera[2] = 220.0;
     summary.error.entrance_error = 0;
     assert!(tile::tile_needs_refine(&config, 770.0, key, &summary));
 }
@@ -261,7 +261,7 @@ fn cave_sampling_survey() {
         "candidates={} open={open} steps={STEPS:?} hits={hits:?} direct={direct_hits:?}",
         shafts.len()
     );
-    assert_eq!((shafts.len(), open), (16, 11));
-    assert_eq!(hits, [11, 11, 11, 7, 1, 0]);
-    assert_eq!(direct_hits, [10, 10, 10, 6, 1, 0]);
+    assert_eq!((shafts.len(), open), (13, 5));
+    assert_eq!(hits, [5, 5, 5, 2, 1, 0]);
+    assert_eq!(direct_hits, [4, 3, 3, 1, 0, 0]);
 }
