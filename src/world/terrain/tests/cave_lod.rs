@@ -47,6 +47,37 @@ fn cave_reference_profiles() {
     }
 }
 
+#[test]
+fn far_caves_match_undisturbed_ground_and_preserve_island_layers() {
+    let terrain = Terrain::new(TerrainConfig {
+        wobble: false,
+        ..TerrainConfig::from_seed(42)
+    });
+    let mut spans = Vec::new();
+    for (x, z) in [(-271, -207), (-270, -207), (741, -1886), (-160, 0)] {
+        let page = terrain.generate_surface(ChunkPos::from_block(x, z));
+        let exact = page.column(ChunkPos::local_x(x), ChunkPos::local_z(z));
+        terrain.sample_far_column(x as f32, z as f32, &mut spans);
+        assert_eq!(spans, exact, "({x},{z})");
+        assert_eq!(
+            tile_ranges(&terrain, x, z),
+            page_ranges(&terrain, x, z, ColumnStep::Exact)
+        );
+    }
+    let coarse = terrain.generate_far_surface(ChunkPos::from_block(-270, -207), ColumnStep::Two);
+    let column = |x| coarse.column(ChunkPos::local_x(x), ChunkPos::local_z(-207));
+    assert_eq!(column(-270).len(), 1);
+    assert_eq!(column(-270)[0].material(152), block::STONE);
+    assert_eq!(column(-270)[0].end, 153);
+    assert_eq!(column(-271).len(), 2);
+    assert_eq!(column(-271)[1].start, 168);
+    assert_eq!(column(-271)[1].material(199), block::GRASS);
+    assert_eq!(
+        tile_ranges(&terrain, -10184, -15632),
+        [0..95, 97..144, 356..386]
+    );
+}
+
 fn gap_at(terrain: &Terrain, x: i32, z: i32) -> Option<std::ops::Range<usize>> {
     let (height, allowed) = terrain.relief(x as f32, z as f32);
     features::cave(terrain.config.seed, x as f32, z as f32, height, allowed)

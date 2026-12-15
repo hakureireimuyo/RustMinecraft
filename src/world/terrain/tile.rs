@@ -19,11 +19,11 @@ use crate::world::block::{self, BlockId};
 use crate::world::scene::Scene;
 use crate::world::surface::SolidSpan;
 
-use super::{ISLAND_GAP, Terrain};
+use super::Terrain;
 
 const GRID: usize = TILE_SAMPLE_CELLS + 1;
 const MAX_GRID_LAYERS: usize = 4;
-pub const TILE_SUMMARY_VERSION: u16 = 2;
+pub const TILE_SUMMARY_VERSION: u16 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TileKey {
@@ -410,16 +410,7 @@ impl TileColumnSampler for GeneratedSampler<'_> {
     }
 
     fn sample(&self, wx: f32, wz: f32, out: &mut Vec<SolidSpan>) {
-        out.clear();
-        let height = self.0.ground_height(wx, wz);
-        push_span(out, 0, height, true);
-        if let Some((center, thickness)) = self.0.island_envelope(wx, wz) {
-            let lo = ((center - thickness / 0.72).floor() as usize + 1)
-                .max(height + ISLAND_GAP);
-            let hi = ((center + thickness / 1.5).ceil() as usize)
-                .min(self.0.config.height);
-            push_span(out, lo, hi, true);
-        }
+        self.0.sample_far_column(wx, wz, out);
     }
 }
 
@@ -436,17 +427,6 @@ impl TileColumnSampler for SceneSampler<'_> {
     fn sample(&self, wx: f32, wz: f32, out: &mut Vec<SolidSpan>) {
         out.clear();
         out.extend_from_slice(self.scene.column(wx.floor() as i32, wz.floor() as i32));
-    }
-}
-
-fn push_span(spans: &mut Vec<SolidSpan>, start: usize, end: usize, grassy: bool) {
-    if start < end {
-        spans.push(SolidSpan {
-            start: u16::try_from(start).expect("世界高度不超过 u16"),
-            end: u16::try_from(end).expect("世界高度不超过 u16"),
-            base: block::STONE,
-            grassy,
-        });
     }
 }
 

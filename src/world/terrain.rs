@@ -1,5 +1,5 @@
 //! 地表由平原、高原、山脊和谷线共同塑形；稀疏洞室按地貌筛选，空岛单独选址。
-//! 默认近远景共用精确区间；生成 LOD 实验以稀疏列保留地面与空岛主体。
+//! 粗生成页与远景瓦片共享地面、洞穴减法和空岛包络。
 
 use crate::units::DEFAULT_WORLD_HEIGHT;
 use crate::world::block::{self, BlockId};
@@ -98,24 +98,31 @@ impl Terrain {
         let (ox, oz) = pos.origin();
         let mut surface = SurfaceChunk::at_step(step);
         let step = step as usize;
-        let mut spans = Vec::with_capacity(2);
+        let mut spans = Vec::with_capacity(3);
         for z in (0..GENERATION_PAGE_Z).step_by(step) {
             for x in (0..GENERATION_PAGE_X).step_by(step) {
                 let wx = (ox + x as i32) as f32 + (step - 1) as f32 * 0.5;
                 let wz = (oz + z as i32) as f32 + (step - 1) as f32 * 0.5;
-                let height = self.ground_height(wx, wz);
-                spans.clear();
-                push_span(&mut spans, 0, height, true);
-                if let Some((center, thickness)) = self.island_envelope(wx, wz) {
-                    let lo =
-                        ((center - thickness / 0.72).floor() as usize + 1).max(height + ISLAND_GAP);
-                    let hi = ((center + thickness / 1.5).ceil() as usize).min(self.config.height);
-                    push_span(&mut spans, lo, hi, true);
-                }
+                self.sample_far_column(wx, wz, &mut spans);
                 surface.push_column(&spans);
             }
         }
         surface
+    }
+
+    fn sample_far_column(&self, wx: f32, wz: f32, spans: &mut Vec<SolidSpan>) {
+        let (height, caves_allowed) = self.relief(wx, wz);
+        spans.clear();
+        push_span(spans, 0, height, true);
+        if let Some(gap) = features::cave(self.config.seed, wx, wz, height, caves_allowed) {
+            carve(spans, gap);
+        }
+        // 岛底间距以挖洞前的基准高度计算，避免岛体随洞底下沉。
+        if let Some((center, thickness)) = self.island_envelope(wx, wz) {
+            let lo = ((center - thickness / 0.72).floor() as usize + 1).max(height + ISLAND_GAP);
+            let hi = ((center + thickness / 1.5).ceil() as usize).min(self.config.height);
+            push_span(spans, lo, hi, true);
+        }
     }
 
     fn island_envelope(&self, wx: f32, wz: f32) -> Option<(f32, f32)> {

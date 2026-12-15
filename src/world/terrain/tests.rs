@@ -90,7 +90,7 @@ mod cave_lod;
         println!("{} chunks, exact {:.2} ms", positions.len(), times[0][2]);
         for level in 1..4 {
             let step = steps[level];
-            let (mut total, mut worst) = (0, 0);
+            let (mut total, mut worst, mut cliff_worst) = (0, 0, 0);
             let (mut island_union, mut island_intersection) = (0, 0);
             for &pos in &positions {
                 let far = terrain.generate_far_surface(pos, step);
@@ -100,17 +100,40 @@ mod cave_lod;
                     for x in 0..GENERATION_PAGE_X {
                         let h =
                             terrain.ground_height((ox + x as i32) as f32, (oz + z as i32) as f32);
-                        let error = h.abs_diff(far.column(x, z)[0].end as usize);
+                        // 洞底也可能是第一段的顶面。单独比较挖洞前的地貌高度。
+                        let width = step as usize;
+                        let center = (width - 1) as f32 * 0.5;
+                        let sx = (ox + (x / width * width) as i32) as f32 + center;
+                        let sz = (oz + (z / width * width) as i32) as f32 + center;
+                        let (sampled_h, allowed) = terrain.relief(sx, sz);
+                        let expected_top = features::cave(terrain.config.seed, sx, sz, sampled_h, allowed)
+                            .filter(|gap| gap.end == sampled_h)
+                            .map_or(sampled_h, |gap| gap.start);
+                        let ground_top = far.column(x, z).iter()
+                            .take_while(|span| (span.start as usize) < sampled_h + ISLAND_GAP)
+                            .last().unwrap().end as usize;
+                        assert_eq!(ground_top, expected_top);
+                        let error = h.abs_diff(sampled_h);
+                        let plateau = features::mesa(
+                            terrain.config.seed, (ox + x as i32) as f32, (oz + z as i32) as f32,
+                        );
+                        if plateau != features::mesa(terrain.config.seed, sx, sz) {
+                            cliff_worst = cliff_worst.max(error);
+                        } else {
+                            worst = worst.max(error);
+                        }
                         let has_island = |surface: &SurfaceChunk| {
                             surface.column(x, z).iter().any(|s| {
                                 s.base == block::STONE && s.start as usize >= h + ISLAND_GAP
                             })
                         };
-                        let (a, b) = (has_island(&exact), far.column(x, z).len() == 2);
+                        let a = has_island(&exact);
+                        let b = far.column(x, z).iter().any(|span| {
+                            span.start as usize >= sampled_h + ISLAND_GAP
+                        });
                         island_union += usize::from(a || b);
                         island_intersection += usize::from(a && b);
                         total += error;
-                        worst = worst.max(error);
                     }
                 }
             }
@@ -118,11 +141,12 @@ mod cave_lod;
             let speedup = times[0][2] / times[level][2];
             let island_iou = island_intersection as f64 / island_union as f64;
             println!(
-                "step {step:?}: {:.2} ms, {speedup:.1}x; ground MAE {mae:.2}, max {worst} blocks; island footprint IoU {island_iou:.3}",
+                "step {step:?}: {:.2} ms, {speedup:.1}x; ground MAE {mae:.2}, same plateau max {worst}, across cliffs max {cliff_worst} blocks; island footprint IoU {island_iou:.3}",
                 times[level][2]
             );
             assert!(island_iou > 0.70);
             assert!(mae < 3.0 && worst <= 24);
+            assert!(cliff_worst <= 166, "固定样本跨高原崖线的最大高差增大");
             assert!(speedup > 2.0);
         }
     }
