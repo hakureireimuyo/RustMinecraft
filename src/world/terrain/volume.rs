@@ -82,8 +82,8 @@ impl<'a> Volume<'a> {
     /// 调用方给 `height ± BAND` 的范围即可：带底必然实心、带顶必然空气。
     pub(super) fn solid_ranges(
         &mut self,
-        x: usize,
-        z: usize,
+        x: f32,
+        z: f32,
         surface: f32,
         lo: usize,
         hi: usize,
@@ -127,13 +127,13 @@ impl<'a> Volume<'a> {
         hi: usize,
     ) -> Option<usize> {
         // 自下而上按格子扫，和 `solid_ranges` 一样每个格子只算一次插值。
-        let mut low = self.bilinear(x, z, lo / CELL_Y);
+        let mut low = self.bilinear(x as f32, z as f32, lo / CELL_Y);
         let mut y = lo;
         let mut top = None;
         while y < hi {
             let level = y / CELL_Y;
             let cell_end = ((level + 1) * CELL_Y).min(hi);
-            let high = self.bilinear(x, z, level + 1);
+            let high = self.bilinear(x as f32, z as f32, level + 1);
             for yy in y..cell_end {
                 let t = (yy % CELL_Y) as f32 / CELL_Y as f32;
                 if surface + low + (high - low) * t > yy as f32 {
@@ -146,12 +146,10 @@ impl<'a> Volume<'a> {
         top
     }
 
-    fn bilinear(&mut self, x: usize, z: usize, level: usize) -> f32 {
-        let (gx, gz) = (x / CELL_X, z / CELL_Z);
-        let (tx, tz) = (
-            (x % CELL_X) as f32 / CELL_X as f32,
-            (z % CELL_Z) as f32 / CELL_Z as f32,
-        );
+    fn bilinear(&mut self, x: f32, z: f32, level: usize) -> f32 {
+        let (u, v) = (x / CELL_X as f32, z / CELL_Z as f32);
+        let (gx, gz) = (u as usize, v as usize);
+        let (tx, tz) = (u - gx as f32, v - gz as f32);
         let (nx, nz) = ((gx + 1).min(GRID_X - 1), (gz + 1).min(GRID_Z - 1));
         let layer = self.layer(level);
         let near_row = layer[gz];
@@ -219,8 +217,8 @@ mod tests {
         for level in [0, 7, 26, 45, 64] {
             for z in 0..GENERATION_PAGE_Z {
                 assert_eq!(
-                    left.bilinear(GENERATION_PAGE_X, z, level),
-                    right.bilinear(0, z, level)
+                    left.bilinear(GENERATION_PAGE_X as f32, z as f32, level),
+                    right.bilinear(0.0, z as f32, level)
                 );
             }
         }
@@ -240,7 +238,7 @@ mod tests {
                 let hi = (SURFACE as usize) + BAND;
                 for z in 0..GENERATION_PAGE_Z {
                     for x in 0..GENERATION_PAGE_X {
-                        volume.solid_ranges(x, z, SURFACE, lo, hi, &mut ranges);
+                        volume.solid_ranges(x as f32, z as f32, SURFACE, lo, hi, &mut ranges);
                         columns += 1;
                         overhangs += usize::from(ranges.len() > 1);
                     }
@@ -263,7 +261,7 @@ mod tests {
         let hi = (SURFACE as usize) + BAND;
         for z in 0..GENERATION_PAGE_Z {
             for x in 0..GENERATION_PAGE_X {
-                volume.solid_ranges(x, z, SURFACE, lo, hi, &mut ranges);
+                volume.solid_ranges(x as f32, z as f32, SURFACE, lo, hi, &mut ranges);
                 assert!(ranges.windows(2).all(|pair| pair[0].end <= pair[1].start));
                 assert!(
                     ranges

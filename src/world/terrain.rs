@@ -115,13 +115,38 @@ impl Terrain {
         spans.clear();
         push_span(spans, 0, height, true);
         if let Some(gap) = features::cave(self.config.seed, wx, wz, height, caves_allowed) {
+            let shaft = gap.end == height;
             carve(spans, gap);
+            if shaft && self.config.wobble {
+                self.append_shaft_roof(wx, wz, height, spans);
+            }
         }
         // 岛底间距以挖洞前的基准高度计算，避免岛体随洞底下沉。
         if let Some((center, thickness)) = self.island_envelope(wx, wz) {
-            let lo = ((center - thickness / 0.72).floor() as usize + 1).max(height + ISLAND_GAP);
+            let lo = ((center - thickness / 0.72).floor() as usize + 1)
+                .max(height + ISLAND_GAP)
+                .max(spans.last().unwrap().end as usize);
             let hi = ((center + thickness / 1.5).ceil() as usize).min(self.config.height);
             push_span(spans, lo, hi, true);
+        }
+    }
+
+    // 竖井只挖到基准高度。上方的扰动仍可能封住入口，按同一采样坐标检查。
+    fn append_shaft_roof(&self, wx: f32, wz: f32, height: usize, spans: &mut Vec<SolidSpan>) {
+        let (ox, oz) = ChunkPos::from_block(wx.floor() as i32, wz.floor() as i32).origin();
+        let mut volume = Volume::new(&self.noise, ox, oz, self.config.height);
+        let mut ranges = Vec::new();
+        volume.solid_ranges(
+            wx - ox as f32,
+            wz - oz as f32,
+            height as f32,
+            height,
+            (height + volume::BAND).min(self.config.height),
+            &mut ranges,
+        );
+        // 岩层只占一个摘要层，保留最低底面和最高顶面。
+        if let (Some(first), Some(last)) = (ranges.first(), ranges.last()) {
+            push_span(spans, first.start, last.end, true);
         }
     }
 
@@ -151,7 +176,7 @@ impl Terrain {
                     Some(volume) => {
                         let lo = height.saturating_sub(volume::BAND);
                         let hi = (height + volume::BAND).min(self.config.height);
-                        volume.solid_ranges(x, z, height as f32, lo, hi, &mut ranges);
+                        volume.solid_ranges(x as f32, z as f32, height as f32, lo, hi, &mut ranges);
                         push_span(&mut spans, 0, lo, false);
                         let top = ranges.len().saturating_sub(1);
                         for (index, range) in ranges.iter().enumerate() {

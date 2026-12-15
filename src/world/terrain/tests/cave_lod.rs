@@ -29,6 +29,12 @@ fn cave_reference_profiles() {
     let terrain = Terrain::new(TerrainConfig::from_seed(42));
     assert!(connected(&terrain, -270, -207));
     assert_eq!(gap_at(&terrain, -266, 270), Some(124..172));
+    assert_eq!(tile_ranges(&terrain, -266, 270), [0..124, 172..174]);
+    assert_eq!(
+        page_ranges(&terrain, -266, 270, ColumnStep::Two),
+        [0..124, 172..174]
+    );
+    assert_eq!(tile_ranges(&terrain, -270, -207), [0..153]);
     assert!(features::cave(42, 741., -1886., 170, true).is_some());
     assert_eq!(gap_at(&terrain, 741, -1886), None);
     for (x, z, expected) in [
@@ -156,7 +162,28 @@ fn cave_sampling_survey() {
     let mut hits = [0; STEPS.len()];
     let mut direct_hits = [0; STEPS.len()];
     let mut open = 0;
+    let mut checked = 0;
+    let mut roofs = 0;
+    let mut spans = Vec::new();
     for columns in shafts.values() {
+        for &(x, z) in columns {
+            let page = terrain.generate_surface(ChunkPos::from_block(x, z));
+            let exact = page.column(ChunkPos::local_x(x), ChunkPos::local_z(z));
+            terrain.sample_far_column(x as f32, z as f32, &mut spans);
+            let height = terrain.ground_height(x as f32, z as f32);
+            let roof = |column: &[SolidSpan]| {
+                let mut layers = column.iter().filter(|span| {
+                    span.base == block::STONE
+                        && (height..height + volume::BAND).contains(&(span.start as usize))
+                });
+                let first = layers.next()?;
+                Some(first.start..layers.last().unwrap_or(first).end)
+            };
+            let expected = roof(exact);
+            assert_eq!(roof(&spans), expected, "shaft ({x},{z})");
+            checked += 1;
+            roofs += usize::from(expected.is_some());
+        }
         if !columns.iter().any(|&(x, z)| connected(&terrain, x, z)) {
             continue;
         }
@@ -176,6 +203,7 @@ fn cave_sampling_survey() {
             direct_hits[i] += usize::from(direct.iter().any(on_grid));
         }
     }
+    println!("checked {checked} shaft columns, {roofs} with roofs");
     println!(
         "candidates={} open={open} steps={STEPS:?} hits={hits:?} direct={direct_hits:?}",
         shafts.len()

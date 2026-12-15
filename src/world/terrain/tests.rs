@@ -109,8 +109,9 @@ mod cave_lod;
                         let expected_top = features::cave(terrain.config.seed, sx, sz, sampled_h, allowed)
                             .filter(|gap| gap.end == sampled_h)
                             .map_or(sampled_h, |gap| gap.start);
+                        // 只比较基准高度以下的部分，竖井上方可能另有扰动岩层。
                         let ground_top = far.column(x, z).iter()
-                            .take_while(|span| (span.start as usize) < sampled_h + ISLAND_GAP)
+                            .take_while(|span| (span.start as usize) < sampled_h)
                             .last().unwrap().end as usize;
                         assert_eq!(ground_top, expected_top);
                         let error = h.abs_diff(sampled_h);
