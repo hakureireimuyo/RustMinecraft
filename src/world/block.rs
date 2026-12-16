@@ -19,6 +19,7 @@ pub const SAND: BlockId = 7;
 pub const BASALT: BlockId = 8;
 pub const SNOW: BlockId = 9;
 pub const ICE: BlockId = 10;
+pub const DRY_GRASS: BlockId = 11;
 
 pub struct BlockInfo {
     pub name: &'static str,
@@ -32,7 +33,7 @@ pub struct BlockInfo {
     pub light_emission: u8,
 }
 
-pub static INFO: [BlockInfo; 11] = [
+pub static INFO: [BlockInfo; 12] = [
     BlockInfo {
         name: "air",
         is_opaque: false,
@@ -105,6 +106,13 @@ pub static INFO: [BlockInfo; 11] = [
     },
     BlockInfo {
         name: "ice",
+        is_opaque: true,
+        blocks_sight: true,
+        light_attenuation: 15,
+        light_emission: 0,
+    },
+    BlockInfo {
+        name: "dry_grass",
         is_opaque: true,
         blocks_sight: true,
         light_attenuation: 15,

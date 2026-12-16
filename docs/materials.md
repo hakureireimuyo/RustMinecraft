@@ -2,7 +2,7 @@
 
 仓库附带[草地示例包](../assets/assets/pbr/exports/)。[资源定位器](../src/assets.rs)分别查找场景和材质。开发时优先读取 `assets/pbr/`，该目录缺失时才读取 `assets/assets/pbr/`。若本地已创建前者，可用 `MC_RESOURCE_PACK` 显式加载示例包。未绑定或解码失败的面使用无高度回退材质，着色器按方块 ID 显示纯色。
 
-程序和包唯一共享的材质标识是**稳定字符串方块 ID**，例如 `grass`。它来自[方块注册表](../src/world/block.rs)，不是内部整数、文件名、材质名或 GPU 层号。在 MC PBR v2 的 `blocks.json` 中，优先读 `blocks[].id`；旧 Blender 导出没有这个字段时，直接把原来的 `name` 当作 ID。提供 `id` 后，`name` 可以改为显示名。未知 ID 不参与绑定；包内六面的 `faces`、`face_exports` 和材质清单按导出规范互相引用即可。
+程序和包唯一共享的材质标识是**稳定字符串方块 ID**，例如 `grass` 或干草原的 `dry_grass`。它来自[方块注册表](../src/world/block.rs)，不是内部整数、文件名、材质名或 GPU 层号。`dry_grass` 未绑定时按顶面/侧面显示不同的纯色回退。在 MC PBR v2 的 `blocks.json` 中，优先读 `blocks[].id`；旧 Blender 导出没有这个字段时，直接把原来的 `name` 当作 ID。提供 `id` 后，`name` 可以改为显示名。未知 ID 不参与绑定；包内六面的 `faces`、`face_exports` 和材质清单按导出规范互相引用即可。
 
 开发时可用 `MC_RESOURCE_PACK` 指向任意外部导出目录，不必为每个工作树复制一份。游戏也会发现 `assets/pbr/` 下含有 `blocks.json` 的直接子目录；兼容已有的 base → local → exports 顺序，其他目录按名称排序，环境变量指定的包最后覆盖。未声明的面保留此前绑定，显式 null 显示回退色。启动日志和 `MaterialReport` 会列出实际资源根、已加载/跳过的包、绑定与回退面数及回退原因；默认发现与显式指定同一包应得到相同绑定。
 

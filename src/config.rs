@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use crate::render_mode::RenderMode;
 use crate::settings::Settings;
-use crate::world::terrain::TerrainConfig;
+use crate::world::terrain::{Biome, TerrainConfig};
 
 /// 设置文件名（相对启动目录）。
 pub const SETTINGS_FILE: &str = "settings.json";
@@ -90,6 +90,15 @@ pub fn terrain(seed: u32) -> TerrainConfig {
     }
     if let Ok(value) = std::env::var("MC_WOBBLE") {
         config.wobble = value != "0";
+    }
+    if let Ok(value) = std::env::var("MC_BIOME") {
+        match value.as_str() {
+            "none" | "auto" => config.biome = None,
+            _ => match Biome::named(&value) {
+                Some(biome) => config.biome = Some(biome),
+                None => log::warn!("MC_BIOME 未知群系: {value}"),
+            },
+        }
     }
     config
 }

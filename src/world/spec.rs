@@ -9,15 +9,16 @@
 //!
 //! ```text
 //! 0..4   魔数 "MCWL"
-//! 4..6   格式版本 u16（当前 2）
+//! 4..6   格式版本 u16（当前 3）
 //! 6      标志 u8：bit0 = 有种子，bit1 = 有固定地图
 //! 7      生成算法 u8：0 = natural，1 = generation-lod
 //! 8      默认模式 u8：0 = play，1 = preview
 //! 9      采样步长 u8：1、2、4、8
 //! 10..12 预览边长倍数 u16
 //! 12..14 世界高度 u16（512、1024 或 2048）
-//! 14..18 种子 u32（仅当 bit0）
-//! 18..   地图名长度 u16 + UTF-8 字节（仅当 bit1）
+//! 14     强制群系 u8：0 = 按气候自然分布，1.. = Biome::index + 1
+//! 15..19 种子 u32（仅当 bit0）
+//! 19..   地图名长度 u16 + UTF-8 字节（仅当 bit1）
 //! ```
 //!
 //! 字段全部定长或带长度前缀，读取时逐项检查：截断、多余字节、未知标志
@@ -28,6 +29,7 @@ use std::path::{Path, PathBuf};
 use super::binary::{Reader, Writer};
 use super::source::{Algorithm, MapKind};
 use super::surface::ColumnStep;
+use super::terrain::Biome;
 use crate::preview::{Preview, Size};
 
 /// 世界存档目录（相对启动目录）。
@@ -35,10 +37,10 @@ pub const DIR: &str = "worlds";
 /// 存档扩展名。
 const EXTENSION: &str = "world";
 const MAGIC: &[u8; 4] = b"MCWL";
-const VERSION: u16 = 2;
+const VERSION: u16 = 3;
 const FLAG_SEED: u8 = 1;
 const FLAG_MAP: u8 = 1 << 1;
-const HEADER_LEN: usize = 14;
+const HEADER_LEN: usize = 15;
 
 /// 世界默认打开的界面。`play` / `preview` 命令可以临时覆盖它。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -114,6 +116,8 @@ pub struct WorldSpec {
     pub generation_step: ColumnStep,
     /// 世界高度（方块）；允许 512、1024、2048。
     pub height: u16,
+    /// 强制单一群系；`None` 按气候自然分布。
+    pub biome: Option<Biome>,
 }
 
 impl Default for WorldSpec {
@@ -126,6 +130,7 @@ impl Default for WorldSpec {
             size: Size::default(),
             generation_step: ColumnStep::Four,
             height: crate::units::DEFAULT_WORLD_HEIGHT as u16,
+            biome: None,
         }
     }
 }
@@ -238,6 +243,7 @@ impl WorldSpec {
         writer.u8(self.generation_step.step());
         writer.u16(multiplier);
         writer.u16(self.height);
+        writer.u8(self.biome.map_or(0, |biome| biome.index() as u8 + 1));
         if let Some(seed) = self.seed {
             writer.u32(seed);
         }
@@ -276,6 +282,15 @@ impl WorldSpec {
                 "非法的世界高度: {height}；可用：512、1024、2048"
             ));
         }
+        let biome = match reader.u8()? {
+            0 => None,
+            code => Some(
+                Biome::ALL
+                    .get(usize::from(code - 1))
+                    .copied()
+                    .ok_or_else(|| format!("未知群系编号: {code}"))?,
+            ),
+        };
         let seed = if flags & FLAG_SEED != 0 {
             Some(reader.u32()?)
         } else {
@@ -301,6 +316,7 @@ impl WorldSpec {
             size,
             generation_step,
             height,
+            biome,
         })
     }
 }
@@ -348,6 +364,7 @@ mod tests {
             size: Size::parse("4x").unwrap(),
             generation_step: ColumnStep::Exact,
             height: 1024,
+            biome: Some(Biome::Steppe),
         };
         let bytes = spec.to_bytes().unwrap();
         assert_eq!(&bytes[..4], MAGIC, "存档带魔数");
@@ -400,6 +417,10 @@ mod tests {
         let mut trailing = bytes.clone();
         trailing.push(0);
         assert!(WorldSpec::from_bytes(&trailing).is_err());
+
+        let mut bad_biome = bytes.clone();
+        bad_biome[14] = 0xFF;
+        assert!(WorldSpec::from_bytes(&bad_biome).is_err());
     }
 
     #[test]

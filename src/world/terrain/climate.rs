@@ -1,8 +1,8 @@
 ﻿//! 大尺度气候场与群系权重。
 //!
 //! 所有场都是 `(x, z)` 的纯函数：先做固定幅度的 domain warp，再用约 9–15 km
-//! 尺度的低频噪声划分温度、湿度和火山省。五个群系权重非负、和为 1，边界由
-//! smoothstep 控制过渡，实际宽度随气候梯度变化。
+//! 尺度的低频噪声划分温度、湿度和火山省。六个群系权重非负、和为 1，边界由
+//! smoothstep 控制过渡，实际宽度随气候梯度变化；强制群系时把该群系权重置 1。
 
 use super::density::smoothstep;
 use crate::world::noise::Perlin;
@@ -16,51 +16,73 @@ const PROVINCE_SCALE: f32 = 15000.0;
 const VOLCANIC_RAMP: (f32, f32) = (0.19, 0.43);
 const COLD_RAMP: (f32, f32) = (-0.24, 0.04);
 const DRY_RAMP: (f32, f32) = (-0.22, 0.0);
+const SEMI_ARID_RAMP: (f32, f32) = (-0.10, 0.08);
 const WET_RAMP: (f32, f32) = (0.06, 0.30);
+pub(super) const BIOME_COUNT: usize = 6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Biome {
+pub enum Biome {
     Plains,
     Desert,
     Karst,
     Alpine,
     Volcanic,
+    Steppe,
 }
 
 impl Biome {
-    pub(super) const ALL: [Self; 5] = [
+    pub const ALL: [Self; BIOME_COUNT] = [
         Self::Plains,
         Self::Desert,
         Self::Karst,
         Self::Alpine,
         Self::Volcanic,
+        Self::Steppe,
     ];
 
-    pub(super) fn index(self) -> usize {
+    const DOMINANT_ORDER: [Self; BIOME_COUNT] = [
+        Self::Volcanic,
+        Self::Alpine,
+        Self::Desert,
+        Self::Steppe,
+        Self::Karst,
+        Self::Plains,
+    ];
+
+    pub fn index(self) -> usize {
         self as usize
     }
 
-    pub(super) fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Self::Plains => "plains",
             Self::Desert => "desert",
             Self::Karst => "karst",
             Self::Alpine => "alpine",
             Self::Volcanic => "volcanic",
+            Self::Steppe => "steppe",
         }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|biome| biome.name() == name)
     }
 }
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct BiomeWeights {
-    values: [f32; 5],
+    values: [f32; BIOME_COUNT],
 }
 
 impl BiomeWeights {
-    fn new(plains: f32, desert: f32, karst: f32, alpine: f32, volcanic: f32) -> Self {
-        Self {
-            values: [plains, desert, karst, alpine, volcanic],
-        }
+    fn from_values(values: [f32; BIOME_COUNT]) -> Self {
+        Self { values }
+    }
+
+    pub(super) fn single(biome: Biome) -> Self {
+        let mut values = [0.0; BIOME_COUNT];
+        values[biome.index()] = 1.0;
+        Self { values }
     }
 
     pub(super) fn get(self, biome: Biome) -> f32 {
@@ -71,11 +93,11 @@ impl BiomeWeights {
         self.values.iter().sum()
     }
 
-    /// 相等时按火山、高寒、荒漠、喀斯特、平原的顺序取优先级最高的。
+    /// 相等时按 `DOMINANT_ORDER` 取优先级最高的。
     pub(super) fn dominant(self) -> (Biome, f32) {
-        let mut best = Biome::Volcanic;
+        let mut best = Biome::DOMINANT_ORDER[0];
         let mut max = self.get(best);
-        for biome in [Biome::Alpine, Biome::Desert, Biome::Karst, Biome::Plains] {
+        for biome in Biome::DOMINANT_ORDER.into_iter().skip(1) {
             let value = self.get(biome);
             if value > max {
                 best = biome;
@@ -87,6 +109,18 @@ impl BiomeWeights {
 }
 
 pub(super) fn weights(noise: &Perlin, x: f32, z: f32) -> BiomeWeights {
+    weights_with(noise, x, z, None)
+}
+
+pub(super) fn weights_with(
+    noise: &Perlin,
+    x: f32,
+    z: f32,
+    forced: Option<Biome>,
+) -> BiomeWeights {
+    if let Some(biome) = forced {
+        return BiomeWeights::single(biome);
+    }
     let wx = x + WARP_AMP * noise.get(x / WARP_SCALE + 13.7, z / WARP_SCALE - 21.4);
     let wz = z + WARP_AMP * noise.get(x / WARP_SCALE - 37.2, z / WARP_SCALE + 19.6);
     let temperature = noise.get(wx / TEMPERATURE_SCALE + 31.4, wz / TEMPERATURE_SCALE - 17.2);
@@ -100,10 +134,13 @@ pub(super) fn weights(noise: &Perlin, x: f32, z: f32) -> BiomeWeights {
     let warm = (free - alpine).max(0.0);
     let dry = 1.0 - smoothstep(moisture, DRY_RAMP.0, DRY_RAMP.1);
     let wet = smoothstep(moisture, WET_RAMP.0, WET_RAMP.1);
+    let middle = (warm * (1.0 - dry - wet)).max(0.0);
+    let semi = 1.0 - smoothstep(moisture, SEMI_ARID_RAMP.0, SEMI_ARID_RAMP.1);
     let desert = warm * dry;
+    let steppe = middle * semi;
+    let plains = middle * (1.0 - semi);
     let karst = warm * wet;
-    let plains = (warm - desert - karst).max(0.0);
-    BiomeWeights::new(plains, desert, karst, alpine, volcanic)
+    BiomeWeights::from_values([plains, desert, karst, alpine, volcanic, steppe])
 }
 
 #[cfg(test)]
@@ -143,10 +180,29 @@ mod tests {
 
     #[test]
     fn dominant_tie_priority_is_stable() {
-        let tied = BiomeWeights::new(0.25, 0.25, 0.25, 0.25, 0.0);
+        let tied = BiomeWeights::from_values([0.25, 0.25, 0.25, 0.25, 0.0, 0.0]);
         assert_eq!(tied.dominant().0, Biome::Alpine);
-        let all = BiomeWeights::new(0.2, 0.2, 0.2, 0.2, 0.2);
+        let all = BiomeWeights::from_values([0.1; BIOME_COUNT]);
         assert_eq!(all.dominant().0, Biome::Volcanic);
+        let warm_dry = BiomeWeights::from_values([0.0, 0.25, 0.25, 0.0, 0.0, 0.25]);
+        assert_eq!(warm_dry.dominant().0, Biome::Desert);
+    }
+
+    #[test]
+    fn forced_biome_returns_only_that_weather_weight() {
+        let noise = Perlin::new(42);
+        for biome in Biome::ALL {
+            let weights = weights_with(&noise, 123.0, -456.0, Some(biome));
+            assert_eq!(weights.dominant().0, biome);
+            assert!((weights.sum() - 1.0).abs() < 1e-6);
+            for other in Biome::ALL {
+                assert_eq!(weights.get(other), if other == biome { 1.0 } else { 0.0 });
+            }
+        }
+        for name in Biome::ALL {
+            assert_eq!(Biome::named(name.name()), Some(name));
+        }
+        assert_eq!(Biome::named("unknown"), None);
     }
 
     fn weighted_diameter_percentiles(mut areas: Vec<usize>, cell_area: f64) -> [f64; 3] {
@@ -189,8 +245,8 @@ mod tests {
                 }
             }
             let mut visited = vec![false; size * size];
-            let mut components: [Vec<usize>; 5] = std::array::from_fn(|_| Vec::new());
-            let mut shares = [0usize; 5];
+            let mut components: [Vec<usize>; BIOME_COUNT] = std::array::from_fn(|_| Vec::new());
+            let mut shares = [0usize; BIOME_COUNT];
             for start in 0..size * size {
                 if visited[start] {
                     continue;

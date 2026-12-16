@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use crate::preview::Preview;
 use crate::units::DEFAULT_WORLD_HEIGHT;
+use crate::world::terrain::Biome;
 use crate::world::MapKind;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -15,6 +16,8 @@ pub struct Launch {
     pub seed: Option<u32>,
     /// 世界高度（方块）。
     pub height: u16,
+    /// 强制单一群系；`Default` 沿用环境变量或气候分布。
+    pub biome: BiomeOverride,
     pub mode: Mode,
     /// 是否写每秒一行的性能日志。
     pub metrics: bool,
@@ -30,12 +33,21 @@ impl Default for Launch {
             map: None,
             seed: None,
             height: DEFAULT_WORLD_HEIGHT as u16,
+            biome: BiomeOverride::Default,
             mode: Mode::Play,
             metrics: false,
             world: None,
             capture: None,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BiomeOverride {
+    #[default]
+    Default,
+    Clear,
+    Force(Biome),
 }
 
 /// `minecraft capture` 的任务参数。

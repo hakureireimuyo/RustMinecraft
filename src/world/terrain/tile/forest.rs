@@ -57,7 +57,7 @@ impl TileSummary {
                 let Some(base) = self.layers.iter().find_map(|layer| {
                     let top = layer.top[index];
                     (top > 0
-                        && layer.material(index) == block::GRASS
+                        && matches!(layer.material(index), block::GRASS | block::DRY_GRASS)
                         && tree.base_y.abs_diff(top as usize) <= 6)
                         .then_some(top)
                 }) else {

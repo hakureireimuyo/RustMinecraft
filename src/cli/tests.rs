@@ -120,6 +120,41 @@
     }
 
     #[test]
+    fn biome_override_parses_persists_and_builds_launch() {
+        let parsed = parse(&["play", "--biome", "steppe"]).unwrap();
+        let Request::Play { open, .. } = parsed else {
+            panic!("expected play");
+        };
+        assert_eq!(open.overrides.biome, BiomeChoice::Forced(Biome::Steppe));
+        let (spec, kind) = resolve(&open).unwrap();
+        assert_eq!(spec.biome, Some(Biome::Steppe));
+        let launch = build(&open, spec, kind, LaunchMode::Play, false);
+        assert_eq!(launch.biome, BiomeOverride::Force(Biome::Steppe));
+
+        let parsed = parse(&["play", "--biome", "none"]).unwrap();
+        let Request::Play { open, .. } = parsed else {
+            panic!("expected play");
+        };
+        let (spec, kind) = resolve(&open).unwrap();
+        let launch = build(&open, spec, kind, LaunchMode::Play, false);
+        assert_eq!(launch.biome, BiomeOverride::Clear);
+
+        let parsed = parse(&["set", "hills", "--biome", "none"]).unwrap();
+        let Request::Set(edit) = parsed else {
+            panic!("expected set");
+        };
+        assert_eq!(edit.overrides.biome, BiomeChoice::Auto);
+        let mut spec = WorldSpec {
+            biome: Some(Biome::Steppe),
+            ..Default::default()
+        };
+        edit.overrides.apply(&mut spec);
+        assert_eq!(spec.biome, None);
+
+        assert!(parse(&["play", "--biome", "swamp"]).is_err());
+    }
+
+    #[test]
     fn export_requires_rerun_and_accepts_output() {
         let parsed = parse(&[
             "export", "rerun", "hills", "--output", "hills.rrd", "--export-step", "8",

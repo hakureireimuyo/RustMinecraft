@@ -144,6 +144,13 @@ fn block_color(in: VertexOutput, sampled: vec3<f32>) -> vec3<f32> {
             case 8u: { color = vec3<f32>(0.055, 0.055, 0.064); } // basalt
             case 9u: { color = vec3<f32>(0.72, 0.75, 0.79); } // snow
             case 10u: { color = vec3<f32>(0.30, 0.50, 0.62); } // ice
+            case 11u: { // dry_grass: straw top, darker olive side
+                if in.normal.y > 0.0 {
+                    color = vec3<f32>(0.36, 0.31, 0.11);
+                } else {
+                    color = vec3<f32>(0.27, 0.22, 0.08);
+                }
+            }
             default: {}
         }
     }

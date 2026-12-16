@@ -27,19 +27,19 @@ fn tile_ranges(terrain: &Terrain, x: i32, z: i32) -> Vec<std::ops::Range<u16>> {
 #[test]
 fn cave_reference_profiles() {
     let terrain = Terrain::new(TerrainConfig::from_seed(42));
-    assert!(connected(&terrain, 2312, -3888));
-    assert_eq!(gap_at(&terrain, 2312, -3888), Some(58..114));
-    assert_eq!(tile_ranges(&terrain, 2312, -3888), [0..58]);
+    assert!(connected(&terrain, 2152, -4072));
+    assert_eq!(gap_at(&terrain, 2152, -4072), Some(60..112));
+    assert_eq!(tile_ranges(&terrain, 2152, -4072), [0..60]);
     assert_eq!(
-        page_ranges(&terrain, 2312, -3888, ColumnStep::Two),
-        [0..58]
+        page_ranges(&terrain, 2152, -4072, ColumnStep::Two),
+        [0..60, 76..112]
     );
     assert!(features::cave(42, -233., -1000., 170, CavePolicy::Allowed).is_some());
     assert!(gap_at(&terrain, -160, 0).is_none());
     for (x, z, expected) in [
-        (2311, -3888, vec![0..58, 74..114]), // roofed chamber
-        (2312, -3888, vec![0..58]),          // vertical entrance
-        (2152, -4072, vec![0..58]),          // open shaft with displaced roof at coarse step
+        (2311, -3888, vec![0..65, 81..122]), // roofed chamber
+        (2152, -4072, vec![0..60]),          // vertical entrance
+        (2312, -3888, vec![0..65, 121..122]), // shaft with displaced roof at coarse step
         (-1841, 22821, vec![0..100, 110..144, 357..403]), // island above a chamber
         (-160, 0, vec![0..174]),             // protected ground
         (-233, -1000, vec![0..125, 127..175]), // negative wobble overhang
@@ -78,10 +78,10 @@ fn far_caves_match_undisturbed_ground_and_preserve_island_layers() {
     let coarse = terrain.generate_far_surface(ChunkPos::from_block(x, z), ColumnStep::Two);
     let column = coarse.column(ChunkPos::local_x(x), ChunkPos::local_z(z));
     assert_eq!(column.len(), 2);
-    assert_eq!(column[0].end, 58);
-    assert_eq!(column[1].start, 74);
-    assert_eq!(column[1].end, 114);
-    assert_ne!(column[1].material(113), block::AIR);
+    assert_eq!(column[0].end, 65);
+    assert_eq!(column[1].start, 81);
+    assert_eq!(column[1].end, 121);
+    assert_ne!(column[1].material(120), block::AIR);
     let island = page_ranges(&terrain, -1841, 22821, ColumnStep::Exact);
     assert_eq!(
         tile_ranges(&terrain, -1841, 22821),
@@ -102,14 +102,14 @@ fn wide_cells_preserve_the_chamber_and_signal_a_missed_shaft() {
     for step in [8, 16, 32, 64, 128] {
         assert!(!terrain.sample_far_column(2311.0, -3888.0, step, &mut spans));
         assert_eq!(spans.len(), 2);
-        assert_eq!(spans[0].end, 58);
-        assert_eq!(spans[1].end, 114);
+        assert_eq!(spans[0].end, 65);
+        assert_eq!(spans[1].end, 121);
     }
     let width = crate::lod::tile_width_blocks(3);
     let key = tile::TileKey::new(
         3,
-        2312i32.div_euclid(width),
-        (-3888i32).div_euclid(width),
+        2152i32.div_euclid(width),
+        (-4072i32).div_euclid(width),
     );
     let mut summary = terrain.tile_summary(key);
     assert_eq!(summary.error.entrance_error, 6);

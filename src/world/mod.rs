@@ -366,7 +366,9 @@ impl World {
         let wx = x.floor() as i32;
         let wz = z.floor() as i32;
         let column = self.column(wx, wz);
-        let ground = column.iter().find(|span| span.surface == surface::Surface::Grass)?;
+        let ground = column.iter().find(|span| {
+            matches!(span.surface, surface::Surface::Grass | surface::Surface::DryGrass)
+        })?;
         let top = ground.end;
         if column.iter().any(|span| span.start <= top && span.end > top) {
             return None;

@@ -38,7 +38,7 @@ use super::coords::{ChunkPos, GENERATION_PAGE_X, GENERATION_PAGE_Z};
 use super::source::Algorithm;
 use super::spec::WorldSpec;
 use super::surface::SurfaceChunk;
-use super::terrain::TerrainConfig;
+use super::terrain::{Biome, TerrainConfig};
 
 const SECTOR: u64 = 4096;
 const HEADER_SECTORS: u32 = 3;
@@ -46,15 +46,15 @@ const HEADER_LEN: u64 = HEADER_SECTORS as u64 * SECTOR;
 const REGION_MAGIC: &[u8; 4] = b"MCRG";
 const REGION_VERSION: u16 = 2;
 const META_MAGIC: &[u8; 4] = b"MCCH";
-const META_VERSION: u16 = 2;
+const META_VERSION: u16 = 3;
 const META_FILE: &str = "cache.meta";
 const REGION_DIR: &str = "regions";
 const SIDE: i32 = 32;
 const ENTRIES: usize = (SIDE * SIDE) as usize;
 const OFFSET_TABLE: u64 = 8;
 const LENGTH_TABLE: u64 = OFFSET_TABLE + ENTRIES as u64 * 4;
-const CACHE_IDENTITY_VERSION: u32 = 2;
-const GENERATION_SEMANTICS_VERSION: u32 = 7;
+const CACHE_IDENTITY_VERSION: u32 = 3;
+const GENERATION_SEMANTICS_VERSION: u32 = 9;
 
 /// 缓存身份：所有会影响精确列内容的参数。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,6 +64,7 @@ pub struct CacheKey {
     algorithm: Algorithm,
     persistence_bits: u32,
     wobble: bool,
+    biome: u8,
 }
 
 impl CacheKey {
@@ -74,6 +75,7 @@ impl CacheKey {
             algorithm,
             persistence_bits: config.persistence.to_bits(),
             wobble: config.wobble,
+            biome: biome_code(config.biome),
         }
     }
 
@@ -115,7 +117,7 @@ impl CacheKey {
         bytes(&mut hash, &self.height.to_le_bytes());
         bytes(&mut hash, &[self.algorithm_code()]);
         bytes(&mut hash, &self.persistence_bits.to_le_bytes());
-        bytes(&mut hash, &[u8::from(self.wobble)]);
+        bytes(&mut hash, &[u8::from(self.wobble), self.biome]);
         bytes(&mut hash, &(GENERATION_PAGE_X as u32).to_le_bytes());
         bytes(&mut hash, &(GENERATION_PAGE_Z as u32).to_le_bytes());
         bytes(&mut hash, &(crate::units::VOXEL_SECTION_SIZE as u32).to_le_bytes());
@@ -264,6 +266,12 @@ fn key_dir(name: &str, key: &CacheKey) -> Result<PathBuf, String> {
     Ok(WorldSpec::dir(name)?.join(key.directory_name()))
 }
 
+const BIOME_COUNT: u8 = Biome::ALL.len() as u8;
+
+fn biome_code(biome: Option<Biome>) -> u8 {
+    biome.map_or(0, |biome| biome.index() as u8 + 1)
+}
+
 fn read_meta(path: &Path) -> Option<CacheKey> {
     let bytes = std::fs::read(path).ok()?;
     let mut reader = Reader::new(&bytes);
@@ -279,6 +287,10 @@ fn read_meta(path: &Path) -> Option<CacheKey> {
         1 => true,
         _ => return None,
     };
+    let biome = reader.u8().ok()?;
+    if biome > BIOME_COUNT {
+        return None;
+    }
     reader.finish().ok()?;
     Some(CacheKey {
         seed,
@@ -286,11 +298,12 @@ fn read_meta(path: &Path) -> Option<CacheKey> {
         algorithm,
         persistence_bits,
         wobble,
+        biome,
     })
 }
 
 fn write_meta(path: &Path, key: &CacheKey) -> Result<(), String> {
-    let mut writer = Writer::new(24);
+    let mut writer = Writer::new(25);
     writer.bytes(META_MAGIC);
     writer.u16(META_VERSION);
     writer.u32(key.seed);
@@ -298,6 +311,7 @@ fn write_meta(path: &Path, key: &CacheKey) -> Result<(), String> {
     writer.u8(key.algorithm_code());
     writer.u32(key.persistence_bits);
     writer.u8(u8::from(key.wobble));
+    writer.u8(key.biome);
     std::fs::write(path, writer.finish()).map_err(|err| format!("{}: {err}", path.display()))
 }
 
@@ -523,16 +537,28 @@ mod tests {
         let mut flat = base_config;
         flat.wobble = false;
         let flat = CacheKey::from_terrain(&flat, Algorithm::Natural);
+        let forced = CacheKey::from_terrain(
+            &base_config.with_biome(Some(Biome::Steppe)),
+            Algorithm::Natural,
+        );
+        let other_forced = CacheKey::from_terrain(
+            &base_config.with_biome(Some(Biome::Desert)),
+            Algorithm::Natural,
+        );
 
         assert_ne!(base.directory_name(), tall.directory_name());
         assert_ne!(base.directory_name(), lod.directory_name());
         assert_ne!(base.directory_name(), noisy.directory_name());
         assert_ne!(base.directory_name(), flat.directory_name());
+        assert_ne!(base.directory_name(), forced.directory_name());
+        assert_ne!(forced.directory_name(), other_forced.directory_name());
 
         let store = ChunkStore::open(&name, base.clone()).unwrap();
         store.save(pos, &sample_surface()).unwrap();
         let tall_store = ChunkStore::open(&name, tall.clone()).unwrap();
         assert!(tall_store.load(pos).unwrap().is_none(), "不同高度不能共用缓存");
+        let forced_store = ChunkStore::open(&name, forced).unwrap();
+        assert!(forced_store.load(pos).unwrap().is_none(), "强制群系不能共用缓存");
         let original = ChunkStore::open(&name, base).unwrap();
         assert!(original.load(pos).unwrap().is_some());
         std::fs::remove_dir_all(dir).unwrap();

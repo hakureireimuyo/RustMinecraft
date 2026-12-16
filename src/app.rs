@@ -201,7 +201,14 @@ impl App {
             launch.height,
             settings.hiz
         );
-        let terrain_config = crate::config::terrain(seed).with_height(usize::from(launch.height));
+        let mut terrain_config = crate::config::terrain(seed).with_height(usize::from(launch.height));
+        match launch.biome {
+            crate::launch::BiomeOverride::Default => {}
+            crate::launch::BiomeOverride::Clear => terrain_config = terrain_config.with_biome(None),
+            crate::launch::BiomeOverride::Force(biome) => {
+                terrain_config = terrain_config.with_biome(Some(biome));
+            }
+        }
         let world = if let Some(p) = preview {
             World::preview(terrain_config, kind.clone(), p)
         } else if let Some(name) = &launch.world {

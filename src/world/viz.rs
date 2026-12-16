@@ -274,6 +274,7 @@ fn heightmap_pixels(heights: &[u16], tops: &[BlockId]) -> Vec<u8> {
 fn block_color(id: BlockId) -> [u8; 3] {
     match id {
         block::GRASS => [104, 168, 76],
+        block::DRY_GRASS => [176, 156, 88],
         block::DIRT => [134, 96, 67],
         block::STONE => [128, 128, 128],
         block::JUNGLE_LOG => [86, 63, 40],

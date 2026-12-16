@@ -43,6 +43,14 @@ pub(super) const MESA_REGION: f32 = 2600.0;
 pub(super) const MESA_GAIN: f32 = 1.0;
 pub(super) const MESA_ROCK_HEIGHT: f32 = 6.0;
 
+pub(super) const STEPPE_RELIEF: Relief = Relief {
+    elevation: 114.0, scale: 1700.0, amplitude: 14.0,
+    detail_scale: 460.0, detail_amplitude: 3.0,
+};
+pub(super) const STEPPE_SWALE_SCALE: f32 = 680.0;
+pub(super) const STEPPE_SWALE_DEPTH: f32 = 6.0;
+pub(super) const STEPPE_SURFACE: f32 = 0.45;
+
 pub(super) const KARST: Relief = Relief {
     elevation: 140.0, scale: 2000.0, amplitude: 15.0,
     detail_scale: 520.0, detail_amplitude: 3.0,
@@ -80,5 +88,6 @@ pub(super) const STEPPE: (f32, f32) = (360.0, 9.0);
 pub(super) const FOOTHILLS: (f32, f32) = (680.0, 26.0);
 pub(super) const LIMESTONE_HILLS: (f32, f32) = (330.0, 14.0);
 pub(super) const ASH_SLOPES: (f32, f32) = (470.0, 16.0);
+pub(super) const STEPPE_TREES: f32 = 0.12;
 pub(super) const WOODLAND_SCALE: f32 = 390.0;
 pub(super) const MEADOW_SCALE: f32 = 95.0;

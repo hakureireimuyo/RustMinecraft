@@ -99,7 +99,7 @@ fn append_column(
         });
     };
     for span in column {
-        if matches!(span.base, block::STONE | block::DIRT | block::GRASS) {
+        if matches!(span.base, block::STONE | block::DIRT | block::GRASS | block::DRY_GRASS) {
             exposed(span.start, span.end, far.clone(), |a, b| wall(a, b, true));
         }
     }
@@ -262,7 +262,9 @@ impl TileMesh {
                     Some(layer) => (layer.bottom[i], layer.top[i], layer.material(i)),
                     None => (0, summary.height_grid[i], fallback),
                 };
-                let coverage = if material == block::GRASS && hi == summary.height_grid[i] {
+                let coverage = if matches!(material, block::GRASS | block::DRY_GRASS)
+                    && hi == summary.height_grid[i]
+                {
                     summary.forest.coverage.get(i).copied().unwrap_or(0)
                 } else {
                     0
@@ -282,7 +284,7 @@ impl TileMesh {
 
                     let (z0, z1) = (z as u16, (z + step) as u16);
 
-                    let rock = if material == block::GRASS {
+                    let rock = if matches!(material, block::GRASS | block::DRY_GRASS) {
                         block::STONE
                     } else {
                         material

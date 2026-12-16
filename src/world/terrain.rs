@@ -11,7 +11,7 @@ use crate::world::coords::{GENERATION_PAGE_X, GENERATION_PAGE_Z, ChunkPos};
 use crate::world::noise::Perlin;
 use crate::world::surface::{ColumnStep, SolidSpan, Surface, SurfaceChunk};
 pub(super) use biomes::Habitat;
-use climate::Biome;
+pub use climate::Biome;
 use features::CavePolicy;
 use volume::Volume;
 
@@ -38,6 +38,8 @@ pub struct TerrainConfig {
     pub persistence: f32,
     pub wobble: bool,
     pub height: usize,
+    /// 强制单一群系地貌；`None` 按气候权重自然分布。
+    pub biome: Option<Biome>,
 }
 
 impl TerrainConfig {
@@ -47,7 +49,13 @@ impl TerrainConfig {
             persistence: 0.5,
             wobble: true,
             height: DEFAULT_WORLD_HEIGHT,
+            biome: None,
         }
+    }
+
+    pub fn with_biome(mut self, biome: Option<Biome>) -> Self {
+        self.biome = biome;
+        self
     }
 
     pub fn with_height(mut self, height: usize) -> Self {
@@ -108,6 +116,7 @@ impl Terrain {
             self.config.seed,
             &self.noise,
             self.config.persistence,
+            self.config.biome,
             x,
             z,
         );
@@ -220,11 +229,17 @@ impl Terrain {
 
     fn compute_island_decision(&self, cx: i32, cz: i32) -> Option<Surface> {
         let site = features::island_site(self.config.seed, cx, cz)?;
-        let surface = match climate::weights(&self.noise, site.center_x, site.center_z)
-            .dominant()
-            .0
+        let surface = match climate::weights_with(
+            &self.noise,
+            site.center_x,
+            site.center_z,
+            self.config.biome,
+        )
+        .dominant()
+        .0
         {
             Biome::Alpine => Surface::Snow,
+            Biome::Steppe => Surface::DryGrass,
             Biome::Plains | Biome::Karst => Surface::Grass,
             Biome::Desert | Biome::Volcanic => return None,
         };
@@ -239,7 +254,14 @@ impl Terrain {
                 if dx * dx + dz * dz >= 1.0 {
                     continue;
                 }
-                let biome = climate::weights(&self.noise, x as f32, z as f32).dominant().0;
+                let biome = climate::weights_with(
+                    &self.noise,
+                    x as f32,
+                    z as f32,
+                    self.config.biome,
+                )
+                .dominant()
+                .0;
                 if matches!(biome, Biome::Desert | Biome::Volcanic) {
                     return None;
                 }
@@ -365,7 +387,9 @@ impl Terrain {
     /// 树干、草本和花田共用真实地表与坡度，独立于生成页的加载顺序。
     pub(super) fn plant_site(&self, wx: f32, wz: f32) -> Option<(usize, Habitat)> {
         let info = self.relief_info(wx, wz);
-        if info.surface != Surface::Grass || info.habitat.grass <= 0.0 {
+        if !matches!(info.surface, Surface::Grass | Surface::DryGrass)
+            || info.habitat.grass <= 0.0
+        {
             return None;
         }
         let height = info.height;

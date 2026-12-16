@@ -99,7 +99,12 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
     }
     renderer.freeze_time(true);
 
-    let terrain = config::terrain(seed).with_height(usize::from(launch.height));
+    let mut terrain = config::terrain(seed).with_height(usize::from(launch.height));
+    match launch.biome {
+        crate::launch::BiomeOverride::Default => {}
+        crate::launch::BiomeOverride::Clear => terrain = terrain.with_biome(None),
+        crate::launch::BiomeOverride::Force(biome) => terrain = terrain.with_biome(Some(biome)),
+    }
     let mut world = match preview {
         Some(profile) => World::preview(terrain, kind.clone(), profile),
         None => match &launch.world {

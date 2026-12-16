@@ -18,6 +18,7 @@ pub(super) enum Surface {
     Snow = 3,
     Ice = 4,
     Basalt = 5,
+    DryGrass = 6,
 }
 
 impl Surface {
@@ -29,6 +30,7 @@ impl Surface {
             3 => Some(Self::Snow),
             4 => Some(Self::Ice),
             5 => Some(Self::Basalt),
+            6 => Some(Self::DryGrass),
             _ => None,
         }
     }
@@ -53,10 +55,11 @@ impl SolidSpan {
                 Surface::Snow => block::SNOW,
                 Surface::Ice => block::ICE,
                 Surface::Basalt => block::BASALT,
+                Surface::DryGrass => block::DRY_GRASS,
             };
         }
         match self.surface {
-            Surface::Grass if depth <= 4 => block::DIRT,
+            Surface::Grass | Surface::DryGrass if depth <= 4 => block::DIRT,
             Surface::Sand if depth <= 4 => block::SAND,
             Surface::Snow if depth <= 2 => block::SNOW,
             Surface::Ice if depth <= 12 => block::ICE,
@@ -289,6 +292,22 @@ mod tests {
         let surface_offset = 1 + 2 + 2 + 2 + 1;
         bad[surface_offset] = 99;
         assert!(SurfaceChunk::from_record(&bad, 64).is_err());
+    }
+
+    #[test]
+    fn dry_grass_has_its_own_block_and_subsoil() {
+        let span = SolidSpan {
+            start: 0,
+            end: 10,
+            base: block::STONE,
+            surface: Surface::DryGrass,
+        };
+        assert_eq!(span.material(9), block::DRY_GRASS);
+        assert_eq!(span.material(6), block::DIRT);
+        assert_eq!(span.material(5), block::DIRT);
+        assert_eq!(span.material(4), block::STONE);
+        assert_eq!(Surface::from_u8(Surface::DryGrass as u8), Some(Surface::DryGrass));
+        assert_eq!(block::id_named("dry_grass"), Some(block::DRY_GRASS));
     }
 
     #[test]

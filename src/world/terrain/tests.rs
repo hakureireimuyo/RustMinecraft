@@ -7,7 +7,8 @@ fn biome_heights_and_transitions_are_continuous() {
     let size = (2 * extent / step) as usize;
     for seed in [42, 20261208] {
         let terrain = Terrain::new(TerrainConfig::from_seed(seed));
-        let mut heights: [Vec<usize>; 5] = std::array::from_fn(|_| Vec::new());
+        let mut heights: [Vec<usize>; climate::Biome::ALL.len()] =
+            std::array::from_fn(|_| Vec::new());
         let mut grid = vec![(Biome::Plains, 0usize); size * size];
         for iz in 0..size {
             for ix in 0..size {
@@ -354,6 +355,7 @@ fn biome_heights_and_transitions_are_continuous() {
             surface,
             match center_biome {
                 Biome::Alpine => Surface::Snow,
+                Biome::Steppe => Surface::DryGrass,
                 _ => Surface::Grass,
             }
         );
@@ -427,7 +429,7 @@ fn biome_heights_and_transitions_are_continuous() {
     fn generated_terrain_contains_each_new_biome_material() {
         for seed in [42, 20261208] {
             let terrain = Terrain::new(TerrainConfig::from_seed(seed));
-            let mut found = [0usize; 5];
+            let mut found = [0usize; 6];
             for z in (-12288..12288).step_by(64) {
                 for x in (-12288..12288).step_by(64) {
                     let info = terrain.relief_info(x as f32, z as f32);
@@ -437,12 +439,43 @@ fn biome_heights_and_transitions_are_continuous() {
                         Surface::Ice => found[2] += 1,
                         Surface::Basalt => found[3] += 1,
                         Surface::Bare => found[4] += 1,
+                        Surface::DryGrass => found[5] += 1,
                         Surface::Grass | Surface::Snow => {}
                     }
                 }
             }
             assert!(found.iter().all(|&count| count > 0), "seed {seed}: {found:?}");
         }
+    }
+
+    #[test]
+    fn forced_biome_parameter_keeps_only_that_landform() {
+        let natural = Terrain::new(TerrainConfig::from_seed(42));
+        let steppe = Terrain::new(TerrainConfig::from_seed(42).with_biome(Some(Biome::Steppe)));
+        let (x, z) = (-5760.0, -8192.0);
+        let natural_sample = natural.relief_info(x, z);
+        let steppe_sample = steppe.relief_info(x, z);
+        assert_eq!(natural_sample.biome, Biome::Desert);
+        assert_eq!(steppe_sample.biome, Biome::Steppe);
+        assert_eq!(steppe_sample.surface, Surface::DryGrass);
+        assert_ne!(steppe_sample.height, natural_sample.height);
+
+        for biome in Biome::ALL {
+            let terrain = Terrain::new(TerrainConfig::from_seed(42).with_biome(Some(biome)));
+            for (x, z) in [(0.0, 0.0), (-5760.0, -8192.0), (8192.0, -1536.0)] {
+                let info = terrain.relief_info(x, z);
+                assert_eq!(info.biome, biome, "{biome:?} at ({x},{z})");
+                assert!((60..400).contains(&info.height));
+                if biome == Biome::Steppe {
+                    assert_eq!(info.surface, Surface::DryGrass);
+                }
+            }
+        }
+        let desert = Terrain::new(TerrainConfig::from_seed(42).with_biome(Some(Biome::Desert)));
+        let info = desert.relief_info(123.0, 456.0);
+        assert_eq!(info.biome, Biome::Desert);
+        assert_eq!(info.surface, Surface::Sand);
+        assert_eq!(info.habitat.grass, 0.0);
     }
 
     #[test]

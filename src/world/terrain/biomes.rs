@@ -1,7 +1,7 @@
-//! 群系地貌：大尺度气候权重决定五种主导地貌。
+//! 群系地貌：大尺度气候权重决定六种主导地貌。
 //!
-//! 高度按连续权重叠加，山麓和草原在相邻气候之间独立塑形。
-//! 主导群系保留给洞穴、空岛等区域许可。
+//! 高度按连续权重叠加，山麓和干草原在相邻气候之间独立塑形。
+//! 主导群系保留给洞穴、空岛等区域许可；调试可强制单一群系权重。
 
 mod tuning;
 use tuning::*;
@@ -35,10 +35,11 @@ pub(super) fn sample(
     seed: u32,
     noise: &Perlin,
     persistence: f32,
+    forced: Option<Biome>,
     x: f32,
     z: f32,
 ) -> BiomeSample {
-    let weights = climate::weights(noise, x, z);
+    let weights = climate::weights_with(noise, x, z, forced);
     let (biome, _) = weights.dominant();
     let mut base = 0.0;
     let mut feature = 0.0;
@@ -49,6 +50,11 @@ pub(super) fn sample(
     let w_plains = weights.get(Biome::Plains);
     if w_plains > 0.0 {
         base += w_plains * plains_base(noise, persistence, x, z);
+    }
+
+    let w_steppe = weights.get(Biome::Steppe);
+    if w_steppe > 0.0 {
+        base += w_steppe * steppe_base(noise, persistence, x, z);
     }
 
     let w_desert = weights.get(Biome::Desert);
@@ -102,7 +108,7 @@ pub(super) fn sample(
     }
 
     // 交界处形成独立的宽缓丘陵，山麓先起伏，再进入深切谷和陡峭塔峰。
-    let temperate = w_plains + w_karst;
+    let temperate = w_plains + w_karst + w_steppe;
     let mut transition = 0.0;
     for (overlap, (scale, amplitude)) in [
         (w_desert * temperate, STEPPE),
@@ -126,6 +132,8 @@ pub(super) fn sample(
         Surface::Basalt
     } else if w_desert >= 0.85 {
         Surface::Sand
+    } else if w_steppe >= STEPPE_SURFACE {
+        Surface::DryGrass
     } else {
         Surface::Grass
     };
@@ -134,9 +142,9 @@ pub(super) fn sample(
         Biome::Alpine => CavePolicy::UndergroundOnly { min_cover: 32 },
         Biome::Desert if mesa_active => CavePolicy::Allowed,
         Biome::Desert => CavePolicy::UndergroundOnly { min_cover: 24 },
-        Biome::Plains | Biome::Karst => CavePolicy::Allowed,
+        Biome::Plains | Biome::Karst | Biome::Steppe => CavePolicy::Allowed,
     };
-    let habitat = if surface == Surface::Grass {
+    let habitat = if matches!(surface, Surface::Grass | Surface::DryGrass) {
         habitat(weights, noise, x, z, height, feature)
     } else {
         Habitat::default()
@@ -148,17 +156,23 @@ pub(super) fn sample(
 fn habitat(weights: BiomeWeights, noise: &Perlin, x: f32, z: f32, height: f32, feature: f32) -> Habitat {
     let plains = weights.get(Biome::Plains);
     let karst = weights.get(Biome::Karst);
-    let moisture = smoothstep(plains + karst, 0.15, 0.94);
+    let steppe = weights.get(Biome::Steppe);
+    let moisture = smoothstep(plains + karst + 0.7 * steppe, 0.15, 0.94);
     let shelter = (1.0 - smoothstep(height, 155.0, 225.0))
         * (1.0 - smoothstep(feature, 2.0, 8.0));
     let grove = noise.get(x / WOODLAND_SCALE + 19.7, z / WOODLAND_SCALE - 5.3);
     let woodland = smoothstep(grove, -0.34, 0.25);
-    let trees = (plains * PLAINS_TREES + karst * KARST_TREES) * moisture * shelter * woodland;
+    let trees = (plains * PLAINS_TREES + karst * KARST_TREES + steppe * STEPPE_TREES)
+        * moisture
+        * shelter
+        * woodland;
     let exposure = noise.get(x / MEADOW_SCALE - 12.7, z / MEADOW_SCALE + 21.3);
     let meadow = smoothstep(exposure, -0.45, 0.35) * (1.0 - trees);
     let grass = moisture * (0.12 + 0.50 * meadow);
-    let lavender = moisture * shelter * (plains + 0.25 * karst) * (1.0 - woodland * 0.9);
-    let dry = weights.get(Biome::Desert);
+    let lavender = moisture * shelter
+        * (plains + 0.25 * karst + 0.15 * steppe)
+        * (1.0 - woodland * 0.9);
+    let dry = weights.get(Biome::Desert) + 0.55 * steppe;
     let grass_color = [0.10 + dry * 0.32, 0.23 + dry * 0.09, 0.038 + dry * 0.08];
     Habitat { trees, grass, lavender, grass_color }
 }
@@ -172,6 +186,20 @@ fn plains_base(noise: &Perlin, persistence: f32, x: f32, z: f32) -> f32 {
         0.55,
     );
     PLAINS.elevation + PLAINS.amplitude * rolling + PLAINS.detail_amplitude * detail - BASIN_DEPTH * basin
+}
+
+fn steppe_base(noise: &Perlin, persistence: f32, x: f32, z: f32) -> f32 {
+    let rolling = noise.fbm(x / STEPPE_RELIEF.scale + 21.4, z / STEPPE_RELIEF.scale - 6.8, 2, 2.0, persistence);
+    let detail = noise.get(x / STEPPE_RELIEF.detail_scale - 7.5, z / STEPPE_RELIEF.detail_scale + 18.2);
+    let swale = smoothstep(
+        noise.get(x / STEPPE_SWALE_SCALE + 41.2, z / STEPPE_SWALE_SCALE - 17.8),
+        0.18,
+        0.52,
+    );
+    STEPPE_RELIEF.elevation
+        + STEPPE_RELIEF.amplitude * rolling
+        + STEPPE_RELIEF.detail_amplitude * detail
+        - STEPPE_SWALE_DEPTH * swale
 }
 
 fn desert_base(noise: &Perlin, persistence: f32, x: f32, z: f32) -> f32 {
@@ -292,6 +320,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn steppe_has_an_independent_climate_region_and_profile() {
+        let noise = Perlin::new(42);
+        let mut counts = [0usize; climate::BIOME_COUNT];
+        for z in (-12288..12288).step_by(64) {
+            for x in (-12288..12288).step_by(64) {
+                let weights = climate::weights(&noise, x as f32, z as f32);
+                counts[weights.dominant().0.index()] += 1;
+            }
+        }
+        for biome in Biome::ALL {
+            assert!(counts[biome.index()] > 0, "{biome:?} missing");
+        }
+        let (x, z) = (-2816.0, -8192.0);
+        let weights = climate::weights(&noise, x, z);
+        assert_eq!(weights.dominant().0, Biome::Steppe);
+        let steppe = sample(42, &noise, 0.5, None, x, z);
+        assert_eq!(steppe.biome, Biome::Steppe);
+        assert_eq!(steppe.surface, Surface::DryGrass);
+        assert!(steppe.habitat.grass > 0.0 && steppe.habitat.trees < 0.5);
+        let desert = sample(42, &noise, 0.5, Some(Biome::Desert), x, z);
+        assert_eq!(desert.biome, Biome::Desert);
+        assert!(desert.habitat.grass == 0.0 && desert.habitat.trees == 0.0);
+    }
+
+    #[test]
     fn transition_profiles_have_independent_fades_and_intermediate_relief() {
         assert!(DUNES.contribution(0.4) > 0.0);
         assert!(VALLEYS.contribution(0.4) > 0.0);
@@ -307,8 +360,9 @@ mod tests {
         let weights = climate::weights(&noise, x, z);
         let dry = weights.get(Biome::Desert);
         assert!((0.45..0.55).contains(&dry));
-        let steppe = sample(42, &noise, 0.5, x, z);
+        let steppe = sample(42, &noise, 0.5, None, x, z);
         let simple_mix = weights.get(Biome::Plains) * plains_base(&noise, 0.5, x, z)
+            + weights.get(Biome::Steppe) * steppe_base(&noise, 0.5, x, z)
             + dry * desert_base(&noise, 0.5, x, z)
             + DUNES.contribution(dry) * dunes(42, &noise, x, z);
         assert!((steppe.height - simple_mix).abs() > 0.01);
@@ -318,8 +372,8 @@ mod tests {
     #[test]
     fn biome_samples_are_deterministic() {
         let noise = Perlin::new(42);
-        let first = sample(42, &noise, 0.5, 123.0, -456.0);
-        let again = sample(42, &noise, 0.5, 123.0, -456.0);
+        let first = sample(42, &noise, 0.5, None, 123.0, -456.0);
+        let again = sample(42, &noise, 0.5, None, 123.0, -456.0);
         assert_eq!(first.height, again.height);
         assert_eq!(first.surface, again.surface);
         assert_eq!(first.biome, again.biome);

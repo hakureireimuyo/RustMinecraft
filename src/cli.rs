@@ -7,8 +7,9 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use crate::launch::{Capture, CameraSpec, Launch, Mode as LaunchMode};
+use crate::launch::{BiomeOverride, Capture, CameraSpec, Launch, Mode as LaunchMode};
 use crate::preview::Size;
+use crate::world::terrain::Biome;
 use crate::world::{Algorithm, CacheKey, ChunkStore, MapKind};
 use crate::world::spec::{Mode as WorldMode, WorldSpec};
 use crate::world::surface::ColumnStep;
@@ -36,6 +37,7 @@ const USAGE: &str = "\
   --size <倍数>x              预览边长，正整数倍数，默认 1x（256 方块）
   --generation-step <1|2|4|8> 预览采样步长，默认 4；1 保留洞穴和树木
   --height <512|1024|2048>    世界高度（方块），默认 512
+  --biome <群系|none>         只生成指定群系：plains/desert/karst/alpine/volcanic/steppe；none 恢复气候分布
   --mode <play|preview>       世界默认打开方式，只对 new / set 生效
 
 运行与导出：
@@ -73,7 +75,7 @@ const COMMON: &str = "\
 
 环境变量：
   MC_STAGE / MC_METRICS_DIR / MC_ANISOTROPY / MC_VIEW_RADIUS / MC_LOAD_RADIUS / MC_FAR_RADIUS / MC_PERSISTENCE /
-  MC_WOBBLE / MC_NO_GREEDY / MC_OCCLUSION / MC_NO_SHADOWS / MC_NO_VSYNC / MC_MODE /
+  MC_WOBBLE / MC_BIOME / MC_NO_GREEDY / MC_OCCLUSION / MC_NO_SHADOWS / MC_NO_VSYNC / MC_MODE /
   MC_RESOURCE_PACK / MC_LIGHTING (classic 或 enhanced)
 
 示例：
@@ -214,7 +216,16 @@ pub struct Overrides {
     pub size: Option<Size>,
     pub generation_step: Option<ColumnStep>,
     pub height: Option<u16>,
+    pub biome: BiomeChoice,
     pub mode: Option<WorldMode>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BiomeChoice {
+    #[default]
+    Unchanged,
+    Auto,
+    Forced(Biome),
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -258,6 +269,11 @@ impl Overrides {
         }
         if let Some(height) = self.height {
             spec.height = height;
+        }
+        match self.biome {
+            BiomeChoice::Unchanged => {}
+            BiomeChoice::Auto => spec.biome = None,
+            BiomeChoice::Forced(biome) => spec.biome = Some(biome),
         }
         if let Some(mode) = self.mode {
             spec.mode = mode;
@@ -497,6 +513,18 @@ fn parse_flag(rest: &[OsString], i: usize, flags: &mut Flags) -> Result<usize, S
         "--height" => {
             let height = crate::units::parse_world_height(value(arg)?)?;
             flags.overrides.height = Some(u16::try_from(height).expect("世界高度不超过 u16"));
+            next += 1;
+        }
+        "--biome" => {
+            let name = value(arg)?;
+            flags.overrides.biome = match name {
+                "none" | "auto" => BiomeChoice::Auto,
+                _ => BiomeChoice::Forced(Biome::named(name).ok_or_else(|| {
+                    format!(
+                        "--biome 需要 plains/desert/karst/alpine/volcanic/steppe 或 none：{name}"
+                    )
+                })?),
+            };
             next += 1;
         }
         "--mode" => {
@@ -873,10 +901,18 @@ fn build(open: &Open, mut spec: WorldSpec, kind: MapKind, mode: LaunchMode, metr
             Err(err) => log::warn!("无法把随机种子写回世界文件: {err}"),
         }
     }
+    let biome = match open.overrides.biome {
+        BiomeChoice::Auto => BiomeOverride::Clear,
+        BiomeChoice::Forced(biome) => BiomeOverride::Force(biome),
+        BiomeChoice::Unchanged => spec
+            .biome
+            .map_or(BiomeOverride::Default, BiomeOverride::Force),
+    };
     Launch {
         map: open.selects_map().then_some(kind),
         seed: spec.seed,
         height: spec.height,
+        biome,
         mode,
         metrics,
         world: open.world.clone(),
@@ -906,6 +942,16 @@ fn create(edit: Edit) -> Result<(), String> {
         edit.name, edit.name
     );
     Ok(())
+}
+
+fn terrain_config(seed: u32, height: usize, biome: BiomeOverride) -> crate::world::terrain::TerrainConfig {
+    let mut terrain = crate::config::terrain(seed).with_height(height);
+    match biome {
+        BiomeOverride::Default => {}
+        BiomeOverride::Clear => terrain = terrain.with_biome(None),
+        BiomeOverride::Force(biome) => terrain = terrain.with_biome(Some(biome)),
+    }
+    terrain
 }
 
 fn random_seed() -> Result<u32, String> {
@@ -942,7 +988,14 @@ fn bake(open: Open, detail: Option<i32>, distance: Option<i32>) -> Result<(), St
         ));
     }
     let layout = crate::lod::LodLayout::from_chunk_radii(detail, distance);
-    let terrain = crate::config::terrain(seed).with_height(usize::from(spec.height));
+    let biome = match open.overrides.biome {
+        BiomeChoice::Auto => BiomeOverride::Clear,
+        BiomeChoice::Forced(biome) => BiomeOverride::Force(biome),
+        BiomeChoice::Unchanged => spec
+            .biome
+            .map_or(BiomeOverride::Default, BiomeOverride::Force),
+    };
+    let terrain = terrain_config(seed, usize::from(spec.height), biome);
     let algorithm = kind.algorithm().expect("固定地图已在上方拒绝");
     let cache_key = CacheKey::from_terrain(&terrain, algorithm);
     let store = ChunkStore::open(&name, cache_key.clone())?;
@@ -1012,8 +1065,11 @@ fn summary(spec: &WorldSpec) -> String {
         None => format!("算法 {}", spec.algorithm.name()),
     };
     let seed = spec.seed.map_or_else(|| "random".into(), |seed| seed.to_string());
+    let biome = spec
+        .biome
+        .map_or_else(String::new, |biome| format!(" | 群系 {}", biome.name()));
     format!(
-        "{} | {source} | seed {seed} | 高度 {} | 预览 {} 步长 {}",
+        "{} | {source} | seed {seed} | 高度 {}{biome} | 预览 {} 步长 {}",
         spec.mode.name(),
         spec.height,
         spec.size,
@@ -1035,7 +1091,11 @@ fn describe(name: &str, spec: &WorldSpec) -> Result<String, String> {
         match spec.seed {
             Some(seed) => {
                 let kind = spec.map_kind()?;
-                let terrain = crate::config::terrain(seed).with_height(usize::from(spec.height));
+                let mut terrain =
+                    crate::config::terrain(seed).with_height(usize::from(spec.height));
+                if let Some(biome) = spec.biome {
+                    terrain = terrain.with_biome(Some(biome));
+                }
                 let algorithm = kind.algorithm().expect("非固定地图必有算法");
                 let key = CacheKey::from_terrain(&terrain, algorithm);
                 if ChunkStore::exists(name, &key) {
@@ -1047,8 +1107,11 @@ fn describe(name: &str, spec: &WorldSpec) -> Result<String, String> {
             None => "未预生成（还没有固定种子）".to_string(),
         }
     };
+    let biome = spec
+        .biome
+        .map_or_else(|| "按气候分布".to_string(), |biome| biome.name().to_string());
     Ok(format!(
-        "世界 {name}\n  文件: {}（{bytes} 字节，二进制）\n  打开: {}\n  生成: {source}\n  种子: {seed}\n  高度: {}\n  预览: {}，采样步长 {}\n  地形缓存: {cache}\n",
+        "世界 {name}\n  文件: {}（{bytes} 字节，二进制）\n  打开: {}\n  生成: {source}\n  种子: {seed}\n  高度: {}\n  群系: {biome}\n  预览: {}，采样步长 {}\n  地形缓存: {cache}\n",
         path.display(),
         spec.mode.name(),
         spec.height,
@@ -1103,7 +1166,14 @@ fn export(open: Open, output: Option<PathBuf>, step: Option<usize>) -> Result<()
     profile.seed = Some(seed);
 
     let started = Instant::now();
-    let terrain = crate::config::terrain(seed).with_height(usize::from(spec.height));
+    let biome = match open.overrides.biome {
+        BiomeChoice::Auto => BiomeOverride::Clear,
+        BiomeChoice::Forced(biome) => BiomeOverride::Force(biome),
+        BiomeChoice::Unchanged => spec
+            .biome
+            .map_or(BiomeOverride::Default, BiomeOverride::Force),
+    };
+    let terrain = terrain_config(seed, usize::from(spec.height), biome);
     let world = crate::world::World::preview(terrain, kind, profile);
     let generation_ms = started.elapsed().as_secs_f64() * 1000.0;
 
