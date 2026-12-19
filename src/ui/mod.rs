@@ -2,6 +2,7 @@
 
 pub mod console;
 pub mod debug_overlay;
+pub mod frontend;
 pub mod menu;
 
 use crate::metrics::Trends;

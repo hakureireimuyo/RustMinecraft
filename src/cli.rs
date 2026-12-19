@@ -7,7 +7,7 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use crate::launch::{BiomeOverride, Capture, CameraSpec, Launch, Mode as LaunchMode};
+use crate::launch::{BiomeOverride, Capture, CameraSpec, Entry, Launch, Mode as LaunchMode};
 use crate::preview::Size;
 use crate::world::terrain::Biome;
 use crate::world::{Algorithm, CacheKey, ChunkStore, MapKind};
@@ -16,6 +16,7 @@ use crate::world::surface::ColumnStep;
 
 const USAGE: &str = "\
 用法：
+  minecraft                                  打开标题主界面（创建 / 加载 / 设置存档）
   minecraft help [<命令>]                    显示帮助；给出命令名时只看该命令
   minecraft new <名字> [选项]                创建世界并写入 worlds/<名字>.world
   minecraft set <名字> [选项]                修改已有世界的参数
@@ -67,11 +68,11 @@ play / preview / export 里给出的参数只影响这次运行；要长期保�
 
 const COMMON: &str = "\
 按键：
-  预览：左键抓鼠标，Esc 释放；WASD 或方向键移动，Space / 左 Shift 升降；
+  预览：左键抓鼠标，Esc 打开/关闭暂停菜单；WASD 或方向键移动，Space / 左 Shift 升降；
         持续移动 3 秒加速到 10 倍；R 换随机种子，Home 回到起点。
   游戏：左键抓鼠标；Space 跳跃或展翼，双击 Space 自由飞行；G 收/展鞘翅；
         游泳时按住 Space 上浮，左 Shift 下潜；
-        F4 快照视角；Esc 打开设置。
+        F4 快照视角；Esc 打开暂停菜单（设置、保存并返回标题）。
   两种模式：F7 切换经典/增强光影，增强时 P 切换视差、O 切换 PBR，F3 调试面板，F6 性能曲线。
 
 环境变量：
@@ -146,6 +147,7 @@ pub fn help(topic: Option<&str>) -> Result<String, String> {
 
 #[derive(Debug, PartialEq)]
 pub enum Request {
+    Menu,
     Help(Option<String>),
     List,
     Maps,
@@ -308,10 +310,7 @@ struct Flags {
 
 pub fn parse(args: &[OsString]) -> Result<Request, String> {
     let Some(first) = args.first() else {
-        return Ok(Request::Play {
-            open: Open::default(),
-            metrics: false,
-        });
+        return Ok(Request::Menu);
     };
     let command = first.to_str().ok_or("命令不是 UTF-8")?;
     let rest = &args[1..];
@@ -758,6 +757,7 @@ fn unknown_argument(arg: &str) -> String {
 /// 执行不需要窗口的命令；游戏和预览返回交给 [`crate::app::App`] 的启动意图。
 pub fn run(request: Request) -> Result<Option<Launch>, String> {
     match request {
+        Request::Menu => Ok(Some(Launch::default())),
         Request::Help(topic) => {
             println!("{}", help(topic.as_deref())?);
             Ok(None)
@@ -911,6 +911,7 @@ fn build(open: &Open, mut spec: WorldSpec, kind: MapKind, mode: LaunchMode, metr
             .map_or(BiomeOverride::Default, BiomeOverride::Force),
     };
     Launch {
+        entry: Entry::World,
         map: open.selects_map().then_some(kind),
         seed: spec.seed,
         height: spec.height,

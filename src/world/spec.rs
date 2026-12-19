@@ -97,7 +97,7 @@ fn decode_algorithm(code: u8) -> Result<Algorithm, String> {
     }
 }
 
-fn valid_name(name: &str) -> bool {
+pub fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name
             .bytes()

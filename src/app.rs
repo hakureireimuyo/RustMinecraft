@@ -33,12 +33,16 @@ use winit::window::{CursorGrabMode, Window, WindowId};
 use crate::camera::Camera;
 use crate::gpu::GpuContext;
 use crate::input::InputState;
+use crate::launch::{BiomeOverride, Entry, Launch, Mode as LaunchMode};
 use crate::player::Movement;
+use crate::render::hud::Hud;
 use crate::render::Renderer;
 use crate::settings::Settings;
+use crate::ui::frontend::{Frontend, FrontendAction};
 use crate::ui::menu::{Action, MenuLayout};
 use crate::world::World;
 use crate::world::coords::ChunkPos;
+use crate::world::spec::{Mode as WorldMode, WorldSpec};
 use crate::world::{MapKind, terrain::{TerrainConfig, WORLD_SEED}};
 
 /// 鼠标灵敏度：弧度 / 像素。0.0022 接近 MC 默认手感。
@@ -69,7 +73,9 @@ pub(crate) const STREAM_TIME_BUDGET: Duration = Duration::from_millis(3);
 struct Graphics {
     window: Arc<Window>,
     gpu: GpuContext,
-    renderer: Renderer,
+    materials: crate::texture::MaterialLibrary,
+    menu_hud: Hud,
+    renderer: Option<Renderer>,
 }
 
 /// 地形预览会话：预览档位 + 按住加速的飞行速度。
@@ -78,6 +84,110 @@ struct Graphics {
 struct PreviewSession {
     profile: crate::preview::Preview,
     flight: crate::preview::Flight,
+}
+
+/// 一次世界会话的全部 CPU 状态；进入或切换世界时整体替换。
+struct SessionState {
+    world: World,
+    camera: Camera,
+    movement: Option<Movement>,
+    preview: Option<PreviewSession>,
+    terrain_config: TerrainConfig,
+    map_kind: MapKind,
+}
+
+fn prepare_session(launch: &Launch, settings: &mut Settings) -> SessionState {
+    let kind = launch.map.clone().unwrap_or(if settings.generation_lod {
+        MapKind::GenerationLod
+    } else {
+        MapKind::Natural
+    });
+    let natural = kind.scene().is_none();
+    if natural {
+        settings.generation_lod = kind == MapKind::GenerationLod;
+    }
+    let preview = match &launch.mode {
+        LaunchMode::Play => None,
+        LaunchMode::Preview(profile) => Some(*profile),
+    };
+    // 显式种子优先；预览没给种子时随机，游戏模式沿用固定种子。
+    let seed = launch
+        .seed
+        .or(preview.and_then(|profile| profile.seed))
+        .unwrap_or_else(|| {
+            if preview.is_some() && natural {
+                getrandom::u32().expect("无法获取随机地图种子")
+            } else {
+                WORLD_SEED
+            }
+        });
+    log::info!(
+        "地图: {} | 种子: {seed} | 高度: {} | Hi-Z: {}",
+        kind.name(),
+        launch.height,
+        settings.hiz
+    );
+    let mut terrain_config = crate::config::terrain(seed).with_height(usize::from(launch.height));
+    match launch.biome {
+        BiomeOverride::Default => {}
+        BiomeOverride::Clear => terrain_config = terrain_config.with_biome(None),
+        BiomeOverride::Force(biome) => terrain_config = terrain_config.with_biome(Some(biome)),
+    }
+    let world = if let Some(profile) = preview {
+        World::preview(terrain_config, kind.clone(), profile)
+    } else if let Some(name) = &launch.world {
+        match kind.algorithm().map(|algorithm| {
+            let key = crate::world::CacheKey::from_terrain(&terrain_config, algorithm);
+            crate::world::ChunkStore::open(name, key)
+        }) {
+            Some(Ok(store)) => World::with_store(terrain_config, kind.clone(), store),
+            Some(Err(err)) => {
+                log::warn!("地形缓存不可用，改为每次重新生成: {err}");
+                World::with_map(terrain_config, kind.clone())
+            }
+            None => World::with_map(terrain_config, kind.clone()),
+        }
+    } else {
+        World::with_map(terrain_config, kind.clone())
+    };
+    let camera = initial_camera(&kind, preview, &world);
+    SessionState {
+        world,
+        camera,
+        movement: preview.is_none().then_some(Movement::Free),
+        preview: preview.map(|profile| PreviewSession {
+            profile,
+            flight: Default::default(),
+        }),
+        terrain_config,
+        map_kind: kind,
+    }
+}
+
+fn launch_for_world(name: String, mut spec: WorldSpec) -> Result<Launch, String> {
+    if spec.seed.is_none() {
+        let seed = getrandom::u32().map_err(|err| format!("无法获取随机种子: {err}"))?;
+        spec.seed = Some(seed);
+        spec.save(&name, true)?;
+    }
+    let kind = spec.map_kind()?;
+    let mode = match spec.mode {
+        WorldMode::Play => LaunchMode::Play,
+        WorldMode::Preview => LaunchMode::Preview(spec.preview()),
+    };
+    Ok(Launch {
+        entry: Entry::World,
+        map: Some(kind),
+        seed: spec.seed,
+        height: spec.height,
+        biome: spec
+            .biome
+            .map_or(BiomeOverride::Clear, BiomeOverride::Force),
+        mode,
+        metrics: false,
+        world: Some(name),
+        capture: None,
+    })
 }
 
 /// 自由视角（F4）的三个状态。
@@ -131,6 +241,8 @@ impl FreeView {
 
 pub struct App {
     graphics: Option<Graphics>,
+    /// `Some` 时停在标题主界面，世界字段只是不会渲染的占位会话。
+    frontend: Option<Frontend>,
     world: World,
     camera: Camera,
     movement: Option<Movement>,
@@ -170,74 +282,29 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(launch: crate::launch::Launch) -> Self {
+    pub fn new(launch: Launch) -> Self {
         let mut settings = crate::config::load_settings(crate::config::SETTINGS_FILE.as_ref());
-        let kind = launch.map.unwrap_or(if settings.generation_lod { MapKind::GenerationLod } else { MapKind::Natural });
-        let natural = kind.scene().is_none();
-        if natural { settings.generation_lod = kind == MapKind::GenerationLod; }
-        let preview = match launch.mode {
-            crate::launch::Mode::Play => None,
-            crate::launch::Mode::Preview(profile) => Some(profile),
-        };
         let mut system = sysinfo::System::new();
         system.refresh_cpu_specifics(sysinfo::CpuRefreshKind::nothing());
         let cpu = system.cpus().first().map(|c| c.brand().trim()).filter(|s| !s.is_empty()).unwrap_or_else(|| {
             log::warn!("CPU 型号不可用"); "UNKNOWN"
         }).to_ascii_uppercase();
-        // 显式种子优先；预览没给种子时随机，游戏模式沿用固定种子。
-        let seed = launch
-            .seed
-            .or(preview.and_then(|profile| profile.seed))
-            .unwrap_or_else(|| {
-                if preview.is_some() && natural {
-                    getrandom::u32().expect("无法获取随机地图种子")
-                } else {
-                    WORLD_SEED
-                }
-            });
-        log::info!(
-            "地图: {} | 种子: {seed} | 高度: {} | Hi-Z: {}",
-            kind.name(),
-            launch.height,
-            settings.hiz
-        );
-        let mut terrain_config = crate::config::terrain(seed).with_height(usize::from(launch.height));
-        match launch.biome {
-            crate::launch::BiomeOverride::Default => {}
-            crate::launch::BiomeOverride::Clear => terrain_config = terrain_config.with_biome(None),
-            crate::launch::BiomeOverride::Force(biome) => {
-                terrain_config = terrain_config.with_biome(Some(biome));
-            }
-        }
-        let world = if let Some(p) = preview {
-            World::preview(terrain_config, kind.clone(), p)
-        } else if let Some(name) = &launch.world {
-            match kind.algorithm().map(|algorithm| {
-                let key = crate::world::CacheKey::from_terrain(&terrain_config, algorithm);
-                crate::world::ChunkStore::open(name, key)
-            }) {
-                Some(Ok(store)) => World::with_store(terrain_config, kind.clone(), store),
-                Some(Err(err)) => {
-                    log::warn!("地形缓存不可用，改为每次重新生成: {err}");
-                    World::with_map(terrain_config, kind.clone())
-                }
-                None => World::with_map(terrain_config, kind.clone()),
-            }
-        } else {
-            World::with_map(terrain_config, kind.clone())
-        };
+        let show_frontend = launch.entry == Entry::Frontend;
+        let session = prepare_session(&launch, &mut settings);
+        let natural = session.map_kind.scene().is_none();
+        let preview_is_some = session.preview.is_some();
+        let frontend = show_frontend.then(Frontend::new);
+        let show_debug = natural || !preview_is_some;
         Self {
             graphics: None,
-            terrain_config,
-            camera: initial_camera(&kind, preview, &world),
-            map_kind: kind,
-            world,
+            frontend,
+            terrain_config: session.terrain_config,
+            camera: session.camera,
+            map_kind: session.map_kind,
+            world: session.world,
             free: FreeView::Off,
-            preview: preview.map(|profile| PreviewSession {
-                profile,
-                flight: Default::default(),
-            }),
-            movement: preview.is_none().then_some(Movement::Free),
+            preview: session.preview,
+            movement: session.movement,
             input: InputState::default(),
             grabbed: false,
             last_frame: Instant::now(),
@@ -250,7 +317,7 @@ impl App {
             show_trends: launch.metrics,
             menu_open: false,
             cursor: None,
-            show_debug: natural || preview.is_none(),
+            show_debug,
             console: None,
             console_regrab: false,
             console_message: None,
@@ -260,7 +327,181 @@ impl App {
         }
     }
 
+    /// 只有真正进入世界时才创建世界渲染器；标题页只保留一个轻量 HUD。
+    fn create_renderer(&mut self) {
+        let Some(graphics) = &mut self.graphics else {
+            return;
+        };
+        let preview = self.preview.as_ref().map(|session| session.profile);
+        let mut renderer = Renderer::new(
+            &graphics.gpu,
+            graphics.materials.clone(),
+            &self.settings,
+            crate::render::RendererOptions {
+                preview: preview.is_some(),
+                greedy: crate::config::greedy(),
+                post: crate::config::post(),
+                terrain_seed: self.terrain_config.seed,
+            },
+        );
+        if let Some(profile) = preview {
+            let start = Instant::now();
+            renderer.bake_preview(
+                &graphics.gpu,
+                &self.world,
+                profile.size,
+                self.camera.position,
+            );
+            log::info!(
+                "预览就绪：{} 个区块，网格烘焙耗时 {:?}",
+                self.world.loaded_count(),
+                start.elapsed()
+            );
+        }
+        graphics.renderer = Some(renderer);
+        self.last_frame = Instant::now();
+    }
+
+    /// 用一份完整的启动意图替换当前世界会话，并立即进入游戏。
+    fn enter_world(&mut self, launch: Launch) {
+        let session = prepare_session(&launch, &mut self.settings);
+        let show_debug = session.map_kind.scene().is_none() || session.preview.is_none();
+        self.world = session.world;
+        self.camera = session.camera;
+        self.movement = session.movement;
+        self.preview = session.preview;
+        self.terrain_config = session.terrain_config;
+        self.map_kind = session.map_kind;
+        self.free = FreeView::Off;
+        self.input = InputState::default();
+        self.menu_open = false;
+        self.console = None;
+        self.console_message = None;
+        self.console_regrab = false;
+        self.trends = Default::default();
+        self.metrics_enabled = launch.metrics;
+        self.show_trends = launch.metrics;
+        self.show_debug = show_debug;
+        self.overlay.clear();
+        self.frame_counter = 0;
+        self.fps = 0.0;
+        self.frontend = None;
+        self.create_renderer();
+        self.set_grab(true);
+        if let Some(graphics) = &self.graphics {
+            graphics.window.set_title(&self.window_title());
+        }
+        log::info!(
+            "进入世界：{} | 存档：{}",
+            self.map_kind.name(),
+            launch.world.as_deref().unwrap_or("temporary")
+        );
+    }
+
+    fn return_to_title(&mut self) {
+        self.set_grab(false);
+        if let Some(graphics) = &mut self.graphics {
+            graphics.renderer = None;
+            graphics.window.set_title("MINECRAFT | MAIN MENU");
+        }
+        self.metrics = None;
+        let mut placeholder = Launch::default();
+        placeholder.entry = Entry::Frontend;
+        let session = prepare_session(&placeholder, &mut self.settings);
+        self.world = session.world;
+        self.camera = session.camera;
+        self.movement = session.movement;
+        self.preview = session.preview;
+        self.terrain_config = session.terrain_config;
+        self.map_kind = session.map_kind;
+        self.free = FreeView::Off;
+        self.input = InputState::default();
+        self.menu_open = false;
+        self.console = None;
+        self.console_message = None;
+        self.console_regrab = false;
+        self.metrics_enabled = false;
+        self.show_trends = false;
+        self.show_debug = false;
+        self.overlay.clear();
+        self.frontend = Some(Frontend::new());
+        self.last_frame = Instant::now();
+        log::info!("已返回标题主界面");
+    }
+
+    fn create_world_from_frontend(&mut self, name: String, mut spec: WorldSpec) {
+        let result = (|| -> Result<(), String> {
+            if spec.seed.is_none() {
+                spec.seed = Some(
+                    getrandom::u32()
+                        .map_err(|err| format!("无法获取随机种子: {err}"))?,
+                );
+            }
+            spec.save(&name, false)?;
+            let launch = launch_for_world(name.clone(), spec)?;
+            self.enter_world(launch);
+            Ok(())
+        })();
+        if let Err(error) = result
+            && let Some(frontend) = &mut self.frontend
+        {
+            frontend.set_error(error);
+        }
+    }
+
+    fn load_world_from_frontend(&mut self, name: String) {
+        let result = WorldSpec::load(&name).and_then(|spec| launch_for_world(name, spec));
+        match result {
+            Ok(launch) => self.enter_world(launch),
+            Err(error) => {
+                if let Some(frontend) = &mut self.frontend {
+                    frontend.refresh_worlds();
+                    frontend.set_error(error);
+                }
+            }
+        }
+    }
+
+    fn handle_frontend_action(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        action: FrontendAction,
+    ) {
+        match action {
+            FrontendAction::None => {}
+            FrontendAction::Quit => event_loop.exit(),
+            FrontendAction::Create { name, spec } => {
+                self.create_world_from_frontend(name, spec);
+            }
+            FrontendAction::Load(name) => self.load_world_from_frontend(name),
+            FrontendAction::Setting(action, direction) => self.activate(action, direction),
+        }
+    }
+
+    fn render_frontend(&mut self) {
+        let cursor = self.cursor;
+        let settings = &self.settings;
+        let Some(frontend) = &mut self.frontend else {
+            return;
+        };
+        let Some(graphics) = &mut self.graphics else {
+            return;
+        };
+        crate::render::frontend::render(
+            &mut graphics.gpu,
+            &mut graphics.menu_hud,
+            crate::ui::frontend::FrontendView {
+                state: frontend,
+                settings,
+                cursor,
+            },
+        );
+    }
+
     fn window_title(&self) -> String {
+        if self.frontend.is_some() {
+            return "MINECRAFT | MAIN MENU".into();
+        }
         let title = self.map_kind.name();
         if !self.settings.enhanced_lighting {
             return format!("{title} | Classic lighting (F7)");
@@ -273,8 +514,11 @@ impl App {
     /// F3 面板用的太阳高度角与天文阶段。
     fn sky_text(&self) -> String {
         self.graphics.as_ref().map_or_else(String::new, |graphics| {
-            let sky = graphics.renderer.atmosphere();
-            let site = graphics.renderer.environment;
+            let Some(renderer) = &graphics.renderer else {
+                return String::new();
+            };
+            let sky = renderer.atmosphere();
+            let site = renderer.environment;
             format!("SUN {:.1} DEG  {}  GROUND {:.1} C", sky.altitude_deg, sky.phase.label(), site.temperature_c)
         })
     }
@@ -345,7 +589,9 @@ impl App {
         let Some(graphics) = &mut self.graphics else {
             return "RENDERER NOT READY".into();
         };
-        let renderer = &mut graphics.renderer;
+        let Some(renderer) = graphics.renderer.as_mut() else {
+            return "RENDERER NOT READY".into();
+        };
         match command {
             Command::Help => crate::command::HELP.into(),
             Command::TimeSet(seconds) => {
@@ -369,6 +615,10 @@ impl App {
     }
 
     fn activate(&mut self, action: Action, direction: i32) {
+        if action == Action::SaveAndTitle {
+            self.return_to_title();
+            return;
+        }
         let s = &mut self.settings;
         if action.needs_enhanced_lighting() && !s.enhanced_lighting {
             return;
@@ -390,6 +640,7 @@ impl App {
                 self.world.set_generation_lod(s.generation_lod);
             }
             Action::Generation => return,
+            Action::SaveAndTitle => unreachable!(),
             Action::Resume => { self.toggle_menu(); return; }
         }
         s.normalize();
@@ -398,9 +649,11 @@ impl App {
             if graphics.gpu.vsync_enabled() != s.vsync {
                 graphics.gpu.toggle_vsync();
             }
-            graphics.renderer.apply_settings(&graphics.gpu, s);
-            if self.free.active() && !old.enhanced_lighting && s.enhanced_lighting {
-                graphics.renderer.update_weather(&graphics.gpu.queue, &self.world, self.camera.position);
+            if let Some(renderer) = graphics.renderer.as_mut() {
+                renderer.apply_settings(&graphics.gpu, s);
+                if self.free.active() && !old.enhanced_lighting && s.enhanced_lighting {
+                    renderer.update_weather(&graphics.gpu.queue, &self.world, self.camera.position);
+                }
             }
         }
         if let Err(e) = s.save(crate::config::SETTINGS_FILE.as_ref()) {
@@ -411,7 +664,9 @@ impl App {
             "设置变更: hi-z={} enhanced={} shadows={} vsync={} gen_lod={} detail={} distance={} mode={}",
             s.hiz, s.enhanced_lighting, s.enhanced_lighting && s.shadows, s.vsync, s.generation_lod, s.detail, s.distance, s.mode.name()
         );
-        if let Some(graphics) = &self.graphics {
+        if self.frontend.is_none()
+            && let Some(graphics) = &self.graphics
+        {
             graphics.window.set_title(&self.window_title());
         }
     }
@@ -489,22 +744,7 @@ impl ApplicationHandler for App {
 
         let gpu = GpuContext::new(window.clone(), self.settings.vsync);
         self.gpu_name = gpu.adapter_info.name.to_ascii_uppercase();
-        let mut renderer = Renderer::new(
-            &gpu,
-            materials,
-            &self.settings,
-            crate::render::RendererOptions {
-                preview: self.preview.is_some(),
-                greedy: crate::config::greedy(),
-                post: crate::config::post(),
-                terrain_seed: self.terrain_config.seed,
-            },
-        );
-        if let Some(session) = &self.preview {
-            let start = Instant::now();
-            renderer.bake_preview(&gpu, &self.world, session.profile.size, self.camera.position);
-            log::info!("预览就绪：{} 个区块，网格烘焙耗时 {:?}", self.world.loaded_count(), start.elapsed());
-        }
+        let menu_hud = Hud::new(&gpu.device, &gpu.queue, gpu.config.format);
 
         // 每秒一行的性能日志；需要显式 --metrics 启动，用 MC_STAGE 给整次运行打标签。
         if self.metrics_enabled {
@@ -558,11 +798,20 @@ impl ApplicationHandler for App {
             }
         }
 
-        if self.movement.is_some() { log::info!(
-            "操作：左键抓鼠标 | 行走：Space 跳跃，双击 Space 自由飞行 | 下落或自由飞行时单击 Space 展翼 | 鞘翅：A/D 滚转，右键助推，G 收翼 | F4 快照视角 | Esc 设置 / 返回游戏"
+        if self.movement.is_some() && self.frontend.is_none() { log::info!(
+            "操作：左键抓鼠标 | 行走：Space 跳跃，双击 Space 自由飞行 | 下落或自由飞行时单击 Space 展翼 | 鞘翅：A/D 滚转，右键助推，G 收翼 | F4 快照视角 | Esc 暂停菜单"
         ); }
 
-        self.graphics = Some(Graphics { window, gpu, renderer });
+        self.graphics = Some(Graphics {
+            window,
+            gpu,
+            materials,
+            menu_hud,
+            renderer: None,
+        });
+        if self.frontend.is_none() {
+            self.create_renderer();
+        }
         self.last_frame = Instant::now();
     }
 
@@ -592,7 +841,9 @@ impl ApplicationHandler for App {
                 if let Some(graphics) = &mut self.graphics {
                     graphics.gpu.resize(size.width, size.height);
                     // 深度纹理也必须跟着改成同样的像素尺寸
-                    graphics.renderer.resize(&graphics.gpu);
+                    if let Some(renderer) = graphics.renderer.as_mut() {
+                        renderer.resize(&graphics.gpu);
+                    }
                 }
                 if let Some(graphics) = &self.graphics {
                     graphics.window.request_redraw();
@@ -600,6 +851,24 @@ impl ApplicationHandler for App {
             }
 
             WindowEvent::KeyboardInput { event, .. } => {
+                if self.frontend.is_some() {
+                    if event.state.is_pressed() {
+                        let mut action = FrontendAction::None;
+                        if let PhysicalKey::Code(code) = event.physical_key
+                            && let Some(frontend) = &mut self.frontend
+                        {
+                            action = frontend.on_key(code, event.repeat);
+                        }
+                        if !event.repeat
+                            && let Some(text) = event.text.as_deref()
+                            && let Some(frontend) = &mut self.frontend
+                        {
+                            frontend.on_text(text);
+                        }
+                        self.handle_frontend_action(event_loop, action);
+                    }
+                    return;
+                }
                 // 控制台打开时吞掉所有按键：只处理编辑、提交和关闭。
                 if self.console.is_some() {
                     if event.state.is_pressed() {
@@ -638,7 +907,7 @@ impl ApplicationHandler for App {
                 }
                 if event.physical_key == PhysicalKey::Code(KeyCode::Escape) {
                     if event.state.is_pressed() && !event.repeat {
-                        if self.movement.is_some() { self.toggle_menu(); } else { self.set_grab(false); }
+                        self.toggle_menu();
                     }
                     return;
                 }
@@ -674,6 +943,17 @@ impl ApplicationHandler for App {
                 button: MouseButton::Left,
                 ..
             } => {
+                if self.frontend.is_some() {
+                    let screen = self.graphics.as_ref().map(|g| g.gpu.size());
+                    let action = match (screen, self.cursor, self.frontend.as_mut()) {
+                        (Some(screen), Some(cursor), Some(frontend)) => {
+                            frontend.on_click(screen, cursor)
+                        }
+                        _ => FrontendAction::None,
+                    };
+                    self.handle_frontend_action(event_loop, action);
+                    return;
+                }
                 if self.console.is_some() {
                     return;
                 }
@@ -722,6 +1002,12 @@ impl ApplicationHandler for App {
                     };
                 }
 
+                if self.frontend.is_some() {
+                    self.render_frontend();
+                    self.input.end_frame();
+                    return;
+                }
+
                 // ---- 2. F3 开关 / 视距调整 ----
                 if self.input.just_pressed(KeyCode::F3) {
                     self.show_debug = !self.show_debug;
@@ -750,7 +1036,9 @@ impl ApplicationHandler for App {
                             self.world = World::preview(self.terrain_config, self.map_kind.clone(), p);
                             self.camera = initial_camera(&self.map_kind, Some(p), &self.world);
                             session.flight.reset();
-                            graphics.renderer.bake_preview(&graphics.gpu, &self.world, p.size, self.camera.position);
+                            if let Some(renderer) = graphics.renderer.as_mut() {
+                                renderer.bake_preview(&graphics.gpu, &self.world, p.size, self.camera.position);
+                            }
                             log::info!("新预览种子: {}", self.terrain_config.seed);
                         }
                         Err(e) => log::error!("无法获取新种子，保留当前地图: {e}"),
@@ -760,7 +1048,9 @@ impl ApplicationHandler for App {
                     player.clear_taps();
                     let frozen = self.free.toggle(&self.camera);
                     if frozen && let Some(graphics) = &mut self.graphics {
-                        graphics.renderer.begin_frozen();
+                        if let Some(renderer) = graphics.renderer.as_mut() {
+                            renderer.begin_frozen();
+                        }
                     }
                     log::info!(
                         "自由视角 {}",
@@ -846,7 +1136,9 @@ impl ApplicationHandler for App {
                 }
                 let camera = self.free.active_camera().unwrap_or(&self.camera);
                 if !self.free.active() && let Some(graphics) = &mut self.graphics {
-                    graphics.renderer.update_weather(&graphics.gpu.queue, &self.world, camera.position);
+                    if let Some(renderer) = graphics.renderer.as_mut() {
+                        renderer.update_weather(&graphics.gpu.queue, &self.world, camera.position);
+                    }
                 }
                 let cam_chunk = chunk_of(camera);
                 let stream_chunk = chunk_of(&self.camera);
@@ -868,7 +1160,9 @@ impl ApplicationHandler for App {
                 let stream_ms = stream_start.elapsed().as_secs_f32() * 1000.0;
                 if !preview && !self.free.active() {
                     let visibility = self.graphics.as_ref().map_or(f32::INFINITY, |g| {
-                        g.renderer.visibility_blocks(g.renderer.time())
+                        g.renderer.as_ref().map_or(f32::INFINITY, |renderer| {
+                            renderer.visibility_blocks(renderer.time())
+                        })
                     });
                     let (detail, summary) = crate::render::vegetation::view_radii(
                         layout.distance_blocks(), far_radius, visibility,
@@ -897,14 +1191,19 @@ impl ApplicationHandler for App {
                 );
 
                 // ---- 6. 渲染 ----
-                let stats = self.graphics.as_ref().map(|g| g.renderer.stats).unwrap_or_default();
+                let stats = self
+                    .graphics
+                    .as_ref()
+                    .and_then(|g| g.renderer.as_ref())
+                    .map_or_default(|renderer| renderer.stats);
                 let vsync = self.graphics.as_ref().map(|g| g.gpu.vsync_enabled()).unwrap_or(true);
                 if self.show_debug && !self.show_trends && !self.menu_open {
                     let mode_text = self
                         .graphics
                         .as_ref()
-                        .map(|g| {
-                            let m = g.renderer.mode();
+                        .and_then(|g| g.renderer.as_ref())
+                        .map(|renderer| {
+                            let m = renderer.mode();
                             format!(
                                 "{}/{} {} - {}",
                                 m.index() + 1,
@@ -974,43 +1273,49 @@ impl ApplicationHandler for App {
                 let (mut mesh_build_ms, mut upload_ms) = (0.0, 0.0);
                 if let Some(graphics) = &mut self.graphics {
                     let gpu = &mut graphics.gpu;
-                    let renderer = &mut graphics.renderer;
-                    let mesh_start = Instant::now();
-                    if preview {
-                        renderer.update_preview(gpu, world, camera.position);
-                    } else if !self.free.active() {
-                        renderer.update(
+                    if let Some(renderer) = graphics.renderer.as_mut() {
+                        let mesh_start = Instant::now();
+                        if preview {
+                            renderer.update_preview(gpu, world, camera.position);
+                        } else if !self.free.active() {
+                            renderer.update(
+                                gpu,
+                                world,
+                                &refined,
+                                stream_chunk,
+                                budget.mesh,
+                                layout.detail_blocks(),
+                                layout.distance_blocks(),
+                            );
+                            renderer.update_tiles(gpu, &mut self.world, camera, far_radius);
+                        }
+                        renderer.update_vegetation(gpu, &vegetation_plan);
+                        mesh_ms = mesh_start.elapsed().as_secs_f32() * 1000.0;
+                        mesh_build_ms = renderer.stats.mesh_build_ms;
+                        upload_ms = renderer.stats.upload_ms;
+                        let render_start = Instant::now();
+                        renderer.render(
                             gpu,
-                            world,
-                            &refined,
-                            stream_chunk,
-                            budget.mesh,
-                            layout.detail_blocks(),
-                            layout.distance_blocks(),
+                            camera,
+                            ui,
+                            self.free.active().then_some(&self.camera),
                         );
-                        renderer.update_tiles(gpu, &mut self.world, camera, far_radius);
+                        render_ms = render_start.elapsed().as_secs_f32() * 1000.0;
                     }
-                    renderer.update_vegetation(gpu, &vegetation_plan);
-                    mesh_ms = mesh_start.elapsed().as_secs_f32() * 1000.0;
-                    mesh_build_ms = renderer.stats.mesh_build_ms;
-                    upload_ms = renderer.stats.upload_ms;
-                    let render_start = Instant::now();
-                    renderer.render(
-                        gpu,
-                        camera,
-                        ui,
-                        self.free.active().then_some(&self.camera),
-                    );
-                    render_ms = render_start.elapsed().as_secs_f32() * 1000.0;
                 }
 
                 // ---- 7. 每秒性能样本 ----
-                let stats = self.graphics.as_ref().map(|g| g.renderer.stats).unwrap_or_default();
+                let stats = self
+                    .graphics
+                    .as_ref()
+                    .and_then(|g| g.renderer.as_ref())
+                    .map_or_default(|renderer| renderer.stats);
                 // 没有渲染器时保持 -1（"未测量"），与 CSV 的约定一致。
                 let gpu_ms = self
                     .graphics
                     .as_ref()
-                    .map_or([-1.0; crate::render::timing::SPANS], |g| g.renderer.stats.gpu_ms);
+                    .and_then(|g| g.renderer.as_ref())
+                    .map_or([-1.0; crate::render::timing::SPANS], |renderer| renderer.stats.gpu_ms);
                 let sample = crate::metrics::Frame {
                     frame_ms: frame_time * 1000.0,
                     stream_ms,
@@ -1042,10 +1347,15 @@ impl ApplicationHandler for App {
                         .map_or(
                             (Default::default(), Default::default(), Default::default()),
                             |g| {
-                                (
-                                    g.renderer.stats,
-                                    g.renderer.geometry_totals(),
-                                    g.renderer.memory_usage(),
+                                g.renderer.as_ref().map_or(
+                                    (Default::default(), Default::default(), Default::default()),
+                                    |renderer| {
+                                        (
+                                            renderer.stats,
+                                            renderer.geometry_totals(),
+                                            renderer.memory_usage(),
+                                        )
+                                    },
                                 )
                             },
                         );
@@ -1078,8 +1388,8 @@ impl ApplicationHandler for App {
                 self.frame_counter += 1;
                 if self.frame_counter % 120 == 0
                     && let Some(graphics) = &self.graphics
+                    && let Some(renderer) = &graphics.renderer
                 {
-                    let renderer = &graphics.renderer;
                     let s = renderer.stats;
                     let t = renderer.geometry_totals();
                     let (quads, faces, holes) = (t.quads, t.faces, t.holes);
@@ -1182,6 +1492,55 @@ mod tests {
 
         assert!(free.toggle(&source), "第三次按 F4 直接回到同一个观察点");
         assert_eq!(free.active_camera().unwrap().position, observer.position);
+    }
+
+    #[test]
+    fn frontend_create_enter_title_and_load_round_trip() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .subsec_nanos();
+        let name = format!("menu-flow-{}-{stamp}", std::process::id());
+        let mut app = App::new(Launch::default());
+        assert!(app.frontend.is_some(), "裸启动应停在标题页");
+
+        let spec = WorldSpec {
+            seed: Some(4242),
+            algorithm: crate::world::Algorithm::GenerationLod,
+            mode: WorldMode::Play,
+            height: 512,
+            biome: Some(crate::world::terrain::Biome::Alpine),
+            ..Default::default()
+        };
+        app.create_world_from_frontend(name.clone(), spec.clone());
+        assert!(app.frontend.is_none(), "创建后直接进入世界");
+        assert_eq!(app.world.height(), 512);
+        assert_eq!(app.terrain_config.seed, 4242);
+        assert_eq!(WorldSpec::load(&name).unwrap(), spec);
+
+        app.return_to_title();
+        assert!(app.frontend.is_some(), "保存并返回后回到标题页");
+        assert!(app.graphics.is_none());
+
+        app.load_world_from_frontend(name.clone());
+        assert!(app.frontend.is_none(), "从标题页加载存档后进入世界");
+        assert_eq!(app.world.height(), 512);
+        assert_eq!(app.terrain_config.seed, 4242);
+
+        app.return_to_title();
+        WorldSpec::delete(&name).unwrap();
+
+        let auto_name = format!("menu-auto-{}-{stamp}", std::process::id());
+        let auto_spec = WorldSpec {
+            height: 512,
+            ..Default::default()
+        };
+        app.create_world_from_frontend(auto_name.clone(), auto_spec);
+        let pinned = WorldSpec::load(&auto_name).unwrap().seed;
+        assert!(pinned.is_some(), "空白种子应在创建时随机并固定");
+        assert_eq!(app.terrain_config.seed, pinned.unwrap());
+        app.return_to_title();
+        WorldSpec::delete(&auto_name).unwrap();
     }
 }
 

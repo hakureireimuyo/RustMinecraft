@@ -13,9 +13,10 @@
     }
 
     #[test]
-    fn bare_invocation_plays_with_settings_driven_algorithm() {
+    fn bare_invocation_opens_frontend_and_play_stays_direct() {
+        assert_eq!(parse(&[]).unwrap(), Request::Menu);
         assert_eq!(
-            parse(&[]).unwrap(),
+            parse(&["play"]).unwrap(),
             Request::Play {
                 open: Open::default(),
                 metrics: false

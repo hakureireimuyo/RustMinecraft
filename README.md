@@ -6,7 +6,7 @@
 
 两种模式都使用 CPU 线程池并行生成区块。游戏模式按由近到远的顺序分批加载，每批之间检查帧预算；线程数不改变同一种子的地形。需要限制线程数时，可在启动前设置 `RAYON_NUM_THREADS`。
 
-默认使用经典光照，按方块朝向和昼夜亮度显示材质原色，使用方形日月与透明水面。云层、雾、大气透视、实时阴影、视差、PBR 和泛光仅在增强模式下生效。按 **F7** 或在 Esc 设置菜单的 **LIGHTING** 一行切换 `CLASSIC` / `ENHANCED`，选择会保存。截图对照可设置 `MC_LIGHTING=classic` 或 `MC_LIGHTING=enhanced`。
+默认使用经典光照，按方块朝向和昼夜亮度显示材质原色，使用方形日月与透明水面。云层、雾、大气透视、实时阴影、视差、PBR 和泛光仅在增强模式下生效。按 **F7** 或在 Esc 暂停菜单的 **LIGHTING** 一行切换 `CLASSIC` / `ENHANCED`，选择会保存。截图对照可设置 `MC_LIGHTING=classic` 或 `MC_LIGHTING=enhanced`。
 
 所有地图共用 [MC PBR v2 材质](docs/materials.md)。草块使用 Blender 导出的颜色与高度，无绑定或缺失贴图的方块按方块 ID 显示纯色回退（石头、泥土、草、沙、玄武岩、雪、冰等），不依赖材质包。增强光影开启时，**P** 切换像素高度视差，**O** 切换表面光照（法线、材质 AO、反射、发光），菜单中可单独切换太阳阴影；后处理会叠加基于场景深度的接触遮蔽。
 
@@ -15,6 +15,9 @@
 安装支持 Rust 2024 edition 的最新稳定版 Rust 和 Cargo，并确保图形驱动支持 wgpu 桌面后端。从仓库根目录运行：
 
 ```powershell
+# 打开标题主界面，在界面里创建、调整参数或加载存档
+cargo run --release
+
 # 直接查看一张随机自然地图
 cargo run --release -- preview
 
@@ -25,9 +28,20 @@ cargo run --release -- play
 cargo run --release -- help
 ```
 
+### 标题主界面
+
+无参数启动会先进入 640×360 虚拟画布等比缩放的标题页，顶部菜单栏提供 **PLAY / CREATE / LOAD / SETTINGS / EXIT**：
+
+- **PLAY** 显示已保存世界数量和最近存档，可直接新建、加载或打开最近世界。
+- **CREATE** 在生成前设置世界名、种子（留空则创建时随机并固定）、生成算法、默认模式、世界高度、群系、预览尺寸和采样步长；创建时写入标准的 `MCWL v3` 二进制存档并立即进入世界。
+- **LOAD** 扫描 `worlds/*.world`，展示种子、算法、模式、高度和群系；损坏或不完整的存档行会直接显示失败原因。
+- **SETTINGS** 提供与游戏内一致的光照、雾、遮挡、阴影、视差、PBR、垂直同步、视距和渲染模式选项，修改后自动写入 `settings.json`。
+
+界面支持鼠标点击、键盘输入与 Tab/Enter/Esc；HUD 字模只包含 ASCII，因此界面文字和世界名使用英文/ASCII。游戏内按 Esc 打开暂停菜单，可从 **SAVE & QUIT TO TITLE** 返回标题页并重新扫描存档。显式命令行 `play`、`preview`、`open` 仍会直接进入世界。
+
 ## 命令行：命令 + 世界配置
 
-命令行固定为 `minecraft <命令> [<世界名>] [选项]`。`new` 把参数写进 `worlds/<名字>.world`，之后 `play`、`preview`、`open`、`export` 都读同一份存档；命令后面再给的选项只覆盖这一次运行。存档只记录「怎么生成」，生成结果作为缓存写到 `worlds/<名字>/`，所以同一份存档在任何模式下都是同一张地图。
+命令行固定为 `minecraft [<命令> [<世界名>] [选项]]`：省略全部参数时打开标题主界面，给出命令时直接执行。`new` 把参数写进 `worlds/<名字>.world`，之后 `play`、`preview`、`open`、`export` 和主界面的 `LOAD` 都读同一份存档；命令后面再给的选项只覆盖这一次运行。存档只记录「怎么生成」，生成结果作为缓存写到 `worlds/<名字>/`，所以同一份存档在任何模式下都是同一张地图。
 
 | 命令 | 作用 |
 | --- | --- |
@@ -61,6 +75,8 @@ cargo run --release -- list
 `capture --converge-frame --wait 30` 等待地形连续 10 帧稳定。流式模式会等待区块、植被和远景摘要就绪，并检查具备完整邻居的近景聚簇是否已提交。预览模式检查整个预览范围。两种模式都检查几何版本及已提交网格的水平覆盖。超时会保存诊断 PNG 并以非零状态退出。
 
 日志中的 `drawable_blocks`、`empty_blocks`、`missing_blocks` 按聚簇和瓦片的水平投影面积计数，单位为方块平方，包含视锥外的目标区域。`pending_mesh` 统计可建网但仍未提交或排队上传的聚簇，`pending_upload` 统计待上传聚簇和等待重试的远景批次。网格内部裂缝仍需看截图或深度图。只验收远景摘要时使用 `--converge`，两个选项互斥。
+
+主界面的文字、面板和命中布局可用无窗口截图检查：`cargo test --locked frontend_visual_smoke -- --ignored --nocapture` 会按当前 `worlds/` 写出 `captures/frontend-title.png`、`frontend-create.png`、`frontend-load.png` 和 `frontend-settings.png`。
 
 ### 地形缓存与预生成
 
@@ -173,7 +189,7 @@ cargo run --release -- preview --size 4x --seed 42 --generation-step 1
 | WASD | 自由移动，也支持方向键；持续移动 3 秒从游戏基础飞行速度加速到 10 倍，松开停下后重置 | 移动；滑翔时 A/D 滚转 |
 | Space / 左 Shift | 上升 / 下降，同样随持续移动加速 | Space 随移动状态跳跃或展翼；自由飞行时左 Shift 下降、左 Ctrl 加速 |
 | Home / R | 回到低空起点 / 生成新的随机地图 | — |
-| F3 / Esc | 显隐提示 / 释放光标 | 显隐调试面板 / 打开或关闭设置 |
+| F3 / Esc | 显隐提示 / 打开或关闭暂停菜单 | 显隐调试面板 / 打开或关闭暂停菜单 |
 | F4 | — | 切换快照视角，检查冻结的世界和剔除结果 |
 | T 或 / | 打开指令输入条 | 同左 |
 

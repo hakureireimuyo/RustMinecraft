@@ -20,11 +20,12 @@ pub enum Action {
     Distance,
     Mode,
     Generation,
+    SaveAndTitle,
     Resume,
 }
 
 impl Action {
-    pub const ROWS: [Self; 12] = [
+    pub const ROWS: [Self; 13] = [
         Self::Lighting,
         Self::Atmosphere,
         Self::Hiz,
@@ -36,6 +37,7 @@ impl Action {
         Self::Distance,
         Self::Mode,
         Self::Generation,
+        Self::SaveAndTitle,
         Self::Resume,
     ];
 
@@ -62,6 +64,7 @@ impl Action {
             Self::Mode => format!("<  MODE: {}  >", s.mode.name()),
             Self::Generation if !natural => "GENERATION LOD: TEST MAP".into(),
             Self::Generation => format!("GENERATION LOD: {}", on(s.generation_lod)),
+            Self::SaveAndTitle => "SAVE & QUIT TO TITLE".into(),
             Self::Resume => "BACK TO GAME".into(),
         }
     }
@@ -114,7 +117,7 @@ pub fn draw(hud: &mut Hud, screen: (u32, u32), view: MenuView<'_>) {
     let width = MenuLayout::WIDTH;
     hud.rect(0.0, 0.0, screen.0 as f32, screen.1 as f32, [0.0, 0.0, 0.0, 0.5]);
     hud.rect(x, y, width * s, MenuLayout::HEIGHT * s, [0.06, 0.07, 0.09, 0.95]);
-    hud.text(x + (width - 64.0) * s / 2.0, y + 5.0 * s, s, [1.0; 4], "SETTINGS");
+    hud.text(x + (width - 48.0) * s / 2.0, y + 5.0 * s, s, [1.0; 4], "PAUSED");
     for (i, action) in Action::ROWS.into_iter().enumerate() {
         let top = y + (MenuLayout::HEADER + i as f32 * MenuLayout::ROW) * s;
         let disabled = (action == Action::Generation && !view.natural)

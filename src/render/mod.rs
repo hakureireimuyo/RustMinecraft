@@ -25,6 +25,7 @@ use std::time::Instant;
 use glam::Mat4;
 
 use crate::gpu::GpuContext;
+pub(crate) mod frontend;
 use crate::lod::LodLayout;
 use crate::render::hud::Hud;
 use crate::render_mode::RenderMode;

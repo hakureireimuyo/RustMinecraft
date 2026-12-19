@@ -10,6 +10,8 @@ use crate::world::MapKind;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Launch {
+    /// 启动后先显示标题主界面，还是直接进入 `World`。
+    pub entry: Entry,
     /// `None` 表示由 `settings.json` 的 generation_lod 决定生成算法。
     pub map: Option<MapKind>,
     /// 显式种子；`None` 表示沿用默认种子（预览模式下随机）。
@@ -30,6 +32,7 @@ pub struct Launch {
 impl Default for Launch {
     fn default() -> Self {
         Self {
+            entry: Entry::Frontend,
             map: None,
             seed: None,
             height: DEFAULT_WORLD_HEIGHT as u16,
@@ -40,6 +43,14 @@ impl Default for Launch {
             capture: None,
         }
     }
+}
+
+/// 窗口启动入口。显式命令行仍然可以直接进入世界；裸启动打开前端。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Entry {
+    #[default]
+    Frontend,
+    World,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

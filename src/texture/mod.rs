@@ -57,6 +57,7 @@ impl MaterialReport {
     }
 }
 
+#[derive(Clone, Debug)]
 pub struct MaterialLibrary {
     colors: Vec<RgbaImage>,
     normals: Vec<RgbaImage>,
