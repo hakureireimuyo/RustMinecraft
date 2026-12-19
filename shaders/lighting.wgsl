@@ -4,6 +4,7 @@ struct Globals {
     camera_anchor: vec4<i32>,
     snapshot_face_camera: vec4<f32>,
     weather: vec4<f32>,
+    moisture_map: vec4<f32>,
     sky_light: vec4<f32>,
     sun_light: vec4<f32>,
     horizon_color: vec4<f32>,
@@ -20,6 +21,8 @@ struct Globals {
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;
+@group(0) @binding(1) var moisture_texture: texture_2d<f32>;
+@group(0) @binding(2) var moisture_sampler: sampler;
 
 @group(3) @binding(0) var shadow_map: texture_depth_2d_array;
 @group(3) @binding(1) var shadow_sampler: sampler_comparison;
@@ -223,11 +226,18 @@ fn valley_fog(base: vec4<f32>, ray: vec3<f32>, dist: f32) -> vec4<f32> {
     return mix(vec4<f32>(mist, 0.0), base, exp(-depth * 0.013 * globals.weather.x));
 }
 
-fn cloud_density(uv: vec2<f32>) -> f32 {
+// 气候固定在地表上，云的细节随风移动。
+fn cloud_moisture(local: vec2<f32>) -> f32 {
+    let uv = (local - globals.moisture_map.xy) * globals.moisture_map.z + 0.5;
+    return textureSampleLevel(moisture_texture, moisture_sampler, uv, 0.0).r;
+}
+
+fn cloud_density(uv: vec2<f32>, moisture: f32) -> f32 {
     let weather = cloud_noise(uv, 4.0);
     let broad = cloud_noise(uv, 20.0);
     let detail = cloud_noise(uv, 96.0);
-    return weather * 0.20 + broad * 0.55 + detail * 0.25 + globals.weather.y;
+    let coverage = globals.weather.y + 0.32 * (moisture - 0.55);
+    return weather * 0.20 + broad * 0.55 + detail * 0.25 + coverage;
 }
 
 fn cloud_shadow(world: vec3<f32>) -> f32 {
@@ -238,7 +248,9 @@ fn cloud_shadow(world: vec3<f32>) -> f32 {
     }
     let hit = world.xz + sun.xz * (height / sun.y);
     let strength = smoothstep(0.035, 0.18, sun.y) * smoothstep(0.0, 30.0, height);
-    return 1.0 - 0.54 * strength * smoothstep(0.45, 0.70, cloud_density(wind_uv(hit)));
+    let moisture = cloud_moisture(hit);
+    let shade = smoothstep(0.45, 0.70, cloud_density(wind_uv(hit), moisture));
+    return 1.0 - 0.54 * strength * shade * smoothstep(0.06, 0.56, moisture);
 }
 
 fn cloud_color(ray: vec3<f32>, light: f32) -> vec3<f32> {
@@ -263,7 +275,9 @@ fn high_clouds(base: vec4<f32>, ray: vec3<f32>, dist: f32) -> vec4<f32> {
         let altitude = select(1560.0, 1190.0, (i == 1) != (ray.y < 0.0));
         let travel = (altitude - y) / ray.y;
         if travel <= 0.0 || travel >= dist { continue; }
-        let uv = wind_uv(camera.xz + ray.xz * travel);
+        let position = camera.xz + ray.xz * travel;
+        let moisture = cloud_moisture(position);
+        let uv = wind_uv(position);
         let bend = cloud_noise(uv, 8.0) - 0.5;
         let veil = cloud_noise(uv + 0.24, 13.0);
         let warp = bend * 0.045 + 0.008 * cloud_noise(uv, 33.0) + 0.002 * cloud_noise(uv, 110.0);
@@ -271,19 +285,19 @@ fn high_clouds(base: vec4<f32>, ray: vec3<f32>, dist: f32) -> vec4<f32> {
         let streak = cloud_noise(curved * vec2<f32>(1.0, 4.0), 18.0);
         let feather = cloud_noise(vec2<f32>(curved.x + curved.y, curved.y * 9.0), 29.0);
         let density = select(streak, feather * 0.65 + streak * 0.35, altitude < 1300.0);
-        let strands = cloud_noise(curved * vec2<f32>(3.0, 16.0), 32.0);
+        let strands = cloud_noise(curved * vec2<f32>(2.0, 10.0), 24.0);
         let alpha = smoothstep(0.42, 0.85, density + 0.22 * (strands - 0.5)) * smoothstep(0.26, 0.76, veil)
             * (1.0 - smoothstep(2400.0, 6000.0, travel))
             * smoothstep(0.0, 50.0, dist - travel)
             * smoothstep(0.0, 60.0, abs(altitude - y));
-        color = mix(color, vec4<f32>(cloud_color(ray, 0.92), 0.0), alpha * 0.50);
+        color = mix(color, vec4<f32>(cloud_color(ray, 0.92), 0.0), alpha * mix(0.08, 0.56, moisture));
     }
     return color;
 }
 
 // 三维云体密度随高度收窄，沿光线积累消光，迎光侧额外采样一次遮挡。
-fn cumulus(uv: vec2<f32>, h: f32) -> f32 {
-    let coverage = cloud_density(uv + vec2<f32>(h * 0.006, 0.0));
+fn cumulus(uv: vec2<f32>, h: f32, moisture: f32) -> f32 {
+    let coverage = cloud_density(uv + vec2<f32>(h * 0.006, 0.0), moisture);
     let slice = h * 4.0;
     let offset = vec2<f32>(0.17, 0.31);
     let lower = uv + floor(slice) * offset;
@@ -298,7 +312,7 @@ fn cumulus(uv: vec2<f32>, h: f32) -> f32 {
 fn overlay_clouds(base: vec4<f32>, ray: vec3<f32>, dist: f32) -> vec4<f32> {
     let camera = globals.camera_pos_far.xyz;
     let bottom = CLOUD_BOTTOM;
-    let span = layer_range(ray.y, min(4800.0, dist), bottom, bottom + 260.0);
+    let span = layer_range(ray.y, min(4800.0, dist), bottom, bottom + 400.0);
     var color = base;
     if ray.y > 0.0 { color = high_clouds(color, ray, dist); }
     if span.y > span.x {
@@ -312,11 +326,14 @@ fn overlay_clouds(base: vec4<f32>, ray: vec3<f32>, dist: f32) -> vec4<f32> {
             let segment = min(1.0, steps - f32(i)) * stride;
             let travel = span.x + f32(i) * stride + 0.5 * segment;
             let p = camera + ray * travel;
+            let moisture = cloud_moisture(p.xz);
+            let thickness = mix(64.0, 400.0, moisture);
+            let h = (f32(globals.camera_anchor.y) + p.y - bottom) / thickness;
+            if h >= 1.0 || moisture < 0.06 { continue; }
             let uv = wind_uv(p.xz);
-            let h = (f32(globals.camera_anchor.y) + p.y - bottom) / 260.0;
-            let density = cumulus(uv, h);
+            let density = cumulus(uv, h, moisture) * smoothstep(0.06, 0.56, moisture);
             if density < 0.001 { continue; }
-            let cover = cumulus(uv + sun.xz * (70.0 / CLOUD_PERIOD), h + sun.y * (70.0 / 260.0));
+            let cover = cumulus(uv + sun.xz * (70.0 / CLOUD_PERIOD), h + sun.y * (70.0 / thickness), moisture);
             let light = clamp(0.69 + 0.42 * h - 0.75 * cover + rim * (1.0 - density), 0.0, 1.0);
             let fade = 1.0 - smoothstep(950.0, 4800.0, travel);
             let alpha = 1.0 - exp(-0.017 * segment * density * fade);

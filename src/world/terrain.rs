@@ -118,6 +118,17 @@ impl Terrain {
         self.relief(x, z).0
     }
 
+    pub(super) fn cloud_moisture(&self, x: f32, z: f32) -> f32 {
+        let climate = climate::sample(&self.noise, x, z, self.config.biome);
+        let weights = climate.weights;
+        let dry = weights.get(Biome::Desert) + weights.get(Biome::Badlands)
+            + weights.get(Biome::Volcanic);
+        let marine = climate::marine_exposure(&self.noise, x, z, weights);
+        let inland = 0.20 + 0.50 * climate.rainfall + 0.20 * climate.soil;
+        let land_vapor = inland * (1.0 - 0.96 * dry);
+        land_vapor + (1.0 - land_vapor) * marine
+    }
+
     pub(super) fn environment(&self, x: f32, z: f32, seconds: f32) -> Environment {
         let climate = climate::sample(&self.noise, x, z, self.config.biome);
         let site = self.relief_info(x, z);

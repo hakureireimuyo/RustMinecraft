@@ -202,6 +202,8 @@ impl Renderer {
         let camera_local = camera.position - anchor_f;
         // 雾带随低地抬升，山峰上方仍保持开阔。
         let valley_level = self.environment.elevation.clamp(100.0, 280.0) as i32;
+        let moisture_center = self.cloud_climate.center.unwrap_or_default().as_vec2()
+            - glam::Vec2::new(anchor_f.x, anchor_f.z);
         let globals = Globals {
             view_proj: view_proj.to_cols_array_2d(),
             camera_pos_far: camera_local.extend(camera.zfar).to_array(),
@@ -209,6 +211,12 @@ impl Renderer {
             snapshot_face_camera: culling_eye
                 .extend(if snapshot_backface_culling { 1.0 } else { 0.0 })
                 .to_array(),
+            moisture_map: [
+                moisture_center.x,
+                moisture_center.y,
+                1.0 / (super::MOISTURE_STEP as f32 * super::MOISTURE_SIZE as f32),
+                0.0,
+            ],
             weather: [weather.ground, weather.coverage, weather.overcast, weather.dusk],
             sky_light: atmosphere.ambient.extend(atmosphere.ambient_scale).to_array(),
             sun_light: atmosphere.sun_color.extend(sun_intensity).to_array(),

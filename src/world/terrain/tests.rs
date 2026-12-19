@@ -390,12 +390,22 @@ fn biome_heights_and_transitions_are_continuous() {
         let config = TerrainConfig::from_seed(42);
         let terrain = Terrain::new(config);
         assert_eq!(terrain.height(), 2048);
-        let peak = terrain.ground_height(5184.0, -9984.0);
-        assert!(peak > 1300);
+        let peak = terrain.ground_height(9808.0, 8784.0);
+        assert!(peak > 1650);
+        // 主峰周围三公里应当是连续的高原，且有足够宽的山体支撑。
+        let mut high_slopes = 0;
+        for dz in (-1500..=1500).step_by(100) {
+            for dx in (-1500..=1500).step_by(100) {
+                let h = terrain.ground_height((9808 + dx) as f32, (8784 + dz) as f32);
+                assert!(h > 550, "lowland beside summit at {dx}, {dz}");
+                high_slopes += usize::from(h > 1000);
+            }
+        }
+        assert!(high_slopes > 450);
         let mut previous = peak;
         for height in [1024, 512] {
             let short = Terrain::new(config.with_height(height));
-            let summit = short.ground_height(5184.0, -9984.0);
+            let summit = short.ground_height(9808.0, 8784.0);
             assert!(summit > 300 && summit < height - 24 && summit < previous);
             previous = summit;
         }
@@ -407,9 +417,9 @@ fn biome_heights_and_transitions_are_continuous() {
         for x in -8192..8192 {
             let h = range.ground_height(x as f32, 0.0);
             assert!(last.abs_diff(h) <= 12, "x={x}: {last} -> {h}");
-            if h < 320 {
+            if h < 790 {
                 in_valley = true;
-            } else if h > 1000 && in_valley {
+            } else if h > 1260 && in_valley {
                 peaks += 1;
                 in_valley = false;
             }
@@ -419,8 +429,43 @@ fn biome_heights_and_transitions_are_continuous() {
     }
 
     #[test]
+    fn volcanic_rim_encircles_a_bowl_with_an_uneven_lip() {
+        let terrain = Terrain::new(TerrainConfig::from_seed(42));
+        let (x, z) = (-1538.0, 14393.0);
+        let floor = terrain.ground_height(x, z);
+        let mut rim = Vec::new();
+        for i in 0..32 {
+            let (sin, cos) = (i as f32 * std::f32::consts::TAU / 32.0).sin_cos();
+            let height = |r: f32| terrain.ground_height(x + cos * r, z + sin * r);
+            let lip = (380..=540).step_by(10).map(|r| height(r as f32)).max().unwrap();
+            if lip > floor + 150 && lip > height(800.0) {
+                rim.push(lip);
+            }
+        }
+        assert!(rim.len() >= 24, "intact rim sectors: {}", rim.len());
+        assert!(rim.iter().max().unwrap() - rim.iter().min().unwrap() > 100);
+    }
+
+    #[test]
+    fn coastal_clouds_have_more_moisture_than_arid_interiors() {
+        let terrain = Terrain::new(TerrainConfig::from_seed(42));
+        assert!(terrain.cloud_moisture(3264.0, 2400.0) > 0.90);
+        for (x, z, biome) in [
+            (-15200.0, 20000.0, Biome::Desert),
+            (-1538.0, 14393.0, Biome::Volcanic),
+        ] {
+            assert_eq!(terrain.relief_info(x, z).biome, biome);
+            assert!(terrain.cloud_moisture(x, z) < 0.10);
+        }
+    }
+
+    #[test]
     fn lowlands_match_across_world_heights() {
-        let positions = [ChunkPos::new(0, 0), ChunkPos::new(-3, 5), ChunkPos::new(11, -7)];
+        let positions = [
+            ChunkPos::from_block(2312, -3888),
+            ChunkPos::from_block(1184, -3632),
+            ChunkPos::from_block(-2816, -8192),
+        ];
         let baseline = Terrain::new(TerrainConfig::from_seed(42).with_height(512));
         for height in [1024, 2048] {
             let terrain = Terrain::new(TerrainConfig::from_seed(42).with_height(height));

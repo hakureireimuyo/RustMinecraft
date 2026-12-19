@@ -139,11 +139,19 @@ pub(super) struct Climate {
     pub rainfall: f32,
     pub soil: f32,
     pub relief: f32,
+    pub highland_core: f32,
 }
 
 fn uplift(noise: &Perlin, x: f32, z: f32) -> f32 {
     let fold = noise.get(x / UPLIFT_SCALE + 31.4, z / UPLIFT_SCALE - 17.2);
-    1.0 - smoothstep(fold, -0.24, 0.04)
+    // 大陆尺度的隆起将相邻褶皱连成高原，外围保留低地和独立的丘陵带。
+    let continent = noise.get(x / 36000.0 + 4.0, z / 36000.0 - 7.0);
+    let uplift = 0.38 * smoothstep(continent, 0.08, 0.46);
+    uplift - fold
+}
+
+fn alpine_weight(lift: f32) -> f32 {
+    1.0 - smoothstep(-lift, -0.24, 0.04)
 }
 
 fn coast(noise: &Perlin, x: f32, z: f32) -> f32 {
@@ -152,6 +160,15 @@ fn coast(noise: &Perlin, x: f32, z: f32) -> f32 {
 
 pub(super) fn ocean(noise: &Perlin, x: f32, z: f32) -> f32 {
     smoothstep(coast(noise, x, z), 0.18, 0.55)
+}
+
+pub(super) fn plateau(weights: BiomeWeights) -> f32 {
+    smoothstep(weights.get(Biome::Alpine) + weights.get(Biome::Volcanic), 0.52, 0.96)
+}
+
+pub(super) fn marine_exposure(noise: &Perlin, x: f32, z: f32, weights: BiomeWeights) -> f32 {
+    // 海岸在完全淹没前就有海洋水汽输入，高原内部排除海洋。
+    smoothstep(coast(noise, x, z), 0.17, 0.47) * (1.0 - plateau(weights))
 }
 
 fn precipitation(vapor: f32, elevation: f32, upwind: f32, barrier: f32) -> f32 {
@@ -174,6 +191,7 @@ pub(super) fn sample(noise: &Perlin, x: f32, z: f32, forced: Option<Biome>) -> C
             rainfall: soil,
             soil,
             relief: 0.0,
+            highland_core: if biome == Biome::Alpine { 1.0 } else { 0.0 },
         };
     }
     let wx = x + WARP_AMP * noise.get(x / WARP_SCALE + 13.7, z / WARP_SCALE - 21.4);
@@ -184,14 +202,17 @@ pub(super) fn sample(noise: &Perlin, x: f32, z: f32, forced: Option<Biome>) -> C
     let latitude = (z * (std::f32::consts::PI / 32768.0)).sin().abs();
     let longitude = x * (std::f32::consts::TAU / 65536.0);
     let drift = 0.35 * longitude.sin() + 0.2 * latitude;
-    let range = uplift(noise, wx, wz);
+    let lift = uplift(noise, wx, wz);
+    let range = alpine_weight(lift);
+    // 山脉权重饱和以后，只有向高原腹地继续隆起的部分能形成主峰。
+    let highland_core = smoothstep(lift, 0.24, 0.48);
     let hills = noise.get(wx / 2350.0 + 17.3, wz / 2350.0 - 9.6);
     let relief = 17.0 * hills;
     let elevation = 114.0 + 101.0 * range + relief;
     let upwind = |distance: f32| {
         let u = wx - distance;
         let v = wz - distance * drift;
-        114.0 + 101.0 * uplift(noise, u, v)
+        114.0 + 101.0 * alpine_weight(uplift(noise, u, v))
             + 17.0 * noise.get(u / 2350.0 + 17.3, v / 2350.0 - 9.6)
     };
     let near = upwind(1100.0);
@@ -224,7 +245,7 @@ pub(super) fn sample(noise: &Perlin, x: f32, z: f32, forced: Option<Biome>) -> C
         wet - marsh - forest, dry - badlands, karst, alpine, volcanic,
         semi - karst, forest, marsh, badlands,
     ]);
-    Climate { weights, temperature, rainfall, soil, relief }
+    Climate { weights, temperature, rainfall, soil, relief, highland_core }
 }
 
 #[cfg(test)]

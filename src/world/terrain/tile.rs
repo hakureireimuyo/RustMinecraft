@@ -24,7 +24,7 @@ use super::{Terrain, features};
 
 const GRID: usize = TILE_SAMPLE_CELLS + 1;
 const MAX_GRID_LAYERS: usize = 4;
-pub const TILE_SUMMARY_VERSION: u16 = 20;
+pub const TILE_SUMMARY_VERSION: u16 = 21;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TileKey {

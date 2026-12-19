@@ -40,9 +40,9 @@ fn cave_reference_profiles() {
         (2311, -3888, vec![0..67, 83..124]), // roofed chamber
         (1184, -3632, vec![0..73]),          // vertical entrance
         (2312, -3888, vec![0..67, 123..124]), // shaft with displaced roof at coarse step
-        (-1841, 22821, vec![0..52, 62..95, 95..100, 357..403]), // island above a chamber
-        (-160, 0, vec![0..221]),             // protected ground
-        (-233, -1000, vec![0..156, 158..205]), // negative wobble overhang
+        (23582, -21058, vec![0..53, 57..99, 99..100, 372..402]), // island above a chamber
+        (-160, 0, vec![0..437]),             // protected ground
+        (-233, -1000, vec![0..129, 131..179]), // negative wobble overhang
     ] {
         let exact = page_ranges(&terrain, x, z, ColumnStep::Exact);
         assert_eq!(exact, expected, "({x},{z})");
@@ -82,10 +82,10 @@ fn far_caves_match_undisturbed_ground_and_preserve_island_layers() {
     assert_eq!(column[1].start, 83);
     assert_eq!(column[1].end, 123);
     assert_ne!(column[1].material(122), block::AIR);
-    let island = page_ranges(&terrain, -1841, 22821, ColumnStep::Exact);
+    let island = page_ranges(&terrain, 23582, -21058, ColumnStep::Exact);
     assert_eq!(
-        tile_ranges(&terrain, -1841, 22821),
-        [0..52, 62..95, 95..100, 357..402]
+        tile_ranges(&terrain, 23582, -21058),
+        [0..53, 57..99, 99..100, 374..401]
     );
     assert!(island.len() >= 3 && island.last().unwrap().start > 300);
 }

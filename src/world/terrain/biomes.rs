@@ -55,7 +55,8 @@ pub(super) fn sample(
     // Rainfall feeds surface channels, while porous limestone drains underground.
     let runoff = smoothstep(climate.rainfall, 0.23, 0.57)
         * (1.0 - 0.92 * smoothstep(w_karst, 0.12, 0.58));
-    let drainage = super::water::Drainage::sample(noise, x, z, runoff);
+    let plateau = climate::plateau(weights);
+    let drainage = super::water::Drainage::sample(noise, x, z, runoff, plateau);
     let mut channel = 0.0;
     if forest + marsh + badlands > 0.0 {
         let bend = noise.get(x / 115.0 + 28.3, z / 115.0 - 17.2);
@@ -116,8 +117,20 @@ pub(super) fn sample(
         let strength = VALLEYS.contribution(w_alpine);
         if strength > 0.0 {
             let (valley, floor) = alpine_valley(seed, noise, x, z);
-            let summit = alpine_base(noise, persistence, x, z);
-            feature += strength * (summit + (floor - summit) * valley - 210.0);
+            // 抬升整片谷底，再沿山脊叠加山系和主峰。外围山丘只有较小的相对高差。
+            let ridge = 1.0 - valley;
+            let massif = alpine_base(noise, persistence, x, z);
+            let highland = floor + plateau * (305.0 + 0.14 * massif);
+            let shoulder = ridge * (260.0 + plateau * 0.22 * massif);
+            let mut summit = 0.0;
+            if climate.highland_core > 0.0 {
+                // 让相邻山峰共享一次宽阔的抬升，沿山脊渐次降低到山鞍。
+                let uplift = noise.get(x / 3100.0 + 8.2, z / 3100.0 - 17.5);
+                let prominence = 0.18 + 0.72 * smoothstep(uplift, -0.28, 0.42);
+                summit = climate.highland_core * ridge.powi(2)
+                    * (massif - 600.0).max(0.0) * prominence;
+            }
+            feature += strength * (highland + shoulder + summit - 210.0);
             ice_cover = smoothstep(strength * valley, ICE_COVER.start, ICE_COVER.full)
                 * (1.0 - smoothstep(climate.temperature, 0.10, 0.32));
         }
@@ -173,7 +186,7 @@ pub(super) fn sample(
     let exposure = patch + 0.32 * fine;
     let bank = drainage.valley * runoff * (1.0 - smoothstep(height, 115.0, 145.0));
     let soil = climate.soil + 0.055 * exposure + 0.045 * bank;
-    let snowline = 585.0 + 470.0 * climate.temperature + 65.0 * exposure;
+    let snowline = 910.0 + 410.0 * climate.temperature + 65.0 * exposure;
     let surface = if biome == Biome::Volcanic {
         let fissure = noise.get(x / 96.0 + 0.23 * patch, z / 138.0 - 7.5).abs();
         if feature > 410.0 && fissure < 0.045 + 0.025 * exposure {
@@ -222,7 +235,7 @@ pub(super) fn sample(
         Surface::Gravel
     } else if forest > 0.40 && exposure < -0.32 {
         Surface::Moss
-    } else if ice_cover > 0.65 && height > 320.0 {
+    } else if ice_cover > 0.65 && height > snowline - 110.0 {
         Surface::Ice
     } else if w_alpine > 0.45 && height > snowline && exposure < 0.33 {
         Surface::Snow
@@ -374,7 +387,7 @@ fn alpine_valley(seed: u32, noise: &Perlin, x: f32, z: f32) -> (f32, f32) {
     let fold = ((across + bend) / VALLEY_SCALE).rem_euclid(1.0);
     let flank = 2.0 * fold.min(1.0 - fold);
     let branch = noise.get(wx / 670.0 + 7.3, wz / 870.0 - 19.4).abs();
-    let incision = 0.42 * (1.0 - smoothstep(branch, 0.01, 0.31));
+    let incision = 0.25 * (1.0 - smoothstep(branch, 0.01, 0.39));
     let ridge = flank * smoothstep(flank, 0.0, 0.20) * (1.0 - incision);
     let floor = 218.0 + 90.0 * noise.get(wx / 1250.0, wz / 1600.0);
     (1.0 - ridge, floor)
@@ -392,7 +405,7 @@ fn volcanic_cones(seed: u32, noise: &Perlin, x: f32, z: f32) -> f32 {
         (z / VOLCANO_CELL).floor() as i32,
     );
     let mut peak = 0.0_f32;
-    let warp = 85.0 * noise.get(x / 470.0, z / 590.0);
+    let warp = 45.0 * noise.get(x / 470.0, z / 590.0);
     for dz in -1..=1 {
         for dx in -1..=1 {
             let cone = cone_height(seed, cx + dx, cz + dz, x + warp, z - warp);
@@ -415,10 +428,23 @@ fn cone_height(seed: u32, cx: i32, cz: i32, x: f32, z: f32) -> f32 {
     }
     let height = CONE_HEIGHT.0 + ((hash >> 20) & 15u32) as f32 * ((CONE_HEIGHT.1 - CONE_HEIGHT.0) / 15.0);
     let t = 1.0 - distance / radius;
-    let rim = radius * 0.15;
+    let rim = radius * 0.22;
     let cone = height * t * (0.65 + 0.35 * t);
-    let bowl = 1.0 - smoothstep(distance, rim * 0.5, rim * 1.05);
-    cone - height * CRATER_DEPTH_RATIO * bowl
+    let r = distance / rim;
+    if r >= 1.65 {
+        return cone;
+    }
+    // 环壁内侧陡降，外侧汇入山坡。倾斜和缺口朝向由各自的火山中心决定。
+    let (sin, cos) = axis(hash, 0x718b_4f21);
+    let along = ((x - center_x) * cos + (z - center_z) * sin) / rim;
+    let across = ((z - center_z) * cos - (x - center_x) * sin) / rim;
+    let wall = smoothstep(r, 0.46, 1.0);
+    let tilt = 0.075 * along;
+    let breach = smoothstep(-along, 0.46, 0.94)
+        * (1.0 - smoothstep(across.abs(), 0.05, 0.36));
+    let damage = 0.04 + 0.19 * (hash & 255) as f32 / 255.0;
+    let crater = height * (0.83 + tilt - CRATER_DEPTH_RATIO * (1.0 - wall) - damage * breach);
+    crater + (cone - crater) * smoothstep(r, 1.0, 1.65)
 }
 
 fn axis(seed: u32, salt: u32) -> (f32, f32) {

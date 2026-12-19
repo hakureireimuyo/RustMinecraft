@@ -172,7 +172,7 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
             let offset = flight_frame.min(2 * turn - flight_frame);
             camera.position.x = start_x + offset as f32 * 64.0 / FLIGHT_FPS as f32;
         }
-        renderer.update_weather(&world, camera.position);
+        renderer.update_weather(&gpu.queue, &world, camera.position);
         if preview.is_some() {
             renderer.update_preview(&gpu, &world, camera.position);
         } else {

@@ -843,7 +843,7 @@ impl ApplicationHandler for App {
                 }
                 let camera = self.free.active_camera().unwrap_or(&self.camera);
                 if !self.free.active() && let Some(graphics) = &mut self.graphics {
-                    graphics.renderer.update_weather(&self.world, camera.position);
+                    graphics.renderer.update_weather(&graphics.gpu.queue, &self.world, camera.position);
                 }
                 let cam_chunk = chunk_of(camera);
                 let stream_chunk = chunk_of(&self.camera);

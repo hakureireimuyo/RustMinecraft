@@ -37,6 +37,61 @@ use cluster::{ClusterMesh, ClusterMeshResult, ClusterPos, PartialCluster, Pendin
 use mesh::SharedMeshPool;
 use tile::TileRenderMesh;
 
+// 以固定世界网格覆盖高云最远采样点。跨过网格边界才刷新，重叠区采样点完全一致。
+const MOISTURE_SIZE: u32 = 33;
+const MOISTURE_STEP: i32 = 400;
+
+struct CloudClimate {
+    texture: wgpu::Texture,
+    center: Option<glam::IVec2>,
+}
+
+impl CloudClimate {
+    fn new(device: &wgpu::Device) -> Self {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("cloud-moisture"),
+            size: wgpu::Extent3d {
+                width: MOISTURE_SIZE,
+                height: MOISTURE_SIZE,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        Self { texture, center: None }
+    }
+
+    fn update(&mut self, queue: &wgpu::Queue, world: &crate::world::World, eye: glam::Vec3) {
+        let cell = (glam::Vec2::new(eye.x, eye.z) / MOISTURE_STEP as f32).round();
+        let center = (cell * MOISTURE_STEP as f32).as_ivec2();
+        if self.center == Some(center) {
+            return;
+        }
+        let mut pixels = [0; (MOISTURE_SIZE * MOISTURE_SIZE) as usize];
+        for (index, pixel) in pixels.iter_mut().enumerate() {
+            let x = index as u32 % MOISTURE_SIZE;
+            let z = index as u32 / MOISTURE_SIZE;
+            let offset = glam::ivec2(x as i32, z as i32) - glam::IVec2::splat((MOISTURE_SIZE / 2) as i32);
+            let position = center.as_vec2() + offset.as_vec2() * MOISTURE_STEP as f32;
+            *pixel = (world.cloud_moisture(position.x, position.y) * 255.0).round() as u8;
+        }
+        queue.write_texture(
+            self.texture.as_image_copy(),
+            &pixels,
+            wgpu::TexelCopyBufferLayout {
+                bytes_per_row: Some(MOISTURE_SIZE),
+                ..Default::default()
+            },
+            self.texture.size(),
+        );
+        self.center = Some(center);
+    }
+}
+
 struct CloudLayer {
     view: wgpu::TextureView,
     bindings: wgpu::BindGroup,
@@ -273,6 +328,7 @@ pub struct Renderer {
     snapshot_time: Option<f32>,
     pipelines: ChunkPipelines,
     clouds: CloudLayer,
+    cloud_climate: CloudClimate,
     greedy: bool,
     /// 地形预览使用固定分层，行为与游戏内设置无关。
     preview: bool,
@@ -361,13 +417,30 @@ impl Renderer {
             mapped_at_creation: false,
         });
 
+        let cloud_climate = CloudClimate::new(&gpu.device);
+        let moisture_view = cloud_climate.texture.create_view(&Default::default());
+        let moisture_sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
         let globals_bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("globals-bind-group"),
             layout: &pipelines.globals_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: globals_buffer.as_entire_binding(),
-            }],
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: globals_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&moisture_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&moisture_sampler),
+                },
+            ],
         });
         let origin_capacity = 64usize;
         let origin_buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
@@ -498,6 +571,7 @@ impl Renderer {
             snapshot_time: None,
             weather: sky::Weather::default(),
             environment: Default::default(),
+            cloud_climate,
             clouds: CloudLayer::new(gpu, &pipelines),
             pipelines,
             greedy: options.greedy,
@@ -818,6 +892,7 @@ impl Renderer {
         let post_bytes = width * height * 8 + bloom_bytes;
         let cloud_bytes = width.div_ceil(3) * height.div_ceil(3) * 8;
         let fixed_bytes = shadow_bytes
+            + u64::from(MOISTURE_SIZE * MOISTURE_SIZE)
             + cloud_bytes
             + depth_bytes
             + post_bytes
@@ -867,7 +942,8 @@ impl Renderer {
         self.clock.now()
     }
 
-    pub(crate) fn update_weather(&mut self, world: &crate::world::World, eye: glam::Vec3) {
+    pub(crate) fn update_weather(&mut self, queue: &wgpu::Queue, world: &crate::world::World, eye: glam::Vec3) {
+        self.cloud_climate.update(queue, world, eye);
         let elapsed = self.clock.elapsed();
         self.environment = world.environment(eye.x, eye.z, elapsed);
         self.weather = sky::weather(self.settings.atmosphere, elapsed, self.environment);

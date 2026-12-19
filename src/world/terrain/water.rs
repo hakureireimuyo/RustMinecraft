@@ -19,11 +19,11 @@ pub(super) struct Drainage {
 }
 
 impl Drainage {
-    pub(super) fn sample(noise: &Perlin, x: f32, z: f32, runoff: f32) -> Self {
+    pub(super) fn sample(noise: &Perlin, x: f32, z: f32, runoff: f32, plateau: f32) -> Self {
         let bend = noise.get(x / 125.0 - 17.6, z / 125.0 + 6.3);
         let u = x + 38.0 * bend;
         let v = z + 26.0 * noise.get(x / 165.0 + 9.8, z / 165.0 - 13.2);
-        let ocean = super::climate::ocean(noise, u, v);
+        let ocean = super::climate::ocean(noise, u, v) * (1.0 - plateau);
         let basin = noise.get(u / 290.0 + 23.5, v / 290.0 - 7.1);
         let lake = smoothstep(basin, 0.28, 0.48) * runoff;
         let course = noise.get(u / 420.0 - 46.3, v / 420.0 + 18.7).abs();
@@ -81,10 +81,15 @@ pub(super) fn shape(
     }
     bed -= (bed - (SEA - 11.0 + 3.0 * bend)).clamp(0.0, 22.0) * lake * lowland;
     bed += (SEA - 25.0 + 7.0 * bend - bed) * ocean;
+    // 只在世界顶部缓和极端峰值，保留主峰和次峰的高度差。
+    if bed > 1650.0 {
+        let excess = bed - 1650.0;
+        bed = 1650.0 + 340.0 * excess / (340.0 + excess);
+    }
     // 矮世界压缩高海拔部分，保持低地、水位和山峰之间的相对高差。
     let ceiling = height as f32 - 24.0;
-    if ceiling < 1800.0 && bed > 300.0 {
-        bed = 300.0 + (bed - 300.0) * ((ceiling - 300.0) / 1500.0);
+    if ceiling < 1990.0 && bed > 300.0 {
+        bed = 300.0 + (bed - 300.0) * ((ceiling - 300.0) / 1690.0);
     }
     let mut info = ReliefInfo {
         water_level: 0,
@@ -167,7 +172,7 @@ mod tests {
         for z in (-4096..4096).step_by(64) {
             for x in (-4096..4096).step_by(64) {
                 let (x, z) = (x as f32, z as f32);
-                let drainage = Drainage::sample(&terrain.noise, x, z, 1.0);
+                let drainage = Drainage::sample(&terrain.noise, x, z, 1.0, 0.0);
                 if drainage.ocean > 0.8 && drainage.river > 0.0 {
                     let site = terrain.relief_info(x, z);
                     if site.water_level > 0 {
