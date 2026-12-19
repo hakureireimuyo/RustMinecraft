@@ -18,18 +18,6 @@
 //! 真正的复用要等到密度场按粗网格采样（阶段 2）：那时一个值会被上千个体素共享，
 //! 采样次数被插值摊薄，树/指令流才划算。
 
-/// 一列位置上的气候采样结果，是塑形阶段唯一的输入。
-///
-/// `ridges` 与 `valleys` 存原始噪声，取绝对值由塑形代码完成（MC 的 `abs` 节点）。
-#[derive(Clone, Copy, Debug, Default)]
-pub(super) struct Climate {
-    pub continents: f32,
-    pub erosion: f32,
-    pub ridges: f32,
-    pub valleys: f32,
-    pub detail: f32,
-}
-
 /// 分段缓动曲线：控制点之间做 smoothstep，范围外取端点值。
 ///
 /// 等价于 MC 样条里「所有控制点导数为 0」的特例。控制点必须按 `location` 升序排列。

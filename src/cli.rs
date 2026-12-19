@@ -37,7 +37,7 @@ const USAGE: &str = "\
   --size <倍数>x              预览边长，正整数倍数，默认 1x（256 方块）
   --generation-step <1|2|4|8> 预览采样步长，默认 4；1 保留洞穴和树木
   --height <512|1024|2048>    世界高度（方块），默认 512
-  --biome <群系|none>         只生成指定群系：plains/desert/karst/alpine/volcanic/steppe；none 恢复气候分布
+  --biome <群系|none>         只生成指定群系：plains/desert/karst/alpine/volcanic/steppe/forest/marsh/badlands；none 恢复气候分布
   --mode <play|preview>       世界默认打开方式，只对 new / set 生效
 
 运行与导出：
@@ -70,6 +70,7 @@ const COMMON: &str = "\
   预览：左键抓鼠标，Esc 释放；WASD 或方向键移动，Space / 左 Shift 升降；
         持续移动 3 秒加速到 10 倍；R 换随机种子，Home 回到起点。
   游戏：左键抓鼠标；Space 跳跃或展翼，双击 Space 自由飞行；G 收/展鞘翅；
+        游泳时按住 Space 上浮，左 Shift 下潜；
         F4 快照视角；Esc 打开设置。
   两种模式：F7 切换经典/增强光影，增强时 P 切换视差、O 切换 PBR，F3 调试面板，F6 性能曲线。
 
@@ -521,7 +522,7 @@ fn parse_flag(rest: &[OsString], i: usize, flags: &mut Flags) -> Result<usize, S
                 "none" | "auto" => BiomeChoice::Auto,
                 _ => BiomeChoice::Forced(Biome::named(name).ok_or_else(|| {
                     format!(
-                        "--biome 需要 plains/desert/karst/alpine/volcanic/steppe 或 none：{name}"
+                        "--biome 需要 plains/desert/karst/alpine/volcanic/steppe/forest/marsh/badlands 或 none：{name}"
                     )
                 })?),
             };

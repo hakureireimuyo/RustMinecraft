@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct TerrainJoin {
+    material: block::BlockId,
     corners: [[u16; 3]; 4],
     face: u32,
 }
@@ -84,11 +85,12 @@ fn append_column(
     face: u32,
     [x0, z0]: [i32; 2],
     [x1, z1]: [i32; 2],
-    far: impl Iterator<Item = (u16, u16)> + Clone,
+    far: impl Iterator<Item = (u16, u16, bool)> + Clone,
 ) {
-    let mut wall = |lo, hi, reverse: bool| {
+    let mut wall = |lo, hi, reverse: bool, water: bool| {
         let (a, b) = if reverse { (hi, lo) } else { (lo, hi) };
         joins.push(TerrainJoin {
+            material: if water { block::WATER } else { block::STONE },
             face: face ^ u32::from(reverse),
             corners: [
                 [x0 as u16, a, z0 as u16],
@@ -99,14 +101,17 @@ fn append_column(
         });
     };
     for span in column {
-        if matches!(span.base, block::STONE | block::DIRT | block::GRASS | block::DRY_GRASS) {
-            exposed(span.start, span.end, far.clone(), |a, b| wall(a, b, true));
+        if !matches!(span.base, block::JUNGLE_LOG | block::OAK_LEAVES) {
+            let water = span.base == block::WATER;
+            let neighbors = far.clone().filter_map(|(lo, hi, wet)| (water || !wet).then_some((lo, hi)));
+            exposed(span.start, span.end, neighbors, |a, b| wall(a, b, true, water));
         }
     }
-    for (lo, hi) in far {
-        exposed(lo, hi, column.iter().map(|s| (s.start, s.end)), |a, b| {
-            wall(a, b, false)
+    for (lo, hi, water) in far {
+        let neighbors = column.iter().filter_map(|s| {
+            (water || s.base != block::WATER).then_some((s.start, s.end))
         });
+        exposed(lo, hi, neighbors, |a, b| wall(a, b, false, water));
     }
 }
 
@@ -133,15 +138,15 @@ fn exposed(
     }
 }
 
-fn spans(summary: &TileSummary, index: usize) -> impl Iterator<Item = (u16, u16)> + Clone + '_ {
+fn spans(summary: &TileSummary, index: usize) -> impl Iterator<Item = (u16, u16, bool)> + Clone + '_ {
     let fallback = (summary.layers.is_empty() && summary.height_grid[index] > 0)
-        .then(|| (0, summary.height_grid[index]));
+        .then(|| (0, summary.height_grid[index], false));
     fallback
         .into_iter()
         .chain(summary.layers.iter().filter_map(move |layer| {
             let bottom = layer.bottom[index];
             let top = layer.top[index];
-            (bottom < top).then_some((bottom, top))
+            (bottom < top).then_some((bottom, top, layer.material(index) == block::WATER))
         }))
 }
 
@@ -237,7 +242,7 @@ impl TileMesh {
 
     pub fn append_joins(&mut self, joins: &[TerrainJoin]) {
         for join in joins {
-            self.quad(join.corners, join.face, block::STONE);
+            self.quad(join.corners, join.face, join.material);
         }
     }
 
@@ -262,7 +267,7 @@ impl TileMesh {
                     Some(layer) => (layer.bottom[i], layer.top[i], layer.material(i)),
                     None => (0, summary.height_grid[i], fallback),
                 };
-                let coverage = if matches!(material, block::GRASS | block::DRY_GRASS)
+                let coverage = if block::is_grass(material)
                     && hi == summary.height_grid[i]
                 {
                     summary.forest.coverage.get(i).copied().unwrap_or(0)
@@ -284,7 +289,7 @@ impl TileMesh {
 
                     let (z0, z1) = (z as u16, (z + step) as u16);
 
-                    let rock = if matches!(material, block::GRASS | block::DRY_GRASS) {
+                    let rock = if block::is_grass(material) {
                         block::STONE
                     } else {
                         material
@@ -308,7 +313,7 @@ impl TileMesh {
                         for vertex in &mut self.vertices[first..] {
                             vertex.pos[3] = u16::from(coverage);
                         }
-                        if lo > 0 {
+                        if lo > 0 && material != block::WATER {
                             self.quad(
                                 [[x0, lo, z0], [x1, lo, z0], [x1, lo, z1], [x0, lo, z1]],
                                 BOTTOM_FACE,
@@ -345,10 +350,13 @@ impl TileMesh {
                                 side_material,
                             );
                         };
+                        let occluder = |(a, b, wet): (u16, u16, bool)| {
+                            (material == block::WATER || !wet).then_some((a, b))
+                        };
                         if (0..width).contains(&nx) && (0..width).contains(&nz) {
                             let (cx, cz) = ((nx / step) as usize, (nz / step) as usize);
                             if !mask.covered(cx, cz) {
-                                exposed(lo, hi, spans(summary, cz * GRID + cx), |a, b| {
+                                exposed(lo, hi, spans(summary, cz * GRID + cx).filter_map(occluder), |a, b| {
                                     wall(0, step, a, b)
                                 });
                             }
@@ -396,7 +404,7 @@ impl TileMesh {
                             } else {
                                 (t, end)
                             };
-                            exposed(lo, hi, adjacent, |a, b| wall(from, to, a, b));
+                            exposed(lo, hi, adjacent.filter_map(occluder), |a, b| wall(from, to, a, b));
                             t = end;
                         }
                     }
@@ -426,7 +434,7 @@ mod tests {
             4,
             [0, 32],
             [1, 32],
-            [(25, 30)].into_iter(),
+            [(25, 30, false)].into_iter(),
         );
         assert_eq!(joins.len(), 2);
         assert_eq!(joins[0].face, 5);
@@ -451,7 +459,7 @@ mod tests {
             4,
             [0, 32],
             [1, 32],
-            [(0, 10)].into_iter(),
+            [(0, 10, false)].into_iter(),
         );
         assert_eq!(joins.len(), 2);
         assert_eq!(joins[1].face, 4);
@@ -465,7 +473,7 @@ mod tests {
             4,
             [0, 32],
             [1, 32],
-            [(0, 5)].into_iter(),
+            [(0, 5, false)].into_iter(),
         );
         assert!(joins.is_empty());
     }

@@ -52,7 +52,7 @@
                 mesh.indices.len(),
             )
         };
-        assert_eq!(expected, (549, 71, 0, 284, 426));
+        assert_eq!(expected, (613, 131, 0, 524, 786));
         for _ in 0..WARMUP {
             let mesh = build_mesh(&world, pos, true, [0; 3], 1).unwrap();
             assert_eq!(
@@ -145,6 +145,28 @@
         };
         assert_eq!(fast.data.faces, exact.data.faces);
         assert_eq!(quads(&fast.data), quads(&exact.data));
+    }
+
+    #[test]
+    fn water_keeps_the_bed_and_bank_but_culls_internal_faces() {
+        let surface = make_surface(|x, _| {
+            if x < 8 {
+                vec![span(0, 4), SolidSpan { base: block::WATER, ..span(4, 9) }]
+            } else {
+                vec![span(0, 6), SolidSpan { base: block::WATER, ..span(6, 8) }]
+            }
+        });
+        let mut mesh = MeshBuilder::new([0; 3], true, DEFAULT_WORLD_HEIGHT);
+        mesh_spans(&mut mesh, &surface, 1, |_, _| &[], None);
+        let mesh = mesh.finish();
+        assert_eq!(plane_cells(&mesh, 2, 4).len(), 128);
+        assert_eq!(plane_cells(&mesh, 2, 6).len(), 128);
+        assert_eq!(plane_cells(&mesh, 2, 8).len(), 128);
+        assert_eq!(plane_cells(&mesh, 2, 9).len(), 128);
+        assert!(plane_cells(&mesh, 3, 4).is_empty());
+        assert!(plane_cells(&mesh, 3, 6).is_empty());
+        assert_eq!(plane_cells(&mesh, 0, 8).len(), 16);
+        assert_eq!(plane_cells(&mesh, 1, 8).len(), 32);
     }
 
     #[test]

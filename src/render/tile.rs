@@ -39,16 +39,21 @@ impl TileRenderMesh {
         gpu: &GpuContext,
         pool: &mut SharedMeshPool,
         origin_slots: &mut OriginSlots,
-        mesh: mesh::TileMesh,
+        mut mesh: mesh::TileMesh,
         neighbors: Vec<mesh::EdgeNeighbor>,
         mask: mesh::NearMask,
         joins: Vec<mesh::TerrainJoin>,
     ) -> Option<(Self, u64)> {
+        let mut water = Vec::new();
+        super::mesh::split_water(&mesh.vertices, &mut mesh.indices, &mut water);
+        let opaque_count = mesh.indices.len() as u32;
+        mesh.indices.append(&mut water);
         let shared = pool.allocate_mesh(
             &gpu.device,
             &gpu.queue,
             &mesh.vertices,
             &mesh.indices,
+            opaque_count,
         )?;
         let origin_slot = origin_slots.alloc(mesh.origin);
         let bytes = shared.byte_size;

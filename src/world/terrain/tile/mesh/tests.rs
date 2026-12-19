@@ -26,7 +26,7 @@ fn top_area(mesh: &TileMesh) -> u32 {
 fn forest_proxies_share_trunk_positions_and_respect_near_mask() {
     use crate::world::coords::ChunkPos;
     let terrain = Terrain::new(TerrainConfig::from_seed(42));
-    let key = TileKey::new(2, -17, -50);
+    let key = TileKey::new(2, 13, -65);
     let summary = terrain.tile_summary(key);
     let [ox, oz] = key.origin();
     let mut trunks = HashSet::new();
@@ -39,7 +39,7 @@ fn forest_proxies_share_trunk_positions_and_respect_near_mask() {
         assert!(trunks.insert((x, z)));
         let index = tree.z as usize / 4 * GRID + tree.x as usize / 4;
         assert!(summary.layers.iter().any(|layer| {
-            layer.top[index] == tree.base && layer.material(index) == block::GRASS
+            layer.top[index] == tree.base && block::is_grass(layer.material(index))
         }));
     }
     let cluster_size = crate::units::RENDER_CLUSTER_BLOCKS as i32;
@@ -113,7 +113,7 @@ fn forest_coverage_tracks_sites_and_only_tints_ground_tops() {
             let value = v.pos[3];
             assert!(quad.iter().all(|v| v.pos[3] == value));
             if v.packed & 7 != TOP_FACE
-                || !matches!((v.packed >> 8) as u16, block::GRASS | block::DRY_GRASS)
+                || !block::is_grass((v.packed >> 8) as u16)
             {
                 assert_eq!(value, 0);
                 continue;

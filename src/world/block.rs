@@ -20,8 +20,25 @@ pub const BASALT: BlockId = 8;
 pub const SNOW: BlockId = 9;
 pub const ICE: BlockId = 10;
 pub const DRY_GRASS: BlockId = 11;
+pub const LIMESTONE: BlockId = 12;
+pub const SANDSTONE: BlockId = 13;
+pub const RED_SAND: BlockId = 14;
+pub const TERRACOTTA: BlockId = 15;
+pub const OCHRE: BlockId = 16;
+pub const GRAVEL: BlockId = 17;
+pub const MUD: BlockId = 18;
+pub const CLAY: BlockId = 19;
+pub const MOSS: BlockId = 20;
+pub const ASH: BlockId = 21;
+pub const GRANITE: BlockId = 22;
+pub const WATER: BlockId = 23;
+pub const SANDY_SOIL: BlockId = 24;
+pub const PRAIRIE_GRASS: BlockId = 25;
+pub const WEATHERED_LIMESTONE: BlockId = 26;
 
 pub struct BlockInfo {
+    /// sRGB base color for missing textures and map previews.
+    pub color: [u8; 3],
     pub name: &'static str,
     /// 邻居是它时，当前面是否被完全遮挡
     pub is_opaque: bool,
@@ -33,91 +50,62 @@ pub struct BlockInfo {
     pub light_emission: u8,
 }
 
-pub static INFO: [BlockInfo; 12] = [
+const fn solid(name: &'static str, color: [u8; 3]) -> BlockInfo {
     BlockInfo {
-        name: "air",
+        name,
+        color,
+        is_opaque: true,
+        blocks_sight: true,
+        light_attenuation: 15,
+        light_emission: 0,
+    }
+}
+
+pub static INFO: [BlockInfo; 27] = [
+    BlockInfo {
         is_opaque: false,
         blocks_sight: false,
         light_attenuation: 0,
-        light_emission: 0,
+        ..solid("air", [128, 128, 128])
     },
+    solid("stone", [124, 124, 126]),
+    solid("dirt", [111, 82, 60]),
+    solid("grass", [70, 115, 55]),
+    solid("jungle_log", [121, 87, 54]),
     BlockInfo {
-        name: "stone",
-        is_opaque: true,
-        blocks_sight: true,
-        light_attenuation: 15,
-        light_emission: 0,
-    },
-    BlockInfo {
-        name: "dirt",
-        is_opaque: true,
-        blocks_sight: true,
-        light_attenuation: 15,
-        light_emission: 0,
-    },
-    BlockInfo {
-        name: "grass",
-        is_opaque: true,
-        blocks_sight: true,
-        light_attenuation: 15,
-        light_emission: 0,
-    },
-    BlockInfo {
-        name: "jungle_log",
-        is_opaque: true,
-        blocks_sight: true,
-        light_attenuation: 15,
-        light_emission: 0,
-    },
-    BlockInfo {
-        name: "oak_leaves",
-        is_opaque: true,
         blocks_sight: false,
         light_attenuation: 1,
-        light_emission: 0,
+        ..solid("oak_leaves", [46, 106, 38])
     },
     BlockInfo {
-        name: "glowstone",
-        is_opaque: true,
-        blocks_sight: true,
-        light_attenuation: 15,
         light_emission: 15,
+        ..solid("glowstone", [228, 191, 118])
     },
+    solid("sand", [181, 160, 124]),
+    solid("basalt", [66, 66, 71]),
+    solid("snow", [221, 223, 230]),
+    solid("ice", [149, 188, 206]),
+    solid("dry_grass", [162, 152, 93]),
+    solid("limestone", [196, 193, 170]),
+    solid("sandstone", [198, 158, 104]),
+    solid("red_sand", [195, 102, 63]),
+    solid("terracotta", [153, 72, 50]),
+    solid("ochre", [213, 138, 72]),
+    solid("gravel", [131, 124, 112]),
+    solid("mud", [91, 70, 54]),
+    solid("clay", [153, 118, 104]),
+    solid("moss", [86, 115, 53]),
+    solid("ash", [130, 120, 115]),
+    solid("granite", [137, 109, 104]),
     BlockInfo {
-        name: "sand",
-        is_opaque: true,
-        blocks_sight: true,
-        light_attenuation: 15,
-        light_emission: 0,
+        is_opaque: false,
+        blocks_sight: false,
+        light_attenuation: 2,
+        ..solid("water", [36, 135, 178])
     },
-    BlockInfo {
-        name: "basalt",
-        is_opaque: true,
-        blocks_sight: true,
-        light_attenuation: 15,
-        light_emission: 0,
-    },
-    BlockInfo {
-        name: "snow",
-        is_opaque: true,
-        blocks_sight: true,
-        light_attenuation: 15,
-        light_emission: 0,
-    },
-    BlockInfo {
-        name: "ice",
-        is_opaque: true,
-        blocks_sight: true,
-        light_attenuation: 15,
-        light_emission: 0,
-    },
-    BlockInfo {
-        name: "dry_grass",
-        is_opaque: true,
-        blocks_sight: true,
-        light_attenuation: 15,
-        light_emission: 0,
-    },
+    solid("sandy_soil", [168, 136, 85]),
+    solid("prairie_grass", [128, 148, 70]),
+    solid("weathered_limestone", [159, 148, 124]),
 ];
 
 /// 查表。未知 ID 一律按石头处理，避免越界 panic。
@@ -125,12 +113,18 @@ pub fn info(id: BlockId) -> &'static BlockInfo {
     INFO.get(id as usize).unwrap_or(&INFO[STONE as usize])
 }
 
+pub fn is_grass(id: BlockId) -> bool {
+    matches!(id, GRASS | DRY_GRASS | PRAIRIE_GRASS)
+}
+
 pub fn is_air(id: BlockId) -> bool {
     id == AIR
 }
 
 pub fn id_named(name: &str) -> Option<BlockId> {
-    INFO.iter().position(|b| b.name == name).map(|i| i as BlockId)
+    INFO.iter()
+        .position(|b| b.name == name)
+        .map(|i| i as BlockId)
 }
 
 /// 按 ID 顺序排列的法方块名。材质层用它建立「ID → 贴图槽位」映射，

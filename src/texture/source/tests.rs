@@ -78,6 +78,12 @@
                 .iter()
                 .all(|face| face.layer == 0 && face.height == 0)
         );
+        let colors: std::collections::HashSet<_> = library.faces.chunks_exact(6)
+            .map(|faces| faces[2].fallback)
+            .collect();
+        assert_eq!(colors.len(), block::INFO.len());
+        let red_sand = &library.faces[block::RED_SAND as usize * 6..][..6];
+        assert!(red_sand.iter().all(|face| face.fallback == red_sand[0].fallback));
         assert_eq!(library.colors[0][(0, 0)].0, [128, 128, 128, 255]);
     }
 

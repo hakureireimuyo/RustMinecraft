@@ -631,7 +631,7 @@ fn terrain_truth_512(seed: u32) -> (u64, u64) {
                                     )
                                 })
                             };
-                            if !block::info(neighbor).is_opaque {
+                            if id != neighbor && !block::info(neighbor).is_opaque {
                                 faces.i32(wx);
                                 faces.i32(i32::from(y));
                                 faces.i32(wz);
@@ -651,8 +651,8 @@ fn terrain_truth_512(seed: u32) -> (u64, u64) {
 fn frozen_terrain_truth_512_matches_baseline() {
     // 区域山地生成基线，种子、采样坐标与摘要算法见上方常量。
     const EXPECTED: [(u32, u64, u64); 2] = [
-        (42, 0x77ed_0945_5a95_8c86, 0x4fe5_8be2_811c_d4b3),
-        (999, 0x7621_15ea_6e9f_2925, 0x36bc_e8e8_6e4d_e3f7),
+        (42, 0x77ed_0945_5a95_8c86, 0xd044_152e_b7b8_ad6c),
+        (999, 0xe659_6d90_5fa8_6455, 0x9d18_d8e5_0ec8_2782),
     ];
     let actual: Vec<_> = EXPECTED
         .iter()

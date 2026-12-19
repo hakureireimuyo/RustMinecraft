@@ -21,6 +21,7 @@ mod density;
 mod features;
 pub mod tile;
 mod volume;
+mod water;
 
 const GRID: usize = 4;
 pub const WORLD_SEED: u32 = 20261208;
@@ -77,6 +78,7 @@ pub(crate) struct Terrain {
 }
 
 struct ReliefInfo {
+    water_level: usize,
     height: usize,
     cave_policy: CavePolicy,
     surface: Surface,
@@ -120,13 +122,7 @@ impl Terrain {
             x,
             z,
         );
-        ReliefInfo {
-            height: (b.height.round() as usize).clamp(1, self.config.height - 1),
-            cave_policy: b.cave_policy,
-            surface: b.surface,
-            biome: b.biome,
-            habitat: b.habitat,
-        }
+        water::shape(&self.noise, b, self.config.height)
     }
 
     pub(super) fn generate_far_surface(&self, pos: ChunkPos, step: ColumnStep) -> SurfaceChunk {
@@ -165,6 +161,7 @@ impl Terrain {
             }
             open = shaft && spans.len() == 1;
         }
+        water::fill(spans, &info);
         // 岛底间距以挖洞前的基准高度计算，避免岛体随洞底下沉。
         if let Some((center, thickness, surface)) = self.island_envelope(wx, wz) {
             let lo = ((center - thickness / 0.72).floor() as usize + 1)
@@ -239,9 +236,9 @@ impl Terrain {
         .0
         {
             Biome::Alpine => Surface::Snow,
-            Biome::Steppe => Surface::DryGrass,
-            Biome::Plains | Biome::Karst => Surface::Grass,
-            Biome::Desert | Biome::Volcanic => return None,
+            Biome::Steppe | Biome::Karst => Surface::DryGrass,
+            Biome::Plains | Biome::Forest | Biome::Marsh => Surface::Grass,
+            Biome::Desert | Biome::Volcanic | Biome::Badlands => return None,
         };
         let min_x = (site.center_x - site.radius_x).floor() as i32;
         let max_x = (site.center_x + site.radius_x).ceil() as i32;
@@ -262,7 +259,7 @@ impl Terrain {
                 )
                 .dominant()
                 .0;
-                if matches!(biome, Biome::Desert | Biome::Volcanic) {
+                if matches!(biome, Biome::Desert | Biome::Volcanic | Biome::Badlands) {
                     return None;
                 }
             }
@@ -288,13 +285,14 @@ impl Terrain {
                 let height = info.height;
                 spans.clear();
 
-                match volume.as_mut() {
+                match volume.as_mut().filter(|_| info.water_level == 0) {
                     // 高度场 ± BAND 之外必然实心/必然空气，只有这个带里按密度逐格判断。
                     Some(volume) => {
                         let lo = height.saturating_sub(volume::BAND);
                         let hi = (height + volume::BAND).min(self.config.height);
                         volume.solid_ranges(x as f32, z as f32, height as f32, lo, hi, &mut ranges);
-                        push_span(&mut spans, 0, lo, Surface::Bare);
+                        // Treat the continuous bedrock and its density band as one roof
+                        // before measuring how much cover remains above a cave.
                         let top = ranges.len().saturating_sub(1);
                         for (index, range) in ranges.iter().enumerate() {
                             let surface = if index == top {
@@ -302,7 +300,8 @@ impl Terrain {
                             } else {
                                 Surface::Bare
                             };
-                            push_span(&mut spans, range.start, range.end, surface);
+                            let start = if index == 0 { 0 } else { range.start };
+                            push_span(&mut spans, start, range.end, surface);
                         }
                     }
                     None => push_span(&mut spans, 0, height, info.surface),
@@ -319,6 +318,7 @@ impl Terrain {
                     carve(&mut spans, gap);
                 }
 
+                water::fill(&mut spans, &info);
                 if let Some((center, thickness, island_surface)) = self.island_envelope(wx, wz) {
                     island_spans(
                         &mut field,
@@ -387,7 +387,7 @@ impl Terrain {
     /// 树干、草本和花田共用真实地表与坡度，独立于生成页的加载顺序。
     pub(super) fn plant_site(&self, wx: f32, wz: f32) -> Option<(usize, Habitat)> {
         let info = self.relief_info(wx, wz);
-        if !matches!(info.surface, Surface::Grass | Surface::DryGrass)
+        if !info.surface.supports_grass()
             || info.habitat.grass <= 0.0
         {
             return None;

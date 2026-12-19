@@ -184,6 +184,8 @@ pub(super) struct ClusterMesh {
 
 /// 涓€涓潪绌哄墧闄ゅ崟鍏冨湪鏈皣鍗犱竴娈佃繛缁储寮曪紝鍙笌鐩搁偦鍙娈靛悎骞舵彁浜ゃ€?
 pub(super) struct SectionDraw {
+    pub(super) water_start: u32,
+    pub(super) water_count: u32,
     pub(super) index_start: u32,
     pub(super) index_count: u32,
     pub(super) min_local: Vec3,
@@ -306,6 +308,7 @@ impl PartialCluster {
     fn pack_cells(&mut self, origin: [i32; 3]) -> (Vec<u32>, Vec<SectionDraw>) {
         let mut indices = Vec::with_capacity(self.cell_indices.iter().map(Vec::len).sum());
         let mut sections = Vec::new();
+        let mut water = Vec::new();
         for mut cell in self.cell_indices.drain(..).filter(|v| !v.is_empty()) {
             let id = section_bounds(&self.vertices, &cell, origin);
             let [min_local, max_local] = id.map(|p| {
@@ -313,7 +316,11 @@ impl PartialCluster {
             });
             self.min_local = self.min_local.min(min_local);
             self.max_local = self.max_local.max(max_local);
+            let water_start = water.len() as u32;
+            super::mesh::split_water(&self.vertices, &mut cell, &mut water);
             sections.push(SectionDraw {
+                water_start,
+                water_count: water.len() as u32 - water_start,
                 index_start: indices.len() as u32,
                 index_count: cell.len() as u32,
                 min_local,
@@ -322,6 +329,10 @@ impl PartialCluster {
             });
             indices.append(&mut cell);
         }
+        for section in &mut sections {
+            section.water_start += indices.len() as u32;
+        }
+        indices.append(&mut water);
         (indices, sections)
     }
 }
@@ -607,6 +618,7 @@ impl Renderer {
                 &gpu.queue,
                 &p.vertices,
                 &indices,
+                sections.first().map_or(0, |section| section.water_start),
             ) else {
                 self.mesh_candidates.enqueue(cp);
                 log::warn!("聚簇 {cp:?} 超出共享页大小，跳过上传");

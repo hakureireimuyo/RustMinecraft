@@ -272,19 +272,7 @@ fn heightmap_pixels(heights: &[u16], tops: &[BlockId]) -> Vec<u8> {
 }
 
 fn block_color(id: BlockId) -> [u8; 3] {
-    match id {
-        block::GRASS => [104, 168, 76],
-        block::DRY_GRASS => [176, 156, 88],
-        block::DIRT => [134, 96, 67],
-        block::STONE => [128, 128, 128],
-        block::JUNGLE_LOG => [86, 63, 40],
-        block::OAK_LEAVES => [62, 130, 62],
-        block::SAND => [214, 188, 126],
-        block::BASALT => [62, 62, 70],
-        block::SNOW => [236, 240, 246],
-        block::ICE => [156, 202, 224],
-        _ => [180, 180, 180],
-    }
+    block::info(id).color
 }
 
 fn shade_rgb(rgb: [u8; 3], factor: f32) -> [u8; 3] {

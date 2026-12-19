@@ -313,7 +313,7 @@ impl MaterialLibrary {
         let mut bound_faces = 0usize;
         let mut height_faces = 0usize;
         let mut normal_ao_faces = 0usize;
-        for candidates in slots {
+        for (slot, candidates) in slots.into_iter().enumerate() {
             let had_binding = !candidates.is_empty();
             // Try the highest-priority binding first; keep a lower layer if an optional PNG is broken.
             let layer = candidates
@@ -345,7 +345,9 @@ impl MaterialLibrary {
             let tile = &tiles[layer];
             height_faces += usize::from(tile.has_height);
             normal_ao_faces += usize::from(tile.has_normal_ao);
+            let fallback = fallback_color(blocks[slot / 6], slot % 6);
             faces.push(FaceBinding {
+                fallback,
                 layer: layer as u32,
                 resolution: tile.color.width(),
                 height: tile.has_height as u32,
@@ -399,6 +401,21 @@ impl MaterialLibrary {
         }
         result
     }
+}
+
+// Pack linear RGB for WGSL unpack4x8unorm without allocating texture array layers.
+fn fallback_color(name: &str, face: usize) -> u32 {
+    use crate::world::block;
+    let id = block::id_named(name).unwrap_or(block::STONE);
+    let rgb = if id == block::DRY_GRASS && FACE_NAMES[face] != "top" {
+        [142, 129, 80]
+    } else {
+        block::info(id).color
+    };
+    let [r, g, b] = rgb.map(|channel| {
+        (super::mipmap::srgb_to_linear(channel) * 255.0).round() as u8
+    });
+    u32::from_le_bytes([r, g, b, 255])
 }
 
 #[cfg(test)]

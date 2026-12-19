@@ -18,7 +18,7 @@ fn occupied(world: &World, feet: Vec3, height: f32) -> bool {
         .ceil()
         .as_ivec3();
     (lo.y..hi.y).any(|y| {
-        (lo.z..hi.z).any(|z| (lo.x..hi.x).any(|x| !block::is_air(world.block_at(x, y, z))))
+        (lo.z..hi.z).any(|z| (lo.x..hi.x).any(|x| block::info(world.block_at(x, y, z)).is_opaque))
     })
 }
 
@@ -35,7 +35,7 @@ impl Movement {
             Self::Walk(walker) => {
                 if walker.last_space.replace(now).is_some_and(is_double) {
                     *self = Self::Free;
-                } else if !walker.grounded && walker.vertical < 0.0 {
+                } else if !walker.swimming && !walker.grounded && walker.vertical < 0.0 {
                     camera.begin_glide();
                     let mut glider = Elytra::open(camera);
                     // Deploy immediately but still honor a walking double-tap begun mid-fall.
@@ -64,6 +64,7 @@ impl Movement {
         match self {
             Self::Free => "FREE FLIGHT",
             Self::Glide(_) => "ELYTRA",
+            Self::Walk(walker) if walker.swimming => "SWIM",
             Self::Walk(_) => "WALK",
         }
     }
@@ -115,6 +116,7 @@ pub struct Walker {
     feet: Vec3,
     vertical: f32,
     grounded: bool,
+    swimming: bool,
     last_space: Option<Instant>,
 }
 
@@ -131,6 +133,7 @@ impl Walker {
             feet,
             vertical: 0.0,
             grounded,
+            swimming: contact == Contact::Water,
             last_space: None,
         };
         walker.update_eye(camera, world);
@@ -166,10 +169,12 @@ impl Walker {
             return Vec3::ZERO;
         }
         let start = self.feet;
+        let ankle = (self.feet + Vec3::Y * 0.12).floor().as_ivec3();
+        self.swimming = world.block_at(ankle.x, ankle.y, ankle.z) == block::WATER;
         let (s, c) = camera.yaw.sin_cos();
         let horizontal = Vec3::new(c * axes.x + s * axes.z, 0.0, s * axes.x - c * axes.z)
             .normalize_or_zero()
-            * 4.5;
+            * if self.swimming { 2.6 } else { 4.5 };
         if jump && self.grounded {
             self.vertical = 8.0;
             self.grounded = false;
@@ -183,7 +188,19 @@ impl Walker {
                     self.feet += delta;
                 }
             }
-            self.vertical = (self.vertical - 24.0 * h).max(-50.0);
+            if self.swimming {
+                let target = if axes.y > 0.0 {
+                    4.0
+                } else if axes.y < 0.0 {
+                    -4.0
+                } else {
+                    -1.4
+                };
+                self.vertical = self.vertical.clamp(-4.0, 4.0);
+                self.vertical += (target - self.vertical) * (9.0 * h);
+            } else {
+                self.vertical = (self.vertical - 24.0 * h).max(-50.0);
+            }
             let next = self.feet + Vec3::Y * self.vertical * h;
             if occupied(world, next, height) {
                 self.grounded = self.vertical < 0.0;
@@ -203,6 +220,7 @@ impl Walker {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Contact {
+    Water,
     Ground,
     Obstacle,
 }
@@ -271,6 +289,10 @@ impl Elytra {
                 return Err(Contact::Obstacle);
             }
             camera.position = next;
+            let cell = next.floor().as_ivec3();
+            if world.block_at(cell.x, cell.y, cell.z) == block::WATER {
+                return Err(Contact::Water);
+            }
         }
         Ok(self.velocity())
     }
@@ -345,6 +367,25 @@ mod tests {
             camera.position
         };
         assert!(fly(30).distance(fly(120)) < 0.1);
+    }
+
+    #[test]
+    fn submerged_walker_can_surface_and_dive() {
+        let mut world = World::new(42);
+        let (x, z) = (-10240, -7808);
+        world.stream(
+            ChunkPos::from_block(x, z), 16, 32, 1, 0,
+            Instant::now() + Duration::from_secs(5),
+        );
+        let feet = Vec3::new(x as f32 + 0.5, 104.0, z as f32 + 0.5);
+        assert_eq!(world.block_at(x, 104, z), block::WATER);
+        assert!(!occupied(&world, feet, STANDING_HEIGHT));
+        let mut camera = Camera::new(feet + Vec3::Y * HALF_WIDTH, 0.0, 0.0);
+        let mut walker = Walker::from_glide(&mut camera, &world, Contact::Water);
+        walker.advance(&mut camera, Vec3::Y, false, 0.5, &world);
+        assert!(walker.swimming && walker.feet.y > feet.y);
+        walker.advance(&mut camera, Vec3::NEG_Y, false, 1.0, &world);
+        assert!(walker.feet.y < feet.y);
     }
 
     #[test]

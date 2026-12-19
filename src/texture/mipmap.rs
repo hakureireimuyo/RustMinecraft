@@ -81,7 +81,7 @@ fn block_samples(src: &RgbaImage, x: u32, y: u32) -> impl Iterator<Item = [u8; 4
     })
 }
 
-fn srgb_to_linear(byte: u8) -> f32 {
+pub(super) fn srgb_to_linear(byte: u8) -> f32 {
     let c = f32::from(byte) / 255.0;
     if c <= 0.04045 {
         c / 12.92

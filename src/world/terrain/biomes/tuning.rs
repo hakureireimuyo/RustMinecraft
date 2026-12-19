@@ -49,18 +49,13 @@ pub(super) const STEPPE_RELIEF: Relief = Relief {
 };
 pub(super) const STEPPE_SWALE_SCALE: f32 = 680.0;
 pub(super) const STEPPE_SWALE_DEPTH: f32 = 6.0;
-pub(super) const STEPPE_SURFACE: f32 = 0.45;
 
 pub(super) const KARST: Relief = Relief {
     elevation: 140.0, scale: 2000.0, amplitude: 15.0,
     detail_scale: 520.0, detail_amplitude: 3.0,
 };
-pub(super) const TOWERS: Fade = Fade { start: 0.28, full: 0.95 };
-pub(super) const KARST_CELL: f32 = 150.0;
-pub(super) const TOWER_RADIUS: (f32, f32) = (34.0, 60.35);
-pub(super) const TOWER_HEIGHT: (f32, f32) = (44.0, 93.0);
-pub(super) const TOWER_ROCK_HEIGHT: f32 = 6.0;
-pub(super) const KARST_TREES: f32 = 0.35;
+pub(super) const KARST_RELIEF: Fade = Fade { start: 0.55, full: 1.0 };
+pub(super) const KARST_TREES: f32 = 0.04;
 
 pub(super) const ALPINE: Relief = Relief {
     elevation: 215.0, scale: 2600.0, amplitude: 52.0,

@@ -287,6 +287,7 @@ pub struct Renderer {
     globals_bind_group: wgpu::BindGroup,
     atlas_bind_group: wgpu::BindGroup,
     depth_view: wgpu::TextureView,
+    water_depth: wgpu::BindGroup,
     shadow_views: [wgpu::TextureView; shadow::CASCADES],
     shadow_bind_group: wgpu::BindGroup,
     cascade_buffers: [wgpu::Buffer; shadow::CASCADES],
@@ -361,6 +362,7 @@ impl Renderer {
 
         let (width, height) = gpu.size();
         let depth_view = create_depth_view(&gpu.device, width, height);
+        let water_depth = bind_water_depth(&gpu.device, &pipelines.water_depth_layout, &depth_view);
         let hiz = settings.hiz.then(|| hiz::HiZ::new(&gpu.device, &depth_view, (width, height)));
 
         // 三级级联共用一张深度纹理数组；每级一个渲染视图，绑定用整张数组。
@@ -507,6 +509,7 @@ impl Renderer {
             globals_bind_group,
             atlas_bind_group,
             depth_view,
+            water_depth,
             shadow_views,
             shadow_bind_group,
             cascade_buffers,
@@ -576,6 +579,9 @@ impl Renderer {
         let (width, height) = gpu.size();
         self.size = (width, height);
         self.depth_view = create_depth_view(&gpu.device, width, height);
+        self.water_depth = bind_water_depth(
+            &gpu.device, &self.pipelines.water_depth_layout, &self.depth_view,
+        );
         self.post
             .rebuild(&gpu.device, &gpu.queue, (width, height), &self.depth_view);
         if self.hiz.is_some() {
@@ -834,6 +840,21 @@ impl Renderer {
     pub fn freeze_time(&mut self, frozen: bool) {
         self.clock.freeze(frozen);
     }
+}
+
+fn bind_water_depth(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    depth: &wgpu::TextureView,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("water-depth"),
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 2,
+            resource: wgpu::BindingResource::TextureView(depth),
+        }],
+    })
 }
 
 fn create_depth_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu::TextureView {

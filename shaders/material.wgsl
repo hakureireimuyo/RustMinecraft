@@ -133,26 +133,7 @@ fn block_color(in: VertexOutput, sampled: vec3<f32>) -> vec3<f32> {
     let leaves = vec3<f32>(0.027, 0.145, 0.019);
     var color = sampled;
     if in.layer == 0u {
-        switch in.block {
-            case 1u: { color = vec3<f32>(0.20, 0.20, 0.21); } // stone
-            case 2u: { color = vec3<f32>(0.16, 0.085, 0.045); } // dirt
-            case 3u: { color = vec3<f32>(0.062, 0.17, 0.040); } // grass
-            case 4u: { color = vec3<f32>(0.19, 0.095, 0.039); } // jungle_log
-            case 5u: { color = leaves; } // oak_leaves
-            case 6u: { color = vec3<f32>(0.76, 0.52, 0.18); } // glowstone
-            case 7u: { color = vec3<f32>(0.46, 0.36, 0.20); } // sand
-            case 8u: { color = vec3<f32>(0.055, 0.055, 0.064); } // basalt
-            case 9u: { color = vec3<f32>(0.72, 0.75, 0.79); } // snow
-            case 10u: { color = vec3<f32>(0.30, 0.50, 0.62); } // ice
-            case 11u: { // dry_grass: straw top, darker olive side
-                if in.normal.y > 0.0 {
-                    color = vec3<f32>(0.36, 0.31, 0.11);
-                } else {
-                    color = vec3<f32>(0.27, 0.22, 0.08);
-                }
-            }
-            default: {}
-        }
+        color = unpack4x8unorm(in.fallback).rgb;
     }
     return mix(color, leaves, in.forest_coverage);
 }
@@ -231,4 +212,50 @@ fn fs_textured(in: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     return vec4<f32>(atmosphere(lit_color, in.world_pos, dist), 1.0);
+}
+
+@group(3) @binding(2) var opaque_depth: texture_depth_2d;
+
+fn water_thickness(pixel: vec2<f32>, surface: vec3<f32>) -> f32 {
+    let depth = textureLoad(opaque_depth, vec2<i32>(pixel), 0);
+    let ndc = pixel / globals.sky_params.xy * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
+    let behind = globals.inv_view_proj * vec4<f32>(ndc, depth, 1.0);
+    return distance(behind.xyz / max(behind.w, 0.00001), surface);
+}
+
+// Water is submitted after opaque geometry, with depth testing and no depth writes.
+@fragment
+fn fs_water(in: VertexOutput) -> @location(0) vec4<f32> {
+    let eye = globals.camera_pos_far.xyz - in.world_pos;
+    let dist = max(length(eye), 0.001);
+    let view = eye / dist;
+    let world = in.world_pos + vec3<f32>(globals.camera_anchor.xyz);
+    let time = globals.sky_params.z;
+    let fade = 1.0 - smoothstep(45.0, 210.0, dist);
+    let waves = vec2<f32>(
+        sin(dot(world.xz, vec2<f32>(1.8, 0.7)) + time * 1.6),
+        cos(dot(world.xz, vec2<f32>(-0.6, 2.5)) - time * 1.2)
+    ) * fade;
+    let n = normalize(in.normal + vec3<f32>(waves.x, 0.0, waves.y) * 0.075);
+    let fresnel = pow(1.0 - clamp(abs(dot(n, view)), 0.0, 1.0), 4.0);
+    let sky = mix(globals.horizon_color.rgb, globals.zenith_color.rgb, abs(view.y));
+    let glint = pow(max(dot(reflect(-view, n), globals.sun.xyz), 0.0), 128.0);
+    let thickness = water_thickness(in.clip_position.xy, in.world_pos);
+    let deep = 1.0 - exp(-0.11 * thickness);
+    let ripple = value_noise(world.xz * 0.65 + waves * 0.4 + time * 0.12);
+    let shallow = unpack4x8unorm(in.fallback).rgb * vec3<f32>(0.6, 1.65, 1.24);
+    var color = mix(shallow, vec3<f32>(0.006, 0.073, 0.20), deep);
+    color *= (0.18 + 0.82 * globals.sky_params.w) * (1.0 + fade * (ripple - 0.5) * 0.26);
+    var alpha = mix(0.28, 0.94, deep) + 0.04 * fresnel;
+    if abs(in.normal.y) < 0.5 {
+        let across = dot(world.xz, abs(in.normal.zx));
+        let flow = vec2<f32>(across * 2.8, world.y * 0.42 + time * 3.5);
+        let streak = value_noise(flow) * 0.65 + value_noise(flow * 2.3) * 0.35;
+        let foam = smoothstep(0.46, 0.82, streak) * fade;
+        color = mix(shallow * globals.sky_params.w, globals.sky_light.rgb, 0.20 + 0.64 * foam);
+        alpha = 0.65 + 0.23 * foam;
+    }
+    color = mix(color, sky, 0.045 + 0.48 * fresnel);
+    color += sun_color() * globals.sun_light.w * glint * 0.65;
+    return vec4<f32>(atmosphere(color, in.world_pos, dist), alpha);
 }

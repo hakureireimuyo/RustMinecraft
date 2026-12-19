@@ -592,7 +592,18 @@ fn mesh_spans_range<'a>(
         let top = direction == 2;
         for z in 0..GENERATION_PAGE_Z {
             for x in 0..GENERATION_PAGE_X {
-                for &span in column(x as i32, z as i32) {
+                let spans = column(x as i32, z as i32);
+                for (i, &span) in spans.iter().enumerate() {
+                    if span.base == block::WATER {
+                        let touching = if top {
+                            spans.get(i + 1).is_some_and(|above| above.start == span.end)
+                        } else {
+                            i > 0 && spans[i - 1].end == span.start
+                        };
+                        if touching {
+                            continue;
+                        }
+                    }
                     let (plane, y) = if top {
                         (span.end, span.end - 1)
                     } else {
@@ -696,6 +707,9 @@ fn exposed_spans(
         for other in &there[next..] {
             if other.start >= span.end {
                 break;
+            }
+            if other.base == block::WATER && span.base != block::WATER {
+                continue;
             }
             if y < other.start {
                 emit(span, y, other.start);

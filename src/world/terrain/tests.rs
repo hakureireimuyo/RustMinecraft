@@ -61,7 +61,7 @@ fn biome_heights_and_transitions_are_continuous() {
 
     #[test]
     fn mesa_has_two_cliffs_in_the_shared_ground_profile() {
-        let terrain = Terrain::new(TerrainConfig::from_seed(42));
+        let terrain = Terrain::new(TerrainConfig::from_seed(42).with_biome(Some(Biome::Desert)));
         let line: Vec<_> = (-932..=-584)
             .map(|x| {
                 (
@@ -355,7 +355,7 @@ fn biome_heights_and_transitions_are_continuous() {
             surface,
             match center_biome {
                 Biome::Alpine => Surface::Snow,
-                Biome::Steppe => Surface::DryGrass,
+                Biome::Steppe | Biome::Karst => Surface::DryGrass,
                 _ => Surface::Grass,
             }
         );
@@ -373,7 +373,7 @@ fn biome_heights_and_transitions_are_continuous() {
                 )
                 .dominant()
                 .0;
-                if matches!(center_biome, Biome::Desert | Biome::Volcanic) {
+                if matches!(center_biome, Biome::Desert | Biome::Volcanic | Biome::Badlands) {
                     assert!(terrain
                         .island_envelope(site.center_x, site.center_z)
                         .is_none());
@@ -430,9 +430,18 @@ fn biome_heights_and_transitions_are_continuous() {
         for seed in [42, 20261208] {
             let terrain = Terrain::new(TerrainConfig::from_seed(seed));
             let mut found = [0usize; 6];
+            let mut materials = std::collections::BTreeSet::new();
             for z in (-12288..12288).step_by(64) {
                 for x in (-12288..12288).step_by(64) {
                     let info = terrain.relief_info(x as f32, z as f32);
+                    let span = SolidSpan {
+                        start: 0,
+                        end: info.height as u16,
+                        base: block::STONE,
+                        surface: info.surface,
+                    };
+                    materials.insert(span.material(span.end - 1));
+                    assert_eq!(Surface::from_u8(info.surface as u8), Some(info.surface));
                     found[0] += usize::from(info.biome == Biome::Plains);
                     match info.surface {
                         Surface::Sand => found[1] += 1,
@@ -440,9 +449,15 @@ fn biome_heights_and_transitions_are_continuous() {
                         Surface::Basalt => found[3] += 1,
                         Surface::Bare => found[4] += 1,
                         Surface::DryGrass => found[5] += 1,
-                        Surface::Grass | Surface::Snow => {}
+                        _ => {}
                     }
                 }
+            }
+            for id in [
+                block::LIMESTONE, block::SANDSTONE, block::RED_SAND, block::TERRACOTTA,
+                block::GRAVEL, block::MUD, block::CLAY, block::MOSS, block::ASH, block::GRANITE,
+            ] {
+                assert!(materials.contains(&id), "seed {seed} missing {}", block::info(id).name);
             }
             assert!(found.iter().all(|&count| count > 0), "seed {seed}: {found:?}");
         }
@@ -467,7 +482,12 @@ fn biome_heights_and_transitions_are_continuous() {
                 assert_eq!(info.biome, biome, "{biome:?} at ({x},{z})");
                 assert!((60..400).contains(&info.height));
                 if biome == Biome::Steppe {
-                    assert_eq!(info.surface, Surface::DryGrass);
+                    if info.height <= 102 {
+                        assert_eq!(info.surface, Surface::Gravel);
+                        assert_eq!(info.habitat.grass, 0.0);
+                    } else {
+                        assert_eq!(info.surface, Surface::DryGrass);
+                    }
                 }
             }
         }

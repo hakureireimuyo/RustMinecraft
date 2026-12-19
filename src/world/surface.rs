@@ -19,9 +19,26 @@ pub(super) enum Surface {
     Ice = 4,
     Basalt = 5,
     DryGrass = 6,
+    Limestone = 7,
+    RedSand = 8,
+    Terracotta = 9,
+    Gravel = 10,
+    Mud = 11,
+    Clay = 12,
+    Moss = 13,
+    Ash = 14,
+    Granite = 15,
+    Sandstone = 16,
+    SandySoil = 17,
+    PrairieGrass = 18,
+    WeatheredLimestone = 19,
 }
 
 impl Surface {
+    pub(super) fn supports_grass(self) -> bool {
+        matches!(self, Self::Grass | Self::DryGrass | Self::PrairieGrass)
+    }
+
     pub(super) fn from_u8(value: u8) -> Option<Self> {
         match value {
             0 => Some(Self::Bare),
@@ -31,6 +48,19 @@ impl Surface {
             4 => Some(Self::Ice),
             5 => Some(Self::Basalt),
             6 => Some(Self::DryGrass),
+            7 => Some(Self::Limestone),
+            8 => Some(Self::RedSand),
+            9 => Some(Self::Terracotta),
+            10 => Some(Self::Gravel),
+            11 => Some(Self::Mud),
+            12 => Some(Self::Clay),
+            13 => Some(Self::Moss),
+            14 => Some(Self::Ash),
+            15 => Some(Self::Granite),
+            16 => Some(Self::Sandstone),
+            17 => Some(Self::SandySoil),
+            18 => Some(Self::PrairieGrass),
+            19 => Some(Self::WeatheredLimestone),
             _ => None,
         }
     }
@@ -56,11 +86,44 @@ impl SolidSpan {
                 Surface::Ice => block::ICE,
                 Surface::Basalt => block::BASALT,
                 Surface::DryGrass => block::DRY_GRASS,
+                Surface::Limestone => block::LIMESTONE,
+                Surface::RedSand => block::RED_SAND,
+                Surface::Terracotta => block::TERRACOTTA,
+                Surface::Gravel => block::GRAVEL,
+                Surface::Mud => block::MUD,
+                Surface::Clay => block::CLAY,
+                Surface::Moss => block::MOSS,
+                Surface::Ash => block::ASH,
+                Surface::Granite => block::GRANITE,
+                Surface::Sandstone => block::SANDSTONE,
+                Surface::SandySoil => block::SANDY_SOIL,
+                Surface::PrairieGrass => block::PRAIRIE_GRASS,
+                Surface::WeatheredLimestone => block::WEATHERED_LIMESTONE,
             };
         }
         match self.surface {
-            Surface::Grass | Surface::DryGrass if depth <= 4 => block::DIRT,
+            Surface::Grass | Surface::DryGrass | Surface::PrairieGrass if depth <= 4 => block::DIRT,
+            Surface::SandySoil if depth <= 3 => block::SANDY_SOIL,
             Surface::Sand if depth <= 4 => block::SAND,
+            Surface::Sand | Surface::Sandstone if depth <= 12 => block::SANDSTONE,
+            Surface::WeatheredLimestone if depth <= 2 => block::WEATHERED_LIMESTONE,
+            Surface::Limestone | Surface::WeatheredLimestone if depth <= 56 => {
+                match y % 17 {
+                    0..=1 | 9 => block::WEATHERED_LIMESTONE,
+                    _ => block::LIMESTONE,
+                }
+            }
+            Surface::RedSand if depth <= 2 => block::RED_SAND,
+            Surface::RedSand | Surface::Terracotta if depth <= 48 => match y % 13 {
+                0..=2 => block::OCHRE,
+                8 => block::SANDSTONE,
+                _ => block::TERRACOTTA,
+            },
+            Surface::Gravel if depth <= 3 => block::GRAVEL,
+            Surface::Mud | Surface::Clay if depth <= 6 => block::CLAY,
+            Surface::Moss if depth <= 4 => block::DIRT,
+            Surface::Ash if depth <= 3 => block::BASALT,
+            Surface::Granite if depth <= 16 => block::GRANITE,
             Surface::Snow if depth <= 2 => block::SNOW,
             Surface::Ice if depth <= 12 => block::ICE,
             Surface::Basalt if depth <= 4 => block::BASALT,
@@ -282,7 +345,7 @@ mod tests {
         assert_eq!(loaded.column(3, 5), spans);
         assert_eq!(spans[0].material(9), block::SAND);
         assert_eq!(spans[0].material(5), block::SAND);
-        assert_eq!(spans[0].material(4), block::STONE);
+        assert_eq!(spans[0].material(4), block::SANDSTONE);
         assert_eq!(spans[1].material(39), block::ICE);
         assert_eq!(spans[1].material(27), block::ICE);
         assert_eq!(spans[1].material(26), block::STONE);
@@ -292,6 +355,18 @@ mod tests {
         let surface_offset = 1 + 2 + 2 + 2 + 1;
         bad[surface_offset] = 99;
         assert!(SurfaceChunk::from_record(&bad, 64).is_err());
+    }
+
+    #[test]
+    fn badlands_bands_align_across_different_column_heights() {
+        let cliff = SolidSpan { start: 0, end: 152, base: block::STONE, surface: Surface::Terracotta };
+        let ledge = SolidSpan { end: 140, surface: Surface::RedSand, ..cliff };
+        assert_eq!(ledge.material(139), block::RED_SAND);
+        assert_eq!(cliff.material(130), block::OCHRE);
+        assert_eq!(cliff.material(125), block::SANDSTONE);
+        for y in 110..137 {
+            assert_eq!(ledge.material(y), cliff.material(y));
+        }
     }
 
     #[test]

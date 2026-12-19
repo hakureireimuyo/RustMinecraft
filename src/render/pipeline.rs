@@ -32,6 +32,8 @@ pub struct ChunkPipelines {
     pub vegetation_layout: wgpu::BindGroupLayout,
     pub sky_pipeline: wgpu::RenderPipeline,
     pub shadow_pipeline: wgpu::RenderPipeline,
+    pub water_depth_layout: wgpu::BindGroupLayout,
+    pub water_pipeline: wgpu::RenderPipeline,
     pub vegetation_pipeline: wgpu::RenderPipeline,
     /// 下标 = `RenderMode as usize`
     pipelines: Vec<wgpu::RenderPipeline>,
@@ -332,6 +334,32 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
             immediate_size: 0,
         });
 
+    let water_depth_layout = gpu.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("water-depth-layout"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 2,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Depth,
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        }],
+    });
+    let water_layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("water-pipeline-layout"),
+        bind_group_layouts: &[
+            Some(&globals_layout),
+            Some(&atlas_layout),
+            Some(&cluster_layout),
+            Some(&water_depth_layout),
+        ],
+        immediate_size: 0,
+    });
+    let water_pipeline = create_mode_pipeline(
+        &gpu.device, &shader, &water_layout, SCENE_FORMAT, None, false, false,
+    );
     let mut pipelines = Vec::with_capacity(RenderMode::ALL.len());
     let mut snapshot_pipelines = Vec::with_capacity(RenderMode::ALL.len());
     let mut culls_backfaces = Vec::with_capacity(RenderMode::ALL.len());
@@ -346,7 +374,7 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
             &shader,
             &layout,
             SCENE_FORMAT,
-            mode,
+            Some(mode),
             wireframe,
             !wireframe,
         ));
@@ -355,7 +383,7 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
             &shader,
             &layout,
             SCENE_FORMAT,
-            mode,
+            Some(mode),
             wireframe,
             false,
         ));
@@ -374,6 +402,8 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
         sky_pipeline,
         shadow_pipeline,
         vegetation_pipeline,
+        water_depth_layout,
+        water_pipeline,
         pipelines,
         snapshot_pipelines,
         culls_backfaces,
@@ -385,12 +415,12 @@ fn create_mode_pipeline(
     shader: &wgpu::ShaderModule,
     layout: &wgpu::PipelineLayout,
     format: wgpu::TextureFormat,
-    mode: RenderMode,
+    mode: Option<RenderMode>,
     wireframe: bool,
     cull_backfaces: bool,
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some(mode.name()),
+        label: Some(mode.map_or("water", |mode| mode.name())),
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module: shader,
@@ -417,7 +447,7 @@ fn create_mode_pipeline(
         },
         depth_stencil: Some(wgpu::DepthStencilState {
             format: DEPTH_FORMAT,
-            depth_write_enabled: Some(true),
+            depth_write_enabled: Some(mode.is_some()),
             depth_compare: Some(if wireframe {
                 wgpu::CompareFunction::LessEqual
             } else {
@@ -429,11 +459,15 @@ fn create_mode_pipeline(
         multisample: wgpu::MultisampleState::default(),
         fragment: Some(wgpu::FragmentState {
             module: shader,
-            entry_point: Some(mode.entry_point()),
+            entry_point: Some(mode.map_or("fs_water", |mode| mode.entry_point())),
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
-                blend: Some(wgpu::BlendState::REPLACE),
+                blend: Some(if mode.is_some() {
+                    wgpu::BlendState::REPLACE
+                } else {
+                    wgpu::BlendState::ALPHA_BLENDING
+                }),
                 write_mask: wgpu::ColorWrites::ALL,
             })],
         }),

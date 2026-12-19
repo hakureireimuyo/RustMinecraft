@@ -12,6 +12,23 @@ use wgpu::util::DeviceExt;
 use crate::gpu::buffer::{PoolAlloc, PoolStats, RangePool};
 use crate::vertex::Vertex;
 
+// Keep opaque indices contiguous for shadow draws. Each triangle uses one block ID.
+pub(super) fn split_water(vertices: &[Vertex], indices: &mut Vec<u32>, water: &mut Vec<u32>) {
+    let mut write = 0;
+    for start in (0..indices.len()).step_by(3) {
+        let vertex = vertices[indices[start] as usize];
+        if (vertex.packed >> 8) as u16 == crate::world::block::WATER {
+            water.extend_from_slice(&indices[start..start + 3]);
+        } else {
+            if write != start {
+                indices.copy_within(start..start + 3, write);
+            }
+            write += 3;
+        }
+    }
+    indices.truncate(write);
+}
+
 const SHARED_VERTEX_PAGE_BYTES: u64 = 4 * 1024 * 1024;
 const SHARED_INDEX_PAGE_BYTES: u64 = 4 * 1024 * 1024;
 const SHARED_ALIGNMENT: u64 = 16;
@@ -19,6 +36,7 @@ pub const SHARED_RETIRE_DELAY_FRAMES: u64 = 2;
 
 #[derive(Clone, Copy, Debug)]
 pub struct SharedMesh {
+    pub opaque_count: u32,
     pub vertex: PoolAlloc,
     pub index: PoolAlloc,
     pub index_count: u32,
@@ -86,6 +104,7 @@ impl SharedMeshPool {
         queue: &wgpu::Queue,
         vertices: &[Vertex],
         indices: &[u32],
+        opaque_count: u32,
     ) -> Option<SharedMesh> {
         #[cfg(test)]
         if self.fail_at_write == Some(self.writes) {
@@ -109,6 +128,7 @@ impl SharedMeshPool {
                     generation: 0,
                 },
                 index_count: 0,
+                opaque_count: 0,
                 byte_size: 0,
             });
         }
@@ -137,6 +157,7 @@ impl SharedMeshPool {
             vertex,
             index,
             index_count: indices.len() as u32,
+            opaque_count,
             byte_size: vertex.len + index.len,
         })
     }

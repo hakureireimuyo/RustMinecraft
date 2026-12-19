@@ -40,6 +40,35 @@ impl DrawRun {
 }
 
 impl Renderer {
+    fn draw_runs(&self, pass: &mut wgpu::RenderPass<'_>, draw_list: &[DrawRun]) -> usize {
+        let mut bound: Option<(u8, u32, u32)> = None;
+        let mut page_binds = 0usize;
+        for run in draw_list {
+            if run.count == 0 {
+                continue;
+            }
+            let pages = (run.pool, run.mesh.vertex.page, run.mesh.index.page);
+            let pool = if run.pool == 0 {
+                &self.cluster_pool
+            } else {
+                &self.tile_pool
+            };
+            if bound != Some(pages) {
+                pool.bind_pages(pass, run.mesh.vertex.page, run.mesh.index.page);
+                bound = Some(pages);
+                page_binds += 1;
+            }
+            pool.draw_range_on_pages(
+                pass,
+                &run.mesh,
+                run.start,
+                run.count,
+                run.instance,
+            );
+        }
+        page_binds
+    }
+
     fn draw_shadow_map(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -84,7 +113,7 @@ impl Renderer {
                     material: 0,
                     mesh: cluster.mesh,
                     start: 0,
-                    count: cluster.mesh.index_count,
+                    count: cluster.mesh.opaque_count,
                     instance: cluster.origin_slot,
                 });
             }
@@ -98,29 +127,13 @@ impl Renderer {
                     material: 0,
                     mesh: tile.mesh,
                     start: 0,
-                    count: tile.mesh.index_count,
+                    count: tile.mesh.opaque_count,
                     instance: tile.origin_slot,
                 });
             }
         }
         runs.sort_unstable_by_key(DrawRun::sort_key);
-        let mut bound: Option<(u8, u32, u32)> = None;
-        for run in runs {
-            if run.count == 0 {
-                continue;
-            }
-            let pages = (run.pool, run.mesh.vertex.page, run.mesh.index.page);
-            let pool = if run.pool == 0 {
-                &self.cluster_pool
-            } else {
-                &self.tile_pool
-            };
-            if bound != Some(pages) {
-                pool.bind_pages(&mut pass, run.mesh.vertex.page, run.mesh.index.page);
-                bound = Some(pages);
-            }
-            pool.draw_range_on_pages(&mut pass, &run.mesh, run.start, run.count, run.instance);
-        }
+        self.draw_runs(&mut pass, &runs);
     }
 
     pub fn render(
@@ -169,9 +182,6 @@ impl Renderer {
         let (width, height) = gpu.size();
         let snapshot_backface_culling =
             snapshot_view && self.pipelines.culls_backfaces(self.settings.mode);
-        let keep_depth = self.settings.enhanced_lighting
-            && self.post_enabled
-            && self.settings.mode == RenderMode::Textured;
         // 预览保留原来的「按远裁剪面取比例」的雾；游戏内雾由 LOD 分层决定。
         // S5 远景瓦片启用后，雾延伸到新的粗覆盖半径，避免远瓦片被近景雾完全吞掉。
         let (fog_start, fog_end) = if self.preview {
@@ -366,11 +376,7 @@ impl Renderer {
                     view: &self.depth_view,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(1.0),
-                        store: if capture || keep_depth {
-                            wgpu::StoreOp::Store
-                        } else {
-                            wgpu::StoreOp::Discard
-                        },
+                        store: wgpu::StoreOp::Store,
                     }),
                     stencil_ops: None,
                 }),
@@ -397,6 +403,7 @@ impl Renderer {
 
             let cull_start = Instant::now();
             let mut draw_list = Vec::new();
+            let mut water = Vec::new();
             for cluster in self.clusters.values().flatten().chain(self.retired.values()) {
                 let offset = cluster.relative_offset([anchor.x, anchor.y, anchor.z]);
                 if !culling_frustum.intersects_aabb(
@@ -423,6 +430,22 @@ impl Renderer {
                         && hidden.is_some_and(|s| s.hides(&c.id, displacement));
                     occluded_cells += usize::from(occluded);
                     if in_frustum && !occluded {
+                        if c.water_count > 0 {
+                            let distance = camera_local.distance_squared((min + max) * 0.5);
+                            water.push((distance, DrawRun {
+                                pool: 0,
+                                pipeline: 2,
+                                material: 0,
+                                mesh: cluster.mesh,
+                                start: c.water_start,
+                                count: c.water_count,
+                                instance: cluster.origin_slot,
+                            }));
+                            triangles += c.water_count as usize / 3;
+                        }
+                        if c.index_count == 0 {
+                            continue;
+                        }
                         if run_start.is_none() {
                             run_start = Some(c.index_start);
                         }
@@ -472,41 +495,28 @@ impl Renderer {
                     material: 0,
                     mesh: tile.mesh,
                     start: 0,
-                    count: tile.mesh.index_count,
+                    count: tile.mesh.opaque_count,
                     instance: tile.origin_slot,
                 });
+                if tile.mesh.index_count > tile.mesh.opaque_count {
+                    let distance = camera_local.distance_squared((min + max) * 0.5);
+                    water.push((distance, DrawRun {
+                        pool: 1,
+                        pipeline: 2,
+                        material: 0,
+                        mesh: tile.mesh,
+                        start: tile.mesh.opaque_count,
+                        count: tile.mesh.index_count - tile.mesh.opaque_count,
+                        instance: tile.origin_slot,
+                    }));
+                }
                 triangles += tile.mesh.index_count as usize / 3;
                 draws += 1;
                 drawn += 1;
                 far_tiles += 1;
             }
             draw_list.sort_unstable_by_key(DrawRun::sort_key);
-            let mut bound: Option<(u8, u32, u32)> = None;
-            let mut page_binds = 0usize;
-            for run in &draw_list {
-                if run.count == 0 {
-                    continue;
-                }
-                let pages = (run.pool, run.mesh.vertex.page, run.mesh.index.page);
-                let pool = if run.pool == 0 {
-                    &self.cluster_pool
-                } else {
-                    &self.tile_pool
-                };
-                if bound != Some(pages) {
-                    pool.bind_pages(&mut pass, run.mesh.vertex.page, run.mesh.index.page);
-                    bound = Some(pages);
-                    page_binds += 1;
-                }
-                pool.draw_range_on_pages(
-                    &mut pass,
-                    &run.mesh,
-                    run.start,
-                    run.count,
-                    run.instance,
-                );
-            }
-            binds = page_binds;
+            let mut page_binds = self.draw_runs(&mut pass, &draw_list);
             cull_ms = cull_start.elapsed().as_secs_f32() * 1000.0;
 
             if !self.vegetation_draws.is_empty() {
@@ -524,6 +534,42 @@ impl Renderer {
                 }
             }
 
+            drop(pass);
+            if !water.is_empty() {
+                // The opaque depth is both sampled and tested. A read-only attachment
+                // keeps the original depth intact for Hi-Z and post processing.
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("transparent-water"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: scene_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &self.depth_view,
+                        depth_ops: None,
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                water.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+                pass.set_pipeline(&self.pipelines.water_pipeline);
+                pass.set_bind_group(0, &self.globals_bind_group, &[]);
+                pass.set_bind_group(1, &self.atlas_bind_group, &[]);
+                pass.set_bind_group(2, &self.origin_bind_group, &[]);
+                pass.set_bind_group(3, &self.water_depth, &[]);
+                draws += water.len();
+                draw_list.clear();
+                draw_list.extend(water.into_iter().map(|(_, run)| run));
+                page_binds += self.draw_runs(&mut pass, &draw_list);
+            }
+            binds = page_binds;
         }
 
         // 场景先写进 HDR，再统一曝光、泛光和色调映射；调试模式只做直通拷贝。
