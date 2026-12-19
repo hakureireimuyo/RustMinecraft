@@ -144,18 +144,19 @@ fn fs_textured(in: VertexOutput) -> @location(0) vec4<f32> {
     let dx = dpdx(in.uv);
     let dy = dpdy(in.uv);
     let dist = distance(globals.camera_pos_far.xyz, in.world_pos);
+    // 跨越能见度边界的网格也跳过雾后的材质、视差和阴影采样。
+    if globals.fog.w >= 1.0 && dist >= globals.fog.y {
+        return vec4<f32>(haze_color(globals.horizon_color.rgb), 1.0);
+    }
     if globals.material_flags.z == 0u {
-        let shade = face_shade(in.normal);
         let color = textureSampleGrad(block_textures, block_sampler, in.uv, in.layer, dx, dy);
         if color.a < ALPHA_CUTOFF {
             discard;
         }
-        // 面亮度按显示空间设计，在线性颜色中近似平方后相乘。
-        let corner = mix(0.48, 1.0, in.ao);
-        let daylight = mix(0.14, 1.0, globals.sky_params.w);
-        let lit = block_color(in, color.rgb) * (shade * shade * corner * daylight);
-        let fog = smoothstep(globals.fog.x, globals.fog.y, dist);
-        return vec4<f32>(mix(lit, globals.sky_color.rgb, fog * fog), 1.0);
+        let corner = mix(mix(0.48, 1.0, in.ao), 1.0, smoothstep(100.0, 210.0, dist));
+        let light = classic_light(in.sky_light, in.sun_light, corner);
+        let lit = block_color(in, color.rgb) * light;
+        return vec4<f32>(atmosphere(lit, in.world_pos, dist), 1.0);
     }
     let world_abs = in.world_pos + vec3<f32>(globals.camera_anchor.xyz);
     let macro_color = macro_tint(world_abs, in.normal);
@@ -193,9 +194,12 @@ fn fs_textured(in: VertexOutput) -> @location(0) vec4<f32> {
     let visibility = sun_visibility(in.world_pos, in.normal, dist);
     var sky_light = in.sky_light;
     var sun_light = in.sun_light;
-    if any(surface_normal != in.normal) {
-        sky_light = ambient_light(surface_normal);
+    let normal_changed = any(surface_normal != in.normal);
+    if normal_changed {
         sun_light = direct_light(surface_normal);
+    }
+    if visibility < 1.0 || normal_changed {
+        sky_light = ambient_light(surface_normal, visibility);
     }
     let ambient = sky_light * (1.0 - 0.68 * occlusion) * material_ao;
     let direct = sun_light * (1.0 - 0.32 * occlusion) * visibility;
@@ -228,6 +232,9 @@ fn water_thickness(pixel: vec2<f32>, surface: vec3<f32>) -> f32 {
 fn fs_water(in: VertexOutput) -> @location(0) vec4<f32> {
     let eye = globals.camera_pos_far.xyz - in.world_pos;
     let dist = max(length(eye), 0.001);
+    if dist >= globals.fog.y {
+        discard;
+    }
     let view = eye / dist;
     let world = in.world_pos + vec3<f32>(globals.camera_anchor.xyz);
     let time = globals.sky_params.z;

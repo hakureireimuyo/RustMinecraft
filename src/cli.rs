@@ -78,6 +78,7 @@ const COMMON: &str = "\
   MC_STAGE / MC_METRICS_DIR / MC_ANISOTROPY / MC_VIEW_RADIUS / MC_LOAD_RADIUS / MC_FAR_RADIUS / MC_PERSISTENCE /
   MC_WOBBLE / MC_BIOME / MC_NO_GREEDY / MC_OCCLUSION / MC_NO_SHADOWS / MC_NO_VSYNC / MC_MODE /
   MC_RESOURCE_PACK / MC_LIGHTING (classic 或 enhanced)
+  MC_ATMOSPHERE (auto / clear / overcast / mist / ground / fog / storm / off)
 
 示例：
   minecraft new hills --seed 999 --algorithm generation-lod

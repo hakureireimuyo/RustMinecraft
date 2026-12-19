@@ -163,6 +163,7 @@ struct CaptureTarget {
 /// 两者只在 [`Renderer::apply_settings`] 处单向同步，避免多处字段各存一份。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct RenderSettings {
+    atmosphere: crate::settings::Air,
     enhanced_lighting: bool,
     parallax: bool,
     surface_shading: bool,
@@ -173,6 +174,7 @@ struct RenderSettings {
 impl RenderSettings {
     fn from(settings: &Settings) -> Self {
         Self {
+            atmosphere: settings.atmosphere,
             enhanced_lighting: settings.enhanced_lighting,
             parallax: settings.enhanced_lighting && settings.parallax,
             surface_shading: settings.enhanced_lighting && settings.surface_shading,
@@ -818,6 +820,14 @@ impl Renderer {
 
     pub fn time(&self) -> f32 {
         self.clock.now()
+    }
+
+    pub(crate) fn visibility_blocks(&self, seconds: f32) -> f32 {
+        if self.settings.mode == RenderMode::Textured {
+            sky::visibility(self.settings.atmosphere, seconds)
+        } else {
+            f32::INFINITY
+        }
     }
 
     /// 当前时刻的天空与光照结果（指令反馈、调试面板复用同一份推导）。

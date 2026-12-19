@@ -10,6 +10,7 @@ use crate::settings::Settings;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action {
     Lighting,
+    Atmosphere,
     Hiz,
     Shadows,
     Parallax,
@@ -23,8 +24,9 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ROWS: [Self; 11] = [
+    pub const ROWS: [Self; 12] = [
         Self::Lighting,
+        Self::Atmosphere,
         Self::Hiz,
         Self::Shadows,
         Self::Parallax,
@@ -44,6 +46,7 @@ impl Action {
     pub fn label(self, s: &Settings, natural: bool) -> String {
         let on = |b| if b { "ON" } else { "OFF" };
         match self {
+            Self::Atmosphere => format!("< ATMOSPHERE: {:?} >", s.atmosphere).to_uppercase(),
             Self::Lighting => format!("LIGHTING: {} (F7)", if s.enhanced_lighting { "ENHANCED" } else { "CLASSIC" }),
             Self::Parallax => format!("HEIGHT PARALLAX: {}", on(s.parallax)),
             Self::Surface => format!("PBR SURFACE: {}", on(s.surface_shading)),

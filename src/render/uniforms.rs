@@ -21,8 +21,8 @@ pub struct Globals {
     pub camera_anchor: [i32; 4],
     /// xyz = 快照源相机相对锚点的位置，w = 是否固定该相机的背面判定。
     pub snapshot_face_camera: [f32; 4],
-    /// 线性空间的清屏色，供地形雾效使用。
-    pub sky_color: [f32; 4],
+    /// 谷雾强度、云量偏移、阴天程度、黄昏权重。
+    pub weather: [f32; 4],
     /// xyz = 天空环境光颜色，w = 地面反弹光强度 0..1。
     pub sky_light: [f32; 4],
     /// xyz = 直射光颜色，w = 直射光强度（太阳在地平线下为 0）。
@@ -41,7 +41,7 @@ pub struct Globals {
     pub sky_params: [f32; 4],
     /// x = 星空可见度，y = 霞光强度，zw 保留。
     pub sky_phase: [f32; 4],
-    /// x = 雾起点、y = 雾终点（方块）。由 LOD 分层推导，而不是远裁剪面。
+    /// xy = 远端淡出区间（方块），z = 每方块消光系数，w = 浓雾覆盖率。
     pub fog: [f32; 4],
     /// xyz = 三级级联的结束距离，w = 级联混合宽度（方块）。
     pub shadow_splits: [f32; 4],

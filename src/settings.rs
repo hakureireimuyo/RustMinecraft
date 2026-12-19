@@ -12,8 +12,34 @@ use crate::units::{
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Air {
+    Auto,
+    Clear,
+    Overcast,
+    Mist,
+    Ground,
+    Fog,
+    Storm,
+    Off,
+}
+
+impl Air {
+    pub const ALL: [Self; 8] = [
+        Self::Auto, Self::Clear, Self::Overcast, Self::Mist,
+        Self::Ground, Self::Fog, Self::Storm, Self::Off,
+    ];
+
+    pub fn cycle(self, direction: i32) -> Self {
+        let index = Self::ALL.iter().position(|&a| a == self).unwrap() as i32;
+        Self::ALL[(index + direction).rem_euclid(Self::ALL.len() as i32) as usize]
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub atmosphere: Air,
     pub hiz: bool,
     pub enhanced_lighting: bool,
     pub parallax: bool,
@@ -29,6 +55,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            atmosphere: Air::Auto,
             hiz: true,
             enhanced_lighting: false,
             parallax: true,

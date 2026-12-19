@@ -375,6 +375,7 @@ impl App {
         let old = *s;
         match action {
             Action::Lighting => s.enhanced_lighting = !s.enhanced_lighting,
+            Action::Atmosphere => s.atmosphere = s.atmosphere.cycle(direction),
             Action::Parallax => s.parallax = !s.parallax,
             Action::Surface => s.surface_shading = !s.surface_shading,
             Action::Hiz => s.hiz = !s.hiz,
@@ -854,14 +855,19 @@ impl ApplicationHandler for App {
                 };
                 let stream_ms = stream_start.elapsed().as_secs_f32() * 1000.0;
                 if !preview && !self.free.active() {
+                    let visibility = self.graphics.as_ref().map_or(f32::INFINITY, |g| {
+                        g.renderer.visibility_blocks(g.renderer.time())
+                    });
+                    let (detail, summary) = crate::render::vegetation::view_radii(
+                        layout.distance_blocks(), far_radius, visibility,
+                    );
                     self.world.vegetation_mut().advance_view(
                         crate::world::vegetation::WorldXZ::new(
                             camera.position.x,
                             camera.position.z,
                         ),
-                        (layout.distance_blocks() as f32)
-                            .min(crate::render::vegetation::PROXY_MAX_DISTANCE),
-                        far_radius.clamp(2048.0, 8192.0),
+                        detail,
+                        summary,
                         Instant::now() + Duration::from_millis(6),
                     );
                 }

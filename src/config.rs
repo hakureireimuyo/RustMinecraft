@@ -23,6 +23,12 @@ pub fn load_settings(path: &Path) -> Settings {
 }
 
 fn apply_environment(settings: &mut Settings) {
+    if let Ok(value) = std::env::var("MC_ATMOSPHERE") {
+        match serde_json::from_value(value.to_lowercase().into()) {
+            Ok(air) => settings.atmosphere = air,
+            Err(_) => log::warn!("MC_ATMOSPHERE 可选 auto / clear / overcast / mist / ground / fog / storm / off"),
+        }
+    }
     if let Ok(mode) = std::env::var("MC_LIGHTING") {
         match mode.as_str() {
             "classic" => settings.enhanced_lighting = false,

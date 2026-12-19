@@ -197,11 +197,13 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
                 layout.distance_blocks(),
             );
             renderer.update_tiles(&gpu, &mut world, &camera, far_radius);
+            let (detail, summary) = crate::render::vegetation::view_radii(
+                layout.distance_blocks(), far_radius, renderer.visibility_blocks(renderer.time()),
+            );
             world.vegetation_mut().advance_view(
                 crate::world::vegetation::WorldXZ::new(camera.position.x, camera.position.z),
-                (layout.distance_blocks() as f32)
-                    .min(crate::render::vegetation::PROXY_MAX_DISTANCE),
-                far_radius.clamp(2048.0, 8192.0),
+                detail,
+                summary,
                 Instant::now() + Duration::from_millis(6),
             );
         }

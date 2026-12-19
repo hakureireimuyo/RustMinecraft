@@ -56,12 +56,13 @@ fn vs_main(
 
 @fragment
 fn fs_main(in: VegetationOutput) -> @location(0) vec4<f32> {
-    if globals.material_flags.z == 0u {
-        return vec4<f32>(in.color * mix(0.14, 1.0, globals.sky_params.w), 1.0);
-    }
-    let dist = distance(globals.camera_pos_far.xyz, in.world_pos);
     let up = vec3<f32>(0.0, 1.0, 0.0);
+    let dist = distance(globals.camera_pos_far.xyz, in.world_pos);
+    if globals.material_flags.z == 0u {
+        let light = classic_light(ambient_light(up, 1.0), direct_light(up), 1.0);
+        return vec4<f32>(atmosphere(in.color * light, in.world_pos, dist), 1.0);
+    }
     let visibility = sun_visibility(in.world_pos, up, dist);
-    let light = ambient_light(up) + direct_light(up) * visibility;
+    let light = ambient_light(up, visibility) + direct_light(up) * visibility;
     return vec4<f32>(atmosphere(in.color * light, in.world_pos, dist), 1.0);
 }

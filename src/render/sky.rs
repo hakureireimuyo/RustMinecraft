@@ -17,6 +17,45 @@
 use glam::Vec3;
 
 use super::shadow;
+use crate::settings::Air;
+
+/// 以地表对比度降至约 2% 的距离统一控制散射和远景预算。
+pub(super) fn visibility(air: Air, seconds: f32) -> f32 {
+    match air {
+        Air::Auto => {
+            let phase = seconds * std::f32::consts::TAU / super::DAY_CYCLE_SECONDS;
+            let morning = smoothstep(phase.cos());
+            let dusk = smoothstep(-phase.cos());
+            let night = smoothstep(-phase.sin());
+            4.0 / (0.00032 - 0.00018 * morning + 0.0012 * dusk + 0.00015 * night)
+        }
+        Air::Clear => 32000.0,
+        Air::Overcast => 6500.0,
+        Air::Mist => 2050.0,
+        Air::Ground => 18000.0,
+        Air::Fog => 768.0,
+        Air::Storm => 256.0,
+        Air::Off => f32::INFINITY,
+    }
+}
+
+pub(super) fn weather(air: Air, seconds: f32) -> [f32; 4] {
+    let phase = seconds * std::f32::consts::TAU / super::DAY_CYCLE_SECONDS;
+    let dusk = smoothstep(0.5 - 0.5 * phase.cos());
+    // 日出前后约一分钟为谷雾高峰，随后随升温散去。
+    let dawn_fog = smoothstep(phase.cos()) * smoothstep((phase.sin() + 0.20) / 0.16)
+        * (1.0 - smoothstep((phase.sin() - 0.04) / 0.24));
+    let (ground, coverage, overcast) = match air {
+        Air::Auto => (dawn_fog, -0.045, 0.0),
+        Air::Ground => (1.0, -0.06, 0.0),
+        Air::Clear => (0.0, -0.16, 0.0),
+        Air::Overcast => (0.0, 0.17, 0.85),
+        Air::Mist => (0.0, 0.0, 0.35),
+        Air::Fog | Air::Storm => (0.0, 0.30, 1.0),
+        Air::Off => (0.0, -0.045, 0.0),
+    };
+    [ground, coverage, overcast, dusk]
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -210,6 +249,26 @@ mod tests {
         let preview = Atmosphere::from_time(crate::render::clock::PREVIEW_TIME_SECONDS);
         assert_eq!(preview.phase, Phase::Day);
         assert!(preview.altitude_deg > 40.0);
+    }
+
+    #[test]
+    fn valley_fog_burns_off_after_sunrise() {
+        assert!(weather(Air::Auto, 0.0)[0] > 0.99);
+        assert_eq!(weather(Air::Auto, 90.0)[0], 0.0);
+        assert_eq!(weather(Air::Auto, DAY_CYCLE_SECONDS * 0.5)[0], 0.0);
+        assert!(visibility(Air::Mist, 0.0) > visibility(Air::Fog, 0.0));
+        assert!(visibility(Air::Ground, 0.0) > visibility(Air::Mist, 0.0));
+    }
+
+    #[test]
+    fn visibility_follows_time_and_weather() {
+        let at = |phase| visibility(Air::Auto, DAY_CYCLE_SECONDS * phase);
+        assert!(at(0.0) > at(0.25) && at(0.25) > at(0.5));
+        assert!((at(0.0) - at(1.0)).abs() < 1.0);
+        assert!(visibility(Air::Clear, 0.0) > at(0.0));
+        assert!(at(0.5) > visibility(Air::Fog, 0.0));
+        assert!(visibility(Air::Fog, 0.0) > visibility(Air::Storm, 0.0));
+        assert_eq!(4.0 / visibility(Air::Off, 0.0), 0.0);
     }
 
     #[test]

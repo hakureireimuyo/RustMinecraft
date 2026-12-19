@@ -22,6 +22,12 @@ pub const MACRO_MAX_DISTANCE: f32 = 8192.0;
 pub const PROXY_CELL_BLOCKS: f32 = 8.0;
 pub const INSTANCE_STRIDE_BYTES: u64 = 48;
 
+pub fn view_radii(distance: i32, far: f32, visibility: f32) -> (f32, f32) {
+    let detail = (distance as f32).min(PROXY_MAX_DISTANCE).min(visibility + 16.0);
+    let summary = far.clamp(COVERAGE_MAX_DISTANCE, MACRO_MAX_DISTANCE).min(visibility + 256.0);
+    (detail, summary)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum VegetationLod {
     Single,

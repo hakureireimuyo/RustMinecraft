@@ -123,10 +123,8 @@ fn vs_main(in: VertexInput, @builtin(instance_index) instance_index: u32) -> Ver
     out.world_i = world_i;
     out.area = f32(area);
     out.face_info = vec4<u32>(face, material.resolution, material.height, material.normal_ao);
-    if globals.material_flags.z != 0u {
-        out.sky_light = ambient_light(normal);
-        out.sun_light = direct_light(normal);
-    }
+    out.sky_light = ambient_light(normal, 1.0);
+    out.sun_light = direct_light(normal);
     return out;
 }
 
@@ -218,31 +216,40 @@ fn star_field(ray: vec3<f32>) -> vec2<f32> {
     return vec2<f32>(present * inside * shape * brightness, seed);
 }
 
+// 用单位方向的弦长近似小角距，低太阳高度角下扩大日轮和半影。
+fn solar_disc(sky: vec3<f32>, ray: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
+    let low = 1.0 - smoothstep(0.0, 0.55, sun.y);
+    let radius = mix(0.017, 0.061, low);
+    let angle = length(ray - sun);
+    let edge = max(fwidth(angle) * 0.5 + 0.00001, 0.014 * low);
+    let disc = 1.0 - smoothstep(radius - edge, radius + edge, angle);
+    let visible = smoothstep(-0.008, 0.008, ray.y) * smoothstep(-0.075, 0.0, sun.y);
+    let enhanced = globals.material_flags.z != 0u;
+    let white = vec3<f32>(select(1.0, 7.0, enhanced));
+    let orange = select(vec3<f32>(1.0, 0.16, 0.023), vec3<f32>(3.8, 0.30, 0.038), enhanced);
+    let color = mix(orange, white, smoothstep(0.15, 0.70, sun.y));
+    let halo = exp(-abs(angle - radius) * 22.0) * low;
+    let glow = vec3<f32>(0.48, 0.095, 0.012) * halo;
+    return mix(sky, mix(sky + glow, color, disc), visible);
+}
+
 @fragment
 fn fs_sky(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
+    if globals.fog.w >= 1.0 {
+        return vec4<f32>(haze_color(globals.horizon_color.rgb), 1.0);
+    }
     let viewport = globals.sky_params.xy;
     let ndc = vec2<f32>(pixel.x / viewport.x * 2.0 - 1.0, 1.0 - pixel.y / viewport.y * 2.0);
     let world = globals.inv_view_proj * vec4<f32>(ndc, 0.5, 1.0);
     let ray = normalize(world.xyz / world.w - globals.camera_pos_far.xyz);
     let sun = normalize(globals.sun.xyz);
-    let daylight = globals.sky_params.w;
     let night = globals.sky_phase.x;
-    let vertical = smoothstep(-0.08, 0.72, ray.y);
-
-    let horizon = globals.horizon_color.rgb;
-    let zenith = globals.zenith_color.rgb;
-    var color = mix(horizon, zenith, vertical);
+    var color = solar_disc(air_color(ray), ray, sun);
     if globals.material_flags.z == 0u {
-        let disc = smoothstep(0.9993, 0.9995, abs(dot(ray, sun)));
-        let body = select(vec3<f32>(0.74, 0.82, 1.0), vec3<f32>(1.0, 0.96, 0.82), dot(ray, sun) > 0.0);
-        return vec4<f32>(mix(color, body, disc * smoothstep(-0.02, 0.02, ray.y)), 1.0);
+        let disc = smoothstep(0.9993, 0.9995, dot(ray, -sun));
+        color = mix(color, vec3<f32>(0.74, 0.82, 1.0), disc * smoothstep(-0.02, 0.02, ray.y));
+        return vec4<f32>(sky_with_weather(color, ray), 1.0);
     }
-
-    color = air_color(ray);
-    let sun_dot = dot(ray, sun);
-    let sun_disc = smoothstep(cos(0.012), cos(0.008), sun_dot) * smoothstep(-0.10, 0.0, sun.y);
-    let disc_color = mix(globals.sun_light.rgb, vec3<f32>(1.0, 0.94, 0.82), 0.45);
-    color = mix(color, disc_color * (1.0 + 5.0 * globals.sun_light.w), sun_disc);
 
     let moon_dot = dot(ray, -sun);
     let moon_disc = smoothstep(cos(0.014), cos(0.009), moon_dot) * night;
@@ -257,7 +264,7 @@ fn fs_sky(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
         color += vec3<f32>(0.64, 0.76, 1.0) * star.x * twinkle * night * horizon_fade;
     }
 
-    return vec4<f32>(overlay_clouds(color, ray, 12000.0), 1.0);
+    return vec4<f32>(sky_with_weather(color, ray), 1.0);
 }
 
 // ---------------- 模式 1/2：纯几何 ----------------

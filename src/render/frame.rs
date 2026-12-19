@@ -167,10 +167,12 @@ impl Renderer {
         let sun = shadow::sun_direction(time_seconds);
         let atmosphere = sky::Atmosphere::from_sun(sun);
         let daylight = atmosphere.daylight;
+        let weather = sky::weather(self.settings.atmosphere, time_seconds);
+        let sun_intensity = atmosphere.sun_intensity * (1.0 - weather[2]);
         // 直射光已经落到地平线以下时不必再画阴影贴图。
         let shadows = self.settings.shadows
             && self.settings.mode == RenderMode::Textured
-            && atmosphere.sun_intensity > 0.02;
+            && sun_intensity > 0.02;
         let shadow_sun = shadow::sun_direction((time_seconds * 2.0).floor() * 0.5);
         let shadow_matrices = if shadows {
             std::array::from_fn(|index| {
@@ -194,6 +196,10 @@ impl Renderer {
         } else {
             self.layout.fog_blocks()
         };
+        let visibility = self.visibility_blocks(time_seconds);
+        let fog_end = fog_end.min(visibility);
+        let fog_start = fog_start.min(fog_end * 0.8);
+        let haze = (1024.0 / visibility).clamp(0.0, 1.0);
         let camera_local = camera.position - anchor_f;
         let globals = Globals {
             view_proj: view_proj.to_cols_array_2d(),
@@ -202,9 +208,9 @@ impl Renderer {
             snapshot_face_camera: culling_eye
                 .extend(if snapshot_backface_culling { 1.0 } else { 0.0 })
                 .to_array(),
-            sky_color: atmosphere.horizon.extend(1.0).to_array(),
+            weather,
             sky_light: atmosphere.ambient.extend(atmosphere.ambient_scale).to_array(),
-            sun_light: atmosphere.sun_color.extend(atmosphere.sun_intensity).to_array(),
+            sun_light: atmosphere.sun_color.extend(sun_intensity).to_array(),
             horizon_color: atmosphere.horizon.extend(1.0).to_array(),
             zenith_color: atmosphere.zenith.extend(1.0).to_array(),
             light_view_proj: shadow_matrices.map(|matrix| matrix.to_cols_array_2d()),
@@ -217,7 +223,7 @@ impl Renderer {
                 time_seconds / super::DAY_CYCLE_SECONDS,
                 0.0,
             ],
-            fog: [fog_start, fog_end, 0.0, 0.0],
+            fog: [fog_start, fog_end, 4.0 / visibility, haze * haze],
             shadow_splits: shadow::splits(),
             material_flags: [
                 self.settings.parallax as u32,
@@ -267,6 +273,12 @@ impl Renderer {
         };
 
         let culling_frustum = Frustum::from_view_proj(culling_view_proj);
+        // 以包围盒最近点判定，跨越雾边界的网格仍完整提交。
+        let visible = |min: glam::Vec3, max: glam::Vec3| {
+            culling_frustum.intersects_aabb(min, max)
+                && (self.settings.mode != RenderMode::Textured
+                    || culling_eye.distance_squared(culling_eye.clamp(min, max)) <= fog_end * fog_end)
+        };
 
         let mut encoder = gpu
             .device
@@ -406,7 +418,7 @@ impl Renderer {
             let mut water = Vec::new();
             for cluster in self.clusters.values().flatten().chain(self.retired.values()) {
                 let offset = cluster.relative_offset([anchor.x, anchor.y, anchor.z]);
-                if !culling_frustum.intersects_aabb(
+                if !visible(
                     offset + cluster.min_local,
                     offset + cluster.max_local,
                 ) {
@@ -421,7 +433,7 @@ impl Renderer {
                 for c in &cluster.sections {
                     let min = offset + c.min_local;
                     let max = offset + c.max_local;
-                    let in_frustum = culling_frustum.intersects_aabb(min, max);
+                    let in_frustum = visible(min, max);
                     in_view_cells += usize::from(in_frustum);
                     if capture && in_frustum {
                         candidates.push((c.id, min, max));
@@ -485,7 +497,7 @@ impl Renderer {
                 let offset = tile.relative_offset([anchor.x, anchor.y, anchor.z]);
                 let min = offset + tile.min_local;
                 let max = offset + tile.max_local;
-                if !culling_frustum.intersects_aabb(min, max) {
+                if !visible(min, max) {
                     culled += 1;
                     continue;
                 }
