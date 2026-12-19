@@ -48,10 +48,10 @@ struct VertexInput {
 struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) @interpolate(flat) normal: vec3<f32>,
-    @location(1) uv: vec2<f32>,
+    @location(1) @interpolate(perspective, centroid) uv: vec2<f32>,
     @location(2) ao: f32,
     @location(3) @interpolate(flat) layer: u32,
-    @location(4) world_pos: vec3<f32>,
+    @location(4) @interpolate(perspective, centroid) world_pos: vec3<f32>,
     @location(5) area: f32,
     @location(6) @interpolate(flat) sky_light: vec3<f32>,
     @location(7) @interpolate(flat) sun_light: vec3<f32>,
@@ -123,8 +123,10 @@ fn vs_main(in: VertexInput, @builtin(instance_index) instance_index: u32) -> Ver
     out.world_i = world_i;
     out.area = f32(area);
     out.face_info = vec4<u32>(face, material.resolution, material.height, material.normal_ao);
-    out.sky_light = ambient_light(normal, 1.0);
-    out.sun_light = direct_light(normal);
+    if globals.material_flags.z != 0u {
+        out.sky_light = ambient_light(normal, 1.0);
+        out.sun_light = direct_light(normal);
+    }
     return out;
 }
 
@@ -226,9 +228,8 @@ fn solar_disc(sky: vec3<f32>, ray: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
     let edge = max(fwidth(angle) * 0.5 + 0.00001, 0.014 * low);
     let disc = 1.0 - smoothstep(radius - edge, radius + edge, angle);
     let visible = smoothstep(-0.008, 0.008, ray.y) * smoothstep(-0.075, 0.0, sun.y);
-    let enhanced = globals.material_flags.z != 0u;
-    let white = vec3<f32>(select(1.0, 7.0, enhanced));
-    let orange = select(vec3<f32>(1.0, 0.16, 0.023), vec3<f32>(3.8, 0.30, 0.038), enhanced);
+    let white = vec3<f32>(7.0);
+    let orange = vec3<f32>(3.8, 0.30, 0.038);
     let color = mix(orange, white, smoothstep(0.15, 0.70, sun.y));
     let halo = exp(-abs(angle - radius) * 22.0) * low;
     let glow = vec3<f32>(0.48, 0.095, 0.012) * halo;
@@ -276,12 +277,16 @@ fn fs_sky(in: SkyVertexOutput) -> @location(0) vec4<f32> {
     let ray = sky_ray(in.uv);
     let sun = normalize(globals.sun.xyz);
     let night = globals.sky_phase.x;
-    var color = solar_disc(air_color(ray), ray, sun);
     if globals.material_flags.z == 0u {
-        let disc = smoothstep(0.9993, 0.9995, dot(ray, -sun));
-        color = mix(color, vec3<f32>(0.74, 0.82, 1.0), disc * smoothstep(-0.02, 0.02, ray.y));
-        return vec4<f32>(haze_color(color), 1.0);
+        let sky = mix(globals.horizon_color.rgb, globals.zenith_color.rgb, smoothstep(0.0, 0.8, ray.y));
+        // 方形日月共用垂直于日照方向的平面。
+        let right = normalize(cross(sun, vec3<f32>(0.0, 0.0, 1.0)));
+        let up = cross(right, sun);
+        let extent = max(abs(dot(ray, right)), abs(dot(ray, up)));
+        let disc = select(vec3<f32>(0.78, 0.85, 1.0), vec3<f32>(1.0, 1.0, 0.88), dot(ray, sun) > 0.0);
+        return vec4<f32>(select(sky, disc, extent < 0.045 && ray.y > 0.0), 1.0);
     }
+    var color = solar_disc(air_color(ray), ray, sun);
 
     let moon_dot = dot(ray, -sun);
     let moon_disc = smoothstep(cos(0.014), cos(0.009), moon_dot) * night;

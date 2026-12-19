@@ -20,6 +20,24 @@ pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// 场景渲染目标：HDR，后处理之前保留高光与泛光源。
 pub const SCENE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
+// 主场景使用多重采样。阴影贴图、云层和后处理保持单采样。
+pub(super) fn scene_samples() -> u32 {
+    static SAMPLES: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *SAMPLES.get_or_init(|| if std::env::var_os("MC_NO_MSAA").is_some() { 1 } else { 4 })
+}
+
+fn scene_multisample() -> wgpu::MultisampleState {
+    wgpu::MultisampleState { count: scene_samples(), ..Default::default() }
+}
+
+// 单采样的 textureLoad 最后一项为 mip 层，多采样时为覆盖样本下标。
+pub(super) fn scene_shader(source: &str) -> wgpu::ShaderSource<'static> {
+    let samples = scene_samples();
+    let depth = if samples == 1 { "texture_depth_2d" } else { "texture_depth_multisampled_2d" };
+    let shader = format!("alias SceneDepth = {depth};\nconst SCENE_SAMPLES = {samples}i;\n{source}");
+    wgpu::ShaderSource::Wgsl(shader.into())
+}
+
 pub struct ChunkPipelines {
     /// group 0：每帧的相机 uniform
     pub globals_layout: wgpu::BindGroupLayout,
@@ -37,6 +55,9 @@ pub struct ChunkPipelines {
     pub water_depth_layout: wgpu::BindGroupLayout,
     pub water_pipeline: wgpu::RenderPipeline,
     pub vegetation_pipeline: wgpu::RenderPipeline,
+    pub classic_vegetation: wgpu::RenderPipeline,
+    pub classic: wgpu::RenderPipeline,
+    pub classic_snapshot: wgpu::RenderPipeline,
     /// 下标 = `RenderMode as usize`
     pipelines: Vec<wgpu::RenderPipeline>,
     snapshot_pipelines: Vec<wgpu::RenderPipeline>,
@@ -62,11 +83,11 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
         .device
         .create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("chunk-shader"),
-            source: wgpu::ShaderSource::Wgsl(concat!(
+            source: scene_shader(concat!(
                 include_str!("../../shaders/lighting.wgsl"), "\n",
                 include_str!("../../shaders/chunk.wgsl"), "\n",
                 include_str!("../../shaders/material.wgsl")
-            ).into()),
+            )),
         });
 
     // group 0 / binding 0：uniform buffer
@@ -148,50 +169,54 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
             count: None,
         }],
     });
-    let vegetation_pipeline_layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("vegetation-pipeline-layout"),
-        bind_group_layouts: &[Some(&globals_layout), Some(&vegetation_layout), None, Some(&shadow_layout)],
-        immediate_size: 0,
-    });
-    let vegetation_pipeline = gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("vegetation-pipeline"),
-        layout: Some(&vegetation_pipeline_layout),
-        vertex: wgpu::VertexState {
-            module: &vegetation_shader,
-            entry_point: Some("vs_main"),
-            compilation_options: Default::default(),
-            buffers: &[],
-        },
-        primitive: wgpu::PrimitiveState {
-            topology: wgpu::PrimitiveTopology::TriangleList,
-            strip_index_format: None,
-            front_face: wgpu::FrontFace::Ccw,
-            cull_mode: None,
-            unclipped_depth: false,
-            polygon_mode: wgpu::PolygonMode::Fill,
-            conservative: false,
-        },
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: DEPTH_FORMAT,
-            depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::LessEqual),
-            stencil: wgpu::StencilState::default(),
-            bias: wgpu::DepthBiasState::default(),
-        }),
-        multisample: wgpu::MultisampleState::default(),
-        fragment: Some(wgpu::FragmentState {
-            module: &vegetation_shader,
-            entry_point: Some("fs_main"),
-            compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format: SCENE_FORMAT,
-                blend: Some(wgpu::BlendState::REPLACE),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-        }),
-        multiview_mask: None,
-        cache: None,
-    });
+    let make_vegetation = |entry, shadow| {
+        let vegetation_pipeline_layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("vegetation-pipeline-layout"),
+            bind_group_layouts: &[Some(&globals_layout), Some(&vegetation_layout), None, shadow],
+            immediate_size: 0,
+        });
+        gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("vegetation-pipeline"),
+            layout: Some(&vegetation_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &vegetation_shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                unclipped_depth: false,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                conservative: false,
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: scene_multisample(),
+            fragment: Some(wgpu::FragmentState {
+                module: &vegetation_shader,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: SCENE_FORMAT,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    };
+    let vegetation_pipeline = make_vegetation("fs_main", Some(&shadow_layout));
+    let classic_vegetation = make_vegetation("fs_classic", None);
 
     let texture_entry = |binding| wgpu::BindGroupLayoutEntry {
         binding, visibility: wgpu::ShaderStages::FRAGMENT,
@@ -314,7 +339,7 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
             ty: wgpu::BindingType::Texture {
                 sample_type: wgpu::TextureSampleType::Depth,
                 view_dimension: wgpu::TextureViewDimension::D2,
-                multisampled: false,
+                multisampled: scene_samples() > 1,
             },
             count: None,
         }],
@@ -363,7 +388,7 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
-            multisample: Default::default(),
+            multisample: if depth { scene_multisample() } else { Default::default() },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
                 entry_point: Some(entry),
@@ -403,6 +428,16 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
             immediate_size: 0,
         });
 
+    let unlit_layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("chunk-no-shadow-layout"),
+        bind_group_layouts: &[Some(&globals_layout), Some(&atlas_layout), Some(&cluster_layout)],
+        immediate_size: 0,
+    });
+    let classic_pipeline = |cull| create_mode_pipeline(
+        &gpu.device, &shader, &unlit_layout, "fs_classic", Some(RenderMode::Textured), false, cull,
+    );
+    let classic = classic_pipeline(true);
+    let classic_snapshot = classic_pipeline(false);
     let water_layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("water-pipeline-layout"),
         bind_group_layouts: &[
@@ -414,7 +449,7 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
         immediate_size: 0,
     });
     let water_pipeline = create_mode_pipeline(
-        &gpu.device, &shader, &water_layout, SCENE_FORMAT, None, false, false,
+        &gpu.device, &shader, &water_layout, "fs_water", None, false, false,
     );
     let mut pipelines = Vec::with_capacity(RenderMode::ALL.len());
     let mut snapshot_pipelines = Vec::with_capacity(RenderMode::ALL.len());
@@ -425,11 +460,12 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
         if mode.is_wireframe() && !gpu.supports_wireframe {
             log::warn!("设备不支持 POLYGON_MODE_LINE，线框模式将退化为填充模式");
         }
+        let mode_layout = if mode == RenderMode::Textured { &layout } else { &unlit_layout };
         pipelines.push(create_mode_pipeline(
             &gpu.device,
             &shader,
-            &layout,
-            SCENE_FORMAT,
+            mode_layout,
+            mode.entry_point(),
             Some(mode),
             wireframe,
             !wireframe,
@@ -437,8 +473,8 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
         snapshot_pipelines.push(create_mode_pipeline(
             &gpu.device,
             &shader,
-            &layout,
-            SCENE_FORMAT,
+            mode_layout,
+            mode.entry_point(),
             Some(mode),
             wireframe,
             false,
@@ -460,6 +496,9 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
         cloud_composite,
         shadow_pipeline,
         vegetation_pipeline,
+        classic_vegetation,
+        classic,
+        classic_snapshot,
         water_depth_layout,
         water_pipeline,
         pipelines,
@@ -472,7 +511,7 @@ fn create_mode_pipeline(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
     layout: &wgpu::PipelineLayout,
-    format: wgpu::TextureFormat,
+    fragment: &str,
     mode: Option<RenderMode>,
     wireframe: bool,
     cull_backfaces: bool,
@@ -514,13 +553,13 @@ fn create_mode_pipeline(
             stencil: wgpu::StencilState::default(),
             bias: wgpu::DepthBiasState::default(),
         }),
-        multisample: wgpu::MultisampleState::default(),
+        multisample: scene_multisample(),
         fragment: Some(wgpu::FragmentState {
             module: shader,
-            entry_point: Some(mode.map_or("fs_water", |mode| mode.entry_point())),
+            entry_point: Some(fragment),
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
-                format,
+                format: SCENE_FORMAT,
                 blend: Some(if mode.is_some() {
                     wgpu::BlendState::REPLACE
                 } else {

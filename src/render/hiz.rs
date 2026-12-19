@@ -101,7 +101,7 @@ impl HiZ {
     pub fn new(device: &wgpu::Device, depth: &wgpu::TextureView, size: (u32, u32)) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Hi-Z tile reduction"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../../shaders/hiz.wgsl").into()),
+            source: super::pipeline::scene_shader(include_str!("../../shaders/hiz.wgsl")),
         });
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("Hi-Z tile reduction"),

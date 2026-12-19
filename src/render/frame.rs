@@ -72,6 +72,7 @@ impl Renderer {
     fn draw_shadow_map(
         &self,
         encoder: &mut wgpu::CommandEncoder,
+        enhanced: &super::EnhancedLighting,
         cascade: usize,
         matrix: Mat4,
         anchor: IVec3,
@@ -82,7 +83,7 @@ impl Renderer {
             label: Some("sun-shadow-pass"),
             color_attachments: &[],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &self.shadow_views[cascade],
+                view: &enhanced.shadow_views[cascade],
                 depth_ops: Some(wgpu::Operations {
                     load: wgpu::LoadOp::Clear(1.0),
                     store: wgpu::StoreOp::Store,
@@ -96,7 +97,7 @@ impl Renderer {
         pass.set_bind_group(0, &self.globals_bind_group, &[]);
         pass.set_bind_group(1, &self.atlas_bind_group, &[]);
         pass.set_bind_group(2, &self.origin_bind_group, &[]);
-        pass.set_bind_group(3, &self.cascade_bind_groups[cascade], &[]);
+        pass.set_bind_group(3, &enhanced.cascade_bind_groups[cascade], &[]);
         let mut runs = Vec::new();
         for cluster in self
             .clusters
@@ -173,8 +174,8 @@ impl Renderer {
         let shadows = self.settings.shadows
             && self.settings.mode == RenderMode::Textured
             && sun_intensity > 0.02;
-        let shadow_sun = shadow::sun_direction((time_seconds * 2.0).floor() * 0.5);
         let shadow_matrices = if shadows {
+            let shadow_sun = shadow::sun_direction((time_seconds * 2.0).floor() * 0.5);
             std::array::from_fn(|index| {
                 shadow::light_matrix(culling_eye, shadow_sun, shadow::RADII[index])
             })
@@ -285,7 +286,7 @@ impl Renderer {
         // 以包围盒最近点判定，跨越雾边界的网格仍完整提交。
         let visible = |min: glam::Vec3, max: glam::Vec3| {
             culling_frustum.intersects_aabb(min, max)
-                && (self.settings.mode != RenderMode::Textured
+                && (self.enhanced.is_none() || self.settings.mode != RenderMode::Textured
                     || culling_eye.distance_squared(culling_eye.clamp(min, max)) <= fog_end * fog_end)
         };
 
@@ -334,13 +335,13 @@ impl Renderer {
         let record_gpu = timers.is_some_and(timing::Timers::idle);
         let mut stamp_mask = 0u16;
 
-        if shadows {
+        if shadows && let Some(enhanced) = &self.enhanced {
             for (index, matrix) in shadow_matrices.iter().enumerate() {
                 if self.shadow_matrix[index] == Some(*matrix) {
                     continue;
                 }
                 gpu.queue.write_buffer(
-                    &self.cascade_buffers[index],
+                    &enhanced.cascade_buffers[index],
                     0,
                     bytemuck::bytes_of(&shadow::CascadeUniform {
                         view_proj: matrix.to_cols_array_2d(),
@@ -348,53 +349,13 @@ impl Renderer {
                 );
                 let writes =
                     render_stamp(timers, record_gpu, &mut stamp_mask, timing::Span::Shadow);
-                self.draw_shadow_map(&mut encoder, index, *matrix, anchor, writes);
+                self.draw_shadow_map(&mut encoder, enhanced, index, *matrix, anchor, writes);
             }
             self.shadow_matrix = shadow_matrices.map(Some);
         }
 
         let scene_view = self.post.scene_view();
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("main-pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: scene_view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(gpu.clear_color),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.depth_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: render_stamp(
-                    timers,
-                    record_gpu,
-                    &mut stamp_mask,
-                    timing::Span::Main,
-                ),
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-
-            let pipeline = if snapshot_view {
-                self.pipelines.get_snapshot(self.settings.mode)
-            } else {
-                self.pipelines.get(self.settings.mode)
-            };
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, &self.globals_bind_group, &[]);
-            pass.set_bind_group(1, &self.atlas_bind_group, &[]);
-            pass.set_bind_group(2, &self.origin_bind_group, &[]);
-            pass.set_bind_group(3, &self.shadow_bind_group, &[]);
-
             let cull_start = Instant::now();
             let mut draw_list = Vec::new();
             let mut water = Vec::new();
@@ -520,14 +481,66 @@ impl Renderer {
                 far_tiles += 1;
             }
             draw_list.sort_unstable_by_key(DrawRun::sort_key);
+            // 在最后一次几何绘制后合并样本，水面沿用逐样本深度测试。
+            let (color_view, resolve, final_store) = match &self.scene_msaa {
+                Some(view) => (view, Some(scene_view), wgpu::StoreOp::Discard),
+                None => (scene_view, None, wgpu::StoreOp::Store),
+            };
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("main-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: color_view,
+                    depth_slice: None,
+                    resolve_target: if water.is_empty() { resolve } else { None },
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(gpu.clear_color),
+                        store: if water.is_empty() { final_store } else { wgpu::StoreOp::Store },
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: render_stamp(
+                    timers,
+                    record_gpu,
+                    &mut stamp_mask,
+                    timing::Span::Main,
+                ),
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+
+            let pipeline = match (self.settings.mode, &self.enhanced, snapshot_view) {
+                (RenderMode::Textured, None, false) => &self.pipelines.classic,
+                (RenderMode::Textured, None, true) => &self.pipelines.classic_snapshot,
+                (mode, _, true) => self.pipelines.get_snapshot(mode),
+                (mode, _, false) => self.pipelines.get(mode),
+            };
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &self.globals_bind_group, &[]);
+            pass.set_bind_group(1, &self.atlas_bind_group, &[]);
+            pass.set_bind_group(2, &self.origin_bind_group, &[]);
+            if self.settings.mode == RenderMode::Textured && let Some(enhanced) = &self.enhanced {
+                pass.set_bind_group(3, &enhanced.shadow_bind_group, &[]);
+            }
+
             let mut page_binds = self.draw_runs(&mut pass, &draw_list);
             cull_ms = cull_start.elapsed().as_secs_f32() * 1000.0;
 
             if !self.vegetation_draws.is_empty() {
-                pass.set_pipeline(&self.pipelines.vegetation_pipeline);
+                if let Some(enhanced) = &self.enhanced {
+                    pass.set_pipeline(&self.pipelines.vegetation_pipeline);
+                    pass.set_bind_group(3, &enhanced.shadow_bind_group, &[]);
+                } else {
+                    pass.set_pipeline(&self.pipelines.classic_vegetation);
+                }
                 pass.set_bind_group(0, &self.globals_bind_group, &[]);
                 pass.set_bind_group(1, &self.vegetation_bind_group, &[]);
-                pass.set_bind_group(3, &self.shadow_bind_group, &[]);
                 for draw in &self.vegetation_draws {
                     if draw.count == 0 {
                         continue;
@@ -554,12 +567,12 @@ impl Renderer {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("transparent-water"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: scene_view,
+                        view: color_view,
                         depth_slice: None,
-                        resolve_target: None,
+                        resolve_target: resolve,
                         ops: wgpu::Operations {
                             load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
+                            store: final_store,
                         },
                     })],
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
@@ -585,11 +598,11 @@ impl Renderer {
             binds = page_binds;
         }
 
-        if globals.fog[3] < 1.0 {
+        if let Some(enhanced) = &self.enhanced && globals.fog[3] < 1.0 {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("cloud-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &self.clouds.view,
+                    view: &enhanced.clouds.view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -631,7 +644,7 @@ impl Renderer {
             });
             composite.set_pipeline(&self.pipelines.cloud_composite);
             composite.set_bind_group(0, &self.globals_bind_group, &[]);
-            composite.set_bind_group(1, &self.clouds.bindings, &[]);
+            composite.set_bind_group(1, &enhanced.clouds.bindings, &[]);
             composite.draw(0..3, 0..1);
         }
 
@@ -792,4 +805,39 @@ fn compute_stamp<'a>(
     }
     *mask |= span.bit();
     timers.map(|t| t.compute_writes(span))
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "需要可用的 wgpu 离屏设备"]
+fn lighting_toggle_restores_classic_sky_and_releases_shadow_maps() {
+    use crate::settings::{Air, Settings};
+    use crate::texture::MaterialLibrary;
+    use crate::world::{World, block};
+
+    let mut gpu = GpuContext::headless(320, 180);
+    let names: Vec<_> = block::names().collect();
+    let materials = MaterialLibrary::load(&names, std::path::Path::new("assets"), None).unwrap();
+    let mut settings = Settings { atmosphere: Air::Fog, ..Settings::default() };
+    let options = super::RendererOptions { preview: false, greedy: true, post: false, terrain_seed: 42 };
+    let mut renderer = Renderer::new(&gpu, materials, &settings, options);
+    renderer.enable_capture(&gpu, 320, 180);
+    let world = World::new(42);
+    let camera = Camera::default();
+    let classic_bytes = renderer.memory_usage().gpu_bytes_estimate;
+    let mut frame = |enhanced| {
+        settings.enhanced_lighting = enhanced;
+        renderer.apply_settings(&gpu, &settings);
+        renderer.update_weather(&gpu.queue, &world, camera.position);
+        assert_eq!(renderer.visibility_blocks(renderer.time()).is_finite(), enhanced);
+        assert_eq!(renderer.enhanced.is_some(), enhanced);
+        assert_eq!(renderer.memory_usage().gpu_bytes_estimate > classic_bytes, enhanced);
+        renderer.render(&mut gpu, &camera, crate::ui::UiFrame::default(), None);
+        renderer.read_capture(&gpu).unwrap().2
+    };
+    let classic = frame(false);
+    let fog = frame(true);
+    assert!(classic != fog);
+    assert!(classic == frame(false));
+    assert!(fog == frame(true));
 }

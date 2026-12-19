@@ -399,6 +399,9 @@ impl App {
                 graphics.gpu.toggle_vsync();
             }
             graphics.renderer.apply_settings(&graphics.gpu, s);
+            if self.free.active() && !old.enhanced_lighting && s.enhanced_lighting {
+                graphics.renderer.update_weather(&graphics.gpu.queue, &self.world, self.camera.position);
+            }
         }
         if let Err(e) = s.save(crate::config::SETTINGS_FILE.as_ref()) {
             log::error!("保存设置失败: {e}");
@@ -920,6 +923,7 @@ impl ApplicationHandler for App {
                             stats,
                             layout: &layout,
                             vsync,
+                            enhanced_lighting: self.settings.enhanced_lighting,
                             mode: &mode_text,
                             sky: &self.sky_text(),
                             free_view: self.free.active(),

@@ -318,6 +318,98 @@ pub struct MemoryUsage {
     pub gpu_tile_bytes: u64,
 }
 
+// F7 切回经典时释放云层目标与整组级联阴影资源。
+struct EnhancedLighting {
+    clouds: CloudLayer,
+    shadow_views: [wgpu::TextureView; shadow::CASCADES],
+    shadow_bind_group: wgpu::BindGroup,
+    cascade_buffers: [wgpu::Buffer; shadow::CASCADES],
+    cascade_bind_groups: [wgpu::BindGroup; shadow::CASCADES],
+}
+
+impl EnhancedLighting {
+    fn new(gpu: &GpuContext, pipelines: &ChunkPipelines, settings: &Settings) -> Option<Self> {
+        if !settings.enhanced_lighting {
+            return None;
+        }
+        // 三级级联共用一张深度纹理数组；每级一个渲染视图，绑定用整张数组。
+        let shadow_texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("sun-shadow-map"),
+            size: wgpu::Extent3d {
+                width: shadow::SIZE,
+                height: shadow::SIZE,
+                depth_or_array_layers: shadow::CASCADES as u32,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let shadow_array_view =
+            shadow_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let shadow_views: [wgpu::TextureView; shadow::CASCADES] =
+            std::array::from_fn(|layer| {
+                shadow_texture.create_view(&wgpu::TextureViewDescriptor {
+                    label: Some("sun-shadow-layer"),
+                    dimension: Some(wgpu::TextureViewDimension::D2),
+                    base_array_layer: layer as u32,
+                    array_layer_count: Some(1),
+                    ..Default::default()
+                })
+            });
+        let shadow_sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("sun-shadow-comparison-sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            ..Default::default()
+        });
+        let shadow_bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("shadow-map-bind-group"),
+            layout: &pipelines.shadow_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&shadow_array_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&shadow_sampler),
+                },
+            ],
+        });
+        let cascade_buffers: [wgpu::Buffer; shadow::CASCADES] =
+            std::array::from_fn(|_| {
+                gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("shadow-cascade-uniform"),
+                    size: std::mem::size_of::<shadow::CascadeUniform>() as u64,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                })
+            });
+        let cascade_bind_groups: [wgpu::BindGroup; shadow::CASCADES] =
+            std::array::from_fn(|index| {
+                gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("shadow-cascade-bind-group"),
+                    layout: &pipelines.cascade_layout,
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: cascade_buffers[index].as_entire_binding(),
+                    }],
+                })
+            });
+        Some(Self {
+            clouds: CloudLayer::new(gpu, pipelines),
+            shadow_views,
+            shadow_bind_group,
+            cascade_buffers,
+            cascade_bind_groups,
+        })
+    }
+}
+
 pub struct Renderer {
     settings: RenderSettings,
     size: (u32, u32),
@@ -327,7 +419,7 @@ pub struct Renderer {
     pub(crate) environment: crate::world::terrain::Environment,
     snapshot_time: Option<f32>,
     pipelines: ChunkPipelines,
-    clouds: CloudLayer,
+    enhanced: Option<EnhancedLighting>,
     cloud_climate: CloudClimate,
     greedy: bool,
     /// 地形预览使用固定分层，行为与游戏内设置无关。
@@ -383,12 +475,9 @@ pub struct Renderer {
     globals_buffer: wgpu::Buffer,
     globals_bind_group: wgpu::BindGroup,
     atlas_bind_group: wgpu::BindGroup,
+    scene_msaa: Option<wgpu::TextureView>,
     depth_view: wgpu::TextureView,
     water_depth: wgpu::BindGroup,
-    shadow_views: [wgpu::TextureView; shadow::CASCADES],
-    shadow_bind_group: wgpu::BindGroup,
-    cascade_buffers: [wgpu::Buffer; shadow::CASCADES],
-    cascade_bind_groups: [wgpu::BindGroup; shadow::CASCADES],
     shadow_matrix: [Option<Mat4>; shadow::CASCADES],
     post: post::Post,
     post_enabled: bool,
@@ -479,74 +568,6 @@ impl Renderer {
         let water_depth = bind_water_depth(&gpu.device, &pipelines.water_depth_layout, &depth_view);
         let hiz = settings.hiz.then(|| hiz::HiZ::new(&gpu.device, &depth_view, (width, height)));
 
-        // 三级级联共用一张深度纹理数组；每级一个渲染视图，绑定用整张数组。
-        let shadow_texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("sun-shadow-map"),
-            size: wgpu::Extent3d {
-                width: shadow::SIZE,
-                height: shadow::SIZE,
-                depth_or_array_layers: shadow::CASCADES as u32,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: DEPTH_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
-        let shadow_array_view =
-            shadow_texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let shadow_views: [wgpu::TextureView; shadow::CASCADES] =
-            std::array::from_fn(|layer| {
-                shadow_texture.create_view(&wgpu::TextureViewDescriptor {
-                    label: Some("sun-shadow-layer"),
-                    dimension: Some(wgpu::TextureViewDimension::D2),
-                    base_array_layer: layer as u32,
-                    array_layer_count: Some(1),
-                    ..Default::default()
-                })
-            });
-        let shadow_sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("sun-shadow-comparison-sampler"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            compare: Some(wgpu::CompareFunction::LessEqual),
-            ..Default::default()
-        });
-        let shadow_bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("shadow-map-bind-group"),
-            layout: &pipelines.shadow_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&shadow_array_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&shadow_sampler),
-                },
-            ],
-        });
-        let cascade_buffers: [wgpu::Buffer; shadow::CASCADES] =
-            std::array::from_fn(|_| {
-                gpu.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("shadow-cascade-uniform"),
-                    size: std::mem::size_of::<shadow::CascadeUniform>() as u64,
-                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                })
-            });
-        let cascade_bind_groups: [wgpu::BindGroup; shadow::CASCADES] =
-            std::array::from_fn(|index| {
-                gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("shadow-cascade-bind-group"),
-                    layout: &pipelines.cascade_layout,
-                    entries: &[wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: cascade_buffers[index].as_entire_binding(),
-                    }],
-                })
-            });
         let post = post::Post::new(
             &gpu.device,
             &gpu.queue,
@@ -572,7 +593,7 @@ impl Renderer {
             weather: sky::Weather::default(),
             environment: Default::default(),
             cloud_climate,
-            clouds: CloudLayer::new(gpu, &pipelines),
+            enhanced: EnhancedLighting::new(gpu, &pipelines, settings),
             pipelines,
             greedy: options.greedy,
             preview: options.preview,
@@ -626,12 +647,9 @@ impl Renderer {
             globals_buffer,
             globals_bind_group,
             atlas_bind_group,
+            scene_msaa: create_msaa_color(&gpu.device, width, height),
             depth_view,
             water_depth,
-            shadow_views,
-            shadow_bind_group,
-            cascade_buffers,
-            cascade_bind_groups,
             shadow_matrix: [None; shadow::CASCADES],
             post,
             post_enabled: options.post,
@@ -696,7 +714,10 @@ impl Renderer {
     pub fn resize(&mut self, gpu: &GpuContext) {
         let (width, height) = gpu.size();
         self.size = (width, height);
-        self.clouds = CloudLayer::new(gpu, &self.pipelines);
+        if let Some(enhanced) = &mut self.enhanced {
+            enhanced.clouds = CloudLayer::new(gpu, &self.pipelines);
+        }
+        self.scene_msaa = create_msaa_color(&gpu.device, width, height);
         self.depth_view = create_depth_view(&gpu.device, width, height);
         self.water_depth = bind_water_depth(
             &gpu.device, &self.pipelines.water_depth_layout, &self.depth_view,
@@ -841,6 +862,11 @@ impl Renderer {
                 }
             }
         }
+        if self.settings.enhanced_lighting != settings.enhanced_lighting {
+            self.enhanced = EnhancedLighting::new(gpu, &self.pipelines, settings);
+            self.invalidate_shadows();
+            self.weather = sky::Weather::default();
+        }
         self.settings = RenderSettings::from(settings);
     }
 
@@ -887,18 +913,25 @@ impl Renderer {
         );
         let shadow_bytes =
             u64::from(shadow::SIZE) * u64::from(shadow::SIZE) * shadow::CASCADES as u64 * 4;
-        let depth_bytes = width * height * 4;
+        let samples = u64::from(pipeline::scene_samples());
+        let depth_bytes = width * height * 4 * samples;
+        let msaa_bytes = if self.scene_msaa.is_some() { width * height * 8 * samples } else { 0 };
         let bloom_bytes = (width / 4).max(1) * (height / 4).max(1) * 8 * 2;
         let post_bytes = width * height * 8 + bloom_bytes;
         let cloud_bytes = width.div_ceil(3) * height.div_ceil(3) * 8;
-        let fixed_bytes = shadow_bytes
+        let enhanced_bytes = if self.enhanced.is_some() {
+            shadow_bytes + cloud_bytes
+                + shadow::CASCADES as u64 * std::mem::size_of::<shadow::CascadeUniform>() as u64
+        } else {
+            0
+        };
+        let fixed_bytes = enhanced_bytes
             + u64::from(MOISTURE_SIZE * MOISTURE_SIZE)
-            + cloud_bytes
             + depth_bytes
+            + msaa_bytes
             + post_bytes
             + self.hud.byte_size() as u64
-            + self.globals_buffer.size()
-            + 3 * std::mem::size_of::<shadow::CascadeUniform>() as u64;
+            + self.globals_buffer.size();
         MemoryUsage {
             partial_clusters,
             retired_clusters,
@@ -943,14 +976,16 @@ impl Renderer {
     }
 
     pub(crate) fn update_weather(&mut self, queue: &wgpu::Queue, world: &crate::world::World, eye: glam::Vec3) {
-        self.cloud_climate.update(queue, world, eye);
         let elapsed = self.clock.elapsed();
         self.environment = world.environment(eye.x, eye.z, elapsed);
-        self.weather = sky::weather(self.settings.atmosphere, elapsed, self.environment);
+        if self.enhanced.is_some() {
+            self.cloud_climate.update(queue, world, eye);
+            self.weather = sky::weather(self.settings.atmosphere, elapsed, self.environment);
+        }
     }
 
     pub(crate) fn visibility_blocks(&self, seconds: f32) -> f32 {
-        if self.settings.mode == RenderMode::Textured {
+        if self.enhanced.is_some() && self.settings.mode == RenderMode::Textured {
             let clear = sky::visibility(self.settings.atmosphere, seconds);
             if self.settings.atmosphere == crate::settings::Air::Auto {
                 // 按消光系数叠加雨幕和浓雾，短视距本身不会生成雾。
@@ -1000,6 +1035,27 @@ fn bind_water_depth(
     })
 }
 
+fn create_msaa_color(device: &wgpu::Device, width: u32, height: u32) -> Option<wgpu::TextureView> {
+    if pipeline::scene_samples() == 1 {
+        return None;
+    }
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("scene-msaa"),
+        size: wgpu::Extent3d {
+            width: width.max(1),
+            height: height.max(1),
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: pipeline::scene_samples(),
+        dimension: wgpu::TextureDimension::D2,
+        format: pipeline::SCENE_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    Some(texture.create_view(&Default::default()))
+}
+
 fn create_depth_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu::TextureView {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("depth-texture"),
@@ -1009,7 +1065,7 @@ fn create_depth_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Te
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
-        sample_count: 1,
+        sample_count: pipeline::scene_samples(),
         dimension: wgpu::TextureDimension::D2,
         format: DEPTH_FORMAT,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,

@@ -40,7 +40,7 @@ impl Action {
     ];
 
     pub fn needs_enhanced_lighting(self) -> bool {
-        matches!(self, Self::Parallax | Self::Surface | Self::Shadows)
+        matches!(self, Self::Atmosphere | Self::Parallax | Self::Surface | Self::Shadows)
     }
 
     pub fn label(self, s: &Settings, natural: bool) -> String {

@@ -100,10 +100,10 @@ impl Post {
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
-                sample_count: 1,
+                sample_count: super::pipeline::scene_samples(),
                 dimension: wgpu::TextureDimension::D2,
                 format: crate::render::pipeline::DEPTH_FORMAT,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
             })
             .create_view(&wgpu::TextureViewDescriptor::default());
@@ -426,7 +426,7 @@ pub(super) fn create_target(
 fn create_pipelines(device: &wgpu::Device, surface_format: wgpu::TextureFormat) -> Pipelines {
     let post_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("post-shader"),
-        source: wgpu::ShaderSource::Wgsl(include_str!("../../shaders/post.wgsl").into()),
+        source: super::pipeline::scene_shader(include_str!("../../shaders/post.wgsl")),
     });
     let blur_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("blur-shader"),
@@ -480,7 +480,7 @@ fn create_pipelines(device: &wgpu::Device, surface_format: wgpu::TextureFormat) 
                 ty: wgpu::BindingType::Texture {
                     sample_type: wgpu::TextureSampleType::Depth,
                     view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
+                    multisampled: super::pipeline::scene_samples() > 1,
                 },
                 count: None,
             },

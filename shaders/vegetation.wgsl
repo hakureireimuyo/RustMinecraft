@@ -55,13 +55,14 @@ fn vs_main(
 }
 
 @fragment
+fn fs_classic(in: VegetationOutput) -> @location(0) vec4<f32> {
+    return vec4<f32>(in.color * classic_brightness(), 1.0);
+}
+
+@fragment
 fn fs_main(in: VegetationOutput) -> @location(0) vec4<f32> {
     let up = vec3<f32>(0.0, 1.0, 0.0);
     let dist = distance(globals.camera_pos_far.xyz, in.world_pos);
-    if globals.material_flags.z == 0u {
-        let light = classic_light(ambient_light(up, 1.0), direct_light(up), 1.0);
-        return vec4<f32>(atmosphere(in.color * light, in.world_pos, dist), 1.0);
-    }
     let visibility = sun_visibility(in.world_pos, up, dist);
     let light = ambient_light(up, visibility) + direct_light(up) * visibility;
     return vec4<f32>(atmosphere(in.color * light, in.world_pos, dist), 1.0);

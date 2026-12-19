@@ -57,10 +57,9 @@ fn direct_light(n: vec3<f32>) -> vec3<f32> {
         + MOON_LIGHT * (0.14 * (1.0 - globals.sky_params.w) * max(-ndl, 0.0));
 }
 
-// 经典模式直接输出到屏幕，控制日照曝光并保留夜间可见度。
-fn classic_light(sky: vec3<f32>, sun: vec3<f32>, ao: f32) -> vec3<f32> {
-    let night = vec3<f32>(0.055, 0.075, 0.10) * globals.sky_phase.x;
-    return (sky * 0.94 + night) * ao + sun * 0.57;
+// 经典模式只随昼夜改变亮度，保留材质原色。
+fn classic_brightness() -> f32 {
+    return mix(0.36, 1.0, globals.sky_params.w);
 }
 
 fn haze_color(color: vec3<f32>) -> vec3<f32> {

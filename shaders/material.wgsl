@@ -139,6 +139,16 @@ fn block_color(in: VertexOutput, sampled: vec3<f32>) -> vec3<f32> {
 }
 
 @fragment
+fn fs_classic(in: VertexOutput) -> @location(0) vec4<f32> {
+    let color = textureSample(block_textures, block_sampler, in.uv, in.layer);
+    if color.a < ALPHA_CUTOFF {
+        discard;
+    }
+    let light = face_shade(in.normal) * classic_brightness();
+    return vec4<f32>(block_color(in, color.rgb) * light, 1.0);
+}
+
+@fragment
 fn fs_textured(in: VertexOutput) -> @location(0) vec4<f32> {
     // 梯度必须在视差偏移前取得，高度读取保持独立且不参与颜色/法线的采样器过渡。
     let dx = dpdx(in.uv);
@@ -147,16 +157,6 @@ fn fs_textured(in: VertexOutput) -> @location(0) vec4<f32> {
     // 跨越能见度边界的网格也跳过雾后的材质、视差和阴影采样。
     if globals.fog.w >= 1.0 && dist >= globals.fog.y {
         return vec4<f32>(haze_color(globals.horizon_color.rgb), 1.0);
-    }
-    if globals.material_flags.z == 0u {
-        let color = textureSampleGrad(block_textures, block_sampler, in.uv, in.layer, dx, dy);
-        if color.a < ALPHA_CUTOFF {
-            discard;
-        }
-        let corner = mix(mix(0.48, 1.0, in.ao), 1.0, smoothstep(100.0, 210.0, dist));
-        let light = classic_light(in.sky_light, in.sun_light, corner);
-        let lit = block_color(in, color.rgb) * light;
-        return vec4<f32>(atmosphere(lit, in.world_pos, dist), 1.0);
     }
     let world_abs = in.world_pos + vec3<f32>(globals.camera_anchor.xyz);
     let macro_color = macro_tint(world_abs, in.normal);
@@ -218,7 +218,7 @@ fn fs_textured(in: VertexOutput) -> @location(0) vec4<f32> {
     return vec4<f32>(atmosphere(lit_color, in.world_pos, dist), 1.0);
 }
 
-@group(3) @binding(2) var opaque_depth: texture_depth_2d;
+@group(3) @binding(2) var opaque_depth: SceneDepth;
 
 fn water_thickness(pixel: vec2<f32>, surface: vec3<f32>) -> f32 {
     let depth = textureLoad(opaque_depth, vec2<i32>(pixel), 0);
@@ -230,6 +230,11 @@ fn water_thickness(pixel: vec2<f32>, surface: vec3<f32>) -> f32 {
 // Water is submitted after opaque geometry, with depth testing and no depth writes.
 @fragment
 fn fs_water(in: VertexOutput) -> @location(0) vec4<f32> {
+    if globals.material_flags.z == 0u {
+        let tint = unpack4x8unorm(in.fallback).rgb * vec3<f32>(0.8, 0.82, 1.45);
+        let alpha = select(0.78, 0.68, abs(in.normal.y) > 0.5);
+        return vec4<f32>(tint * face_shade(in.normal) * classic_brightness(), alpha);
+    }
     let eye = globals.camera_pos_far.xyz - in.world_pos;
     let dist = max(length(eye), 0.001);
     if dist >= globals.fog.y {

@@ -18,6 +18,7 @@ pub struct DebugInfo<'a> {
     pub stats: RenderStats,
     pub layout: &'a LodLayout,
     pub vsync: bool,
+    pub enhanced_lighting: bool,
     pub mode: &'a str,
     pub sky: &'a str,
     pub free_view: bool,
@@ -35,6 +36,7 @@ pub fn build(info: DebugInfo<'_>) -> String {
         stats,
         layout,
         vsync,
+        enhanced_lighting,
         mode,
         sky,
         free_view,
@@ -42,6 +44,12 @@ pub fn build(info: DebugInfo<'_>) -> String {
         cpu,
         gpu,
     } = info;
+    let fog = if enhanced_lighting {
+        let (start, end) = layout.fog_blocks();
+        format!("{start:.0}-{end:.0} M")
+    } else {
+        "OFF".to_owned()
+    };
     let p = camera.position;
     let frame_ms = if fps > 0.0 { 1000.0 / fps } else { 0.0 };
 
@@ -65,7 +73,7 @@ pub fn build(info: DebugInfo<'_>) -> String {
          CHUNK {} / {}\n\
          YAW {:.0} PITCH {:.0}\n\
          DETAIL {}CH/{}B  LOAD {}CH/{}B  ZFAR {:.0}\n\
-         LOD {}  FOG {:.0}-{:.0} M\n\
+         LOD {}  FOG {fog}\n\
          CHUNKS {} (FULL {} / SURF {}) {:.0} MB\n\
          PENDING {}  CLUSTERS {}  DRAWN {}  DRAW {}  BIND {}  CULLED {}\n\
          FAR TILES {}  TILE CACHE {}  TILE PENDING {}  TILE ACTIVE {}  TILE STALE {}\n\
@@ -97,8 +105,6 @@ pub fn build(info: DebugInfo<'_>) -> String {
         layout.distance_blocks(),
         camera.zfar,
         layout.summary(),
-        layout.fog_blocks().0,
-        layout.fog_blocks().1,
         world.loaded_count(),
         world.full_count(),
         world.surface_count(),
