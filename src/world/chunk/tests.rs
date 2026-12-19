@@ -189,7 +189,7 @@ fn chunk_queries_match_surface_before_and_after_cheap_materialization() {
     };
     let expected = make();
     let mut chunk = Chunk::from_surface(make(), DEFAULT_WORLD_HEIGHT);
-    assert_eq!(chunk.sections().known_count(), 32);
+    assert_eq!(chunk.sections().known_count(), DEFAULT_WORLD_HEIGHT / VOXEL_SECTION_HEIGHT);
     assert_eq!(chunk.sections().occupied_count(), 7); // 草柱 0..80 五层 + 空岛 192..224 两层
     assert_eq!(chunk.sections().materialized_count(), 0);
     assert_eq!(chunk.sections().cube_bytes(), 0);

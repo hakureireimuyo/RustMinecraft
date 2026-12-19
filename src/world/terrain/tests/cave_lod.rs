@@ -41,8 +41,8 @@ fn cave_reference_profiles() {
         (1184, -3632, vec![0..73]),          // vertical entrance
         (2312, -3888, vec![0..67, 123..124]), // shaft with displaced roof at coarse step
         (-1841, 22821, vec![0..52, 62..95, 95..100, 357..403]), // island above a chamber
-        (-160, 0, vec![0..172]),             // protected ground
-        (-233, -1000, vec![0..121, 123..171]), // negative wobble overhang
+        (-160, 0, vec![0..221]),             // protected ground
+        (-233, -1000, vec![0..156, 158..205]), // negative wobble overhang
     ] {
         let exact = page_ranges(&terrain, x, z, ColumnStep::Exact);
         assert_eq!(exact, expected, "({x},{z})");

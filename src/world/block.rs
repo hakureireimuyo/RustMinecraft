@@ -35,6 +35,8 @@ pub const WATER: BlockId = 23;
 pub const SANDY_SOIL: BlockId = 24;
 pub const PRAIRIE_GRASS: BlockId = 25;
 pub const WEATHERED_LIMESTONE: BlockId = 26;
+pub const OBSIDIAN: BlockId = 27;
+pub const SOLID_MAGMA: BlockId = 28;
 
 pub struct BlockInfo {
     /// sRGB base color for missing textures and map previews.
@@ -61,7 +63,7 @@ const fn solid(name: &'static str, color: [u8; 3]) -> BlockInfo {
     }
 }
 
-pub static INFO: [BlockInfo; 27] = [
+pub static INFO: [BlockInfo; 29] = [
     BlockInfo {
         is_opaque: false,
         blocks_sight: false,
@@ -106,6 +108,8 @@ pub static INFO: [BlockInfo; 27] = [
     solid("sandy_soil", [168, 136, 85]),
     solid("prairie_grass", [128, 148, 70]),
     solid("weathered_limestone", [159, 148, 124]),
+    solid("obsidian", [39, 30, 56]),
+    solid("solid_magma", [171, 61, 26]),
 ];
 
 /// 查表。未知 ID 一律按石头处理，避免越界 panic。

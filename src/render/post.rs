@@ -399,7 +399,7 @@ fn pass<'a>(
     })
 }
 
-fn create_target(
+pub(super) fn create_target(
     device: &wgpu::Device,
     label: &str,
     width: u32,

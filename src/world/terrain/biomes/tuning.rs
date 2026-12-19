@@ -58,25 +58,23 @@ pub(super) const KARST_RELIEF: Fade = Fade { start: 0.55, full: 1.0 };
 pub(super) const KARST_TREES: f32 = 0.04;
 
 pub(super) const ALPINE: Relief = Relief {
-    elevation: 215.0, scale: 2600.0, amplitude: 52.0,
-    detail_scale: 1100.0, detail_amplitude: 30.0,
+    elevation: 910.0, scale: 2600.0, amplitude: 420.0,
+    detail_scale: 740.0, detail_amplitude: 410.0,
 };
 pub(super) const VALLEYS: Fade = Fade { start: 0.10, full: 0.96 };
-pub(super) const VALLEY_SCALE: f32 = 1700.0;
-pub(super) const VALLEY_WIDTH: (f32, f32) = (0.055, 0.32);
-pub(super) const VALLEY_DEPTH: (f32, f32) = (55.0, 80.0);
+pub(super) const VALLEY_SCALE: f32 = 3200.0;
 pub(super) const ICE_COVER: Fade = Fade { start: 0.32, full: 0.86 };
 
 pub(super) const VOLCANIC: Relief = Relief {
-    elevation: 162.0, scale: 2300.0, amplitude: 22.0,
-    detail_scale: 720.0, detail_amplitude: 4.0,
+    elevation: 420.0, scale: 2300.0, amplitude: 152.0,
+    detail_scale: 720.0, detail_amplitude: 70.0,
 };
 pub(super) const CONES: Fade = Fade { start: 0.50, full: 0.98 };
-pub(super) const VOLCANO_CELL: f32 = 1100.0;
-// 单格选址，最大半径必须小于格宽的 1/4。
-pub(super) const CONE_RADIUS: (f32, f32) = (105.0, 182.5);
-pub(super) const CONE_HEIGHT: (f32, f32) = (70.0, 122.5);
-pub(super) const CRATER_DEPTH_RATIO: f32 = 0.56;
+pub(super) const VOLCANO_CELL: f32 = 2200.0;
+// 相邻火山共用山麓，半径不超过格宽，检查周围九格即可。
+pub(super) const CONE_RADIUS: (f32, f32) = (1550.0, 2100.0);
+pub(super) const CONE_HEIGHT: (f32, f32) = (990.0, 1460.0);
+pub(super) const CRATER_DEPTH_RATIO: f32 = 0.34;
 
 // 中间地貌的波长与相对高差。权重接近纯群系时自然退去。
 pub(super) const STEPPE: (f32, f32) = (360.0, 9.0);

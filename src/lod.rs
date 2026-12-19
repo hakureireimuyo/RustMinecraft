@@ -383,7 +383,7 @@ mod tests {
         let height = crate::units::DEFAULT_WORLD_HEIGHT;
         assert!(from_chunks.zfar_blocks(height) > from_chunks.extent_blocks().hypot(height as f32));
         assert!(from_chunks.fog_blocks().1 < from_chunks.zfar_blocks(height));
-        assert!(from_chunks.zfar_blocks(2048) > from_chunks.zfar_blocks(height));
+        assert!(from_chunks.zfar_blocks(2048) > from_chunks.zfar_blocks(512));
         assert_eq!((from_chunks.detail_chunks(), from_chunks.distance_chunks()), (16, 96));
     }
 

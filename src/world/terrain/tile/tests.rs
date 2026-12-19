@@ -93,7 +93,7 @@ fn generated_tile_summary_is_deterministic_and_shared_edges_match() {
     assert!(!a.layers.is_empty());
     assert_eq!(a.layers[0].top.len(), GRID * GRID);
     assert_eq!(a.layers[0].bottom.len(), GRID * GRID);
-    assert!(a.max_height > 0 && a.max_height <= 512);
+    assert!(a.max_height > 0 && usize::from(a.max_height) <= terrain.height());
     assert!(a.min_height <= a.max_height);
     assert!(!a.solid_bands.is_empty());
     assert!(a.solid_bands.iter().all(|band| band.start < band.end));
@@ -105,7 +105,7 @@ fn generated_tile_summary_is_deterministic_and_shared_edges_match() {
     assert!(a
         .material_weights
         .iter()
-        .any(|(id, _)| matches!(*id, block::GRASS | block::DRY_GRASS | block::SAND | block::SNOW | block::ICE | block::BASALT | block::STONE)));
+        .any(|(id, _)| matches!(*id, block::GRASS | block::DRY_GRASS | block::SAND | block::SNOW | block::ICE | block::BASALT | block::STONE | block::GRANITE)));
 
     let right = terrain.tile_summary(TileKey::new(1, 1, 0));
     let below = terrain.tile_summary(TileKey::new(1, 0, 1));

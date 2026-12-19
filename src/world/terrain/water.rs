@@ -81,6 +81,11 @@ pub(super) fn shape(
     }
     bed -= (bed - (SEA - 11.0 + 3.0 * bend)).clamp(0.0, 22.0) * lake * lowland;
     bed += (SEA - 25.0 + 7.0 * bend - bed) * ocean;
+    // 矮世界压缩高海拔部分，保持低地、水位和山峰之间的相对高差。
+    let ceiling = height as f32 - 24.0;
+    if ceiling < 1800.0 && bed > 300.0 {
+        bed = 300.0 + (bed - 300.0) * ((ceiling - 300.0) / 1500.0);
+    }
     let mut info = ReliefInfo {
         water_level: 0,
         height: (bed.round() as usize).clamp(1, height - 1),
@@ -134,9 +139,9 @@ mod tests {
     fn water_beds_and_levels_match_in_near_and_far_columns() {
         let terrain = Terrain::new(TerrainConfig::from_seed(42));
         for (x, z, bed) in [
-            (-10208, -12288, Surface::Sand),
-            (11488, -12288, Surface::Clay),
-            (12032, -12288, Surface::Gravel),
+            (-2272, -12288, Surface::Sand),
+            (12128, -11520, Surface::Clay),
+            (12160, -11200, Surface::Gravel),
         ] {
             let pos = ChunkPos::from_block(x, z);
             let page = terrain.generate_surface(pos);

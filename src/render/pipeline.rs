@@ -31,6 +31,8 @@ pub struct ChunkPipelines {
     pub shadow_layout: wgpu::BindGroupLayout,
     pub vegetation_layout: wgpu::BindGroupLayout,
     pub sky_pipeline: wgpu::RenderPipeline,
+    pub cloud_composite: wgpu::RenderPipeline,
+    pub cloud_pipeline: wgpu::RenderPipeline,
     pub shadow_pipeline: wgpu::RenderPipeline,
     pub water_depth_layout: wgpu::BindGroupLayout,
     pub water_pipeline: wgpu::RenderPipeline,
@@ -286,18 +288,49 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
             cache: None,
         });
 
-    let sky_layout = gpu
-        .device
-        .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("sky-pipeline-layout"),
-            bind_group_layouts: &[Some(&globals_layout)],
+    let water_depth_layout = gpu.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("water-depth-layout"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 2,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Depth,
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        }],
+    });
+    let cloud_layout = gpu.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("cloud-layer-layout"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 6,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 7,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+        ],
+    });
+    let sky_pass = |entry: &str, layouts: &[Option<&wgpu::BindGroupLayout>], depth: bool, blend| {
+        let layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some(entry),
+            bind_group_layouts: layouts,
             immediate_size: 0,
         });
-    let sky_pipeline = gpu
-        .device
-        .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("dynamic-sky-pipeline"),
-            layout: Some(&sky_layout),
+        gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(entry),
+            layout: Some(&layout),
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_sky"),
@@ -305,21 +338,39 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
                 buffers: &[],
             },
             primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
+            depth_stencil: depth.then_some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Equal),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
             multisample: Default::default(),
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
-                entry_point: Some("fs_sky"),
+                entry_point: Some(entry),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: SCENE_FORMAT,
-                    blend: Some(wgpu::BlendState::REPLACE),
+                    blend: Some(blend),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
             multiview_mask: None,
             cache: None,
-        });
+        })
+    };
+    let sky_pipeline = sky_pass(
+        "fs_sky", &[Some(&globals_layout)], true, wgpu::BlendState::REPLACE,
+    );
+    let cloud_pipeline = sky_pass(
+        "fs_clouds", &[Some(&globals_layout), None, None, Some(&water_depth_layout)],
+        false, wgpu::BlendState::REPLACE,
+    );
+    let cloud_composite = sky_pass(
+        "fs_composite_clouds", &[Some(&globals_layout), Some(&cloud_layout)],
+        false, wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+    );
 
     let layout = gpu
         .device
@@ -334,19 +385,6 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
             immediate_size: 0,
         });
 
-    let water_depth_layout = gpu.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("water-depth-layout"),
-        entries: &[wgpu::BindGroupLayoutEntry {
-            binding: 2,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Depth,
-                view_dimension: wgpu::TextureViewDimension::D2,
-                multisampled: false,
-            },
-            count: None,
-        }],
-    });
     let water_layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("water-pipeline-layout"),
         bind_group_layouts: &[
@@ -400,6 +438,8 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
         shadow_layout,
         vegetation_layout,
         sky_pipeline,
+        cloud_pipeline,
+        cloud_composite,
         shadow_pipeline,
         vegetation_pipeline,
         water_depth_layout,

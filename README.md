@@ -42,7 +42,7 @@ cargo run --release -- help
 | `capture [<名字>]` | 无窗口渲染一帧到 PNG，可指定相机、等待时间与分辨率 |
 | `export rerun [<名字>]` | 无窗口导出 Rerun，见下文 |
 
-世界参数在 `new` / `set` / `play` / `preview` / `open` / `export` 上通用：`--seed <整数|random>`、`--algorithm natural|generation-lod`、`--map <地图|none>`、`--size <倍数>x`、`--generation-step 1|2|4|8`、`--height <512|1024|2048>`、`--biome <群系|none>`；`--biome` 可强制只生成一个群系（`plains`、`desert`、`karst`、`alpine`、`volcanic`、`steppe`），`none` 恢复气候分布，也可用环境变量 `MC_BIOME`；`--mode play|preview` 只对 `new` / `set` 生效，决定 `open` 用哪种模式。远景粗覆盖默认至少 4096 方块，可用环境变量 `MC_FAR_RADIUS` 覆盖（单位方块，范围 1024–32768）。`--map` 的固定地图优先于 `--algorithm`，给 `--algorithm` 会清掉固定地图。`--height` 默认 512，当前只扩大合法世界高度范围，地貌振幅保持不变。
+世界参数在 `new` / `set` / `play` / `preview` / `open` / `export` 上通用：`--seed <整数|random>`、`--algorithm natural|generation-lod`、`--map <地图|none>`、`--size <倍数>x`、`--generation-step 1|2|4|8`、`--height <512|1024|2048>`、`--biome <群系|none>`；`--biome` 可强制只生成一个群系（`plains`、`desert`、`karst`、`alpine`、`volcanic`、`steppe`），`none` 恢复气候分布，也可用环境变量 `MC_BIOME`；`--mode play|preview` 只对 `new` / `set` 生效，决定 `open` 用哪种模式。远景粗覆盖默认至少 4096 方块，可用环境变量 `MC_FAR_RADIUS` 覆盖（单位方块，范围 1024–32768）。`--map` 的固定地图优先于 `--algorithm`，给 `--algorithm` 会清掉固定地图。`--height` 默认 2048 格。512 和 1024 格世界会压缩 300 格以上的山体，低地和水位沿用同一套生成规则。
 
 省略世界名时不读存档，生成算法交给 `settings.json` 的 `generation_lod` 决定。旧的纯参数写法（`--preview`、`--map ...`）不再解析，会提示对应的新命令。
 

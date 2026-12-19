@@ -37,6 +37,40 @@ use cluster::{ClusterMesh, ClusterMeshResult, ClusterPos, PartialCluster, Pendin
 use mesh::SharedMeshPool;
 use tile::TileRenderMesh;
 
+struct CloudLayer {
+    view: wgpu::TextureView,
+    bindings: wgpu::BindGroup,
+}
+
+impl CloudLayer {
+    fn new(gpu: &GpuContext, pipelines: &ChunkPipelines) -> Self {
+        let (width, height) = gpu.size();
+        let view = post::create_target(
+            &gpu.device, "cloud-layer", width.div_ceil(3), height.div_ceil(3),
+        );
+        let sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let bindings = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("cloud-layer"),
+            layout: &pipelines.cloud_composite.get_bind_group_layout(1),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+            ],
+        });
+        Self { view, bindings }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct VegetationDraw {
     pub start: u32,
@@ -234,8 +268,11 @@ pub struct Renderer {
     size: (u32, u32),
     material_gpu_bytes: u64,
     clock: clock::DayClock,
+    weather: sky::Weather,
+    pub(crate) environment: crate::world::terrain::Environment,
     snapshot_time: Option<f32>,
     pipelines: ChunkPipelines,
+    clouds: CloudLayer,
     greedy: bool,
     /// 地形预览使用固定分层，行为与游戏内设置无关。
     preview: bool,
@@ -459,6 +496,9 @@ impl Renderer {
                 clock
             },
             snapshot_time: None,
+            weather: sky::Weather::default(),
+            environment: Default::default(),
+            clouds: CloudLayer::new(gpu, &pipelines),
             pipelines,
             greedy: options.greedy,
             preview: options.preview,
@@ -582,6 +622,7 @@ impl Renderer {
     pub fn resize(&mut self, gpu: &GpuContext) {
         let (width, height) = gpu.size();
         self.size = (width, height);
+        self.clouds = CloudLayer::new(gpu, &self.pipelines);
         self.depth_view = create_depth_view(&gpu.device, width, height);
         self.water_depth = bind_water_depth(
             &gpu.device, &self.pipelines.water_depth_layout, &self.depth_view,
@@ -775,7 +816,9 @@ impl Renderer {
         let depth_bytes = width * height * 4;
         let bloom_bytes = (width / 4).max(1) * (height / 4).max(1) * 8 * 2;
         let post_bytes = width * height * 8 + bloom_bytes;
+        let cloud_bytes = width.div_ceil(3) * height.div_ceil(3) * 8;
         let fixed_bytes = shadow_bytes
+            + cloud_bytes
             + depth_bytes
             + post_bytes
             + self.hud.byte_size() as u64
@@ -824,9 +867,21 @@ impl Renderer {
         self.clock.now()
     }
 
+    pub(crate) fn update_weather(&mut self, world: &crate::world::World, eye: glam::Vec3) {
+        let elapsed = self.clock.elapsed();
+        self.environment = world.environment(eye.x, eye.z, elapsed);
+        self.weather = sky::weather(self.settings.atmosphere, elapsed, self.environment);
+    }
+
     pub(crate) fn visibility_blocks(&self, seconds: f32) -> f32 {
         if self.settings.mode == RenderMode::Textured {
-            sky::visibility(self.settings.atmosphere, seconds)
+            let clear = sky::visibility(self.settings.atmosphere, seconds);
+            if self.settings.atmosphere == crate::settings::Air::Auto {
+                // 按消光系数叠加雨幕和浓雾，短视距本身不会生成雾。
+                (clear.recip() + self.weather.rain / 1350.0 + self.weather.fog / 620.0).recip()
+            } else {
+                clear
+            }
         } else {
             f32::INFINITY
         }

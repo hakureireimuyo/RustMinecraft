@@ -32,6 +32,8 @@ pub(super) enum Surface {
     SandySoil = 17,
     PrairieGrass = 18,
     WeatheredLimestone = 19,
+    Obsidian = 20,
+    SolidMagma = 21,
 }
 
 impl Surface {
@@ -61,6 +63,8 @@ impl Surface {
             17 => Some(Self::SandySoil),
             18 => Some(Self::PrairieGrass),
             19 => Some(Self::WeatheredLimestone),
+            20 => Some(Self::Obsidian),
+            21 => Some(Self::SolidMagma),
             _ => None,
         }
     }
@@ -85,6 +89,8 @@ impl SolidSpan {
                 Surface::Snow => block::SNOW,
                 Surface::Ice => block::ICE,
                 Surface::Basalt => block::BASALT,
+                Surface::Obsidian => block::OBSIDIAN,
+                Surface::SolidMagma => block::SOLID_MAGMA,
                 Surface::DryGrass => block::DRY_GRASS,
                 Surface::Limestone => block::LIMESTONE,
                 Surface::RedSand => block::RED_SAND,
@@ -126,7 +132,10 @@ impl SolidSpan {
             Surface::Granite if depth <= 16 => block::GRANITE,
             Surface::Snow if depth <= 2 => block::SNOW,
             Surface::Ice if depth <= 12 => block::ICE,
+            Surface::Obsidian if depth <= 3 => block::OBSIDIAN,
+            Surface::SolidMagma if depth <= 2 => block::SOLID_MAGMA,
             Surface::Basalt if depth <= 4 => block::BASALT,
+            Surface::Obsidian | Surface::SolidMagma if depth <= 18 => block::BASALT,
             _ => self.base,
         }
     }

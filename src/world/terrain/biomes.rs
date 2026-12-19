@@ -112,12 +112,14 @@ pub(super) fn sample(
 
     let w_alpine = weights.get(Biome::Alpine);
     if w_alpine > 0.0 {
-        base += w_alpine * alpine_base(noise, persistence, x, z);
+        base += w_alpine * 210.0;
         let strength = VALLEYS.contribution(w_alpine);
         if strength > 0.0 {
-            let (valley, depth) = alpine_valley(noise, x, z);
-            feature -= strength * depth * valley;
-            ice_cover = smoothstep(strength * valley, ICE_COVER.start, ICE_COVER.full);
+            let (valley, floor) = alpine_valley(seed, noise, x, z);
+            let summit = alpine_base(noise, persistence, x, z);
+            feature += strength * (summit + (floor - summit) * valley - 210.0);
+            ice_cover = smoothstep(strength * valley, ICE_COVER.start, ICE_COVER.full)
+                * (1.0 - smoothstep(climate.temperature, 0.10, 0.32));
         }
     }
 
@@ -155,12 +157,35 @@ pub(super) fn sample(
         let wash = noise.get(x / 86.0 + patch * 0.2, z / 130.0 + 29.3);
         erosion = rugged * climate.rainfall * 8.0 * (1.0 - smoothstep(wash.abs(), 0.01, 0.21));
     }
+    // 同一片褶皱在不同气候区表现为高原、林地山丘或石灰岩脊。
+    let foothills = 185.0 * w_steppe + 255.0 * w_desert + 330.0 * forest
+        + 395.0 * w_karst + 340.0 * badlands + 32.0 * marsh;
+    if foothills > 0.0 && w_plains < 0.5 {
+        let belt = noise.get(x / 1780.0 + 41.7, z / 2150.0 - 12.9);
+        if belt > 0.18 {
+            let spine = noise.get(x / 530.0 + 2.4, z / 710.0 - 14.3);
+            let ridge = (1.0 - spine.abs()).powi(2);
+            base += foothills * smoothstep(belt, 0.18, 0.55) * (0.35 + 0.65 * ridge)
+                * (1.0 - smoothstep(w_plains, 0.0, 0.5));
+        }
+    }
     let height = base + relief + transition + feature + roughness * (2.4 * patch + fine) - erosion;
     let exposure = patch + 0.32 * fine;
     let bank = drainage.valley * runoff * (1.0 - smoothstep(height, 115.0, 145.0));
     let soil = climate.soil + 0.055 * exposure + 0.045 * bank;
-    let snowline = 134.0 + 100.0 * climate.temperature + 15.0 * exposure;
-    let surface = if mesa_active {
+    let snowline = 585.0 + 470.0 * climate.temperature + 65.0 * exposure;
+    let surface = if biome == Biome::Volcanic {
+        let fissure = noise.get(x / 96.0 + 0.23 * patch, z / 138.0 - 7.5).abs();
+        if feature > 410.0 && fissure < 0.045 + 0.025 * exposure {
+            Surface::SolidMagma
+        } else if feature > 180.0 && (fissure < 0.10 || exposure > 0.27) {
+            Surface::Obsidian
+        } else if exposure < -0.17 {
+            Surface::Ash
+        } else {
+            Surface::Basalt
+        }
+    } else if mesa_active {
         if exposure > 0.0 { Surface::Sandstone } else { Surface::Bare }
     } else if w_karst > 0.36 + 0.18 * exposure {
         let outcrop = limestone + 22.0 * exposure + 12.0 * w_karst;
@@ -197,16 +222,12 @@ pub(super) fn sample(
         Surface::Gravel
     } else if forest > 0.40 && exposure < -0.32 {
         Surface::Moss
-    } else if ice_cover > 0.65 {
+    } else if ice_cover > 0.65 && height > 320.0 {
         Surface::Ice
     } else if w_alpine > 0.45 && height > snowline && exposure < 0.33 {
         Surface::Snow
     } else if w_alpine > 0.62 || (w_alpine > 0.35 && exposure > 0.26) {
         Surface::Granite
-    } else if w_volcanic > 0.6 && exposure < -0.17 {
-        Surface::Ash
-    } else if w_volcanic >= 0.85 {
-        Surface::Basalt
     } else if soil < 0.28 && w_desert > 0.38 {
         Surface::Sand
     } else if soil < 0.32 && w_desert + w_steppe + badlands > 0.40 {
@@ -342,14 +363,21 @@ fn alpine_base(noise: &Perlin, persistence: f32, x: f32, z: f32) -> f32 {
     ALPINE.elevation + ALPINE.amplitude * broad + ALPINE.detail_amplitude * ridge
 }
 
-fn alpine_valley(noise: &Perlin, x: f32, z: f32) -> (f32, f32) {
+fn alpine_valley(seed: u32, noise: &Perlin, x: f32, z: f32) -> (f32, f32) {
     let wx = x + 420.0 * noise.get(x / 2200.0 + 14.8, z / 2200.0 - 27.1);
     let wz = z + 420.0 * noise.get(x / 2500.0 - 33.6, z / 2500.0 + 6.4);
-    let curve = noise.get(wx / VALLEY_SCALE + 7.3, wz / VALLEY_SCALE - 19.4);
-    let width = 0.85 + 0.30 * noise.get(x / 900.0 - 2.9, z / 900.0 + 11.2);
-    let valley = 1.0 - smoothstep(curve.abs(), VALLEY_WIDTH.0 * width, VALLEY_WIDTH.1 * width);
-    let depth = (58.0 + 16.0 * noise.get(x / 850.0 + 18.5, z / 850.0 - 4.7)).clamp(VALLEY_DEPTH.0, VALLEY_DEPTH.1);
-    (valley, depth)
+    let (sin, cos) = axis(seed, 0xd591_3e18);
+    let across = wx * cos + wz * sin;
+    let along = wz * cos - wx * sin;
+    // 主谷沿山系贯通，支谷向主谷汇合，分水岭保留尖锐山脊。
+    let bend = noise.get(across / 2900.0, along / 1900.0) * 680.0;
+    let fold = ((across + bend) / VALLEY_SCALE).rem_euclid(1.0);
+    let flank = 2.0 * fold.min(1.0 - fold);
+    let branch = noise.get(wx / 670.0 + 7.3, wz / 870.0 - 19.4).abs();
+    let incision = 0.42 * (1.0 - smoothstep(branch, 0.01, 0.31));
+    let ridge = flank * smoothstep(flank, 0.0, 0.20) * (1.0 - incision);
+    let floor = 218.0 + 90.0 * noise.get(wx / 1250.0, wz / 1600.0);
+    (1.0 - ridge, floor)
 }
 
 fn volcanic_base(noise: &Perlin, persistence: f32, x: f32, z: f32) -> f32 {
@@ -363,10 +391,20 @@ fn volcanic_cones(seed: u32, noise: &Perlin, x: f32, z: f32) -> f32 {
         (x / VOLCANO_CELL).floor() as i32,
         (z / VOLCANO_CELL).floor() as i32,
     );
-    let hash = cell_hash(seed ^ VOLCANO_SEED, cx, cz);
-    if hash % 3 != 0 {
-        return 0.0;
+    let mut peak = 0.0_f32;
+    let warp = 85.0 * noise.get(x / 470.0, z / 590.0);
+    for dz in -1..=1 {
+        for dx in -1..=1 {
+            let cone = cone_height(seed, cx + dx, cz + dz, x + warp, z - warp);
+            peak = peak.max(cone);
+        }
     }
+    let flutes = noise.get(x / 146.0 + 6.3, z / 196.0 - 11.7).abs();
+    peak * (1.0 - 0.11 * flutes)
+}
+
+fn cone_height(seed: u32, cx: i32, cz: i32, x: f32, z: f32) -> f32 {
+    let hash = cell_hash(seed ^ VOLCANO_SEED, cx, cz);
     let jitter = |bits: u32| 0.25 + ((hash >> bits) & 255u32) as f32 / 510.0;
     let center_x = (cx as f32 + jitter(8)) * VOLCANO_CELL;
     let center_z = (cz as f32 + jitter(16)) * VOLCANO_CELL;
@@ -377,12 +415,10 @@ fn volcanic_cones(seed: u32, noise: &Perlin, x: f32, z: f32) -> f32 {
     }
     let height = CONE_HEIGHT.0 + ((hash >> 20) & 15u32) as f32 * ((CONE_HEIGHT.1 - CONE_HEIGHT.0) / 15.0);
     let t = 1.0 - distance / radius;
-    let rim = radius * 0.23;
-    let cone = height * t.powf(1.35);
+    let rim = radius * 0.15;
+    let cone = height * t * (0.65 + 0.35 * t);
     let bowl = 1.0 - smoothstep(distance, rim * 0.5, rim * 1.05);
-    let delta = cone - height * CRATER_DEPTH_RATIO * bowl;
-    let ridges = delta * 0.08 * noise.get(x / 64.0 + 6.3, z / 64.0 - 11.7) * t;
-    (delta + ridges).max(0.0)
+    cone - height * CRATER_DEPTH_RATIO * bowl
 }
 
 fn axis(seed: u32, salt: u32) -> (f32, f32) {

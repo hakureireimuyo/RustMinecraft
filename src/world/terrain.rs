@@ -86,6 +86,16 @@ struct ReliefInfo {
     habitat: Habitat,
 }
 
+/// 地表局地气候，供天气和调试面板共用。雨量为长期值，雨带随时间移动。
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Environment {
+    pub elevation: f32,
+    pub temperature_c: f32,
+    pub humidity: f32,
+    pub rainfall: f32,
+    pub front: f32,
+}
+
 impl Terrain {
     pub(super) fn new(config: TerrainConfig) -> Self {
         assert!(
@@ -106,6 +116,26 @@ impl Terrain {
 
     fn ground_height(&self, x: f32, z: f32) -> usize {
         self.relief(x, z).0
+    }
+
+    pub(super) fn environment(&self, x: f32, z: f32, seconds: f32) -> Environment {
+        let climate = climate::sample(&self.noise, x, z, self.config.biome);
+        let site = self.relief_info(x, z);
+        let elevation = site.height.max(site.water_level) as f32;
+        let mut temperature_c = 42.0 * climate.temperature - 6.0
+            - 0.018 * (elevation - 210.0).max(0.0);
+        let mut humidity = 0.65 * climate.soil + 0.35 * climate.rainfall;
+        if site.biome == Biome::Volcanic {
+            let heat = match site.surface {
+                Surface::SolidMagma => 28.0,
+                Surface::Obsidian => 12.0,
+                _ => 0.0,
+            };
+            temperature_c = 42.0 + 0.021 * elevation + heat;
+            humidity *= 0.18;
+        }
+        let front = self.noise.get(x / 2800.0 - seconds / 240.0, z / 3300.0 + 14.3);
+        Environment { elevation, temperature_c, humidity, rainfall: climate.rainfall, front }
     }
 
     fn relief(&self, x: f32, z: f32) -> (usize, CavePolicy) {

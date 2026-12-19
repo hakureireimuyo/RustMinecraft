@@ -19,7 +19,7 @@ pub const RENDER_CLUSTER_BLOCKS: usize = RENDER_CLUSTER_CHUNKS * GENERATION_PAGE
 /// 世界 Y 下界（包含）。
 pub const WORLD_MIN_Y: i32 = 0;
 /// 默认世界高度（方块）。世界实际上界是半开区间 `[0, height)`。
-pub const DEFAULT_WORLD_HEIGHT: usize = 512;
+pub const DEFAULT_WORLD_HEIGHT: usize = 2048;
 /// 允许的最大世界高度（方块）。
 pub const MAX_WORLD_HEIGHT: usize = 2048;
 /// 玩家可选的世界高度。

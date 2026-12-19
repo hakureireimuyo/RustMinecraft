@@ -52,7 +52,7 @@
                 mesh.indices.len(),
             )
         };
-        assert_eq!(expected, (613, 131, 0, 524, 786));
+        assert_eq!(expected, (637, 218, 0, 872, 1308));
         for _ in 0..WARMUP {
             let mesh = build_mesh(&world, pos, true, [0; 3], 1).unwrap();
             assert_eq!(

@@ -36,7 +36,7 @@ const USAGE: &str = "\
   --map <地图|none>           载入固定地图，优先于 --algorithm；none 清除固定地图
   --size <倍数>x              预览边长，正整数倍数，默认 1x（256 方块）
   --generation-step <1|2|4|8> 预览采样步长，默认 4；1 保留洞穴和树木
-  --height <512|1024|2048>    世界高度（方块），默认 512
+  --height <512|1024|2048>    世界高度（方块），默认 2048
   --biome <群系|none>         只生成指定群系：plains/desert/karst/alpine/volcanic/steppe/forest/marsh/badlands；none 恢复气候分布
   --mode <play|preview>       世界默认打开方式，只对 new / set 生效
 

@@ -167,8 +167,8 @@ impl Renderer {
         let sun = shadow::sun_direction(time_seconds);
         let atmosphere = sky::Atmosphere::from_sun(sun);
         let daylight = atmosphere.daylight;
-        let weather = sky::weather(self.settings.atmosphere, time_seconds);
-        let sun_intensity = atmosphere.sun_intensity * (1.0 - weather[2]);
+        let weather = &self.weather;
+        let sun_intensity = atmosphere.sun_intensity * (1.0 - weather.overcast);
         // 直射光已经落到地平线以下时不必再画阴影贴图。
         let shadows = self.settings.shadows
             && self.settings.mode == RenderMode::Textured
@@ -199,16 +199,17 @@ impl Renderer {
         let visibility = self.visibility_blocks(time_seconds);
         let fog_end = fog_end.min(visibility);
         let fog_start = fog_start.min(fog_end * 0.8);
-        let haze = (1024.0 / visibility).clamp(0.0, 1.0);
         let camera_local = camera.position - anchor_f;
+        // 雾带随低地抬升，山峰上方仍保持开阔。
+        let valley_level = self.environment.elevation.clamp(100.0, 280.0) as i32;
         let globals = Globals {
             view_proj: view_proj.to_cols_array_2d(),
             camera_pos_far: camera_local.extend(camera.zfar).to_array(),
-            camera_anchor: [anchor.x, anchor.y, anchor.z, 0],
+            camera_anchor: [anchor.x, anchor.y, anchor.z, valley_level],
             snapshot_face_camera: culling_eye
                 .extend(if snapshot_backface_culling { 1.0 } else { 0.0 })
                 .to_array(),
-            weather,
+            weather: [weather.ground, weather.coverage, weather.overcast, weather.dusk],
             sky_light: atmosphere.ambient.extend(atmosphere.ambient_scale).to_array(),
             sun_light: atmosphere.sun_color.extend(sun_intensity).to_array(),
             horizon_color: atmosphere.horizon.extend(1.0).to_array(),
@@ -221,9 +222,9 @@ impl Renderer {
                 atmosphere.night,
                 atmosphere.twilight,
                 time_seconds / super::DAY_CYCLE_SECONDS,
-                0.0,
+                weather.rain,
             ],
-            fog: [fog_start, fog_end, 4.0 / visibility, haze * haze],
+            fog: [fog_start, fog_end, 4.0 / visibility, weather.fog],
             shadow_splits: shadow::splits(),
             material_flags: [
                 self.settings.parallax as u32,
@@ -347,40 +348,13 @@ impl Renderer {
         let scene_view = self.post.scene_view();
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("sky-pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: scene_view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(gpu.clear_color),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: render_stamp(
-                    timers,
-                    record_gpu,
-                    &mut stamp_mask,
-                    timing::Span::Sky,
-                ),
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&self.pipelines.sky_pipeline);
-            pass.set_bind_group(0, &self.globals_bind_group, &[]);
-            pass.draw(0..3, 0..1);
-        }
-
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("main-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: scene_view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
+                        load: wgpu::LoadOp::Clear(gpu.clear_color),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -561,6 +535,10 @@ impl Renderer {
                 }
             }
 
+            // 只在深度仍为远平面的像素合成天空，透明水面随后覆盖。
+            pass.set_pipeline(&self.pipelines.sky_pipeline);
+            pass.set_bind_group(0, &self.globals_bind_group, &[]);
+            pass.draw(0..3, 0..1);
             drop(pass);
             if !water.is_empty() {
                 // The opaque depth is both sampled and tested. A read-only attachment
@@ -597,6 +575,56 @@ impl Renderer {
                 page_binds += self.draw_runs(&mut pass, &draw_list);
             }
             binds = page_binds;
+        }
+
+        if globals.fog[3] < 1.0 {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("cloud-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.clouds.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(gpu.clear_color),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: render_stamp(
+                    timers,
+                    record_gpu,
+                    &mut stamp_mask,
+                    timing::Span::Sky,
+                ),
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.pipelines.cloud_pipeline);
+            pass.set_bind_group(0, &self.globals_bind_group, &[]);
+            pass.set_bind_group(3, &self.water_depth, &[]);
+            pass.draw(0..3, 0..1);
+            drop(pass);
+
+            let mut composite = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("cloud-composite"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: scene_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            composite.set_pipeline(&self.pipelines.cloud_composite);
+            composite.set_bind_group(0, &self.globals_bind_group, &[]);
+            composite.set_bind_group(1, &self.clouds.bindings, &[]);
+            composite.draw(0..3, 0..1);
         }
 
         // 场景先写进 HDR，再统一曝光、泛光和色调映射；调试模式只做直通拷贝。

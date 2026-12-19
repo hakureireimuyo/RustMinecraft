@@ -18,6 +18,7 @@ use glam::Vec3;
 
 use super::shadow;
 use crate::settings::Air;
+use crate::world::terrain::Environment;
 
 /// 以地表对比度降至约 2% 的距离统一控制散射和远景预算。
 pub(super) fn visibility(air: Air, seconds: f32) -> f32 {
@@ -39,22 +40,52 @@ pub(super) fn visibility(air: Air, seconds: f32) -> f32 {
     }
 }
 
-pub(super) fn weather(air: Air, seconds: f32) -> [f32; 4] {
+#[derive(Default)]
+pub(super) struct Weather {
+    pub ground: f32,
+    pub fog: f32,
+    pub coverage: f32,
+    pub overcast: f32,
+    pub dusk: f32,
+    pub rain: f32,
+}
+
+pub(super) fn weather(air: Air, elapsed: f32, site: Environment) -> Weather {
+    let day = elapsed / super::DAY_CYCLE_SECONDS;
+    let seconds = elapsed.rem_euclid(super::DAY_CYCLE_SECONDS);
     let phase = seconds * std::f32::consts::TAU / super::DAY_CYCLE_SECONDS;
     let dusk = smoothstep(0.5 - 0.5 * phase.cos());
-    // 日出前后约一分钟为谷雾高峰，随后随升温散去。
-    let dawn_fog = smoothstep(phase.cos()) * smoothstep((phase.sin() + 0.20) / 0.16)
-        * (1.0 - smoothstep((phase.sin() - 0.04) / 0.24));
-    let (ground, coverage, overcast) = match air {
-        Air::Auto => (dawn_fog, -0.045, 0.0),
-        Air::Ground => (1.0, -0.06, 0.0),
-        Air::Clear => (0.0, -0.16, 0.0),
-        Air::Overcast => (0.0, 0.17, 0.85),
-        Air::Mist => (0.0, 0.0, 0.35),
-        Air::Fog | Air::Storm => (0.0, 0.30, 1.0),
-        Air::Off => (0.0, -0.045, 0.0),
+    // 一年 32 个游戏日，从春季开始。冬晨的辐射雾只持续到日出后约一分钟。
+    let winter = smoothstep((-(day * std::f32::consts::TAU / 32.0).sin() - 0.71) / 0.29);
+    let dawn = smoothstep(phase.cos()) * smoothstep((phase.sin() + 0.06) / 0.06)
+        * (1.0 - smoothstep(phase.sin() / 0.20));
+    let cool = smoothstep((17.0 - site.temperature_c) / 12.0);
+    let wet = smoothstep((site.humidity - 0.68) / 0.17);
+    // 长期降雨量仅影响移动雨带的成雨门槛。
+    let rain = match air {
+        Air::Auto | Air::Ground => smoothstep((site.front + 0.24 * site.rainfall - 0.48) / 0.23),
+        Air::Storm => 1.0,
+        _ => 0.0,
     };
-    [ground, coverage, overcast, dusk]
+    let winter_mist = winter * dawn * cool * smoothstep((site.humidity - 0.35) / 0.30);
+    let ground = match air {
+        Air::Auto | Air::Ground | Air::Storm => (wet * rain).max(winter_mist),
+        _ => 0.0,
+    };
+    // 可视距离控制空气消光。饱和雾另外要求湿冷和低风速，或显式预览浓雾。
+    let still = 1.0 - smoothstep(site.front.abs() / 0.15);
+    let saturation = wet * cool * still * smoothstep((site.humidity - 0.81) / 0.10);
+    let (coverage, overcast, fog) = match air {
+        Air::Auto => (-0.045 + 0.30 * rain, 0.93 * rain, saturation),
+        Air::Ground => (0.15, 0.80, 0.0),
+        Air::Clear => (-0.16, 0.0, 0.0),
+        Air::Overcast => (0.17, 0.85, 0.0),
+        Air::Mist => (0.0, 0.35, 0.0),
+        Air::Fog => (0.30, 1.0, 1.0),
+        Air::Storm => (0.30, 1.0, wet * 0.65),
+        Air::Off => (-0.045, 0.0, 0.0),
+    };
+    Weather { ground, coverage, overcast: overcast.max(fog), dusk, fog, rain }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -252,10 +283,21 @@ mod tests {
     }
 
     #[test]
-    fn valley_fog_burns_off_after_sunrise() {
-        assert!(weather(Air::Auto, 0.0)[0] > 0.99);
-        assert_eq!(weather(Air::Auto, 90.0)[0], 0.0);
-        assert_eq!(weather(Air::Auto, DAY_CYCLE_SECONDS * 0.5)[0], 0.0);
+    fn valley_fog_requires_wet_rain_or_a_cold_winter_dawn() {
+        let site = Environment { temperature_c: 3.0, humidity: 0.90, rainfall: 0.9, front: -0.2, elevation: 105.0 };
+        let winter = 24.0 * DAY_CYCLE_SECONDS;
+        assert_eq!(weather(Air::Auto, 0.0, site).ground, 0.0);
+        assert_eq!(weather(Air::Ground, 0.0, site).ground, 0.0);
+        assert!(weather(Air::Auto, winter, site).ground > 0.99);
+        assert_eq!(weather(Air::Auto, winter + 90.0, site).ground, 0.0);
+        let rain = Environment { front: 0.6, ..site };
+        assert!(weather(Air::Auto, 450.0, rain).ground > 0.99);
+        let dry = Environment { humidity: 0.2, ..rain };
+        assert_eq!(weather(Air::Storm, 450.0, dry).ground, 0.0);
+        assert_eq!(weather(Air::Storm, 450.0, dry).fog, 0.0);
+        assert_eq!(weather(Air::Mist, 450.0, site).fog, 0.0);
+        let saturated = Environment { humidity: 0.95, front: 0.0, ..site };
+        assert!(weather(Air::Auto, 0.0, saturated).fog > 0.99);
         assert!(visibility(Air::Mist, 0.0) > visibility(Air::Fog, 0.0));
         assert!(visibility(Air::Ground, 0.0) > visibility(Air::Mist, 0.0));
     }

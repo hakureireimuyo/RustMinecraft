@@ -17,7 +17,7 @@ pub struct Globals {
     pub view_proj: [[f32; 4]; 4],
     /// xyz = 相机相对整数锚点的位置，w = 远裁剪距离。
     pub camera_pos_far: [f32; 4],
-    /// 相机世界整数锚点。顶点、阴影与天空都在相对锚点的坐标中计算。
+    /// xyz = 相机世界整数锚点，w = 谷雾基准海拔。
     pub camera_anchor: [i32; 4],
     /// xyz = 快照源相机相对锚点的位置，w = 是否固定该相机的背面判定。
     pub snapshot_face_camera: [f32; 4],
@@ -39,7 +39,7 @@ pub struct Globals {
     pub inv_view_proj: [[f32; 4]; 4],
     /// viewport 宽高、天空动画时间、日照强度。
     pub sky_params: [f32; 4],
-    /// x = 星空可见度，y = 霞光强度，zw 保留。
+    /// x = 星空可见度，y = 霞光强度，z = 昼夜相位，w = 降雨强度。
     pub sky_phase: [f32; 4],
     /// xy = 远端淡出区间（方块），z = 每方块消光系数，w = 浓雾覆盖率。
     pub fog: [f32; 4],

@@ -585,7 +585,16 @@ fn mesh_spans_range<'a>(
     let column = |x: i32, z: i32| columns[(z + 1) as usize * STRIDE + (x + 1) as usize];
 
     let mut required = 0;
-    let mut mask = vec![None; GENERATION_PAGE_X.max(GENERATION_PAGE_Z) * height];
+    // 只为实际柱高分配侧面掩码，顶面和底面复用同一缓冲。
+    let side_height = columns.iter()
+        .filter_map(|spans| spans.last())
+        .map(|span| usize::from(span.end))
+        .max()
+        .unwrap_or(0)
+        .min(range.end);
+    let horizontal = GENERATION_PAGE_X * GENERATION_PAGE_Z;
+    let vertical = GENERATION_PAGE_X.max(GENERATION_PAGE_Z) * side_height;
+    let mut mask = vec![None; horizontal.max(vertical)];
     let mut ends = Vec::new();
     for direction in [2, 3] {
         ends.clear();

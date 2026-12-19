@@ -54,7 +54,7 @@ const ENTRIES: usize = (SIDE * SIDE) as usize;
 const OFFSET_TABLE: u64 = 8;
 const LENGTH_TABLE: u64 = OFFSET_TABLE + ENTRIES as u64 * 4;
 const CACHE_IDENTITY_VERSION: u32 = 3;
-const GENERATION_SEMANTICS_VERSION: u32 = 12;
+const GENERATION_SEMANTICS_VERSION: u32 = 13;
 
 /// 缓存身份：所有会影响精确列内容的参数。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -524,7 +524,7 @@ mod tests {
         let dir = WorldSpec::dir(&name).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         let pos = ChunkPos::new(0, 0);
-        let base_config = TerrainConfig::from_seed(7);
+        let base_config = TerrainConfig::from_seed(7).with_height(512);
         let base = CacheKey::from_terrain(&base_config, Algorithm::Natural);
         let tall = CacheKey::from_terrain(
             &base_config.with_height(2048),

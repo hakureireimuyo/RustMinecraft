@@ -183,6 +183,13 @@ pub struct World {
 }
 
 impl World {
+    pub(crate) fn environment(&self, x: f32, z: f32, seconds: f32) -> terrain::Environment {
+        match self.terrain.as_ref() {
+            TerrainSource::Generated { terrain, .. } => terrain.environment(x, z, seconds),
+            TerrainSource::Stored { .. } => terrain::Environment::default(),
+        }
+    }
+
     pub fn preview(config: TerrainConfig, kind: MapKind, profile: crate::preview::Preview) -> Self {
         let mut world = Self::with_map(config, kind);
         let half = profile.size.half_chunks();

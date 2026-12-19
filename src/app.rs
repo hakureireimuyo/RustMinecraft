@@ -274,7 +274,8 @@ impl App {
     fn sky_text(&self) -> String {
         self.graphics.as_ref().map_or_else(String::new, |graphics| {
             let sky = graphics.renderer.atmosphere();
-            format!("SUN {:.1} DEG  {}", sky.altitude_deg, sky.phase.label())
+            let site = graphics.renderer.environment;
+            format!("SUN {:.1} DEG  {}  GROUND {:.1} C", sky.altitude_deg, sky.phase.label(), site.temperature_c)
         })
     }
 
@@ -418,7 +419,12 @@ pub(crate) fn initial_camera(kind: &MapKind, preview: Option<crate::preview::Pre
         let [x, y, z, yaw, pitch] = scene.camera;
         Camera::new(glam::Vec3::new(x, y, z), yaw, pitch)
     } else {
-        preview.map_or_else(Camera::default, |p| p.size.camera(world))
+        preview.map_or_else(|| {
+            let mut camera = Camera::default();
+            let ground = world.environment(camera.position.x, camera.position.z, 0.0).elevation;
+            camera.position.y = camera.position.y.max(ground + 100.0);
+            camera
+        }, |p| p.size.camera(world))
     }
 }
 
@@ -836,6 +842,9 @@ impl ApplicationHandler for App {
                     }
                 }
                 let camera = self.free.active_camera().unwrap_or(&self.camera);
+                if !self.free.active() && let Some(graphics) = &mut self.graphics {
+                    graphics.renderer.update_weather(&self.world, camera.position);
+                }
                 let cam_chunk = chunk_of(camera);
                 let stream_chunk = chunk_of(&self.camera);
                 let stream_start = Instant::now();

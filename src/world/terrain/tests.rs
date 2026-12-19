@@ -25,31 +25,32 @@ fn biome_heights_and_transitions_are_continuous() {
             }
             let min = *samples.iter().min().unwrap();
             let max = *samples.iter().max().unwrap();
-            assert!(min > 60 && max < 400, "seed {seed}: height range {min}..{max}");
+            assert!(min > 60 && max < terrain.height() - 24, "seed {seed}: height range {min}..{max}");
         }
-        let mut max_boundary_step = 0usize;
+        // 沿跨群系的采样线逐格检查，允许长坡积累较大的总落差。
         for iz in 0..size {
             for ix in 0..size {
                 let (biome, height) = grid[iz * size + ix];
-                if ix + 1 < size {
-                    let (other_biome, other_height) = grid[iz * size + ix + 1];
-                    if biome != other_biome {
-                        max_boundary_step = max_boundary_step.max(height.abs_diff(other_height));
+                for (dx, dz) in [(1, 0), (0, 1)] {
+                    if ix + dx >= size || iz + dz >= size {
+                        continue;
                     }
-                }
-                if iz + 1 < size {
-                    let (other_biome, other_height) = grid[(iz + 1) * size + ix];
-                    if biome != other_biome {
-                        max_boundary_step = max_boundary_step.max(height.abs_diff(other_height));
+                    let (other, end) = grid[(iz + dz) * size + ix + dx];
+                    if biome == other {
+                        continue;
+                    }
+                    assert!(height.abs_diff(end) <= 2 * step as usize);
+                    let mut previous = height;
+                    for offset in 1..=step {
+                        let x = -extent + ix as i32 * step + offset * dx as i32;
+                        let z = -extent + iz as i32 * step + offset * dz as i32;
+                        let h = terrain.ground_height(x as f32, z as f32);
+                        assert!(previous.abs_diff(h) <= 12, "seed {seed}: ({x},{z}) {previous} -> {h}");
+                        previous = h;
                     }
                 }
             }
         }
-        println!("seed {seed}: boundary max step at {step} m = {max_boundary_step} blocks");
-        assert!(
-            max_boundary_step <= 40,
-            "seed {seed}: biome boundary height step {max_boundary_step}"
-        );
     }
 }
 
@@ -385,9 +386,42 @@ fn biome_heights_and_transitions_are_continuous() {
     }
 
     #[test]
-    fn expanded_world_heights_keep_512_content_and_leave_upper_sky_empty() {
+    fn mountain_ranges_have_deep_valleys_and_scale_to_lower_ceilings() {
+        let config = TerrainConfig::from_seed(42);
+        let terrain = Terrain::new(config);
+        assert_eq!(terrain.height(), 2048);
+        let peak = terrain.ground_height(5184.0, -9984.0);
+        assert!(peak > 1300);
+        let mut previous = peak;
+        for height in [1024, 512] {
+            let short = Terrain::new(config.with_height(height));
+            let summit = short.ground_height(5184.0, -9984.0);
+            assert!(summit > 300 && summit < height - 24 && summit < previous);
+            previous = summit;
+        }
+
+        let range = Terrain::new(config.with_biome(Some(Biome::Alpine)));
+        let mut peaks = 0;
+        let mut in_valley = true;
+        let mut last = range.ground_height(-8192.0, 0.0);
+        for x in -8192..8192 {
+            let h = range.ground_height(x as f32, 0.0);
+            assert!(last.abs_diff(h) <= 12, "x={x}: {last} -> {h}");
+            if h < 320 {
+                in_valley = true;
+            } else if h > 1000 && in_valley {
+                peaks += 1;
+                in_valley = false;
+            }
+            last = h;
+        }
+        assert!(peaks >= 2, "distinct ridges: {peaks}");
+    }
+
+    #[test]
+    fn lowlands_match_across_world_heights() {
         let positions = [ChunkPos::new(0, 0), ChunkPos::new(-3, 5), ChunkPos::new(11, -7)];
-        let baseline = Terrain::new(TerrainConfig::from_seed(42));
+        let baseline = Terrain::new(TerrainConfig::from_seed(42).with_height(512));
         for height in [1024, 2048] {
             let terrain = Terrain::new(TerrainConfig::from_seed(42).with_height(height));
             assert_eq!(terrain.height(), height);
@@ -441,6 +475,13 @@ fn biome_heights_and_transitions_are_continuous() {
                         surface: info.surface,
                     };
                     materials.insert(span.material(span.end - 1));
+                    if info.biome == Biome::Volcanic {
+                        let site = terrain.environment(x as f32, z as f32, 0.0);
+                        assert!(site.temperature_c > 40.0);
+                        if info.surface == Surface::SolidMagma {
+                            assert!(site.temperature_c >= 70.0);
+                        }
+                    }
                     assert_eq!(Surface::from_u8(info.surface as u8), Some(info.surface));
                     found[0] += usize::from(info.biome == Biome::Plains);
                     match info.surface {
@@ -456,6 +497,7 @@ fn biome_heights_and_transitions_are_continuous() {
             for id in [
                 block::LIMESTONE, block::SANDSTONE, block::RED_SAND, block::TERRACOTTA,
                 block::GRAVEL, block::MUD, block::CLAY, block::MOSS, block::ASH, block::GRANITE,
+                block::OBSIDIAN, block::SOLID_MAGMA,
             ] {
                 assert!(materials.contains(&id), "seed {seed} missing {}", block::info(id).name);
             }
@@ -480,7 +522,7 @@ fn biome_heights_and_transitions_are_continuous() {
             for (x, z) in [(0.0, 0.0), (-5760.0, -8192.0), (8192.0, -1536.0)] {
                 let info = terrain.relief_info(x, z);
                 assert_eq!(info.biome, biome, "{biome:?} at ({x},{z})");
-                assert!((60..400).contains(&info.height));
+                assert!((60..terrain.height() - 24).contains(&info.height));
                 if biome == Biome::Steppe {
                     if info.height <= 102 {
                         assert_eq!(info.surface, Surface::Gravel);

@@ -167,6 +167,7 @@ fn fs_shadow(in: ShadowVertexOutput) {
 
 struct SkyVertexOutput {
     @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
 };
 
 @vertex
@@ -177,7 +178,8 @@ fn vs_sky(@builtin(vertex_index) vertex_index: u32) -> SkyVertexOutput {
         vec2<f32>(-1.0, 3.0),
     );
     var out: SkyVertexOutput;
-    out.position = vec4<f32>(positions[vertex_index], 0.0, 1.0);
+    out.position = vec4<f32>(positions[vertex_index], 1.0, 1.0);
+    out.uv = positions[vertex_index] * vec2<f32>(0.5, -0.5) + 0.5;
     return out;
 }
 
@@ -233,22 +235,52 @@ fn solar_disc(sky: vec3<f32>, ray: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
     return mix(sky, mix(sky + glow, color, disc), visible);
 }
 
+@group(1) @binding(6) var cloud_layer: texture_2d<f32>;
+@group(1) @binding(7) var cloud_sampler: sampler;
+
+fn sky_ray(uv: vec2<f32>) -> vec3<f32> {
+    let ndc = uv * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
+    let world = globals.inv_view_proj * vec4<f32>(ndc, 0.5, 1.0);
+    return normalize(world.xyz / world.w - globals.camera_pos_far.xyz);
+}
+
+// 用地形深度截断积分。云层和谷雾每条视线只采样一次。
 @fragment
-fn fs_sky(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
+fn fs_clouds(in: SkyVertexOutput) -> @location(0) vec4<f32> {
+    let depth = textureLoad(opaque_depth, vec2<i32>(in.uv * globals.sky_params.xy), 0);
+    let ndc = in.uv * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
+    let world = globals.inv_view_proj * vec4<f32>(ndc, depth, 1.0);
+    let delta = world.xyz / max(world.w, 0.000001) - globals.camera_pos_far.xyz;
+    let ray = normalize(delta);
+    let dist = select(length(delta), 12000.0, depth >= 1.0);
+    var layer = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    let top = f32(globals.camera_anchor.y) + globals.camera_pos_far.y + max(ray.y * dist, 0.0);
+    if top > CLOUD_BOTTOM {
+        layer = overlay_clouds(layer, ray, dist);
+        layer = mix(layer, vec4<f32>(0.0, 0.0, 0.0, 1.0), globals.fog.w);
+    }
+    layer = valley_fog(layer, ray, dist);
+    return vec4<f32>(layer.rgb, 1.0 - layer.a);
+}
+
+@fragment
+fn fs_composite_clouds(in: SkyVertexOutput) -> @location(0) vec4<f32> {
+    return textureSampleLevel(cloud_layer, cloud_sampler, in.uv, 0.0);
+}
+
+@fragment
+fn fs_sky(in: SkyVertexOutput) -> @location(0) vec4<f32> {
     if globals.fog.w >= 1.0 {
         return vec4<f32>(haze_color(globals.horizon_color.rgb), 1.0);
     }
-    let viewport = globals.sky_params.xy;
-    let ndc = vec2<f32>(pixel.x / viewport.x * 2.0 - 1.0, 1.0 - pixel.y / viewport.y * 2.0);
-    let world = globals.inv_view_proj * vec4<f32>(ndc, 0.5, 1.0);
-    let ray = normalize(world.xyz / world.w - globals.camera_pos_far.xyz);
+    let ray = sky_ray(in.uv);
     let sun = normalize(globals.sun.xyz);
     let night = globals.sky_phase.x;
     var color = solar_disc(air_color(ray), ray, sun);
     if globals.material_flags.z == 0u {
         let disc = smoothstep(0.9993, 0.9995, dot(ray, -sun));
         color = mix(color, vec3<f32>(0.74, 0.82, 1.0), disc * smoothstep(-0.02, 0.02, ray.y));
-        return vec4<f32>(sky_with_weather(color, ray), 1.0);
+        return vec4<f32>(haze_color(color), 1.0);
     }
 
     let moon_dot = dot(ray, -sun);
@@ -264,7 +296,7 @@ fn fs_sky(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
         color += vec3<f32>(0.64, 0.76, 1.0) * star.x * twinkle * night * horizon_fade;
     }
 
-    return vec4<f32>(sky_with_weather(color, ray), 1.0);
+    return vec4<f32>(haze_color(color), 1.0);
 }
 
 // ---------------- 模式 1/2：纯几何 ----------------

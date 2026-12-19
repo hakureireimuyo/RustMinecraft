@@ -28,10 +28,12 @@ impl DayClock {
     }
 
     pub fn now(&self) -> f32 {
-        let seconds = self
-            .frozen
-            .unwrap_or_else(|| self.offset + self.start.map_or(0.0, |s| s.elapsed().as_secs_f32()));
-        seconds.rem_euclid(DAY_CYCLE_SECONDS)
+        self.elapsed().rem_euclid(DAY_CYCLE_SECONDS)
+    }
+
+    pub fn elapsed(&self) -> f32 {
+        self.frozen
+            .unwrap_or_else(|| self.offset + self.start.map_or(0.0, |s| s.elapsed().as_secs_f32()))
     }
 
     pub fn frozen(&self) -> bool {
@@ -39,7 +41,11 @@ impl DayClock {
     }
 
     pub fn set(&mut self, seconds: f32) {
-        let seconds = seconds.rem_euclid(DAY_CYCLE_SECONDS);
+        let day = self.elapsed().div_euclid(DAY_CYCLE_SECONDS);
+        self.set_elapsed(day * DAY_CYCLE_SECONDS + seconds);
+    }
+
+    fn set_elapsed(&mut self, seconds: f32) {
         if self.frozen.is_some() {
             self.frozen = Some(seconds);
         } else {
@@ -48,13 +54,13 @@ impl DayClock {
     }
 
     pub fn add(&mut self, seconds: f32) {
-        self.set(self.now() + seconds);
+        self.set_elapsed(self.elapsed() + seconds);
     }
 
     pub fn freeze(&mut self, frozen: bool) {
         if frozen {
             if self.frozen.is_none() {
-                self.frozen = Some(self.now());
+                self.frozen = Some(self.elapsed());
             }
         } else if let Some(seconds) = self.frozen.take() {
             self.offset = seconds - self.start.map_or(0.0, |s| s.elapsed().as_secs_f32());
@@ -82,6 +88,9 @@ mod tests {
         assert_eq!(clock.now(), 50.0);
         clock.add(5.0);
         assert_eq!(clock.now(), 55.0);
+        assert_eq!(clock.elapsed(), 1855.0);
+        clock.add(DAY_CYCLE_SECONDS);
+        assert_eq!(clock.elapsed(), 3655.0);
         clock.freeze(false);
         assert!(!clock.frozen());
         assert_eq!(clock.now(), 55.0);

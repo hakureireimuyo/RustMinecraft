@@ -569,7 +569,7 @@ const TRUTH_FACE_DIRS: [(i32, i32, i32); 6] = [
 /// 精确地形真值摘要：固定采样坐标的方块查询与外露面集合。
 /// 方块用名字入摘要，不依赖内部数字 ID、顶点压缩或网格排序。
 fn terrain_truth_512(seed: u32) -> (u64, u64) {
-    let source = TerrainSource::new(TerrainConfig::from_seed(seed), MapKind::Natural);
+    let source = TerrainSource::new(TerrainConfig::from_seed(seed).with_height(512), MapKind::Natural);
     let mut queries = Fnv64::new();
     queries.text("MC-S0-BLOCK-QUERIES-v1");
     queries.u32(seed);
@@ -619,7 +619,7 @@ fn terrain_truth_512(seed: u32) -> (u64, u64) {
                             let nx = wx + dx;
                             let ny = i32::from(y) + dy;
                             let nz = wz + dz;
-                            let neighbor = if !(0..DEFAULT_WORLD_HEIGHT as i32).contains(&ny) {
+                            let neighbor = if !(0..512).contains(&ny) {
                                 block::AIR
                             } else {
                                 let npos = ChunkPos::from_block(nx, nz);
@@ -651,7 +651,7 @@ fn terrain_truth_512(seed: u32) -> (u64, u64) {
 fn frozen_terrain_truth_512_matches_baseline() {
     // 区域山地生成基线，种子、采样坐标与摘要算法见上方常量。
     const EXPECTED: [(u32, u64, u64); 2] = [
-        (42, 0x77ed_0945_5a95_8c86, 0xd044_152e_b7b8_ad6c),
+        (42, 0xc4ce_58b6_33d2_fec0, 0xc8e8_b455_46ff_3976),
         (999, 0xe659_6d90_5fa8_6455, 0x9d18_d8e5_0ec8_2782),
     ];
     let actual: Vec<_> = EXPECTED
