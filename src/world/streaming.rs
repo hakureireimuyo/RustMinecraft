@@ -140,9 +140,7 @@ impl ComputeJob {
     fn execute(self) -> ComputeResult {
         let pos = self.token.pos;
         let slot = match self.token.target {
-            GenerationTarget::Full => {
-                ChunkSlot::Full(Box::new(self.terrain.generate_chunk(pos)))
-            }
+            GenerationTarget::Full => ChunkSlot::Full(Box::new(self.terrain.generate_chunk(pos))),
             GenerationTarget::Surface(step) => {
                 ChunkSlot::Surface(Box::new(self.terrain.generate_far_surface(pos, step)))
             }
@@ -162,8 +160,13 @@ pub(super) struct ComputeResult {
 }
 
 pub(super) enum IoRequest {
-    Load { token: TaskToken },
-    Save { pos: ChunkPos, surface: SurfaceChunk },
+    Load {
+        token: TaskToken,
+    },
+    Save {
+        pos: ChunkPos,
+        surface: SurfaceChunk,
+    },
 }
 
 impl IoRequest {
@@ -422,8 +425,7 @@ impl World {
             GenerationTarget::Surface(if !approximate_far {
                 ColumnStep::Exact
             } else {
-                let distance =
-                    chunk_cluster_distance_blocks((center.x, center.z), (pos.x, pos.z));
+                let distance = chunk_cluster_distance_blocks((center.x, center.z), (pos.x, pos.z));
                 match layout.generation_step_blocks(distance) {
                     1 => ColumnStep::Exact,
                     2 => ColumnStep::Two,
@@ -455,11 +457,14 @@ impl World {
     fn push_ready(&mut self, pos: ChunkPos, target: GenerationTarget, demand_id: u64) {
         let key = self.ready_key(pos);
         self.stream.next_ready_seq = self.stream.next_ready_seq.wrapping_add(1);
-        self.stream.ready.push(target, ReadyEntry {
+        self.stream.ready.push(
+            target,
+            ReadyEntry {
             key,
             demand_id,
             pos,
-        });
+            },
+        );
     }
 
     fn add_demand_at(&mut self, pos: ChunkPos, target: GenerationTarget) {
@@ -495,7 +500,9 @@ impl World {
             }
         }
         if let Some(active) = self.stream.active.remove(&pos) {
-            self.stream.retiring.insert(active.token.task_id, active.reserved_bytes);
+            self.stream
+                .retiring
+                .insert(active.token.task_id, active.reserved_bytes);
             if count_as_camera_move {
                 self.stream.dropped_camera_move += 1;
             }
@@ -504,7 +511,9 @@ impl World {
 
     fn cancel_all_active(&mut self) {
         for (_, task) in self.stream.active.drain() {
-            self.stream.retiring.insert(task.token.task_id, task.reserved_bytes);
+            self.stream
+                .retiring
+                .insert(task.token.task_id, task.reserved_bytes);
         }
     }
 
@@ -569,8 +578,8 @@ impl World {
         previous_detail: i32,
         previous_load: i32,
     ) {
-        let radius_changed =
-            previous_center.is_some() && (previous_detail != detail_radius_blocks || previous_load != load_radius_blocks);
+        let radius_changed = previous_center.is_some()
+            && (previous_detail != detail_radius_blocks || previous_load != load_radius_blocks);
         let camera_moved = previous_center.is_some_and(|old| old != center);
         if previous_center.is_some() {
             let dropped = self.stream.pending as u64;
@@ -695,10 +704,17 @@ impl World {
         let full_limit = (i64::from(full_radius).pow(2) / i64::from(page).pow(2)).min(old_limit);
         let rows = isqrt_i64(full_limit) as i32;
         for z in center.z - rows..=center.z + rows {
-            let Some(range) = row_x_range(z, center, full_limit) else { continue };
+            let Some(range) = row_x_range(z, center, full_limit) else {
+                continue;
+            };
             interval_difference(range, row_x_range(z, old_center, full_limit), |x| {
                 let pos = ChunkPos::new(x as i32, z);
-                if self.stream.demands.get(&pos).is_some_and(|d| d.target != GenerationTarget::Full) {
+                if self
+                    .stream
+                    .demands
+                    .get(&pos)
+                    .is_some_and(|d| d.target != GenerationTarget::Full)
+                {
                     self.remove_demand_at(pos, false);
                     self.add_demand_at(pos, GenerationTarget::Full);
                 }
@@ -802,7 +818,8 @@ impl World {
             if Instant::now() >= deadline {
                 break;
             }
-            let full = !full_blocked && made_full < budget_full && !self.stream.ready.full.is_empty();
+            let full =
+                !full_blocked && made_full < budget_full && !self.stream.ready.full.is_empty();
             if !full && made_surface >= budget_surface {
                 break;
             }
@@ -1000,12 +1017,7 @@ impl World {
         }
     }
 
-    fn finish_task(
-        &mut self,
-        token: TaskToken,
-        slot: ChunkSlot,
-        refined: &mut Vec<ChunkPos>,
-    ) {
+    fn finish_task(&mut self, token: TaskToken, slot: ChunkSlot, refined: &mut Vec<ChunkPos>) {
         let Some(active) = self.stream.active.remove(&token.pos) else {
             self.stream.dropped_stale += 1;
             return;
@@ -1115,6 +1127,33 @@ impl World {
         refined
     }
 
+    /// 出生点附近全精度生成进度；半径包含三圈邻居安全边距，口径与 `target_for` 一致。
+    pub fn full_region_progress(
+        &self,
+        center: ChunkPos,
+        detail_radius_blocks: i32,
+    ) -> (usize, usize) {
+        let page = super::coords::GENERATION_PAGE_X as i64;
+        let radius_blocks = detail_radius_blocks.saturating_add(FULL_MARGIN_BLOCKS);
+        let limit_sq = i64::from(radius_blocks) * i64::from(radius_blocks);
+        let rings = ceil_div(radius_blocks, page as i32);
+        let (mut ready, mut total) = (0usize, 0usize);
+        for dz in -rings..=rings {
+            for dx in -rings..=rings {
+                let d2_pages = i64::from(dx) * i64::from(dx) + i64::from(dz) * i64::from(dz);
+                if d2_pages * page * page > limit_sq {
+                    continue;
+                }
+                total += 1;
+                let pos = ChunkPos::new(center.x + dx, center.z + dz);
+                if matches!(self.chunks.get(&pos), Some(ChunkSlot::Full(_))) {
+                    ready += 1;
+                }
+            }
+        }
+        (ready, total)
+    }
+
     /// 同步流式入口：兼容测试/工具，按预算分波派发并在调用方期限内等待完成。
     pub fn stream(
         &mut self,
@@ -1172,10 +1211,17 @@ impl World {
     }
 
     /// 返回游标之后的页。渲染器落后超过历史窗口时需重新检查整个视野。
-    pub(crate) fn published_since(&self, cursor: &mut u64) -> Option<impl Iterator<Item = ChunkPos> + '_> {
+    pub(crate) fn published_since(
+        &self,
+        cursor: &mut u64,
+    ) -> Option<impl Iterator<Item = ChunkPos> + '_> {
         let count = self.stream.publication_count.wrapping_sub(*cursor);
         *cursor = self.stream.publication_count;
-        let start = self.stream.published.len().checked_sub(usize::try_from(count).ok()?)?;
+        let start = self
+            .stream
+            .published
+            .len()
+            .checked_sub(usize::try_from(count).ok()?)?;
         Some(self.stream.published.range(start..).copied())
     }
 
@@ -1213,8 +1259,7 @@ impl World {
                 match slot {
                     ChunkSlot::Surface(surface) => {
                         self.surface_count -= 1;
-                        self.memory_bytes =
-                            self.memory_bytes.saturating_sub(surface.byte_size());
+                        self.memory_bytes = self.memory_bytes.saturating_sub(surface.byte_size());
                         cached_step = Some(surface.step());
                         if let Some(slot) = slot_for(*surface, target, self.height) {
                             ready.push((pos, slot));
@@ -1265,9 +1310,9 @@ impl World {
                     GenerationTarget::Full => {
                         ChunkSlot::Full(Box::new(terrain.generate_chunk(job.pos)))
                     }
-                    GenerationTarget::Surface(step) => ChunkSlot::Surface(Box::new(
-                        terrain.generate_far_surface(job.pos, step),
-                    )),
+                    GenerationTarget::Surface(step) => {
+                        ChunkSlot::Surface(Box::new(terrain.generate_far_surface(job.pos, step)))
+                    }
                 };
                 (job.pos, slot, cached_step, false, cache_outcome)
             })
@@ -1287,11 +1332,8 @@ impl World {
                     ChunkSlot::Full(chunk) => chunk.surface(),
                     ChunkSlot::Surface(surface) => surface,
                 };
-                let keep =
-                    cached_step.map_or(true, |step| surface.step() as u8 <= step as u8);
-                if keep
-                    && let Err(err) = store.save(pos, surface)
-                {
+                let keep = cached_step.map_or(true, |step| surface.step() as u8 <= step as u8);
+                if keep && let Err(err) = store.save(pos, surface) {
                     log::warn!("写入地形缓存失败: {err}");
                 }
             }
@@ -1321,11 +1363,8 @@ impl World {
             for dz in -ring..=ring {
                 let stride = if dz.abs() == ring { 1 } else { 2 * ring };
                 for dx in (-ring..=ring).step_by(stride as usize) {
-                    let d2_pages =
-                        i64::from(dx) * i64::from(dx) + i64::from(dz) * i64::from(dz);
-                    let d2_blocks = d2_pages
-                        .checked_mul(page * page)
-                        .expect("加载半径平方溢出");
+                    let d2_pages = i64::from(dx) * i64::from(dx) + i64::from(dz) * i64::from(dz);
+                    let d2_blocks = d2_pages.checked_mul(page * page).expect("加载半径平方溢出");
                     if d2_blocks > outer2 {
                         continue;
                     }
@@ -1336,10 +1375,8 @@ impl World {
                         GenerationTarget::Surface(if !self.terrain.approximate_far() {
                             ColumnStep::Exact
                         } else {
-                            let distance = chunk_cluster_distance_blocks(
-                                (center.x, center.z),
-                                (pos.x, pos.z),
-                            );
+                            let distance =
+                                chunk_cluster_distance_blocks((center.x, center.z), (pos.x, pos.z));
                             match layout.generation_step_blocks(distance) {
                                 1 => ColumnStep::Exact,
                                 2 => ColumnStep::Two,

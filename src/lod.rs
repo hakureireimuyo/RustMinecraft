@@ -32,11 +32,15 @@ use crate::units::{
 
 /// 近景聚簇为了等待 3×3 邻居生成页而保留的安全边距（方块）。
 pub const NEAR_CLUSTER_MARGIN_BLOCKS: f32 = 3.0 * GENERATION_PAGE_X as f32;
+/// 近景聚簇只负责高细节核心区；更外层由远景四叉树瓦片覆盖。
+/// 该上限保持加载半径的平方项不会无限放大聚簇数量与显存占用。
+pub const NEAR_CLUSTER_MAX_RADIUS_BLOCKS: i32 = 1024;
 
 /// 近景聚簇的候选半径。实际覆盖由已提交的网格决定。
 pub fn near_cluster_coverage_blocks(load_radius_blocks: i32) -> f32 {
     (load_radius_blocks as f32 - NEAR_CLUSTER_MARGIN_BLOCKS)
         .max(RENDER_CLUSTER_BLOCKS as f32)
+        .min(NEAR_CLUSTER_MAX_RADIUS_BLOCKS as f32)
 }
 
 /// 网格步长上限。再粗的方块会在屏幕上有明显空洞。
@@ -57,14 +61,7 @@ pub const TILE_REFINE_ERROR_PX: f32 = 2.0;
 pub const TILE_MERGE_ERROR_PX: f32 = 1.0;
 /// L0..L7 的初始距离带终点（方块）。
 const TILE_LEVEL_ENDS: [f32; 8] = [
-    256.0,
-    512.0,
-    1024.0,
-    2048.0,
-    4096.0,
-    8192.0,
-    16384.0,
-    32768.0,
+    256.0, 512.0, 1024.0, 2048.0, 4096.0, 8192.0, 16384.0, 32768.0,
 ];
 
 const FOG_START_RATIO: f32 = 0.5;
@@ -118,9 +115,7 @@ pub fn tile_level_hysteretic(current: Option<u8>, blocks: f32) -> u8 {
         return current;
     }
     let (start, end) = tile_level_band(current);
-    if blocks <= end + TILE_LEVEL_HYST_BLOCKS
-        && blocks + TILE_LEVEL_HYST_BLOCKS > start
-    {
+    if blocks <= end + TILE_LEVEL_HYST_BLOCKS && blocks + TILE_LEVEL_HYST_BLOCKS > start {
         current
     } else {
         raw
@@ -358,7 +353,10 @@ mod tests {
             assert_eq!(bands[0].start_blocks, 0.0);
             assert_eq!(bands.last().unwrap().end_blocks, distance as f32 * 16.0);
             for pair in bands.windows(2) {
-                assert_eq!(pair[0].end_blocks, pair[1].start_blocks, "interval gap at {detail}/{distance}");
+                assert_eq!(
+                    pair[0].end_blocks, pair[1].start_blocks,
+                    "interval gap at {detail}/{distance}"
+                );
                 assert_eq!(pair[1].step, (pair[0].step * 2).min(MAX_STEP));
             }
             for band in bands {
@@ -384,7 +382,16 @@ mod tests {
         assert!(from_chunks.zfar_blocks(height) > from_chunks.extent_blocks().hypot(height as f32));
         assert!(from_chunks.fog_blocks().1 < from_chunks.zfar_blocks(height));
         assert!(from_chunks.zfar_blocks(2048) > from_chunks.zfar_blocks(512));
-        assert_eq!((from_chunks.detail_chunks(), from_chunks.distance_chunks()), (16, 96));
+        assert_eq!(
+            (from_chunks.detail_chunks(), from_chunks.distance_chunks()),
+            (16, 96)
+        );
+        assert_eq!(near_cluster_coverage_blocks(16 * 16), 208.0);
+        assert_eq!(near_cluster_coverage_blocks(64 * 16), 976.0);
+        assert_eq!(
+            near_cluster_coverage_blocks(192 * 16),
+            NEAR_CLUSTER_MAX_RADIUS_BLOCKS as f32
+        );
     }
 
     #[test]
@@ -465,7 +472,11 @@ mod tests {
             (32768.0, 7),
             (1_000_000.0, 7),
         ] {
-            assert_eq!(tile_level_for_distance(distance), level, "distance={distance}");
+            assert_eq!(
+                tile_level_for_distance(distance),
+                level,
+                "distance={distance}"
+            );
         }
         assert_eq!(tile_level_band(0), (0.0, 256.0));
         assert_eq!(tile_level_band(4), (2048.0, 4096.0));

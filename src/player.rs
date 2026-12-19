@@ -1,6 +1,6 @@
-//! 自由飞行、鞘翅滑翔和落地后的行走。
+//! 自由飞行、原版式鞘翅滑翔和落地后的行走。
 
-use glam::{Quat, Vec3};
+use glam::Vec3;
 use std::time::{Duration, Instant};
 
 use crate::camera::Camera;
@@ -9,6 +9,9 @@ use crate::world::{World, block};
 const HALF_WIDTH: f32 = 0.3;
 const STANDING_HEIGHT: f32 = 1.8;
 const EYE_HEIGHT: f32 = 1.62;
+const TICKS_PER_SECOND: f32 = 20.0;
+const TICK_SECONDS: f32 = 1.0 / TICKS_PER_SECOND;
+const FREE_TO_GLIDE_SPEED: f32 = 16.0;
 
 fn occupied(world: &World, feet: Vec3, height: f32) -> bool {
     let lo = (feet - Vec3::new(HALF_WIDTH, 0.0, HALF_WIDTH))
@@ -34,18 +37,19 @@ impl Movement {
         match self {
             Self::Walk(walker) => {
                 if walker.last_space.replace(now).is_some_and(is_double) {
+                    walker.last_space = None;
                     *self = Self::Free;
                 } else if !walker.swimming && !walker.grounded && walker.vertical < 0.0 {
-                    camera.begin_glide();
-                    let mut glider = Elytra::open(camera);
+                    let mut glider = Elytra::open(camera, walker.velocity);
                     // Deploy immediately but still honor a walking double-tap begun mid-fall.
                     glider.walk_tap = Some(now);
                     *self = Self::Glide(glider);
                 }
             }
-            Self::Free => self.toggle_glide(camera),
+            Self::Free => {
+                *self = Self::Glide(Elytra::open(camera, camera.forward() * FREE_TO_GLIDE_SPEED));
+            }
             Self::Glide(glider) if glider.walk_tap.is_some_and(is_double) => {
-                camera.level_view();
                 *self = Self::Free;
             }
             Self::Glide(_) => {}
@@ -69,23 +73,6 @@ impl Movement {
         }
     }
 
-    pub fn toggle_glide(&mut self, camera: &mut Camera) {
-        *self = if matches!(self, Self::Glide(_)) {
-            camera.level_view();
-            Self::Free
-        } else {
-            camera.begin_glide();
-            Self::Glide(Elytra::open(camera))
-        };
-    }
-
-    pub fn boost(&mut self) {
-        if let Self::Glide(glider) = self {
-            // Consume after this frame's mouse look and roll, not in the button event.
-            glider.pending_boosts = glider.pending_boosts.saturating_add(1);
-        }
-    }
-
     pub fn advance(
         &mut self,
         camera: &mut Camera,
@@ -98,16 +85,13 @@ impl Movement {
         match self {
             Self::Free => camera.fly(axes, fly_speed, dt),
             Self::Walk(walker) => walker.advance(camera, axes, jump, dt, world),
-            Self::Glide(glider) => {
-                camera.roll(axes.x, dt);
-                match glider.advance(camera, dt, world) {
+            Self::Glide(glider) => match glider.advance(camera, dt, world) {
                     Ok(v) => v,
                     Err(contact) => {
                         *self = Self::Walk(Walker::from_glide(camera, world, contact));
                         Vec3::ZERO
                     }
-                }
-            }
+            },
         }
     }
 }
@@ -115,6 +99,8 @@ impl Movement {
 pub struct Walker {
     feet: Vec3,
     vertical: f32,
+    /// 上一帧实际位移速度；中途展开鞘翅时继承，避免凭空获得固定初速。
+    velocity: Vec3,
     grounded: bool,
     swimming: bool,
     last_space: Option<Instant>,
@@ -122,7 +108,6 @@ pub struct Walker {
 
 impl Walker {
     fn from_glide(camera: &mut Camera, world: &World, contact: Contact) -> Self {
-        camera.level_view();
         camera.pitch = 0.0;
         let mut feet = camera.position - Vec3::Y * HALF_WIDTH;
         let grounded = contact == Contact::Ground;
@@ -132,6 +117,7 @@ impl Walker {
         let walker = Self {
             feet,
             vertical: 0.0,
+            velocity: Vec3::ZERO,
             grounded,
             swimming: contact == Contact::Water,
             last_space: None,
@@ -214,7 +200,8 @@ impl Walker {
             }
         }
         self.update_eye(camera, world);
-        (self.feet - start) / dt
+        self.velocity = (self.feet - start) / dt;
+        self.velocity
     }
 }
 
@@ -227,146 +214,233 @@ enum Contact {
 
 pub struct Elytra {
     walk_tap: Option<Instant>,
-    pending_boosts: u8,
-    direction: Vec3,
-    speed: f32,
+    /// Minecraft 原版滑翔公式的速度，单位是方块 / 游戏刻（20 TPS）。
+    velocity: Vec3,
+    /// 固定 20 TPS 的模拟位置；相机在两个游戏刻之间做线性插值，避免低刻率抖动。
+    tick_position: Vec3,
+    previous_tick_position: Vec3,
+    accumulator: f32,
 }
 
 impl Elytra {
-    const MAX_SPEED: f32 = 64.0;
-    const GRAVITY: f32 = 18.0;
+    const GRAVITY_PER_TICK: f32 = -0.08;
+    const VERTICAL_LOOK_CUTOFF: f32 = 0.001;
 
-    pub fn open(camera: &Camera) -> Self {
+    pub fn open(camera: &Camera, initial_velocity: Vec3) -> Self {
         Self {
-            direction: camera.forward(),
-            speed: 16.0,
             walk_tap: None,
-            pending_boosts: 0,
+            velocity: initial_velocity / TICKS_PER_SECOND,
+            tick_position: camera.position,
+            previous_tick_position: camera.position,
+            accumulator: 0.0,
         }
     }
 
     fn velocity(&self) -> Vec3 {
-        self.direction * self.speed
+        self.velocity * TICKS_PER_SECOND
     }
 
     fn advance(&mut self, camera: &mut Camera, dt: f32, world: &World) -> Result<Vec3, Contact> {
-        let nose = camera.forward();
-        let wing_up = camera.up();
-        for _ in 0..std::mem::take(&mut self.pending_boosts) {
-            let boosted = self.velocity() + nose * 12.0;
-            self.direction = boosted.normalize_or(nose);
-            self.speed = boosted.length().min(Self::MAX_SPEED);
-        }
-        let steps = (dt * 120.0).ceil().max(1.0) as u32;
-        let h = dt / steps as f32;
-        for _ in 0..steps {
-            // Low airspeed stalls the wings. In a dive gravity restores speed; a climb spends it.
-            let lift = ((self.speed - 5.0) / 9.0).clamp(0.0, 1.0);
-            // Bank tilts lift with the wings; gravity stays in world space.
-            let target = (nose * lift - Vec3::Y * (1.0 - 0.9 * lift)
-                + (wing_up - Vec3::Y) * (0.35 * lift))
-                .normalize_or(Vec3::NEG_Y);
-            let turn = Quat::from_rotation_arc(self.direction, target);
-            let fraction = (1.8 * h / self.direction.angle_between(target).max(1e-6)).min(1.0);
-            self.direction = if fraction == 1.0 {
-                target
-            } else {
-                (Quat::IDENTITY.slerp(turn, fraction) * self.direction).normalize()
-            };
-            // 垂直俯冲达到速度上限时，平方阻力与重力平衡。
-            let speed_ratio = self.speed / Self::MAX_SPEED;
-            let acceleration = Self::GRAVITY * (-self.direction.y - speed_ratio * speed_ratio);
-            self.speed = (self.speed + acceleration * h).clamp(0.0, Self::MAX_SPEED);
-            let next = camera.position + self.velocity() * h;
-            let feet = next - Vec3::Y * HALF_WIDTH;
-            if occupied(world, feet, 2.0 * HALF_WIDTH) {
-                let above = Vec3::new(feet.x, camera.position.y - HALF_WIDTH, feet.z);
-                if next.y < camera.position.y && !occupied(world, above, 2.0 * HALF_WIDTH) {
-                    camera.position.x = next.x;
-                    camera.position.z = next.z;
-                    return Err(Contact::Ground);
+        if dt <= 0.0 {
+            return Ok(self.velocity());
                 }
+        self.accumulator += dt;
+        while self.accumulator + 1e-6 >= TICK_SECONDS {
+            self.accumulator = (self.accumulator - TICK_SECONDS).max(0.0);
+            self.previous_tick_position = self.tick_position;
+            if let Err(contact) = self.tick(camera, world) {
+                self.accumulator = 0.0;
+                camera.position = self.tick_position;
+                return Err(contact);
+            }
+        }
+        let alpha = (self.accumulator / TICK_SECONDS).clamp(0.0, 1.0);
+        camera.position = self.previous_tick_position.lerp(self.tick_position, alpha);
+        Ok(self.velocity())
+    }
+
+    /// 一游戏刻的原版鞘翅速度更新。
+    ///
+    /// 俯仰只通过相机朝向和垂向速度改变升力、俯冲推力与航向，不再旋转相机上方向，
+    /// 也不读取 A/D 输入；大幅转向时旧水平动量按 0.9 / 0.1 混合，因而会掉速。
+    fn tick(&mut self, camera: &Camera, world: &World) -> Result<(), Contact> {
+        let horizontal_forward = Vec3::new(camera.yaw.sin(), 0.0, -camera.yaw.cos());
+        let cos_pitch = camera.pitch.cos();
+        let cos_sq = cos_pitch * cos_pitch;
+        let sin_pitch = camera.pitch.sin();
+        let horizontal_speed = self.velocity.x.hypot(self.velocity.z);
+
+        self.velocity.y += Self::GRAVITY_PER_TICK * (1.0 - 0.75 * cos_sq);
+        if cos_pitch > Self::VERTICAL_LOOK_CUTOFF {
+            if self.velocity.y < 0.0 {
+                // 向下看时，下落速度的一部分转成沿视线水平方向的前进速度。
+                let dive = -0.1 * self.velocity.y * cos_sq;
+                self.velocity.x += horizontal_forward.x * dive;
+                self.velocity.z += horizontal_forward.z * dive;
+                self.velocity.y *= 1.0 - 0.1 * cos_sq;
+            }
+            if camera.pitch > 0.0 {
+                // 抬头把当前水平速度转化为升力和高度，水平分量随之减少。
+                self.velocity.y += 0.128 * horizontal_speed * sin_pitch;
+                let push = 0.04 * horizontal_speed * sin_pitch;
+                self.velocity.x -= horizontal_forward.x * push;
+                self.velocity.z -= horizontal_forward.z * push;
+            }
+            // 保留 90% 的旧动量，再加入 10% 朝向当前水平视线的速度；急转弯会因此损失速度。
+            self.velocity.x = 0.9 * self.velocity.x + 0.1 * horizontal_speed * horizontal_forward.x;
+            self.velocity.z = 0.9 * self.velocity.z + 0.1 * horizontal_speed * horizontal_forward.z;
+        }
+        self.velocity.x *= 0.99;
+        self.velocity.y *= 0.98;
+        self.velocity.z *= 0.99;
+
+        self.move_tick(world)
+    }
+
+    fn move_tick(&mut self, world: &World) -> Result<(), Contact> {
+        let delta = self.velocity;
+        let step_length = delta.x.abs().max(delta.y.abs()).max(delta.z.abs());
+        let steps = (step_length / 0.2).ceil().max(1.0) as u32;
+        let step = delta / steps as f32;
+        for _ in 0..steps {
+            for delta_axis in [Vec3::X * step.x, Vec3::Z * step.z] {
+                let next = self.tick_position + delta_axis;
+                if occupied(world, next - Vec3::Y * HALF_WIDTH, 2.0 * HALF_WIDTH) {
                 return Err(Contact::Obstacle);
             }
-            camera.position = next;
-            let cell = next.floor().as_ivec3();
+                self.tick_position = next;
+            }
+            let next_y = self.tick_position.y + step.y;
+            let candidate = Vec3::new(self.tick_position.x, next_y, self.tick_position.z);
+            if occupied(world, candidate - Vec3::Y * HALF_WIDTH, 2.0 * HALF_WIDTH) {
+                return Err(if step.y < 0.0 {
+                    Contact::Ground
+                } else {
+                    Contact::Obstacle
+                });
+            }
+            self.tick_position.y = next_y;
+            let cell = self.tick_position.floor().as_ivec3();
             if world.block_at(cell.x, cell.y, cell.z) == block::WATER {
                 return Err(Contact::Water);
             }
         }
-        Ok(self.velocity())
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world::{coords::ChunkPos, terrain::TerrainConfig, MapKind};
+    use crate::world::{MapKind, coords::ChunkPos, terrain::TerrainConfig};
 
     #[test]
-    fn banked_pitch_steers_in_local_space_and_level_view_is_restored() {
+    fn vanilla_elytra_uses_look_steering_without_roll_or_a_d_strafe() {
         let world = World::new(0);
         let mut camera = Camera::new(Vec3::Y * 100.0, 0.0, 0.0);
-        let mut movement = Movement::Free;
-        movement.toggle_glide(&mut camera);
-        camera.roll(1.0, 0.5);
-        assert!(camera.view().transform_vector3(Vec3::X).distance(Vec3::Y) < 1e-5);
-        camera.apply_look_delta(0.0, -0.6, 1.0);
-        assert!(camera.forward().x > 0.5 && camera.forward().y.abs() < 1e-5);
-        let v = movement.advance(&mut camera, Vec3::ZERO, 8.0, false, 0.1, &world);
-        assert!(v.x > 1.0);
         let facing = camera.forward();
-        movement.toggle_glide(&mut camera);
-        assert!(matches!(movement, Movement::Free));
-        assert!(camera.forward().distance(facing) < 1e-5);
+        let mut movement = Movement::Glide(Elytra::open(&camera, facing * 16.0));
+
+        for _ in 0..16 {
+            movement.advance(&mut camera, Vec3::X, 8.0, false, 0.05, &world);
         assert!(camera.view().transform_vector3(Vec3::Y).distance(Vec3::Y) < 1e-5);
+            assert!(camera.forward().distance(facing) < 1e-5);
+        }
+        let Movement::Glide(glider) = &movement else {
+            panic!("elytra should remain open in open air");
+        };
+        assert!(
+            glider.velocity.x.abs() < 1e-5,
+            "A/D must not bank or strafe the elytra"
+        );
+        assert!(glider.velocity.z < -0.4);
     }
 
     #[test]
-    fn glider_can_loop_past_vertical_and_complete_a_roll() {
-        let mut camera = Camera::new(Vec3::ZERO, 0.0, 0.0);
-        camera.begin_glide();
+    fn looking_turns_glide_velocity_and_a_sharp_turn_costs_speed() {
+        let world = World::new(0);
+        let mut camera = Camera::new(Vec3::Y * 200.0, 0.0, 0.0);
+        let mut glider = Elytra::open(&camera, camera.forward() * 50.0);
         for _ in 0..4 {
-            camera.roll(-1.0, 0.5);
+            glider.advance(&mut camera, TICK_SECONDS, &world).unwrap();
         }
-        assert!(camera.view().transform_vector3(Vec3::Y).distance(Vec3::Y) < 1e-5);
-        camera.apply_look_delta(0.0, -std::f32::consts::FRAC_PI_2, 1.0);
-        assert!(camera.forward().distance(Vec3::Y) < 1e-5 && camera.view().is_finite());
-        camera.apply_look_delta(0.0, -std::f32::consts::FRAC_PI_2, 1.0);
-        assert!(camera.forward().distance(Vec3::Z) < 1e-5);
+        let before = glider.velocity.x.hypot(glider.velocity.z);
+
+        camera.yaw = std::f32::consts::FRAC_PI_2;
+        glider.advance(&mut camera, TICK_SECONDS, &world).unwrap();
+        assert!(glider.velocity.x > 0.0 && glider.velocity.z < 0.0);
+        let after = glider.velocity.x.hypot(glider.velocity.z);
         assert!(
-            camera
-                .view()
-                .transform_vector3(Vec3::Y)
-                .distance(Vec3::NEG_Y)
-                < 1e-5
+            after < before * 0.93,
+            "a 90 degree turn should bleed momentum"
         );
+
+        for _ in 0..40 {
+            glider.advance(&mut camera, TICK_SECONDS, &world).unwrap();
+        }
+        assert!(glider.velocity.x > glider.velocity.z.abs());
     }
 
     #[test]
     fn dive_builds_speed_and_pull_up_trades_it_for_altitude() {
         let world = World::new(0);
-        let fly = |fps: usize| {
-            let mut camera = Camera::default();
-            camera.pitch = -0.8;
-            let mut glider = Elytra::open(&camera);
-            for _ in 0..2 * fps {
-                glider
-                    .advance(&mut camera, 1.0 / fps as f32, &world)
-                    .unwrap();
+        let mut camera = Camera::new(Vec3::Y * 1200.0, 0.0, -0.8);
+        let mut glider = Elytra::open(&camera, camera.forward() * 16.0);
+        for _ in 0..80 {
+            glider.advance(&mut camera, TICK_SECONDS, &world).unwrap();
             }
             let dive = glider.velocity();
             assert!(dive.y < 0.0 && dive.length() > 25.0);
+
             camera.pitch = 0.6;
-            for _ in 0..fps {
+        for _ in 0..30 {
+            glider.advance(&mut camera, TICK_SECONDS, &world).unwrap();
+        }
+        let climb = glider.velocity();
+        assert!(
+            climb.y > 0.0 && climb.length() < dive.length(),
+            "dive={dive:?} climb={climb:?}"
+        );
+    }
+
+    #[test]
+    fn level_cruise_converges_to_vanilla_speed_and_sink_rate() {
+        let world = World::new(0);
+        let mut camera = Camera::new(Vec3::Y * 400.0, 0.0, 0.0);
+        let mut glider = Elytra::open(&camera, camera.forward() * 16.0);
+        for _ in 0..400 {
+            glider.advance(&mut camera, TICK_SECONDS, &world).unwrap();
+        }
+        let speed = glider.velocity();
+        let horizontal = speed.x.hypot(speed.z);
+        assert!(
+            (27.0..33.0).contains(&horizontal),
+            "horizontal speed {horizontal}"
+        );
+        assert!(
+            (-3.4..-2.6).contains(&speed.y),
+            "vertical speed {}",
+            speed.y
+        );
+    }
+
+    #[test]
+    fn twenty_tick_elytra_simulation_is_frame_rate_independent() {
+        let world = World::new(0);
+        let fly = |fps: usize| {
+            let mut camera = Camera::new(Vec3::new(0.0, 1200.0, 0.0), 0.0, -0.25);
+            let mut glider = Elytra::open(&camera, camera.forward() * 18.0);
+            for frame in 0..2 * fps {
+                if frame == fps / 2 {
+                    camera.pitch = 0.25;
+                }
                 glider
                     .advance(&mut camera, 1.0 / fps as f32, &world)
                     .unwrap();
             }
-            assert!(glider.velocity().y > 0.0 && glider.speed < dive.length());
-            camera.position
+            glider.tick_position
         };
-        assert!(fly(30).distance(fly(120)) < 0.1);
+        assert!(fly(30).distance(fly(120)) < 0.5);
     }
 
     #[test]
@@ -374,7 +448,11 @@ mod tests {
         let mut world = World::new(42);
         let (x, z) = (-10240, -7808);
         world.stream(
-            ChunkPos::from_block(x, z), 16, 32, 1, 0,
+            ChunkPos::from_block(x, z),
+            16,
+            32,
+            1,
+            0,
             Instant::now() + Duration::from_secs(5),
         );
         let feet = Vec3::new(x as f32 + 0.5, 104.0, z as f32 + 0.5);
@@ -390,7 +468,10 @@ mod tests {
 
     #[test]
     fn landing_walk_jump_and_double_space_flight() {
-        let mut world = World::with_map(TerrainConfig::from_seed(0), MapKind::named("occlusion-test").unwrap());
+        let mut world = World::with_map(
+            TerrainConfig::from_seed(0),
+            MapKind::named("occlusion-test").unwrap(),
+        );
         let now = Instant::now();
         world.stream(
             ChunkPos::new(0, 0),
@@ -401,8 +482,13 @@ mod tests {
             now + Duration::from_secs(5),
         );
         let mut camera = Camera::new(Vec3::new(8.0, 4.8, 14.0), 0.0, -1.0);
-        let mut movement = Movement::Glide(Elytra::open(&camera));
-        movement.advance(&mut camera, Vec3::ZERO, 8.0, false, 0.1, &world);
+        let mut movement = Movement::Glide(Elytra::open(&camera, Vec3::ZERO));
+        for _ in 0..20 {
+            movement.advance(&mut camera, Vec3::ZERO, 8.0, false, TICK_SECONDS, &world);
+            if matches!(movement, Movement::Walk(_)) {
+                break;
+            }
+        }
         assert!(matches!(movement, Movement::Walk(_)));
         let eye = camera.position.y;
         assert!((eye - (4.0 + EYE_HEIGHT)).abs() < 1e-4);
@@ -440,70 +526,27 @@ mod tests {
     }
 
     #[test]
-    fn boost_uses_final_banked_aim_and_preserves_existing_momentum() {
-        let world = World::new(0);
-        for bank in [-1.0, 1.0] {
-            let mut camera = Camera::new(Vec3::Y * 100.0, 0.7, 0.4);
-            let mut movement = Movement::Free;
-            movement.toggle_glide(&mut camera);
-            let before = camera.forward() * 16.0;
-            movement.boost();
-            camera.roll(bank, 0.5);
-            camera.apply_look_delta(0.3, -0.8, 1.0);
-            let after = movement.advance(&mut camera, Vec3::ZERO, 8.0, false, 0.0, &world);
-            let local_impulse = camera.view().transform_vector3(after - before);
-            assert!(local_impulse.distance(Vec3::NEG_Z * 12.0) < 1e-4);
-        }
-    }
-
-    #[test]
-    fn opposite_banks_deflect_glide_velocity_to_opposite_sides() {
-        let world = World::new(0);
-        for bank in [-1.0, 1.0] {
-            let mut camera = Camera::new(Vec3::Y * 100.0, 0.0, 0.0);
-            let mut movement = Movement::Free;
-            movement.toggle_glide(&mut camera);
-            camera.roll(bank, 0.5);
-            let v = movement.advance(&mut camera, Vec3::ZERO, 8.0, false, 0.1, &world);
-            assert!(v.x * bank > 1.0 && v.y < 0.0 && v.z < 0.0);
-        }
-    }
-
-    #[test]
-    fn boost_recovers_stall_without_stacking_unbounded_speed() {
-        let mut camera = Camera::default();
-        let world = World::new(0);
-        let mut glider = Elytra::open(&camera);
-        glider.speed = 4.0;
-        let mut movement = Movement::Glide(glider);
-        movement.boost();
-        movement.advance(&mut camera, Vec3::ZERO, 8.0, false, 0.0, &world);
-        assert!(matches!(&movement, Movement::Glide(g) if g.speed > 14.0));
-        for _ in 0..10 {
-            movement.boost();
-        }
-        movement.advance(&mut camera, Vec3::ZERO, 8.0, false, 0.0, &world);
-        assert!(matches!(&movement, Movement::Glide(g) if g.speed == 64.0));
-    }
-
-    #[test]
-    fn sustained_dive_exceeds_old_terminal_speed_and_stays_bounded() {
+    fn sustained_dive_reaches_vanilla_like_terminal_speed_without_exploding() {
         let world = World::new(0);
         for fps in [30, 144] {
-            let mut camera = Camera::new(Vec3::Y * 1200.0, 0.0, -1.5);
-            camera.begin_glide();
-            let mut glider = Elytra::open(&camera);
+            let mut camera = Camera::new(Vec3::Y * 1200.0, 0.0, -0.94);
+            let mut glider = Elytra::open(&camera, camera.forward() * 16.0);
             for _ in 0..10 * fps {
-                glider.advance(&mut camera, 1.0 / fps as f32, &world).unwrap();
-                assert!(glider.speed <= Elytra::MAX_SPEED);
+                glider
+                    .advance(&mut camera, 1.0 / fps as f32, &world)
+                    .unwrap();
             }
-            assert!(glider.speed > 60.0);
+            let speed = glider.velocity().length();
+            assert!((55.0..85.0).contains(&speed), "dive speed {speed}");
         }
     }
 
     #[test]
     fn airborne_wall_hit_enters_upright_walking_and_falls() {
-        let mut world = World::with_map(TerrainConfig::from_seed(0), MapKind::named("occlusion-test").unwrap());
+        let mut world = World::with_map(
+            TerrainConfig::from_seed(0),
+            MapKind::named("occlusion-test").unwrap(),
+        );
         world.stream(
             ChunkPos::new(0, 0),
             16,
@@ -513,10 +556,7 @@ mod tests {
             Instant::now() + Duration::from_secs(5),
         );
         let mut camera = Camera::new(Vec3::new(8.0, 40.0, 10.0), 0.2, -0.2);
-        camera.begin_glide();
-        camera.roll(1.0, 0.5);
-        let mut glider = Elytra::open(&camera);
-        glider.speed = Elytra::MAX_SPEED;
+        let glider = Elytra::open(&camera, camera.forward() * 64.0);
         let mut movement = Movement::Glide(glider);
         movement.advance(&mut camera, Vec3::ZERO, 8.0, false, 0.1, &world);
         assert!(matches!(&movement, Movement::Walk(w) if !w.grounded));

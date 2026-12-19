@@ -7,12 +7,12 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use crate::launch::{BiomeOverride, Capture, CameraSpec, Entry, Launch, Mode as LaunchMode};
+use crate::launch::{BiomeOverride, CameraSpec, Capture, Entry, Launch, Mode as LaunchMode};
 use crate::preview::Size;
-use crate::world::terrain::Biome;
-use crate::world::{Algorithm, CacheKey, ChunkStore, MapKind};
 use crate::world::spec::{Mode as WorldMode, WorldSpec};
 use crate::world::surface::ColumnStep;
+use crate::world::terrain::Biome;
+use crate::world::{Algorithm, CacheKey, ChunkStore, MapKind};
 
 const USAGE: &str = "\
 用法：
@@ -70,9 +70,11 @@ const COMMON: &str = "\
 按键：
   预览：左键抓鼠标，Esc 打开/关闭暂停菜单；WASD 或方向键移动，Space / 左 Shift 升降；
         持续移动 3 秒加速到 10 倍；R 换随机种子，Home 回到起点。
-  游戏：左键抓鼠标；Space 跳跃或展翼，双击 Space 自由飞行；G 收/展鞘翅；
+  游戏：左键抓鼠标；Space 跳跃，下落或自由飞行时按 Space 展开鞘翅；双击 Space 自由飞行；
+        进入世界先显示加载界面，完成出生点地形/网格与缓存准备后再开始操作；
+        鞘翅由鼠标控制航向和俯仰，俯冲加速、抬头减速换高度，落地或撞墙收翼；
         游泳时按住 Space 上浮，左 Shift 下潜；
-        F4 快照视角；Esc 打开暂停菜单（设置、保存并返回标题）。
+        F4 以当前第一人称视角进入/退出游离观察；Esc 打开暂停菜单（设置、保存并返回标题）。
   两种模式：F7 切换经典/增强光影，增强时 P 切换视差、O 切换 PBR，F3 调试面板，F6 性能曲线。
 
 环境变量：
@@ -104,43 +106,65 @@ pub fn help(topic: Option<&str>) -> Result<String, String> {
     };
     let text = match topic {
         "help" => "用法：minecraft help [<命令>]\n\n不带参数时显示总览；给出命令名时只显示该命令。",
-        "new" => "用法：minecraft new <名字> [选项]\n\n\
+        "new" => {
+            "用法：minecraft new <名字> [选项]\n\n\
 创建世界并写入 worlds/<名字>.world（紧凑二进制存档）。已有同名文件时报错，加 --force 覆盖。\n\
 默认打开方式按固定地图的 preview 标记推断，可以用 --mode 指定。\n\n\
-可用选项：世界参数、--force。",
-        "set" => "用法：minecraft set <名字> [选项]\n\n\
+可用选项：世界参数、--force。"
+        }
+        "set" => {
+            "用法：minecraft set <名字> [选项]\n\n\
 读出已有世界、应用给出的参数后写回；没提到的字段保持不变。\n\
 改变固定地图或算法时，如果没有给 --mode，会重新推断默认打开方式。\n\n\
-可用选项：世界参数（含 --mode）。",
+可用选项：世界参数（含 --mode）。"
+        }
         "show" => "用法：minecraft show <名字>\n\n读出二进制存档并打印可读摘要。",
-        "list" => "用法：minecraft list\n\n列出 worlds/ 里每个世界的默认模式、生成来源、种子和预览参数。",
+        "list" => {
+            "用法：minecraft list\n\n列出 worlds/ 里每个世界的默认模式、生成来源、种子和预览参数。"
+        }
         "maps" => "用法：minecraft maps\n\n列出可用的世界生成算法和 assets/scenes 里的固定地图。",
         "delete" => "用法：minecraft delete <名字>\n\n删除 worlds/<名字>.world。",
-        "play" => "用法：minecraft play [<名字>] [选项]\n\n\
+        "play" => {
+            "用法：minecraft play [<名字>] [选项]\n\n\
 流式加载、无限世界的游戏模式。省略名字时不读世界文件，交给 settings.json 决定生成算法。\n\n\
-可用选项：世界参数、--metrics。",
-        "preview" => "用法：minecraft preview [<名字>] [选项]\n\n\
+可用选项：世界参数、--metrics。"
+        }
+        "preview" => {
+            "用法：minecraft preview [<名字>] [选项]\n\n\
 固定边界、无玩家的地形预览，一次生成整张地图。\n\n\
-可用选项：世界参数、--metrics。",
-        "open" => "用法：minecraft open <名字> [选项]\n\n\
+可用选项：世界参数、--metrics。"
+        }
+        "open" => {
+            "用法：minecraft open <名字> [选项]\n\n\
 读世界文件，按里面保存的 mode 选择游戏或预览。\n\n\
-可用选项：世界参数、--metrics。",
-        "bake" => "用法：minecraft bake <名字> [--detail <区块>] [--distance <区块>]\n\n\
+可用选项：世界参数、--metrics。"
+        }
+        "bake" => {
+            "用法：minecraft bake <名字> [--detail <区块>] [--distance <区块>]\n\n\
 按游戏内流式加载的精度分层预生成地形：近处是完整区块的精确列数据，远处按世界算法的精度，\n\
 写进 worlds/<名字>/<缓存身份>/regions/。完成后再 play 直接读缓存，不再重新计算地形。\n\
 第一次 bake 会把随机种子固定写回世界文件；缓存按种子、高度、算法和有效噪声参数隔离。\n\n\
-可用选项：世界参数、--detail、--distance。",
-        "export" => "用法：minecraft export rerun [<名字>] [选项]\n\n\
+可用选项：世界参数、--detail、--distance。"
+        }
+        "export" => {
+            "用法：minecraft export rerun [<名字>] [选项]\n\n\
 无窗口地生成整张预览地图并导出到 Rerun，需要 --features rerun 构建。\n\
 省略 --output 时启动 Viewer；给出 --output 时只写 .rrd。\n\n\
-可用选项：世界参数、--output、--export-step。",
-        "capture" => "用法：minecraft capture [<名字>] [选项]\n\n\
+可用选项：世界参数、--output、--export-step。"
+        }
+        "capture" => {
+            "用法：minecraft capture [<名字>] [选项]\n\n\
 无窗口渲染一帧并写成 PNG：不创建窗口、不显示画面，直接读回离屏纹理。\n\
 默认用游戏模式生成并流式加载；--mode preview 则用固定边界预览。\n\
 --camera 的位置单位是方块，yaw/pitch 用度；省略时使用地图或预览的默认相机。\n\n\
 --flight-x 指定单程秒数，起点预热后每秒编号截图，返回起点时写入 --output。\n\n\
-可用选项：世界参数（含 --mode）、--output、--flight-x、--wait、--time、--resolution、--camera、--no-post、--converge、--converge-frame。",
-        _ => return Err(format!("未知命令: {topic}\n\n运行 minecraft help 查看全部命令")),
+可用选项：世界参数（含 --mode）、--output、--flight-x、--wait、--time、--resolution、--camera、--no-post、--converge、--converge-frame。"
+        }
+        _ => {
+            return Err(format!(
+                "未知命令: {topic}\n\n运行 minecraft help 查看全部命令"
+            ));
+        }
     };
     Ok(format!("{text}\n\n{COMMON}"))
 }
@@ -314,12 +338,7 @@ pub fn parse(args: &[OsString]) -> Result<Request, String> {
     };
     let command = first.to_str().ok_or("命令不是 UTF-8")?;
     let rest = &args[1..];
-    if COMMANDS.contains(&command)
-        && rest
-            .iter()
-            .filter_map(|arg| arg.to_str())
-            .any(is_help_flag)
-    {
+    if COMMANDS.contains(&command) && rest.iter().filter_map(|arg| arg.to_str()).any(is_help_flag) {
         return Ok(Request::Help(Some(command.to_owned())));
     }
     match command {
@@ -506,9 +525,10 @@ fn parse_flag(rest: &[OsString], i: usize, flags: &mut Flags) -> Result<usize, S
         }
         "--generation-step" => {
             let step = value(arg)?;
-            flags.overrides.generation_step = Some(ColumnStep::named(step).ok_or_else(|| {
-                format!("--generation-step 需要 1、2、4 或 8：{step}")
-            })?);
+            flags.overrides.generation_step = Some(
+                ColumnStep::named(step)
+                    .ok_or_else(|| format!("--generation-step 需要 1、2、4 或 8：{step}"))?,
+            );
             next += 1;
         }
         "--height" => {
@@ -552,8 +572,13 @@ fn parse_flag(rest: &[OsString], i: usize, flags: &mut Flags) -> Result<usize, S
         }
         "--flight-x" => {
             let seconds = value(arg)?;
-            flags.flight_x = Some(seconds.parse::<u16>().ok().filter(|&n| n > 0)
-                .ok_or_else(|| format!("--flight-x 需要正整数秒数：{seconds}"))?);
+            flags.flight_x = Some(
+                seconds
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|&n| n > 0)
+                    .ok_or_else(|| format!("--flight-x 需要正整数秒数：{seconds}"))?,
+            );
             next += 1;
         }
         "--wait" => {
@@ -686,7 +711,12 @@ fn check(flags: &Flags, command: &str) -> Result<(), String> {
         &["new", "set", "capture"],
     )?;
     only(flags.camera.is_some(), "--camera", "capture", &["capture"])?;
-    only(flags.flight_x.is_some(), "--flight-x", "capture", &["capture"])?;
+    only(
+        flags.flight_x.is_some(),
+        "--flight-x",
+        "capture",
+        &["capture"],
+    )?;
     only(flags.wait.is_some(), "--wait", "capture", &["capture"])?;
     only(flags.time.is_some(), "--time", "capture", &["capture"])?;
     only(
@@ -697,7 +727,12 @@ fn check(flags: &Flags, command: &str) -> Result<(), String> {
     )?;
     only(flags.no_post, "--no-post", "capture", &["capture"])?;
     only(flags.converge, "--converge", "capture", &["capture"])?;
-    only(flags.converge_frame, "--converge-frame", "capture", &["capture"])?;
+    only(
+        flags.converge_frame,
+        "--converge-frame",
+        "capture",
+        &["capture"],
+    )?;
     if flags.converge && flags.converge_frame {
         return Err("--converge 和 --converge-frame 只能指定一个".into());
     }
@@ -746,9 +781,7 @@ fn unknown_argument(arg: &str) -> String {
         "--rerun" | "--rerun-save" | "--rerun-step" => {
             "\n  导出请用：minecraft export rerun [<名字>] [--output <文件>] [--export-step <1..16>]"
         }
-        _ if arg.starts_with('-') => {
-            "\n  选项要写在命令后面，例如：minecraft play --seed 999"
-        }
+        _ if arg.starts_with('-') => "\n  选项要写在命令后面，例如：minecraft play --seed 999",
         _ => "",
     };
     format!("未知参数: {arg}{hint}\n\n运行 minecraft help 查看全部命令")
@@ -855,11 +888,7 @@ pub fn run(request: Request) -> Result<Option<Launch>, String> {
             crate::capture::render(launch, capture)?;
             Ok(None)
         }
-        Request::Export {
-            open,
-            output,
-            step,
-        } => {
+        Request::Export { open, output, step } => {
             export(open, output, step)?;
             Ok(None)
         }
@@ -891,7 +920,13 @@ fn preview_profile(spec: &WorldSpec, kind: &MapKind, open: &Open) -> crate::prev
     profile
 }
 
-fn build(open: &Open, mut spec: WorldSpec, kind: MapKind, mode: LaunchMode, metrics: bool) -> Launch {
+fn build(
+    open: &Open,
+    mut spec: WorldSpec,
+    kind: MapKind,
+    mode: LaunchMode,
+    metrics: bool,
+) -> Launch {
     // 有名字的世界第一次被打开时固定随机种子：否则每次启动都是另一张地图，缓存也无从复用。
     if let Some(name) = &open.world
         && spec.seed.is_none()
@@ -947,7 +982,11 @@ fn create(edit: Edit) -> Result<(), String> {
     Ok(())
 }
 
-fn terrain_config(seed: u32, height: usize, biome: BiomeOverride) -> crate::world::terrain::TerrainConfig {
+fn terrain_config(
+    seed: u32,
+    height: usize,
+    biome: BiomeOverride,
+) -> crate::world::terrain::TerrainConfig {
     let mut terrain = crate::config::terrain(seed).with_height(height);
     match biome {
         BiomeOverride::Default => {}
@@ -1014,7 +1053,8 @@ fn bake(open: Open, detail: Option<i32>, distance: Option<i32>) -> Result<(), St
         spec.height,
         layout.detail_blocks(),
         layout.distance_blocks(),
-        center.x, center.z
+        center.x,
+        center.z
     );
     let started = Instant::now();
     let mut last_report = 0usize;
@@ -1067,7 +1107,9 @@ fn summary(spec: &WorldSpec) -> String {
         Some(map) => format!("固定地图 {map}"),
         None => format!("算法 {}", spec.algorithm.name()),
     };
-    let seed = spec.seed.map_or_else(|| "random".into(), |seed| seed.to_string());
+    let seed = spec
+        .seed
+        .map_or_else(|| "random".into(), |seed| seed.to_string());
     let biome = spec
         .biome
         .map_or_else(String::new, |biome| format!(" | 群系 {}", biome.name()));
@@ -1087,7 +1129,9 @@ fn describe(name: &str, spec: &WorldSpec) -> Result<String, String> {
         Some(map) => format!("固定地图 {map}"),
         None => format!("算法 {}", spec.algorithm.name()),
     };
-    let seed = spec.seed.map_or_else(|| "random".into(), |seed| seed.to_string());
+    let seed = spec
+        .seed
+        .map_or_else(|| "random".into(), |seed| seed.to_string());
     let cache = if spec.map_kind()?.scene().is_some() {
         "固定地图，无需地形缓存".to_string()
     } else {
@@ -1110,9 +1154,10 @@ fn describe(name: &str, spec: &WorldSpec) -> Result<String, String> {
             None => "未预生成（还没有固定种子）".to_string(),
         }
     };
-    let biome = spec
-        .biome
-        .map_or_else(|| "按气候分布".to_string(), |biome| biome.name().to_string());
+    let biome = spec.biome.map_or_else(
+        || "按气候分布".to_string(),
+        |biome| biome.name().to_string(),
+    );
     Ok(format!(
         "世界 {name}\n  文件: {}（{bytes} 字节，二进制）\n  打开: {}\n  生成: {source}\n  种子: {seed}\n  高度: {}\n  群系: {biome}\n  预览: {}，采样步长 {}\n  地形缓存: {cache}\n",
         path.display(),

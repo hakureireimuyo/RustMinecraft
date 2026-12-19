@@ -1,4 +1,4 @@
-﻿use super::{
+use super::{
     AO_LEVEL, AREA, BOTTOM_FACE, EdgeNeighbor, GRID, NearMask, TOP_FACE, TileKey, TileMesh,
     TileSummary,
 };
@@ -9,7 +9,7 @@ use crate::world::World;
 use crate::world::block;
 use std::collections::{HashMap, HashSet};
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TerrainJoin {
     material: block::BlockId,
     corners: [[u16; 3]; 4],
@@ -103,14 +103,18 @@ fn append_column(
     for span in column {
         if !matches!(span.base, block::JUNGLE_LOG | block::OAK_LEAVES) {
             let water = span.base == block::WATER;
-            let neighbors = far.clone().filter_map(|(lo, hi, wet)| (water || !wet).then_some((lo, hi)));
-            exposed(span.start, span.end, neighbors, |a, b| wall(a, b, true, water));
+            let neighbors = far
+                .clone()
+                .filter_map(|(lo, hi, wet)| (water || !wet).then_some((lo, hi)));
+            exposed(span.start, span.end, neighbors, |a, b| {
+                wall(a, b, true, water)
+            });
         }
     }
     for (lo, hi, water) in far {
-        let neighbors = column.iter().filter_map(|s| {
-            (water || s.base != block::WATER).then_some((s.start, s.end))
-        });
+        let neighbors = column
+            .iter()
+            .filter_map(|s| (water || s.base != block::WATER).then_some((s.start, s.end)));
         exposed(lo, hi, neighbors, |a, b| wall(a, b, false, water));
     }
 }
@@ -138,7 +142,10 @@ fn exposed(
     }
 }
 
-fn spans(summary: &TileSummary, index: usize) -> impl Iterator<Item = (u16, u16, bool)> + Clone + '_ {
+fn spans(
+    summary: &TileSummary,
+    index: usize,
+) -> impl Iterator<Item = (u16, u16, bool)> + Clone + '_ {
     let fallback = (summary.layers.is_empty() && summary.height_grid[index] > 0)
         .then(|| (0, summary.height_grid[index], false));
     fallback
@@ -169,7 +176,10 @@ impl TileMesh {
             let mut crown = |a, b, c, d| {
                 self.tree_box([a, bottom, c], [b, tree.top, d], block::OAK_LEAVES);
             };
-            if ![x0, x1 - 1].iter().any(|&cx| covered(cx, z0) || covered(cx, z1 - 1)) {
+            if ![x0, x1 - 1]
+                .iter()
+                .any(|&cx| covered(cx, z0) || covered(cx, z1 - 1))
+            {
                 crown(x0, x1, z0, z1);
                 continue;
             }
@@ -193,7 +203,13 @@ impl TileMesh {
                 continue;
             }
             let points = corners.map(|corner| {
-                std::array::from_fn(|axis| if corner[axis] == 0 { lo[axis] } else { hi[axis] })
+                std::array::from_fn(|axis| {
+                    if corner[axis] == 0 {
+                        lo[axis]
+                    } else {
+                        hi[axis]
+                    }
+                })
             });
             self.quad(points, face as u32, material);
         }
@@ -267,9 +283,7 @@ impl TileMesh {
                     Some(layer) => (layer.bottom[i], layer.top[i], layer.material(i)),
                     None => (0, summary.height_grid[i], fallback),
                 };
-                let coverage = if block::is_grass(material)
-                    && hi == summary.height_grid[i]
-                {
+                let coverage = if block::is_grass(material) && hi == summary.height_grid[i] {
                     summary.forest.coverage.get(i).copied().unwrap_or(0)
                 } else {
                     0
@@ -356,9 +370,12 @@ impl TileMesh {
                         if (0..width).contains(&nx) && (0..width).contains(&nz) {
                             let (cx, cz) = ((nx / step) as usize, (nz / step) as usize);
                             if !mask.covered(cx, cz) {
-                                exposed(lo, hi, spans(summary, cz * GRID + cx).filter_map(occluder), |a, b| {
-                                    wall(0, step, a, b)
-                                });
+                                exposed(
+                                    lo,
+                                    hi,
+                                    spans(summary, cz * GRID + cx).filter_map(occluder),
+                                    |a, b| wall(0, step, a, b),
+                                );
                             }
                             continue;
                         }
@@ -404,7 +421,9 @@ impl TileMesh {
                             } else {
                                 (t, end)
                             };
-                            exposed(lo, hi, adjacent.filter_map(occluder), |a, b| wall(from, to, a, b));
+                            exposed(lo, hi, adjacent.filter_map(occluder), |a, b| {
+                                wall(from, to, a, b)
+                            });
                             t = end;
                         }
                     }

@@ -7,10 +7,66 @@ use crate::gpu::GpuContext;
 use crate::render::frustum::Frustum;
 use crate::render::uniforms::Globals;
 use crate::render_mode::RenderMode;
-use crate::ui::menu;
+use crate::ui::{loading, menu};
 
 use super::mesh::SharedMesh;
-use super::{RenderStats, Renderer, hiz, shadow, sky, timing};
+use super::{RenderStats, Renderer, VegetationDraw, hiz, shadow, sky, timing};
+
+/// 当前观察帧的矩阵与整数锚点基准；实时帧的剔除只使用这一相机。
+/// F4 快照帧仍从这里取观察矩阵，但绘制集合固定来自 [`SubmittedSet`]。
+#[derive(Clone, Copy)]
+struct ViewBasis {
+    anchor: IVec3,
+    anchor_f: Vec3,
+    local_eye: Vec3,
+    world_eye: Vec3,
+    view_proj: Mat4,
+}
+
+impl ViewBasis {
+    fn new(camera: &Camera, aspect: f32) -> Self {
+        let anchor = camera.anchor();
+        let anchor_f = anchor.as_vec3();
+        Self {
+            anchor,
+            anchor_f,
+            local_eye: camera.position - anchor_f,
+            world_eye: camera.position,
+            view_proj: camera.view_proj_relative(anchor, aspect),
+        }
+    }
+}
+
+/// 一个实时帧真正提交给 GPU 的冻结副本。F4 只读取这份副本，
+/// 不再运行该帧的视锥、Hi-Z、背面或植被剔除。
+#[derive(Clone)]
+pub(super) struct SubmittedSet {
+    pub(super) ready: bool,
+    source_camera: Camera,
+    opaque: Vec<DrawRun>,
+    water: Vec<DrawRun>,
+    vegetation: Vec<VegetationDraw>,
+    culled: usize,
+    far_tiles: usize,
+    occluded_cells: usize,
+    in_view_cells: usize,
+}
+
+impl Default for SubmittedSet {
+    fn default() -> Self {
+        Self {
+            ready: false,
+            source_camera: Camera::default(),
+            opaque: Vec::new(),
+            water: Vec::new(),
+            vegetation: Vec::new(),
+            culled: 0,
+            far_tiles: 0,
+            occluded_cells: 0,
+            in_view_cells: 0,
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 struct DrawRun {
@@ -58,13 +114,7 @@ impl Renderer {
                 bound = Some(pages);
                 page_binds += 1;
             }
-            pool.draw_range_on_pages(
-                pass,
-                &run.mesh,
-                run.start,
-                run.count,
-                run.instance,
-            );
+            pool.draw_range_on_pages(pass, &run.mesh, run.start, run.count, run.instance);
         }
         page_binds
     }
@@ -107,7 +157,8 @@ impl Renderer {
         {
             // 投影物可能在相机视锥之外，只按太阳视锥剔除。
             let offset = cluster.relative_offset([anchor.x, anchor.y, anchor.z]);
-            if light_frustum.intersects_aabb(offset + cluster.min_local, offset + cluster.max_local) {
+            if light_frustum.intersects_aabb(offset + cluster.min_local, offset + cluster.max_local)
+            {
                 runs.push(DrawRun {
                     pool: 0,
                     pipeline: 1,
@@ -137,32 +188,31 @@ impl Renderer {
         self.draw_runs(&mut pass, &runs);
     }
 
-    pub fn render(
-        &mut self,
-        gpu: &mut GpuContext,
-        camera: &Camera,
-        ui: crate::ui::UiFrame<'_>,
-        // 自由视角：冻结上一次正常视角的剔除结果与光照，只换渲染相机。
-        frozen_view: Option<&Camera>,
-    ) {
+    pub fn render(&mut self, gpu: &mut GpuContext, camera: &Camera, ui: crate::ui::UiFrame<'_>) {
+        let snapshot = self.snapshot.clone();
+        let frozen = snapshot.is_some();
+        let pending_snapshot = self.snapshot_pending && !frozen;
+        let freeze_time = frozen || pending_snapshot;
         self.cluster_frame = self.cluster_frame.wrapping_add(1);
+        // 快照可能仍引用上一实时帧正在退休的聚簇；冻结期间绝不能回收这些页。
+        if !frozen {
         self.cluster_pool.reclaim(self.cluster_frame);
+        }
         self.prepare_origin_buffer(gpu);
         // 渲染坐标统一减去相机整数锚点，相机跨大坐标时矩阵与顶点仍保持小数精度。
-        let anchor = camera.anchor();
-        let anchor_f = anchor.as_vec3();
-        let view_proj = camera.view_proj_relative(anchor, gpu.aspect_ratio());
-        let snapshot_view = frozen_view.is_some();
-        // 冻结模式下沿用冻结相机的视锥与 Hi-Z，才能看到「正常视角实际提交了什么」。
-        let culling_camera = frozen_view.unwrap_or(camera);
-        let culling_view_proj = culling_camera.view_proj_relative(anchor, gpu.aspect_ratio());
-        let culling_eye = culling_camera.position - anchor_f;
+        let ViewBasis {
+            anchor,
+            anchor_f,
+            local_eye: camera_eye,
+            world_eye,
+            view_proj,
+        } = ViewBasis::new(camera, gpu.aspect_ratio());
         // Time zero is daylight with an oblique sun, so terrain relief stays visible in previews.
         let elapsed = self.clock.now();
-        let time_seconds = if snapshot_view {
-            *self.snapshot_time.get_or_insert(elapsed)
+        let time_seconds = if freeze_time {
+            *self.held_time.get_or_insert(elapsed)
         } else {
-            self.snapshot_time = None;
+            self.held_time = None;
             elapsed
         };
         let sun = shadow::sun_direction(time_seconds);
@@ -176,15 +226,16 @@ impl Renderer {
             && sun_intensity > 0.02;
         let shadow_matrices = if shadows {
             let shadow_sun = shadow::sun_direction((time_seconds * 2.0).floor() * 0.5);
+            let light_eye = snapshot
+                .as_ref()
+                .map_or(camera_eye, |set| set.source_camera.position - anchor_f);
             std::array::from_fn(|index| {
-                shadow::light_matrix(culling_eye, shadow_sun, shadow::RADII[index])
+                shadow::light_matrix(light_eye, shadow_sun, shadow::RADII[index])
             })
         } else {
             [Mat4::IDENTITY; shadow::CASCADES]
         };
         let (width, height) = gpu.size();
-        let snapshot_backface_culling =
-            snapshot_view && self.pipelines.culls_backfaces(self.settings.mode);
         // 预览保留原来的「按远裁剪面取比例」的雾；游戏内雾由 LOD 分层决定。
         // S5 远景瓦片启用后，雾延伸到新的粗覆盖半径，避免远瓦片被近景雾完全吞掉。
         let (fog_start, fog_end) = if self.preview {
@@ -209,17 +260,27 @@ impl Renderer {
             view_proj: view_proj.to_cols_array_2d(),
             camera_pos_far: camera_local.extend(camera.zfar).to_array(),
             camera_anchor: [anchor.x, anchor.y, anchor.z, valley_level],
-            snapshot_face_camera: culling_eye
-                .extend(if snapshot_backface_culling { 1.0 } else { 0.0 })
-                .to_array(),
+            snapshot_face_camera: snapshot.as_ref().map_or([0.0; 4], |set| {
+                (set.source_camera.position - anchor_f)
+                    .extend(1.0)
+                    .to_array()
+            }),
             moisture_map: [
                 moisture_center.x,
                 moisture_center.y,
                 1.0 / (super::MOISTURE_STEP as f32 * super::MOISTURE_SIZE as f32),
                 0.0,
             ],
-            weather: [weather.ground, weather.coverage, weather.overcast, weather.dusk],
-            sky_light: atmosphere.ambient.extend(atmosphere.ambient_scale).to_array(),
+            weather: [
+                weather.ground,
+                weather.coverage,
+                weather.overcast,
+                weather.dusk,
+            ],
+            sky_light: atmosphere
+                .ambient
+                .extend(atmosphere.ambient_scale)
+                .to_array(),
             sun_light: atmosphere.sun_color.extend(sun_intensity).to_array(),
             horizon_color: atmosphere.horizon.extend(1.0).to_array(),
             zenith_color: atmosphere.zenith.extend(1.0).to_array(),
@@ -282,12 +343,13 @@ impl Renderer {
             (view, Some(frame))
         };
 
-        let culling_frustum = Frustum::from_view_proj(culling_view_proj);
+        let culling_frustum = Frustum::from_view_proj(view_proj);
         // 以包围盒最近点判定，跨越雾边界的网格仍完整提交。
         let visible = |min: glam::Vec3, max: glam::Vec3| {
             culling_frustum.intersects_aabb(min, max)
-                && (self.enhanced.is_none() || self.settings.mode != RenderMode::Textured
-                    || culling_eye.distance_squared(culling_eye.clamp(min, max)) <= fog_end * fog_end)
+                && (self.enhanced.is_none()
+                    || self.settings.mode != RenderMode::Textured
+                    || camera_eye.distance_squared(camera_eye.clamp(min, max)) <= fog_end * fog_end)
         };
 
         let mut encoder = gpu
@@ -305,29 +367,25 @@ impl Renderer {
         let mut triangles = 0usize;
         let mut draws = 0usize;
         let binds: usize;
-        // 冻结模式下不再持续采样，也不按相机位移作废缓存：画的就是冻结那一刻的可见集合。
-        // 进入冻结时补采一次，确保看到的是当前画面而不是最多 0.5 秒前的旧结果。
-        let ready = self.hiz.as_mut().is_some_and(|h| h.prepare(Instant::now()));
-        let capture = if snapshot_view {
-            let force =
-                self.frozen_captures > 0 && self.hiz.as_ref().is_some_and(hiz::HiZ::idle);
-            if force {
-                self.frozen_captures -= 1;
-            }
-            force
-        } else {
-            ready
-        };
         let geometry_generation = self.geometry_generation;
+        let (hidden, capture, hiz_ms, displacement) = if frozen {
+            (
+                None,
+                false,
+                self.hiz.as_ref().map_or(0.0, hiz::HiZ::last_ms),
+                0.0,
+            )
+        } else {
+            let ready = self.hiz.as_mut().is_some_and(|h| h.prepare(Instant::now()));
         let hidden = self
             .hiz
             .as_ref()
             .map(hiz::HiZ::hidden)
-            .filter(|snapshot| {
-                snapshot.matches(culling_camera, gpu.size(), geometry_generation)
-            });
+                .filter(|ready| ready.matches(camera, gpu.size(), geometry_generation));
         let hiz_ms = self.hiz.as_ref().map_or(0.0, hiz::HiZ::last_ms);
-        let displacement = hidden.map_or(0.0, |s| s.displacement_squared(culling_eye));
+            let displacement = hidden.map_or(0.0, |s| s.displacement_squared(world_eye));
+            (hidden, ready, hiz_ms, displacement)
+        };
         let mut candidates = Vec::new();
 
         // 只有上一帧的时间戳已经读回来，才录制新的一帧，避免覆盖暂存缓冲。
@@ -354,17 +412,46 @@ impl Renderer {
             self.shadow_matrix = shadow_matrices.map(Some);
         }
 
+        let mut next_live_submission = None;
         let scene_view = self.post.scene_view();
         {
             let cull_start = Instant::now();
-            let mut draw_list = Vec::new();
+            let mut draw_list;
+            let water_runs;
+            let vegetation_runs;
+
+            if let Some(set) = &snapshot {
+                // F4 快照：只重放上一实时帧的提交集合，绝不按游离相机重新剔除。
+                draw_list = set.opaque.clone();
+                water_runs = set.water.clone();
+                vegetation_runs = set.vegetation.clone();
+                culled = set.culled;
+                far_tiles = set.far_tiles;
+                occluded_cells = set.occluded_cells;
+                in_view_cells = set.in_view_cells;
+                triangles = draw_list
+                    .iter()
+                    .map(|r| r.count as usize / 3)
+                    .sum::<usize>()
+                    + water_runs
+                        .iter()
+                        .map(|r| r.count as usize / 3)
+                        .sum::<usize>();
+                draws = draw_list.iter().filter(|r| r.count > 0).count()
+                    + water_runs.iter().filter(|r| r.count > 0).count();
+                drawn = draw_list.iter().filter(|r| r.count > 0).count();
+                cull_ms = cull_start.elapsed().as_secs_f32() * 1000.0;
+            } else {
+                draw_list = Vec::new();
             let mut water = Vec::new();
-            for cluster in self.clusters.values().flatten().chain(self.retired.values()) {
+                for cluster in self
+                    .clusters
+                    .values()
+                    .flatten()
+                    .chain(self.retired.values())
+                {
                 let offset = cluster.relative_offset([anchor.x, anchor.y, anchor.z]);
-                if !visible(
-                    offset + cluster.min_local,
-                    offset + cluster.max_local,
-                ) {
+                    if !visible(offset + cluster.min_local, offset + cluster.max_local) {
                     culled += 1;
                     continue;
                 }
@@ -381,13 +468,15 @@ impl Renderer {
                     if capture && in_frustum {
                         candidates.push((c.id, min, max));
                     }
-                    let occluded = in_frustum
-                        && hidden.is_some_and(|s| s.hides(&c.id, displacement));
+                        let occluded =
+                            in_frustum && hidden.is_some_and(|s| s.hides(&c.id, displacement));
                     occluded_cells += usize::from(occluded);
                     if in_frustum && !occluded {
                         if c.water_count > 0 {
                             let distance = camera_local.distance_squared((min + max) * 0.5);
-                            water.push((distance, DrawRun {
+                                water.push((
+                                    distance,
+                                    DrawRun {
                                 pool: 0,
                                 pipeline: 2,
                                 material: 0,
@@ -395,7 +484,8 @@ impl Renderer {
                                 start: c.water_start,
                                 count: c.water_count,
                                 instance: cluster.origin_slot,
-                            }));
+                                    },
+                                ));
                             triangles += c.water_count as usize / 3;
                         }
                         if c.index_count == 0 {
@@ -465,7 +555,9 @@ impl Renderer {
                 });
                 if tile.mesh.index_count > tile.mesh.opaque_count {
                     let distance = camera_local.distance_squared((min + max) * 0.5);
-                    water.push((distance, DrawRun {
+                        water.push((
+                            distance,
+                            DrawRun {
                         pool: 1,
                         pipeline: 2,
                         material: 0,
@@ -473,7 +565,8 @@ impl Renderer {
                         start: tile.mesh.opaque_count,
                         count: tile.mesh.index_count - tile.mesh.opaque_count,
                         instance: tile.origin_slot,
-                    }));
+                            },
+                        ));
                 }
                 triangles += tile.mesh.index_count as usize / 3;
                 draws += 1;
@@ -481,6 +574,33 @@ impl Renderer {
                 far_tiles += 1;
             }
             draw_list.sort_unstable_by_key(DrawRun::sort_key);
+                water.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+                water_runs = water.into_iter().map(|(_, run)| run).collect();
+                vegetation_runs = self
+                    .vegetation_draws
+                    .iter()
+                    .copied()
+                    .filter(|draw| {
+                        draw.count > 0
+                            && visible(
+                                Vec3::from_array(draw.min_bounds) - anchor_f,
+                                Vec3::from_array(draw.max_bounds) - anchor_f,
+                            )
+                    })
+                    .collect();
+                cull_ms = cull_start.elapsed().as_secs_f32() * 1000.0;
+                next_live_submission = Some(SubmittedSet {
+                    ready: true,
+                    source_camera: camera.clone(),
+                    opaque: draw_list.clone(),
+                    water: water_runs.clone(),
+                    vegetation: vegetation_runs.clone(),
+                    culled,
+                    far_tiles,
+                    occluded_cells,
+                    in_view_cells,
+                });
+            }
             // 在最后一次几何绘制后合并样本，水面沿用逐样本深度测试。
             let (color_view, resolve, final_store) = match &self.scene_msaa {
                 Some(view) => (view, Some(scene_view), wgpu::StoreOp::Discard),
@@ -491,10 +611,14 @@ impl Renderer {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: color_view,
                     depth_slice: None,
-                    resolve_target: if water.is_empty() { resolve } else { None },
+                    resolve_target: if water_runs.is_empty() { resolve } else { None },
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(gpu.clear_color),
-                        store: if water.is_empty() { final_store } else { wgpu::StoreOp::Store },
+                        store: if water_runs.is_empty() {
+                            final_store
+                        } else {
+                            wgpu::StoreOp::Store
+                        },
                     },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
@@ -515,7 +639,7 @@ impl Renderer {
                 multiview_mask: None,
             });
 
-            let pipeline = match (self.settings.mode, &self.enhanced, snapshot_view) {
+            let pipeline = match (self.settings.mode, &self.enhanced, frozen) {
                 (RenderMode::Textured, None, false) => &self.pipelines.classic,
                 (RenderMode::Textured, None, true) => &self.pipelines.classic_snapshot,
                 (mode, _, true) => self.pipelines.get_snapshot(mode),
@@ -525,14 +649,15 @@ impl Renderer {
             pass.set_bind_group(0, &self.globals_bind_group, &[]);
             pass.set_bind_group(1, &self.atlas_bind_group, &[]);
             pass.set_bind_group(2, &self.origin_bind_group, &[]);
-            if self.settings.mode == RenderMode::Textured && let Some(enhanced) = &self.enhanced {
+            if self.settings.mode == RenderMode::Textured
+                && let Some(enhanced) = &self.enhanced
+            {
                 pass.set_bind_group(3, &enhanced.shadow_bind_group, &[]);
             }
 
             let mut page_binds = self.draw_runs(&mut pass, &draw_list);
-            cull_ms = cull_start.elapsed().as_secs_f32() * 1000.0;
 
-            if !self.vegetation_draws.is_empty() {
+            if !vegetation_runs.is_empty() {
                 if let Some(enhanced) = &self.enhanced {
                     pass.set_pipeline(&self.pipelines.vegetation_pipeline);
                     pass.set_bind_group(3, &enhanced.shadow_bind_group, &[]);
@@ -541,15 +666,7 @@ impl Renderer {
                 }
                 pass.set_bind_group(0, &self.globals_bind_group, &[]);
                 pass.set_bind_group(1, &self.vegetation_bind_group, &[]);
-                for draw in &self.vegetation_draws {
-                    if draw.count == 0 {
-                        continue;
-                    }
-                    let min = Vec3::from_array(draw.min_bounds) - anchor_f;
-                    let max = Vec3::from_array(draw.max_bounds) - anchor_f;
-                    if !visible(min, max) {
-                        continue;
-                    }
+                for draw in &vegetation_runs {
                     pass.draw(0..draw.vertices, draw.start..draw.start + draw.count);
                     triangles += (draw.vertices / 3 * draw.count) as usize;
                     draws += 1;
@@ -561,7 +678,7 @@ impl Renderer {
             pass.set_bind_group(0, &self.globals_bind_group, &[]);
             pass.draw(0..3, 0..1);
             drop(pass);
-            if !water.is_empty() {
+            if !water_runs.is_empty() {
                 // The opaque depth is both sampled and tested. A read-only attachment
                 // keeps the original depth intact for Hi-Z and post processing.
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -584,21 +701,20 @@ impl Renderer {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
-                water.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
                 pass.set_pipeline(&self.pipelines.water_pipeline);
                 pass.set_bind_group(0, &self.globals_bind_group, &[]);
                 pass.set_bind_group(1, &self.atlas_bind_group, &[]);
                 pass.set_bind_group(2, &self.origin_bind_group, &[]);
                 pass.set_bind_group(3, &self.water_depth, &[]);
-                draws += water.len();
-                draw_list.clear();
-                draw_list.extend(water.into_iter().map(|(_, run)| run));
-                page_binds += self.draw_runs(&mut pass, &draw_list);
+                draws += water_runs.len();
+                page_binds += self.draw_runs(&mut pass, &water_runs);
             }
             binds = page_binds;
         }
 
-        if let Some(enhanced) = &self.enhanced && globals.fog[3] < 1.0 {
+        if let Some(enhanced) = &self.enhanced
+            && globals.fog[3] < 1.0
+        {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("cloud-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -650,9 +766,13 @@ impl Renderer {
 
         // 场景先写进 HDR，再统一曝光、泛光和色调映射；调试模式只做直通拷贝。
         let passthrough = !self.settings.enhanced_lighting
-            || !self.post_enabled || self.settings.mode != RenderMode::Textured;
+            || !self.post_enabled
+            || self.settings.mode != RenderMode::Textured;
         let (post_begin, post_end) = if passthrough {
-            (None, render_stamp(timers, record_gpu, &mut stamp_mask, timing::Span::Post))
+            (
+                None,
+                render_stamp(timers, record_gpu, &mut stamp_mask, timing::Span::Post),
+            )
         } else if let (true, Some(timers)) = (record_gpu, timers) {
             stamp_mask |= timing::Span::Post.bit();
             (
@@ -686,7 +806,10 @@ impl Renderer {
             upload_ms: self.upload_ms,
             upload_bytes: self.upload_bytes,
             drawn_vertices: triangles * 2,
-            gpu_ms: self.timers.as_ref().map_or([-1.0; timing::SPANS], timing::Timers::last),
+            gpu_ms: self
+                .timers
+                .as_ref()
+                .map_or([-1.0; timing::SPANS], timing::Timers::last),
             triangles,
             draws,
             binds,
@@ -701,9 +824,9 @@ impl Renderer {
             let writes = compute_stamp(timers, record_gpu, &mut stamp_mask, timing::Span::Hiz);
             self.hiz.as_mut().unwrap().capture(
                 &mut encoder,
-                culling_view_proj,
-                culling_camera,
-                culling_eye,
+                view_proj,
+                camera,
+                world_eye,
                 geometry_generation,
                 writes,
                 candidates,
@@ -715,6 +838,8 @@ impl Renderer {
             self.hud.begin((w as f32, h as f32));
             if let Some(view) = ui.menu {
                 menu::draw(&mut self.hud, (w, h), view);
+            } else if let Some(view) = ui.loading {
+                loading::draw(&mut self.hud, (w, h), view);
             } else if let Some(trends) = ui.trends {
                 self.hud.trends(trends, w, h);
             } else if let Some(text) = ui.overlay {
@@ -777,6 +902,13 @@ impl Renderer {
         if let Some(t) = &mut self.timers {
             t.poll();
         }
+        if let Some(submission) = next_live_submission {
+            self.live_submission = submission;
+            if pending_snapshot {
+                self.snapshot = Some(self.live_submission.clone());
+                self.snapshot_pending = false;
+            }
+        }
     }
 }
 
@@ -809,6 +941,26 @@ fn compute_stamp<'a>(
 
 #[cfg(test)]
 #[test]
+fn view_basis_always_tracks_the_camera_being_rendered() {
+    let first_person = Camera::new(Vec3::new(4.0, 40.0, -8.0), 0.5, -0.7);
+    let observer = Camera::new(Vec3::new(30.0, 52.0, -40.0), 1.1, -0.2);
+    let aspect = 16.0 / 9.0;
+    let basis = ViewBasis::new(&observer, aspect);
+    assert_eq!(basis.anchor, observer.anchor());
+    assert_eq!(basis.world_eye, observer.position);
+    assert_eq!(basis.local_eye, observer.position - basis.anchor_f);
+    assert_eq!(
+        basis.view_proj,
+        observer.view_proj_relative(basis.anchor, aspect)
+    );
+    assert_ne!(
+        basis.view_proj,
+        first_person.view_proj_relative(basis.anchor, aspect)
+    );
+}
+
+#[cfg(test)]
+#[test]
 #[ignore = "需要可用的 wgpu 离屏设备"]
 fn lighting_toggle_restores_classic_sky_and_releases_shadow_maps() {
     use crate::settings::{Air, Settings};
@@ -818,8 +970,16 @@ fn lighting_toggle_restores_classic_sky_and_releases_shadow_maps() {
     let mut gpu = GpuContext::headless(320, 180);
     let names: Vec<_> = block::names().collect();
     let materials = MaterialLibrary::load(&names, std::path::Path::new("assets"), None).unwrap();
-    let mut settings = Settings { atmosphere: Air::Fog, ..Settings::default() };
-    let options = super::RendererOptions { preview: false, greedy: true, post: false, terrain_seed: 42 };
+    let mut settings = Settings {
+        atmosphere: Air::Fog,
+        ..Settings::default()
+    };
+    let options = super::RendererOptions {
+        preview: false,
+        greedy: true,
+        post: false,
+        terrain_seed: 42,
+    };
     let mut renderer = Renderer::new(&gpu, materials, &settings, options);
     renderer.enable_capture(&gpu, 320, 180);
     let world = World::new(42);
@@ -829,10 +989,16 @@ fn lighting_toggle_restores_classic_sky_and_releases_shadow_maps() {
         settings.enhanced_lighting = enhanced;
         renderer.apply_settings(&gpu, &settings);
         renderer.update_weather(&gpu.queue, &world, camera.position);
-        assert_eq!(renderer.visibility_blocks(renderer.time()).is_finite(), enhanced);
+        assert_eq!(
+            renderer.visibility_blocks(renderer.time()).is_finite(),
+            enhanced
+        );
         assert_eq!(renderer.enhanced.is_some(), enhanced);
-        assert_eq!(renderer.memory_usage().gpu_bytes_estimate > classic_bytes, enhanced);
-        renderer.render(&mut gpu, &camera, crate::ui::UiFrame::default(), None);
+        assert_eq!(
+            renderer.memory_usage().gpu_bytes_estimate > classic_bytes,
+            enhanced
+        );
+        renderer.render(&mut gpu, &camera, crate::ui::UiFrame::default());
         renderer.read_capture(&gpu).unwrap().2
     };
     let classic = frame(false);
@@ -840,4 +1006,111 @@ fn lighting_toggle_restores_classic_sky_and_releases_shadow_maps() {
     assert!(classic != fog);
     assert!(classic == frame(false));
     assert!(fog == frame(true));
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "需要可用的 wgpu 离屏设备"]
+fn snapshot_replays_frozen_submission_from_the_observer_camera() {
+    use crate::settings::Settings;
+    use crate::texture::MaterialLibrary;
+    use crate::world::block;
+
+    let mut gpu = GpuContext::headless(320, 180);
+    let names: Vec<_> = block::names().collect();
+    let materials = MaterialLibrary::load(&names, std::path::Path::new("assets"), None).unwrap();
+    let settings = Settings::default();
+    let options = super::RendererOptions {
+        preview: false,
+        greedy: true,
+        post: false,
+        terrain_seed: 42,
+    };
+    let mut renderer = Renderer::new(&gpu, materials, &settings, options);
+    renderer.enable_capture(&gpu, 320, 180);
+    let first_person = Camera::default();
+    let observer = Camera::new(
+        first_person.position + Vec3::new(30.0, 25.0, -20.0),
+        first_person.yaw + 1.1,
+        0.25,
+    );
+
+    renderer.render(&mut gpu, &first_person, crate::ui::UiFrame::default());
+    let normal = renderer.read_capture(&gpu).unwrap().2;
+    assert!(renderer.live_submission.ready);
+    renderer.begin_snapshot();
+    let frozen = renderer
+        .snapshot
+        .clone()
+        .expect("F4 snapshot should be latched");
+    assert_eq!(frozen.source_camera.position, first_person.position);
+    renderer.render(&mut gpu, &observer, crate::ui::UiFrame::default());
+    let free = renderer.read_capture(&gpu).unwrap().2;
+    assert!(
+        normal != free,
+        "游离相机只改变观察矩阵，不应停留在第一人称画面"
+    );
+    let after = renderer.snapshot.as_ref().unwrap();
+    assert_eq!(after.source_camera.position, first_person.position);
+    assert_eq!(after.opaque.len(), frozen.opaque.len());
+    renderer.end_snapshot();
+    assert!(renderer.snapshot.is_none());
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "需要可用的 wgpu 离屏设备"]
+fn snapshot_geometry_is_not_recullled_or_captured_for_the_observer() {
+    use crate::preview::Preview;
+    use crate::settings::Settings;
+    use crate::texture::MaterialLibrary;
+    use crate::world::{MapKind, World, block, terrain::TerrainConfig};
+
+    let mut gpu = GpuContext::headless(320, 180);
+    let names: Vec<_> = block::names().collect();
+    let materials = MaterialLibrary::load(&names, std::path::Path::new("assets"), None).unwrap();
+    let settings = Settings::default();
+    let options = super::RendererOptions {
+        preview: true,
+        greedy: true,
+        post: false,
+        terrain_seed: 0,
+    };
+    let mut renderer = Renderer::new(&gpu, materials, &settings, options);
+    let kind = MapKind::named("occlusion-test").unwrap();
+    let profile = Preview::default();
+    let world = World::preview(TerrainConfig::from_seed(0), kind.clone(), profile);
+    let camera = crate::app::initial_camera(&kind, Some(profile), &world);
+    renderer.bake_preview(&gpu, &world, profile.size, camera.position);
+    renderer.enable_capture(&gpu, 320, 180);
+    renderer.render(&mut gpu, &camera, crate::ui::UiFrame::default());
+    let deadline = Instant::now() + std::time::Duration::from_secs(2);
+    while renderer.stats.occluded_cells == 0 && Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        renderer.render(&mut gpu, &camera, crate::ui::UiFrame::default());
+    }
+    assert!(
+        renderer.stats.occluded_cells > 0,
+        "遮挡测试场应产生已由 Hi-Z 剔除的单元"
+    );
+    let live = renderer.live_submission.clone();
+    assert!(live.ready && !live.opaque.is_empty());
+
+    renderer.begin_snapshot();
+    let frozen = renderer.snapshot.clone().unwrap();
+    let mut observer = camera.clone();
+    observer.position += Vec3::new(400.0, 50.0, -300.0);
+    observer.yaw += std::f32::consts::PI;
+    renderer.render(&mut gpu, &observer, crate::ui::UiFrame::default());
+
+    let after = renderer.snapshot.clone().unwrap();
+    assert_eq!(after.opaque.len(), frozen.opaque.len());
+    assert_eq!(after.water.len(), frozen.water.len());
+    assert_eq!(after.source_camera.position, camera.position);
+    assert!(
+        renderer.stats.draws > 0,
+        "观察相机背对场景时仍应重放冻结提交列表"
+    );
+    assert!(frozen.occluded_cells > 0);
+    assert_eq!(renderer.stats.occluded_cells, frozen.occluded_cells);
 }

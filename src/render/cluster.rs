@@ -43,6 +43,10 @@ pub(super) struct ClusterPos {
 }
 
 impl ClusterPos {
+    pub(super) fn coords(self) -> (i32, i32) {
+        (self.x, self.z)
+    }
+
     fn from_chunk(pos: ChunkPos) -> Self {
         Self {
             x: pos.x.div_euclid(CLUSTER_CHUNKS),
@@ -420,6 +424,7 @@ impl Renderer {
                 } else {
                     self.cluster_pool.retire_mesh(m.mesh, self.cluster_frame);
                     self.origin_slots.free(m.origin_slot);
+                    self.near_dirty_clusters.insert((cp.x, cp.z));
                     geometry_changed = true;
                     shadows_stale = true;
                 }
@@ -438,6 +443,7 @@ impl Renderer {
             if let Some(old) = self.retired.remove(&cp) {
                 self.cluster_pool.retire_mesh(old.mesh, self.cluster_frame);
                 self.origin_slots.free(old.origin_slot);
+                self.near_dirty_clusters.insert((cp.x, cp.z));
                 self.mark_geometry_changed();
                 shadows_stale = true;
             }
@@ -534,6 +540,7 @@ impl Renderer {
 
         let upload_start = Instant::now();
         let mut uploaded_any = false;
+        let mut upload_encoder = None;
         loop {
             if uploaded_any {
                 if upload_start.elapsed() >= UPLOAD_TIME_BUDGET {
@@ -558,10 +565,20 @@ impl Renderer {
                 break;
             }
             let pending = self.pending_uploads.remove(index).unwrap();
+            let encoder = upload_encoder.get_or_insert_with(|| {
+                gpu.device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("cluster-upload-encoder"),
+                    })
+            });
             let start = Instant::now();
-            self.upload_cluster(gpu, pending.cp, pending.partial);
+            self.upload_cluster_staged(gpu, encoder, pending.cp, pending.partial);
             self.upload_ms += start.elapsed().as_secs_f32() * 1000.0;
             uploaded_any = true;
+        }
+        if let Some(encoder) = upload_encoder {
+            self.mesh_upload_belt.finish_and_recall_on_submit(&encoder);
+            gpu.queue.submit(std::iter::once(encoder.finish()));
         }
         if self.geometry_generation != previous_generation {
             let coverage = self.clusters.iter()
@@ -608,14 +625,44 @@ impl Renderer {
         }
     }
 
+    /// 预览烘焙仍可同步直写；实时流式聚簇使用下方暂存环路径。
     fn upload_cluster(&mut self, gpu: &GpuContext, cp: ClusterPos, mut p: PartialCluster) {
         let uploaded = if p.vertices.is_empty() {
             None
         } else {
             let (indices, sections) = p.pack_cells(cp.origin());
-            let Some(mesh) = self.cluster_pool.allocate_mesh(
+            let mesh = self.cluster_pool.allocate_mesh(
                 &gpu.device,
                 &gpu.queue,
+                &p.vertices,
+                &indices,
+                sections.first().map_or(0, |section| section.water_start),
+            );
+            let Some(mesh) = mesh else {
+                self.mesh_candidates.enqueue(cp);
+                log::warn!("聚簇 {cp:?} 超出共享页大小，跳过上传");
+                return;
+            };
+            Some((mesh, sections))
+        };
+        self.commit_cluster(cp, p, uploaded);
+    }
+
+    fn upload_cluster_staged(
+        &mut self,
+        gpu: &GpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        cp: ClusterPos,
+        mut p: PartialCluster,
+    ) {
+        let uploaded = if p.vertices.is_empty() {
+            None
+        } else {
+            let (indices, sections) = p.pack_cells(cp.origin());
+            let Some(mesh) = self.cluster_pool.allocate_mesh_staged(
+                &gpu.device,
+                &mut self.mesh_upload_belt,
+                encoder,
                 &p.vertices,
                 &indices,
                 sections.first().map_or(0, |section| section.water_start),
@@ -626,8 +673,17 @@ impl Renderer {
             };
             Some((mesh, sections))
         };
+        self.commit_cluster(cp, p, uploaded);
+    }
 
+    fn commit_cluster(
+        &mut self,
+        cp: ClusterPos,
+        p: PartialCluster,
+        uploaded: Option<(SharedMesh, Vec<SectionDraw>)>,
+    ) {
         self.mark_geometry_changed();
+        self.near_dirty_clusters.insert((cp.x, cp.z));
         if let Some(old) = self.retired.remove(&cp) {
             self.cluster_pool.retire_mesh(old.mesh, self.cluster_frame);
             self.origin_slots.free(old.origin_slot);

@@ -18,8 +18,8 @@
 //! `cluster` 负责选择 LOD、拼装和上传网格；`frame` 负责逐帧剔除与绘制。
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::{Arc, Mutex};
 use std::sync::mpsc::{Receiver, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use glam::Mat4;
@@ -28,11 +28,11 @@ use crate::gpu::GpuContext;
 pub(crate) mod frontend;
 use crate::lod::LodLayout;
 use crate::render::hud::Hud;
-use crate::render_mode::RenderMode;
 use crate::render::pipeline::{ChunkPipelines, DEPTH_FORMAT};
 use crate::render::uniforms::Globals;
-use crate::texture::MaterialLibrary;
+use crate::render_mode::RenderMode;
 use crate::settings::Settings;
+use crate::texture::MaterialLibrary;
 
 use cluster::{ClusterMesh, ClusterMeshResult, ClusterPos, PartialCluster, PendingUpload};
 use mesh::SharedMeshPool;
@@ -63,7 +63,10 @@ impl CloudClimate {
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        Self { texture, center: None }
+        Self {
+            texture,
+            center: None,
+        }
     }
 
     fn update(&mut self, queue: &wgpu::Queue, world: &crate::world::World, eye: glam::Vec3) {
@@ -76,7 +79,8 @@ impl CloudClimate {
         for (index, pixel) in pixels.iter_mut().enumerate() {
             let x = index as u32 % MOISTURE_SIZE;
             let z = index as u32 / MOISTURE_SIZE;
-            let offset = glam::ivec2(x as i32, z as i32) - glam::IVec2::splat((MOISTURE_SIZE / 2) as i32);
+            let offset =
+                glam::ivec2(x as i32, z as i32) - glam::IVec2::splat((MOISTURE_SIZE / 2) as i32);
             let position = center.as_vec2() + offset.as_vec2() * MOISTURE_STEP as f32;
             *pixel = (world.cloud_moisture(position.x, position.y) * 255.0).round() as u8;
         }
@@ -102,7 +106,10 @@ impl CloudLayer {
     fn new(gpu: &GpuContext, pipelines: &ChunkPipelines) -> Self {
         let (width, height) = gpu.size();
         let view = post::create_target(
-            &gpu.device, "cloud-layer", width.div_ceil(3), height.div_ceil(3),
+            &gpu.device,
+            "cloud-layer",
+            width.div_ceil(3),
+            height.div_ceil(3),
         );
         let sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
@@ -150,11 +157,11 @@ pub mod mesh;
 pub mod pipeline;
 mod post;
 mod shadow;
-mod tile;
-pub(crate) mod vegetation;
 pub(crate) mod sky;
+mod tile;
 pub mod timing;
 pub mod uniforms;
+pub(crate) mod vegetation;
 
 #[derive(Default, Clone, Copy)]
 pub struct RenderStats {
@@ -348,10 +355,8 @@ impl EnhancedLighting {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
-        let shadow_array_view =
-            shadow_texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let shadow_views: [wgpu::TextureView; shadow::CASCADES] =
-            std::array::from_fn(|layer| {
+        let shadow_array_view = shadow_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let shadow_views: [wgpu::TextureView; shadow::CASCADES] = std::array::from_fn(|layer| {
                 shadow_texture.create_view(&wgpu::TextureViewDescriptor {
                     label: Some("sun-shadow-layer"),
                     dimension: Some(wgpu::TextureViewDimension::D2),
@@ -381,8 +386,7 @@ impl EnhancedLighting {
                 },
             ],
         });
-        let cascade_buffers: [wgpu::Buffer; shadow::CASCADES] =
-            std::array::from_fn(|_| {
+        let cascade_buffers: [wgpu::Buffer; shadow::CASCADES] = std::array::from_fn(|_| {
                 gpu.device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("shadow-cascade-uniform"),
                     size: std::mem::size_of::<shadow::CascadeUniform>() as u64,
@@ -418,7 +422,7 @@ pub struct Renderer {
     clock: clock::DayClock,
     weather: sky::Weather,
     pub(crate) environment: crate::world::terrain::Environment,
-    snapshot_time: Option<f32>,
+    held_time: Option<f32>,
     pipelines: ChunkPipelines,
     enhanced: Option<EnhancedLighting>,
     cloud_climate: CloudClimate,
@@ -437,11 +441,14 @@ pub struct Renderer {
     tile_pool: SharedMeshPool,
     tile_keys: Vec<crate::world::terrain::tile::TileKey>,
     tile_revision: u64,
+    tile_selection_revision: u64,
     tile_source: Option<(crate::world::terrain::tile::scheduler::TileIdentity, u64)>,
     tile_retry_at: Option<Instant>,
+    tile_deferred_neighbors: HashSet<crate::world::terrain::tile::TileKey>,
     tile_frame: u64,
     near_clusters: Arc<HashSet<(i32, i32)>>,
     near_changed: bool,
+    near_dirty_clusters: HashSet<(i32, i32)>,
     tile_far_radius: f32,
     /// 每次聚簇/瓦片网格内容变化时递增；Hi-Z 快照只在同一代几何内复用。
     geometry_generation: u64,
@@ -462,14 +469,13 @@ pub struct Renderer {
     mesh_reserved_bytes: usize,
     mesh_reserved_peak_bytes: usize,
     mesh_in_flight: usize,
+    mesh_upload_belt: wgpu::util::StagingBelt,
     pending_uploads: VecDeque<PendingUpload>,
     next_epoch: u64,
     /// 本帧网格构建 / 上传耗时（在 `update` 里重置并累加）
     mesh_build_ms: f32,
     upload_ms: f32,
     upload_bytes: usize,
-    /// 进入冻结视角后还要补采几次 Hi-Z，之后完全停止更新
-    frozen_captures: u8,
     /// LOD 档位变化后「退休」的旧几何。新几何烘培完成前继续画它，
     /// 否则那片区域会空白几帧（切换时的闪烁）。
     retired: HashMap<ClusterPos, ClusterMesh>,
@@ -485,6 +491,12 @@ pub struct Renderer {
     capture: Option<CaptureTarget>,
     timers: Option<timing::Timers>,
     hiz: Option<hiz::HiZ>,
+    /// 最近一个实时帧实际提交给 GPU 的几何集合；F4 进入时从这里复制快照。
+    live_submission: frame::SubmittedSet,
+    /// F4 期间唯一允许绘制的冻结提交集合；None 表示实时渲染。
+    snapshot: Option<frame::SubmittedSet>,
+    /// 极少数情况下首帧尚未产生提交记录，用一帧当前相机建立快照。
+    snapshot_pending: bool,
     hud: Hud,
     pub stats: RenderStats,
 }
@@ -563,11 +575,12 @@ impl Renderer {
             }],
         });
 
-
         let (width, height) = gpu.size();
         let depth_view = create_depth_view(&gpu.device, width, height);
         let water_depth = bind_water_depth(&gpu.device, &pipelines.water_depth_layout, &depth_view);
-        let hiz = settings.hiz.then(|| hiz::HiZ::new(&gpu.device, &depth_view, (width, height)));
+        let hiz = settings
+            .hiz
+            .then(|| hiz::HiZ::new(&gpu.device, &depth_view, (width, height)));
 
         let post = post::Post::new(
             &gpu.device,
@@ -578,6 +591,7 @@ impl Renderer {
         );
         let hud = Hud::new(&gpu.device, &gpu.queue, gpu.config.format);
         let (mesh_tx, mesh_rx) = std::sync::mpsc::channel();
+        let mesh_upload_belt = wgpu::util::StagingBelt::new(gpu.device.clone(), 4 * 1024 * 1024);
 
         Self {
             settings: RenderSettings::from(settings),
@@ -590,7 +604,7 @@ impl Renderer {
                 }
                 clock
             },
-            snapshot_time: None,
+            held_time: None,
             weather: sky::Weather::default(),
             environment: Default::default(),
             cloud_climate,
@@ -614,11 +628,14 @@ impl Renderer {
             tile_pool: SharedMeshPool::new(),
             tile_keys: Vec::new(),
             tile_revision: u64::MAX,
+            tile_selection_revision: u64::MAX,
             tile_source: None,
             tile_retry_at: None,
+            tile_deferred_neighbors: HashSet::new(),
             tile_frame: 0,
             near_clusters: Default::default(),
             near_changed: false,
+            near_dirty_clusters: HashSet::new(),
             tile_far_radius: 0.0,
             geometry_generation: 0,
             origin_slots: OriginSlots::default(),
@@ -638,12 +655,12 @@ impl Renderer {
             mesh_reserved_bytes: 0,
             mesh_reserved_peak_bytes: 0,
             mesh_in_flight: 0,
+            mesh_upload_belt,
             pending_uploads: VecDeque::new(),
             next_epoch: 0,
             mesh_build_ms: 0.0,
             upload_ms: 0.0,
             upload_bytes: 0,
-            frozen_captures: 0,
             retired: HashMap::new(),
             globals_buffer,
             globals_bind_group,
@@ -657,6 +674,9 @@ impl Renderer {
             capture: None,
             timers: timing::Timers::new(&gpu.device, &gpu.queue, gpu.timestamps),
             hiz,
+            live_submission: Default::default(),
+            snapshot: None,
+            snapshot_pending: false,
             hud,
             stats: RenderStats::default(),
         }
@@ -666,14 +686,22 @@ impl Renderer {
         self.mesh_candidates = Default::default();
         let cleared = !self.clusters.is_empty() || !self.retired.is_empty();
         for cluster in self.clusters.drain().filter_map(|(_, mesh)| mesh) {
-            self.cluster_pool.retire_mesh(cluster.mesh, self.cluster_frame);
+            self.cluster_pool
+                .retire_mesh(cluster.mesh, self.cluster_frame);
             self.origin_slots.free(cluster.origin_slot);
         }
         for (_, cluster) in self.retired.drain() {
-            self.cluster_pool.retire_mesh(cluster.mesh, self.cluster_frame);
+            self.cluster_pool
+                .retire_mesh(cluster.mesh, self.cluster_frame);
             self.origin_slots.free(cluster.origin_slot);
         }
         if cleared {
+            self.near_dirty_clusters
+                .extend(self.near_clusters.iter().copied());
+            self.near_dirty_clusters
+                .extend(self.clusters.keys().map(|cp| cp.coords()));
+            self.near_dirty_clusters
+                .extend(self.retired.keys().map(|cp| cp.coords()));
             self.near_clusters = Default::default();
             self.near_changed = true;
             self.mark_geometry_changed();
@@ -721,12 +749,18 @@ impl Renderer {
         self.scene_msaa = create_msaa_color(&gpu.device, width, height);
         self.depth_view = create_depth_view(&gpu.device, width, height);
         self.water_depth = bind_water_depth(
-            &gpu.device, &self.pipelines.water_depth_layout, &self.depth_view,
+            &gpu.device,
+            &self.pipelines.water_depth_layout,
+            &self.depth_view,
         );
         self.post
             .rebuild(&gpu.device, &gpu.queue, (width, height), &self.depth_view);
         if self.hiz.is_some() {
-            self.hiz = Some(hiz::HiZ::new(&gpu.device, &self.depth_view, (width, height)));
+            self.hiz = Some(hiz::HiZ::new(
+                &gpu.device,
+                &self.depth_view,
+                (width, height),
+            ));
         }
     }
 
@@ -780,8 +814,8 @@ impl Renderer {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        let mut encoder =
-            gpu.device
+        let mut encoder = gpu
+            .device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("capture-encoder"),
                 });
@@ -884,11 +918,7 @@ impl Renderer {
         let partial_clusters = self.partial.len();
         let retired_clusters = self.retired.len();
         let cluster_count = self.clusters.values().filter(|c| c.is_some()).count();
-        let cpu_partial_bytes: u64 = self
-            .partial
-            .values()
-            .map(|p| p.byte_size() as u64)
-            .sum();
+        let cpu_partial_bytes: u64 = self.partial.values().map(|p| p.byte_size() as u64).sum();
         let pending_upload_bytes: u64 = self
             .pending_uploads
             .iter()
@@ -908,20 +938,22 @@ impl Renderer {
             .values()
             .map(|tile| tile.mesh.byte_size + 16)
             .sum();
-        let (width, height) = (
-            u64::from(self.size.0.max(1)),
-            u64::from(self.size.1.max(1)),
-        );
+        let (width, height) = (u64::from(self.size.0.max(1)), u64::from(self.size.1.max(1)));
         let shadow_bytes =
             u64::from(shadow::SIZE) * u64::from(shadow::SIZE) * shadow::CASCADES as u64 * 4;
         let samples = u64::from(pipeline::scene_samples());
         let depth_bytes = width * height * 4 * samples;
-        let msaa_bytes = if self.scene_msaa.is_some() { width * height * 8 * samples } else { 0 };
+        let msaa_bytes = if self.scene_msaa.is_some() {
+            width * height * 8 * samples
+        } else {
+            0
+        };
         let bloom_bytes = (width / 4).max(1) * (height / 4).max(1) * 8 * 2;
         let post_bytes = width * height * 8 + bloom_bytes;
         let cloud_bytes = width.div_ceil(3) * height.div_ceil(3) * 8;
         let enhanced_bytes = if self.enhanced.is_some() {
-            shadow_bytes + cloud_bytes
+            shadow_bytes
+                + cloud_bytes
                 + shadow::CASCADES as u64 * std::mem::size_of::<shadow::CascadeUniform>() as u64
         } else {
             0
@@ -954,9 +986,21 @@ impl Renderer {
         (self.cluster_pool.stats(), self.tile_pool.stats())
     }
 
-    /// 进入 F4 冻结视角：允许补采一次 Hi-Z，把当前可见集合定下来。
-    pub fn begin_frozen(&mut self) {
-        self.frozen_captures = 3;
+    /// 进入 F4：锁存上一帧实时渲染实际提交的几何集合。
+    pub fn begin_snapshot(&mut self) {
+        if self.live_submission.ready {
+            self.snapshot = Some(self.live_submission.clone());
+            self.snapshot_pending = false;
+        } else {
+            self.snapshot = None;
+            self.snapshot_pending = true;
+        }
+    }
+
+    /// 退出 F4：丢弃冻结快照，下一帧恢复实时剔除。
+    pub fn end_snapshot(&mut self) {
+        self.snapshot = None;
+        self.snapshot_pending = false;
     }
 
     pub fn prev_mode(&mut self) -> RenderMode {
@@ -976,7 +1020,12 @@ impl Renderer {
         self.clock.now()
     }
 
-    pub(crate) fn update_weather(&mut self, queue: &wgpu::Queue, world: &crate::world::World, eye: glam::Vec3) {
+    pub(crate) fn update_weather(
+        &mut self,
+        queue: &wgpu::Queue,
+        world: &crate::world::World,
+        eye: glam::Vec3,
+    ) {
         let elapsed = self.clock.elapsed();
         self.environment = world.environment(eye.x, eye.z, elapsed);
         if self.enhanced.is_some() {

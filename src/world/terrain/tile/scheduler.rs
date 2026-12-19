@@ -10,8 +10,8 @@ use crate::lod::{focal_px, tile_level_for_distance};
 use crate::world::source::TerrainSource;
 
 use super::{
-    TileKey, TileSelection, TileSelectionConfig, TileSummary, root_tile_keys,
-    select_visible_tiles, covered_by_near, tile_needs_refine,
+    TileKey, TileSelection, TileSelectionConfig, TileSummary, covered_by_near, root_tile_keys,
+    select_visible_tiles, tile_needs_refine,
 };
 
 pub const TILE_RESERVE_BYTES: usize = 8 * 1024;
@@ -116,6 +116,7 @@ pub struct TileScheduler {
     config: Option<TileSelectionConfig>,
     requested: HashSet<TileKey>,
     ready: BinaryHeap<Reverse<ReadyKey>>,
+    queued: HashSet<TileKey>,
     active: HashMap<TileKey, Active>,
     // 已离开视野的任务仍持有工作线程和结果内存，收到完成通知后才能释放预算。
     retiring: HashMap<u64, usize>,
@@ -126,6 +127,7 @@ pub struct TileScheduler {
     published: HashMap<TileKey, TileSummary>,
     published_count: u64,
     revision: u64,
+    selection_revision: u64,
     needs_reconcile: bool,
     tx: Sender<TileResult>,
     rx: Mutex<Receiver<TileResult>>,
@@ -147,6 +149,7 @@ impl TileScheduler {
             config: None,
             requested: HashSet::new(),
             ready: BinaryHeap::new(),
+            queued: HashSet::new(),
             active: HashMap::new(),
             retiring: HashMap::new(),
             reserved_bytes: 0,
@@ -156,6 +159,7 @@ impl TileScheduler {
             published: HashMap::new(),
             published_count: 0,
             revision: 0,
+            selection_revision: 0,
             needs_reconcile: false,
             tx,
             rx: Mutex::new(rx),
@@ -190,6 +194,11 @@ impl TileScheduler {
 
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// 只有可见叶集合可能改变时才递增，用于跳过无关摘要发布后的整树重选。
+    pub fn selection_revision(&self) -> u64 {
+        self.selection_revision
     }
 
     pub fn published_count(&self) -> u64 {
@@ -228,7 +237,9 @@ impl TileScheduler {
     }
 
     pub fn visible_selection(&self) -> TileSelection {
-        self.config.as_ref().map_or_else(TileSelection::default, |config| {
+        self.config
+            .as_ref()
+            .map_or_else(TileSelection::default, |config| {
             select_visible_tiles(config, &self.published)
         })
     }
@@ -307,12 +318,13 @@ impl TileScheduler {
         }
     }
 
-    pub fn set_view(&mut self, config: TileSelectionConfig) {
+    pub fn set_view(&mut self, config: TileSelectionConfig) -> bool {
         if self.config.as_ref() == Some(&config) {
-            return;
+            return false;
         }
         self.config = Some(config);
         self.needs_reconcile = true;
+        true
     }
 
     pub fn switch_source(&mut self, source: Arc<TerrainSource>, identity: TileIdentity) {
@@ -325,8 +337,10 @@ impl TileScheduler {
         self.epoch = self.epoch.wrapping_add(1);
         self.requested.clear();
         self.ready.clear();
+        self.queued.clear();
         for (_, active) in self.active.drain() {
-            self.retiring.insert(active.token.task_id, active.reserved_bytes);
+            self.retiring
+                .insert(active.token.task_id, active.reserved_bytes);
         }
         for job in self.manual_jobs.drain(..) {
             if let Some(bytes) = self.retiring.remove(&job.token.task_id) {
@@ -336,6 +350,7 @@ impl TileScheduler {
         self.published.clear();
         self.published_count = 0;
         self.revision = self.revision.wrapping_add(1);
+        self.selection_revision = self.selection_revision.wrapping_add(1);
         self.needs_reconcile = self.config.is_some();
     }
 
@@ -371,8 +386,10 @@ impl TileScheduler {
             .collect();
         for key in removed {
             self.requested.remove(&key);
+            self.queued.remove(&key);
             if let Some(active) = self.active.remove(&key) {
-                self.retiring.insert(active.token.task_id, active.reserved_bytes);
+                self.retiring
+                    .insert(active.token.task_id, active.reserved_bytes);
             }
         }
         for key in &desired {
@@ -384,11 +401,32 @@ impl TileScheduler {
         self.published.retain(|key, _| desired.contains(key));
 
         self.ready.clear();
-        let root_level = tile_level_for_distance(config.view_radius_blocks);
-        for key in &self.requested {
-            if self.published.contains_key(key) || self.active.contains_key(key) {
-                continue;
+        self.queued.clear();
+        let missing: Vec<_> = self
+            .requested
+            .iter()
+            .copied()
+            .filter(|key| !self.published.contains_key(key) && !self.active.contains_key(key))
+            .collect();
+        for key in missing {
+            self.queue_ready(key);
             }
+        self.selection_revision = self.selection_revision.wrapping_add(1);
+        self.needs_reconcile = false;
+    }
+
+    fn queue_ready(&mut self, key: TileKey) {
+        if self.published.contains_key(&key)
+            || self.active.contains_key(&key)
+            || !self.queued.insert(key)
+        {
+            return;
+        }
+        let Some(config) = &self.config else {
+            self.queued.remove(&key);
+            return;
+        };
+        let root_level = tile_level_for_distance(config.view_radius_blocks);
             let [ox, oz] = key.origin();
             let width = key.width_blocks() as f32;
             let cx = ox as f32 + width * 0.5;
@@ -401,15 +439,58 @@ impl TileScheduler {
                 tier: root_level.saturating_sub(key.level),
                 dist_sq,
                 seq: self.next_seq,
-                key: *key,
+            key,
             }));
         }
-        self.needs_reconcile = false;
+
+    /// 固定视角下，摘要发布只会沿自己的子树继续展开，无需重扫整棵可见树。
+    fn expand_published(&mut self, key: TileKey) {
+        let Some(config) = &self.config else {
+            return;
+        };
+        let focal = focal_px(config.viewport_height_px, config.vertical_fov_rad);
+        let Some(summary) = self.published.get(&key) else {
+            return;
+        };
+        if covered_by_near(config, key)
+            || !tile_needs_refine(config, focal, key, summary)
+            || key.level == 0
+        {
+            return;
+        }
+        let Some(children) = key.children() else {
+            return;
+        };
+        let mut next = Vec::with_capacity(4);
+        for child in children {
+            if !covered_by_near(config, child) && !self.requested.contains(&child) {
+                next.push(child);
+            }
+        }
+        for child in next {
+            self.requested.insert(child);
+            self.queue_ready(child);
+        }
+    }
+
+    fn selection_may_change(&self, key: TileKey) -> bool {
+        let Some(parent) = key.parent() else {
+            return true;
+        };
+        if !self.requested.contains(&parent) {
+            return true;
+        }
+        parent.children().is_some_and(|children| {
+            children
+                .iter()
+                .all(|child| self.published.contains_key(child))
+        })
     }
 
     fn pop_valid_ready(&mut self) -> Option<ReadyKey> {
         loop {
             let Reverse(entry) = self.ready.pop()?;
+            self.queued.remove(&entry.key);
             if !self.requested.contains(&entry.key)
                 || self.published.contains_key(&entry.key)
                 || self.active.contains_key(&entry.key)
@@ -448,9 +529,7 @@ impl TileScheduler {
                 continue;
             }
             let active = self.active.remove(&result.key).expect("已校验活动瓦片");
-            self.reserved_bytes = self
-                .reserved_bytes
-                .saturating_sub(active.reserved_bytes);
+            self.reserved_bytes = self.reserved_bytes.saturating_sub(active.reserved_bytes);
             if !self.requested.contains(&result.key) {
                 self.dropped_stale += 1;
                 continue;
@@ -458,7 +537,10 @@ impl TileScheduler {
             self.published.insert(result.key, result.summary);
             self.published_count += 1;
             self.revision = self.revision.wrapping_add(1);
-            self.needs_reconcile = true;
+            if self.selection_may_change(result.key) {
+                self.selection_revision = self.selection_revision.wrapping_add(1);
+            }
+            self.expand_published(result.key);
         }
     }
 
@@ -477,6 +559,7 @@ impl TileScheduler {
                     > limits.max_reserved_bytes
             {
                 self.deferred_backpressure += 1;
+                self.queued.insert(entry.key);
                 self.ready.push(Reverse(entry));
                 break;
             }
@@ -494,8 +577,7 @@ impl TileScheduler {
                 },
             );
             self.reserved_bytes += TILE_RESERVE_BYTES;
-            self.max_reserved_bytes_seen =
-                self.max_reserved_bytes_seen.max(self.reserved_bytes);
+            self.max_reserved_bytes_seen = self.max_reserved_bytes_seen.max(self.reserved_bytes);
             dispatched += 1;
             let job = TileJob {
                 token,
@@ -521,9 +603,10 @@ impl TileScheduler {
         self.dispatch(deadline);
     }
 
-    pub fn advance_view(&mut self, config: TileSelectionConfig, deadline: Instant) {
-        self.set_view(config);
+    pub fn advance_view(&mut self, config: TileSelectionConfig, deadline: Instant) -> bool {
+        let changed = self.set_view(config);
         self.advance(deadline);
+        changed
     }
 
     pub fn use_manual(&mut self) {

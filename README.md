@@ -1,6 +1,6 @@
 # Minecraft：Rust 体素地形实验
 
-[开发进度与文档索引](docs/refactor/progress.md) · [开发原则](AGENT.md) · [材质包](docs/materials.md)
+[开发进度与文档索引](docs/refactor/progress.md) · [性能优化记录](docs/refactor/results/performance-optimization.md) · [开发原则](AGENT.md) · [材质包](docs/materials.md)
 
 一个用 Rust、wgpu 和 winit 构建的桌面体素世界。**游戏模式**随玩家移动加载区块；**地形预览**一次性生成有边界的世界，适合从高处比较地貌、种子和采样精度。
 
@@ -72,7 +72,7 @@ cargo run --release -- list
 
 ### 截图自动验收
 
-`capture --converge-frame --wait 30` 等待地形连续 10 帧稳定。流式模式会等待区块、植被和远景摘要就绪，并检查具备完整邻居的近景聚簇是否已提交。预览模式检查整个预览范围。两种模式都检查几何版本及已提交网格的水平覆盖。超时会保存诊断 PNG 并以非零状态退出。
+`capture --converge-frame --wait 30` 等待地形连续 10 帧稳定。流式模式会等待区块、植被、远景摘要和延后的瓦片接缝刷新就绪，并检查具备完整邻居的近景聚簇是否已提交。预览模式检查整个预览范围。两种模式都检查几何版本及已提交网格的水平覆盖。超时会保存诊断 PNG 并以非零状态退出。
 
 日志中的 `drawable_blocks`、`empty_blocks`、`missing_blocks` 按聚簇和瓦片的水平投影面积计数，单位为方块平方，包含视锥外的目标区域。`pending_mesh` 统计可建网但仍未提交或排队上传的聚簇，`pending_upload` 统计待上传聚簇和等待重试的远景批次。网格内部裂缝仍需看截图或深度图。只验收远景摘要时使用 `--converge`，两个选项互斥。
 
@@ -127,7 +127,7 @@ cargo run --release -- capture --map grass-parallax --time 940 --output captures
 cargo run --release -- capture --map grass-parallax --time noon --output captures/noon.png
 ```
 
-`--camera` 是 `x,y,z,yaw,pitch`（方块 + 度），省略时用固定场景/预览的默认相机；`--wait` 默认 2 秒，`--resolution` 默认 1280×720，`--output` 默认 `captures/capture.png`，`--time` 固定太阳时刻（支持 `day`、`noon`、`sunset`、`night`、`midnight`、`sunrise` 或 0–1800 秒）。固定地图默认按场景的 `preview` 标记选择预览模式，也可以用 `--mode play` 强制流式加载。加 `--converge` 时 `capture` 等待远景瓦片收敛，`--wait` 作为超时时间；日志会报告期望/就绪/待办瓦片、粗覆盖、目标覆盖、最大误差和未完成列表，超时不会写出正常退出。`capture` 还会输出共享池 used/peak/碎片/页数，以及主线程提交 P95、draw 数和页绑定次数。
+`--camera` 是 `x,y,z,yaw,pitch`（方块 + 度），省略时用固定场景/预览的默认相机；`--wait` 默认 2 秒，`--resolution` 默认 1280×720，`--output` 默认 `captures/capture.png`，`--time` 固定太阳时刻（支持 `day`、`noon`、`sunset`、`night`、`midnight`、`sunrise` 或 0–1800 秒）。固定地图默认按场景的 `preview` 标记选择预览模式，也可以用 `--mode play` 强制流式加载。加 `--converge` 时 `capture` 等待远景瓦片与接缝收敛，`--wait` 作为超时时间；日志会报告期望/就绪/待办瓦片、粗覆盖、目标覆盖、最大误差和未完成列表，超时不会写出正常退出。`capture` 还会输出共享池 used/peak/碎片/页数，以及主线程提交 P95、draw 数和页绑定次数。
 
 ## 携带材质的发行包
 
@@ -186,12 +186,22 @@ cargo run --release -- preview --size 4x --seed 42 --generation-step 1
 | 操作 | 地形预览 | 游戏模式 |
 | --- | --- | --- |
 | 左键 / 鼠标移动 | 抓取光标 / 环视 | 同左 |
-| WASD | 自由移动，也支持方向键；持续移动 3 秒从游戏基础飞行速度加速到 10 倍，松开停下后重置 | 移动；滑翔时 A/D 滚转 |
-| Space / 左 Shift | 上升 / 下降，同样随持续移动加速 | Space 随移动状态跳跃或展翼；自由飞行时左 Shift 下降、左 Ctrl 加速 |
+| WASD | 自由移动，也支持方向键；持续移动 3 秒从游戏基础飞行速度加速到 10 倍，松开停下后重置 | 行走和自由飞行时移动；鞘翅滑翔只由鼠标朝向控制，A/D 不再滚转 |
+| Space / 左 Shift | 上升 / 下降，同样随持续移动加速 | Space 跳跃；下落或自由飞行时按 Space 展开鞘翅；双击 Space 进入自由飞行；Shift 下降或游泳下潜 |
 | Home / R | 回到低空起点 / 生成新的随机地图 | — |
 | F3 / Esc | 显隐提示 / 打开或关闭暂停菜单 | 显隐调试面板 / 打开或关闭暂停菜单 |
-| F4 | — | 切换快照视角，检查冻结的世界和剔除结果 |
+| F4 | — | 从当前第一人称相机进入游离视角；退出后不保留旧观察点，角色移动后再次按 F4 会复制新的当前位置和朝向 |
 | T 或 / | 打开指令输入条 | 同左 |
+
+鞘翅滑翔使用 Java 原版 20 TPS 运动公式：水平动量按 90% 旧方向 + 10% 视线水平投影混合，俯冲把下落速度转为前进速度，抬头把水平速度转成升力并损失速度，急转会掉速。A/D 不产生滚转，右键不提供推进；落地、撞墙或入水后收翼恢复行走。
+
+F4 游离视角用于检查第一人称帧实际提交了哪些几何：进入时锁存该帧的视锥、Hi-Z 遮挡、背面判定、植被和排序结果，世界网格及环境时间同时冻结。游离相机只更换观察矩阵，不能重新运行视锥或 Hi-Z 剔除；退出后的下一次 F4 会从新的当前视角重新锁存提交集合。
+
+### 世界加载与缓存
+
+Play 模式进入世界时会先显示加载界面：按 `detail` 半径和三圈安全边距完成出生点附近的全精度区块，并建好留出边界余量的近景网格；命名存档还会等待缓存写入完成。加载完成前不接收移动和视角输入，进入游戏后当前位置地形已经可直接绘制，外层可见范围继续在后台补齐。
+
+命名世界的出生点区块会写入 `worlds/<名字>/<缓存身份>/regions/`。再次进入同一世界时优先从这些区域文件读取；加载界面会在命中缓存时显示 `READING SAVED TERRAIN CACHE`，日志记录缓存命中、未命中数量和加载耗时。
 
 ## 游戏内指令
 

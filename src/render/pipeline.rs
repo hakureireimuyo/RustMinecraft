@@ -23,18 +23,32 @@ pub const SCENE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 // 主场景使用多重采样。阴影贴图、云层和后处理保持单采样。
 pub(super) fn scene_samples() -> u32 {
     static SAMPLES: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *SAMPLES.get_or_init(|| if std::env::var_os("MC_NO_MSAA").is_some() { 1 } else { 4 })
+    *SAMPLES.get_or_init(|| {
+        if std::env::var_os("MC_NO_MSAA").is_some() {
+            1
+        } else {
+            4
+        }
+    })
 }
 
 fn scene_multisample() -> wgpu::MultisampleState {
-    wgpu::MultisampleState { count: scene_samples(), ..Default::default() }
+    wgpu::MultisampleState {
+        count: scene_samples(),
+        ..Default::default()
+    }
 }
 
 // 单采样的 textureLoad 最后一项为 mip 层，多采样时为覆盖样本下标。
 pub(super) fn scene_shader(source: &str) -> wgpu::ShaderSource<'static> {
     let samples = scene_samples();
-    let depth = if samples == 1 { "texture_depth_2d" } else { "texture_depth_multisampled_2d" };
-    let shader = format!("alias SceneDepth = {depth};\nconst SCENE_SAMPLES = {samples}i;\n{source}");
+    let depth = if samples == 1 {
+        "texture_depth_2d"
+    } else {
+        "texture_depth_multisampled_2d"
+    };
+    let shader =
+        format!("alias SceneDepth = {depth};\nconst SCENE_SAMPLES = {samples}i;\n{source}");
     wgpu::ShaderSource::Wgsl(shader.into())
 }
 
@@ -61,7 +75,6 @@ pub struct ChunkPipelines {
     /// 下标 = `RenderMode as usize`
     pipelines: Vec<wgpu::RenderPipeline>,
     snapshot_pipelines: Vec<wgpu::RenderPipeline>,
-    culls_backfaces: Vec<bool>,
 }
 
 impl ChunkPipelines {
@@ -72,10 +85,6 @@ impl ChunkPipelines {
     pub fn get_snapshot(&self, mode: RenderMode) -> &wgpu::RenderPipeline {
         &self.snapshot_pipelines[mode as usize]
     }
-
-    pub fn culls_backfaces(&self, mode: RenderMode) -> bool {
-        self.culls_backfaces[mode as usize]
-    }
 }
 
 pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
@@ -84,8 +93,10 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
         .create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("chunk-shader"),
             source: scene_shader(concat!(
-                include_str!("../../shaders/lighting.wgsl"), "\n",
-                include_str!("../../shaders/chunk.wgsl"), "\n",
+                include_str!("../../shaders/lighting.wgsl"),
+                "\n",
+                include_str!("../../shaders/chunk.wgsl"),
+                "\n",
                 include_str!("../../shaders/material.wgsl")
             )),
         });
@@ -149,14 +160,22 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
             ],
         });
 
-    let vegetation_shader = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    let vegetation_shader = gpu
+        .device
+        .create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("vegetation-shader"),
-        source: wgpu::ShaderSource::Wgsl(concat!(
-            include_str!("../../shaders/lighting.wgsl"), "\n",
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(
+                    include_str!("../../shaders/lighting.wgsl"),
+                    "\n",
             include_str!("../../shaders/vegetation.wgsl")
-        ).into()),
+                )
+                .into(),
+            ),
     });
-    let vegetation_layout = gpu.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+    let vegetation_layout = gpu
+        .device
+        .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("vegetation-instance-layout"),
         entries: &[wgpu::BindGroupLayoutEntry {
             binding: 0,
@@ -170,12 +189,20 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
         }],
     });
     let make_vegetation = |entry, shadow| {
-        let vegetation_pipeline_layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let vegetation_pipeline_layout =
+            gpu.device
+                .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("vegetation-pipeline-layout"),
-            bind_group_layouts: &[Some(&globals_layout), Some(&vegetation_layout), None, shadow],
+                    bind_group_layouts: &[
+                        Some(&globals_layout),
+                        Some(&vegetation_layout),
+                        None,
+                        shadow,
+                    ],
             immediate_size: 0,
         });
-        gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        gpu.device
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("vegetation-pipeline"),
             layout: Some(&vegetation_pipeline_layout),
             vertex: wgpu::VertexState {
@@ -219,31 +246,44 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
     let classic_vegetation = make_vegetation("fs_classic", None);
 
     let texture_entry = |binding| wgpu::BindGroupLayoutEntry {
-        binding, visibility: wgpu::ShaderStages::FRAGMENT,
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
         ty: wgpu::BindingType::Texture {
             sample_type: wgpu::TextureSampleType::Float { filterable: true },
-            view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false,
-        }, count: None,
+            view_dimension: wgpu::TextureViewDimension::D2Array,
+            multisampled: false,
+        },
+        count: None,
     };
-    let atlas_layout = gpu.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+    let atlas_layout = gpu
+        .device
+        .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("block-material-layout"),
         entries: &[
             texture_entry(0),
             wgpu::BindGroupLayoutEntry {
-                binding: 1, visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None,
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
             },
-            texture_entry(2), texture_entry(3),
+                texture_entry(2),
+                texture_entry(3),
             wgpu::BindGroupLayoutEntry {
-                binding: 4, visibility: wgpu::ShaderStages::VERTEX,
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::VERTEX,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Storage { read_only: true },
-                    has_dynamic_offset: false, min_binding_size: None,
-                }, count: None,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
             },
             wgpu::BindGroupLayoutEntry {
-                binding: 5, visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None,
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
             },
         ],
     });
@@ -331,7 +371,9 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
             cache: None,
         });
 
-    let water_depth_layout = gpu.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+    let water_depth_layout =
+        gpu.device
+            .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("water-depth-layout"),
         entries: &[wgpu::BindGroupLayoutEntry {
             binding: 2,
@@ -344,7 +386,9 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
             count: None,
         }],
     });
-    let cloud_layout = gpu.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+    let cloud_layout = gpu
+        .device
+        .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("cloud-layer-layout"),
         entries: &[
             wgpu::BindGroupLayoutEntry {
@@ -366,12 +410,15 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
         ],
     });
     let sky_pass = |entry: &str, layouts: &[Option<&wgpu::BindGroupLayout>], depth: bool, blend| {
-        let layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let layout = gpu
+            .device
+            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some(entry),
             bind_group_layouts: layouts,
             immediate_size: 0,
         });
-        gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        gpu.device
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(entry),
             layout: Some(&layout),
             vertex: wgpu::VertexState {
@@ -388,7 +435,11 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
-            multisample: if depth { scene_multisample() } else { Default::default() },
+                multisample: if depth {
+                    scene_multisample()
+                } else {
+                    Default::default()
+                },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
                 entry_point: Some(entry),
@@ -404,15 +455,22 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
         })
     };
     let sky_pipeline = sky_pass(
-        "fs_sky", &[Some(&globals_layout)], true, wgpu::BlendState::REPLACE,
+        "fs_sky",
+        &[Some(&globals_layout)],
+        true,
+        wgpu::BlendState::REPLACE,
     );
     let cloud_pipeline = sky_pass(
-        "fs_clouds", &[Some(&globals_layout), None, None, Some(&water_depth_layout)],
-        false, wgpu::BlendState::REPLACE,
+        "fs_clouds",
+        &[Some(&globals_layout), None, None, Some(&water_depth_layout)],
+        false,
+        wgpu::BlendState::REPLACE,
     );
     let cloud_composite = sky_pass(
-        "fs_composite_clouds", &[Some(&globals_layout), Some(&cloud_layout)],
-        false, wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+        "fs_composite_clouds",
+        &[Some(&globals_layout), Some(&cloud_layout)],
+        false,
+        wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
     );
 
     let layout = gpu
@@ -428,17 +486,33 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
             immediate_size: 0,
         });
 
-    let unlit_layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+    let unlit_layout = gpu
+        .device
+        .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("chunk-no-shadow-layout"),
-        bind_group_layouts: &[Some(&globals_layout), Some(&atlas_layout), Some(&cluster_layout)],
+            bind_group_layouts: &[
+                Some(&globals_layout),
+                Some(&atlas_layout),
+                Some(&cluster_layout),
+            ],
         immediate_size: 0,
     });
-    let classic_pipeline = |cull| create_mode_pipeline(
-        &gpu.device, &shader, &unlit_layout, "fs_classic", Some(RenderMode::Textured), false, cull,
-    );
+    let classic_pipeline = |cull| {
+        create_mode_pipeline(
+            &gpu.device,
+            &shader,
+            &unlit_layout,
+            "fs_classic",
+            Some(RenderMode::Textured),
+            false,
+            cull,
+        )
+    };
     let classic = classic_pipeline(true);
     let classic_snapshot = classic_pipeline(false);
-    let water_layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+    let water_layout = gpu
+        .device
+        .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("water-pipeline-layout"),
         bind_group_layouts: &[
             Some(&globals_layout),
@@ -449,18 +523,27 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
         immediate_size: 0,
     });
     let water_pipeline = create_mode_pipeline(
-        &gpu.device, &shader, &water_layout, "fs_water", None, false, false,
+        &gpu.device,
+        &shader,
+        &water_layout,
+        "fs_water",
+        None,
+        false,
+        false,
     );
     let mut pipelines = Vec::with_capacity(RenderMode::ALL.len());
     let mut snapshot_pipelines = Vec::with_capacity(RenderMode::ALL.len());
-    let mut culls_backfaces = Vec::with_capacity(RenderMode::ALL.len());
     for mode in RenderMode::ALL {
         // 线框需要设备支持；不支持时自动退回填充模式
         let wireframe = mode.is_wireframe() && gpu.supports_wireframe;
         if mode.is_wireframe() && !gpu.supports_wireframe {
             log::warn!("设备不支持 POLYGON_MODE_LINE，线框模式将退化为填充模式");
         }
-        let mode_layout = if mode == RenderMode::Textured { &layout } else { &unlit_layout };
+        let mode_layout = if mode == RenderMode::Textured {
+            &layout
+        } else {
+            &unlit_layout
+        };
         pipelines.push(create_mode_pipeline(
             &gpu.device,
             &shader,
@@ -479,10 +562,9 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
             wireframe,
             false,
         ));
-        culls_backfaces.push(!wireframe);
     }
 
-    log::info!("已创建 {} 条常规与快照视角渲染管线", pipelines.len());
+    log::info!("已创建 {} 条实时与快照地形渲染管线", pipelines.len());
 
     ChunkPipelines {
         globals_layout,
@@ -503,7 +585,6 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
         water_pipeline,
         pipelines,
         snapshot_pipelines,
-        culls_backfaces,
     }
 }
 

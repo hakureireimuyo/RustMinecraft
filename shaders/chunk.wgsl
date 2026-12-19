@@ -110,7 +110,7 @@ fn vs_main(in: VertexInput, @builtin(instance_index) instance_index: u32) -> Ver
     if globals.snapshot_face_camera.w > 0.5
         && dot(normal, globals.snapshot_face_camera.xyz - world) <= 0.0
     {
-        // Keep the source camera's backface result frozen while the observer moves.
+        // F4 快照固定源提交帧的背面结果；游离相机只改变观察矩阵。
         out.clip_position = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     }
     out.normal = normal;

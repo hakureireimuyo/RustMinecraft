@@ -121,6 +121,38 @@
     }
 
     #[test]
+    fn free_observer_depth_is_classified_by_the_same_current_camera() {
+        let free = Camera::new(Vec3::new(20.0, 10.0, 0.0), 0.0, 0.0);
+        let player = Camera::new(Vec3::ZERO, 0.0, 0.0);
+        let size = (160, 90);
+        let aspect = size.0 as f32 / size.1 as f32;
+        let vp = free.view_proj_relative(free.anchor(), aspect);
+        let wall = vp.project_point3(Vec3::new(0.0, 0.0, -16.0)).z;
+        let tiles = vec![[wall; 2]; 20 * 12];
+        let levels = pyramid(20, 12, tiles);
+        let min = Vec3::new(-0.5, -0.5, -32.0);
+        let max = Vec3::new(0.5, 0.5, -31.0);
+        let cone = SightCone::new(&free, size.1);
+        let r2 = hidden_radius_squared(&levels, size, vp, min, max, cone)
+            .expect("the box behind the wall is occluded from the free camera");
+        let snapshot = Snapshot {
+            eye: free.position,
+            radii_squared: HashMap::from([([[-32, 0, -32], [-31, 1, -31]], r2)]),
+            classify_ms: 0.0,
+            camera: Some(CameraBinding::new(&free, size)),
+            geometry_generation: 3,
+        };
+        assert!(snapshot.matches(&free, size, 3));
+        assert!(snapshot.hides(&[[-32, 0, -32], [-31, 1, -31]], 0.0));
+
+        // 原第一人称投影与这张深度图不对应，不能再参与游离视角的遮挡判定。
+        let player_vp = player.view_proj_relative(free.anchor(), aspect);
+        assert_ne!(player_vp, vp);
+        let player_r2 = hidden_radius_squared(&levels, size, player_vp, min, max, cone);
+        assert_ne!(player_r2, Some(r2));
+    }
+
+    #[test]
     fn cave_opening_only_exposes_sections_whose_tiles_overlap_it() {
         let mut tiles = vec![[0.25; 2]; 17 * 11];
         for row in tiles.chunks_exact_mut(17) {

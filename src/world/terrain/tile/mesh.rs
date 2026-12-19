@@ -50,7 +50,7 @@ pub fn build_tile_mesh(summary: &TileSummary) -> TileMesh {
 }
 
 /// 每行一个位图。只有已提交的近景才能裁掉回退父瓦片的对应单元。
-#[derive(Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct NearMask([u32; TILE_SAMPLE_CELLS]);
 
 impl NearMask {

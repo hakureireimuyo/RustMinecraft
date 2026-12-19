@@ -28,7 +28,13 @@ fn save_frame(renderer: &Renderer, gpu: &GpuContext, path: &std::path::Path) -> 
     if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
     }
-    image::save_buffer(path, &pixels, width, height, image::ExtendedColorType::Rgba8)
+    image::save_buffer(
+        path,
+        &pixels,
+        width,
+        height,
+        image::ExtendedColorType::Rgba8,
+    )
         .map_err(|err| format!("写入 {} 失败: {err}", path.display()))
 }
 
@@ -131,20 +137,14 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
         );
     }
     let far_radius = crate::config::far_radius_blocks().unwrap_or_else(|| {
-        crate::world::terrain::tile::far_view_radius_blocks(
-            renderer.layout().distance_blocks(),
-        )
+        crate::world::terrain::tile::far_view_radius_blocks(renderer.layout().distance_blocks())
     });
     if let Some(profile) = preview {
         renderer.bake_preview(&gpu, &world, profile.size, camera.position);
     } else {
-        camera.zfar = renderer
-            .layout()
-            .zfar_blocks(world.height())
-            .max(crate::world::terrain::tile::far_zfar_blocks(
-                far_radius,
-                world.height(),
-            ));
+        camera.zfar = renderer.layout().zfar_blocks(world.height()).max(
+            crate::world::terrain::tile::far_zfar_blocks(far_radius, world.height()),
+        );
     }
 
     log::info!(
@@ -199,7 +199,9 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
             );
             renderer.update_tiles(&gpu, &mut world, &camera, far_radius);
             let (detail, summary) = crate::render::vegetation::view_radii(
-                layout.distance_blocks(), far_radius, renderer.visibility_blocks(renderer.time()),
+                layout.distance_blocks(),
+                far_radius,
+                renderer.visibility_blocks(renderer.time()),
             );
             world.vegetation_mut().advance_view(
                 crate::world::vegetation::WorldXZ::new(camera.position.x, camera.position.z),
@@ -214,15 +216,12 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
                 .vegetation()
                 .published_instances()
                 .flat_map(|(_, instances)| instances.iter()),
-            world
-                .vegetation()
-                .summaries()
-                .map(|(_, summary)| summary),
+            world.vegetation().summaries().map(|(_, summary)| summary),
             |x, z| world.ground_height_at(x, z),
         );
         renderer.update_vegetation(&gpu, &vegetation_plan);
         let submit_started = Instant::now();
-        renderer.render(&mut gpu, &camera, UiFrame::default(), None);
+        renderer.render(&mut gpu, &camera, UiFrame::default());
         submit_samples.push(submit_started.elapsed().as_secs_f32() * 1000.0);
         frames += 1;
         if flight_frame == 0 && capture.converge_frame {
@@ -230,7 +229,8 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
                 || (world.pending_count() == 0
                     && world.vegetation().pending_count() == 0
                     && world.vegetation().active_count() == 0
-                    && world.tile_scheduler().convergence_status(0).converged);
+                    && world.tile_scheduler().convergence_status(0).converged
+                    && renderer.tile_neighbors_settled());
             let expired = Instant::now() >= deadline;
             if ready || expired {
                 let coverage = renderer.frame_coverage(&world, chunk_at(&camera), preview);
@@ -238,8 +238,14 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
                 if frame_complete || expired || Instant::now() >= deadline {
                     log::info!(
                         "capture 完整画面: converged={} stable={}/{} drawable_blocks={} empty_blocks={} missing_blocks={} pending_mesh={} pending_upload={}",
-                        frame_complete, stability.frames, STABLE_FRAMES, coverage.drawable,
-                        coverage.empty, coverage.missing, coverage.pending_mesh, coverage.pending_upload
+                        frame_complete,
+                        stability.frames,
+                        STABLE_FRAMES,
+                        coverage.drawable,
+                        coverage.empty,
+                        coverage.missing,
+                        coverage.pending_mesh,
+                        coverage.pending_upload
                     );
                     if !frame_complete {
                         break;
@@ -252,7 +258,10 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
                 continue;
             }
         } else if flight_frame == 0 && capture.converge && preview.is_none() {
-            if frames >= 2 && world.tile_scheduler().convergence_status(0).converged {
+            if frames >= 2
+                && world.tile_scheduler().convergence_status(0).converged
+                && renderer.tile_neighbors_settled()
+            {
                 converged = true;
             } else if frames >= 2 && Instant::now() >= deadline {
                 break;
@@ -269,8 +278,13 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
                 save_frame(&renderer, &gpu, &path)?;
             }
             let coverage = renderer.frame_coverage(&world, chunk_at(&camera), preview);
-            log::info!("flight t={second} x={} missing_blocks={} pending_mesh={} pending_upload={}",
-                camera.position.x, coverage.missing, coverage.pending_mesh, coverage.pending_upload);
+            log::info!(
+                "flight t={second} x={} missing_blocks={} pending_mesh={} pending_upload={}",
+                camera.position.x,
+                coverage.missing,
+                coverage.pending_mesh,
+                coverage.pending_upload
+            );
         }
         if flight_frame == 2 * turn {
             break;
@@ -312,11 +326,17 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
         "capture pools: cluster used={} peak={} frag={:.3} pages={} | tile used={} peak={} frag={:.3} pages={}",
         cluster_pool.vertices.used_bytes + cluster_pool.indices.used_bytes,
         cluster_pool.vertices.peak_used_bytes + cluster_pool.indices.peak_used_bytes,
-        cluster_pool.vertices.fragmentation.max(cluster_pool.indices.fragmentation),
+        cluster_pool
+            .vertices
+            .fragmentation
+            .max(cluster_pool.indices.fragmentation),
         cluster_pool.vertices.page_count + cluster_pool.indices.page_count,
         tile_pool.vertices.used_bytes + tile_pool.indices.used_bytes,
         tile_pool.vertices.peak_used_bytes + tile_pool.indices.peak_used_bytes,
-        tile_pool.vertices.fragmentation.max(tile_pool.indices.fragmentation),
+        tile_pool
+            .vertices
+            .fragmentation
+            .max(tile_pool.indices.fragmentation),
         tile_pool.vertices.page_count + tile_pool.indices.page_count,
     );
     let tiles = world.tile_scheduler();
@@ -409,7 +429,10 @@ fn chunk_at(camera: &Camera) -> ChunkPos {
 #[test]
 fn frame_convergence_requires_consecutive_ready_frames_with_same_geometry() {
     let mut stability = FrameStability::default();
-    let mut coverage = crate::render::FrameCoverage { drawable: 4096, ..Default::default() };
+    let mut coverage = crate::render::FrameCoverage {
+        drawable: 4096,
+        ..Default::default()
+    };
     for _ in 1..STABLE_FRAMES {
         assert!(!stability.observe(&coverage, true));
     }

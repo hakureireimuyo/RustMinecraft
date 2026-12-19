@@ -19,7 +19,7 @@ pub struct Globals {
     pub camera_pos_far: [f32; 4],
     /// xyz = 相机世界整数锚点，w = 谷雾基准海拔。
     pub camera_anchor: [i32; 4],
-    /// xyz = 快照源相机相对锚点的位置，w = 是否固定该相机的背面判定。
+    /// F4 快照源相机相对当前渲染锚点的位置；w=1 时固定该相机的背面判定，实时帧为 0。
     pub snapshot_face_camera: [f32; 4],
     /// 谷雾强度、云量偏移、阴天程度、黄昏权重。
     pub weather: [f32; 4],

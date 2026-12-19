@@ -87,6 +87,48 @@ fn parent_stays_drawable_until_all_children_publish() {
 }
 
 #[test]
+fn selection_revision_only_advances_when_a_tile_group_becomes_drawable() {
+    let mut scheduler = TileScheduler::new(source(42), identity(42));
+    scheduler.use_manual();
+    scheduler.set_limits(TileLimits {
+        max_in_flight: 512,
+        max_reserved_bytes: 32 * 1024 * 1024,
+        max_apply_per_frame: 512,
+        max_tasks_per_frame: 512,
+    });
+    assert!(scheduler.advance_view(config([32.0, 24.0, 32.0], 257.0), deadline()));
+    let roots: Vec<_> = std::iter::from_fn(|| scheduler.take_manual_job()).collect();
+    for job in roots {
+        scheduler.deliver_manual_result(execute_result(job));
+    }
+    scheduler.advance(deadline());
+
+    let children = TileKey::new(1, 0, 0).children().unwrap();
+    let mut child_jobs: Vec<_> = std::iter::from_fn(|| scheduler.take_manual_job())
+        .filter(|job| children.contains(&job.key))
+        .collect();
+    assert!(child_jobs.len() >= 4);
+    let before = scheduler.selection_revision();
+    for child in &children[..3] {
+        let index = child_jobs
+            .iter()
+            .position(|job| job.key == *child)
+            .expect("子摘要任务");
+        let job = child_jobs.remove(index);
+        scheduler.deliver_manual_result(execute_result(job));
+        scheduler.advance(deadline());
+        assert_eq!(scheduler.selection_revision(), before);
+    }
+    let last = child_jobs
+        .into_iter()
+        .find(|job| job.key == children[3])
+        .expect("最后一个子摘要任务");
+    scheduler.deliver_manual_result(execute_result(last));
+    scheduler.advance(deadline());
+    assert_eq!(scheduler.selection_revision(), before + 1);
+}
+
+#[test]
 fn late_results_after_source_switch_never_publish() {
     let mut scheduler = TileScheduler::new(source(42), identity(42));
     scheduler.use_manual();

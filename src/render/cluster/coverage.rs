@@ -26,6 +26,34 @@ impl FrameCoverage {
 }
 
 impl Renderer {
+    /// 出生点附近近景聚簇的建网与上传进度；存在有效网格或明确为空的聚簇都算就绪。
+    pub(crate) fn cluster_region_progress(
+        &self,
+        center: ChunkPos,
+        detail_radius_blocks: i32,
+    ) -> (usize, usize) {
+        let center = ClusterPos::from_chunk(center);
+        let radius = detail_radius_blocks.max(0) as f32;
+        let rings = (detail_radius_blocks.max(0) / CLUSTER_WIDTH as i32).max(1);
+        let (mut ready, mut total) = (0usize, 0usize);
+        for dz in -rings..=rings {
+            for dx in -rings..=rings {
+                let cp = ClusterPos {
+                    x: center.x + dx,
+                    z: center.z + dz,
+                };
+                if crate::lod::cluster_ring_distance_blocks((cp.x, cp.z), (center.x, center.z))
+                    > radius
+                {
+                    continue;
+                }
+                total += 1;
+                ready += usize::from(self.clusters.contains_key(&cp));
+            }
+        }
+        (ready, total)
+    }
+
     /// 只供离屏验收调用。按世界水平投影面积统计，包含视锥外的目标根瓦片。
     pub(crate) fn frame_coverage(
         &self,
@@ -55,13 +83,19 @@ impl Renderer {
 
         // 圆形需求边缘可能只加载了聚簇的一部分。仅完整拥有一圈邻居时要求近景建网。
         let radius = near_cluster_coverage_blocks(self.layout().distance_blocks());
-        let queued: HashSet<_> = self.pending_uploads.iter().map(|upload| upload.cp).collect();
+        let queued: HashSet<_> = self
+            .pending_uploads
+            .iter()
+            .map(|upload| upload.cp)
+            .collect();
         nearest_ready_cluster(ClusterPos::from_chunk(center), radius, |cp| {
             if !self.clusters.contains_key(&cp) && !queued.contains(&cp) {
                 let first = cp.first_chunk();
                 let ready = (-1..=CLUSTER_CHUNKS).all(|z| {
                     (-1..=CLUSTER_CHUNKS).all(|x| {
-                        world.slot(ChunkPos::new(first.x + x, first.z + z)).is_some()
+                        world
+                            .slot(ChunkPos::new(first.x + x, first.z + z))
+                            .is_some()
                     })
                 });
                 if ready {
@@ -80,7 +114,10 @@ impl Renderer {
                 let [x, z] = key.origin();
                 let cp = ClusterPos::from_chunk(ChunkPos::from_block(x, z));
                 // 与 frame.rs 的绘制集合一致。等待新网格时旧聚簇仍覆盖地面。
-                let drawn = self.clusters.get(&cp).and_then(Option::as_ref)
+                let drawn = self
+                    .clusters
+                    .get(&cp)
+                    .and_then(Option::as_ref)
                     .or_else(|| self.retired.get(&cp));
                 match drawn {
                     Some(mesh) if mesh.mesh.index_count > 0 => {
@@ -97,7 +134,10 @@ impl Renderer {
             if let Some(tile) = self.tile_meshes.get(&key) {
                 if tile.mesh.index_count > 0 {
                     report.drawable += area;
-                } else if scheduler.published(key).is_some_and(|summary| summary.max_solid == 0) {
+                } else if scheduler
+                    .published(key)
+                    .is_some_and(|summary| summary.max_solid == 0)
+                {
                     report.empty += area;
                 } else {
                     report.missing += area;
