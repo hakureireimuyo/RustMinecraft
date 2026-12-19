@@ -42,6 +42,8 @@ pub(super) struct VegetationDraw {
     pub start: u32,
     pub count: u32,
     pub vertices: u32,
+    pub min_bounds: [f32; 3],
+    pub max_bounds: [f32; 3],
 }
 
 pub(crate) use clock::DAY_CYCLE_SECONDS;

@@ -20,6 +20,9 @@ pub const PROXY_MAX_DISTANCE: f32 = 512.0;
 pub const COVERAGE_MAX_DISTANCE: f32 = 2048.0;
 pub const MACRO_MAX_DISTANCE: f32 = 8192.0;
 pub const PROXY_CELL_BLOCKS: f32 = 8.0;
+pub const SPATIAL_CELL_BLOCKS: f32 = 32.0;
+const CROSS_SPATIAL_CELL_BLOCKS: f32 = 64.0;
+const PROXY_SPATIAL_CELL_BLOCKS: f32 = 128.0;
 pub const INSTANCE_STRIDE_BYTES: u64 = 48;
 
 pub fn view_radii(distance: i32, far: f32, visibility: f32) -> (f32, f32) {
@@ -61,11 +64,13 @@ pub struct PlantGpu {
     pub motion: [f32; 4],
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VegetationDrawRange {
     pub start: u32,
     pub count: u32,
     pub vertices: u32,
+    pub min_bounds: [f32; 3],
+    pub max_bounds: [f32; 3],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -93,6 +98,8 @@ pub struct PlantDrawInstance {
 pub struct VegetationBatch {
     pub key: VegetationBatchKey,
     pub instances: Vec<PlantDrawInstance>,
+    pub min_bounds: [f32; 3],
+    pub max_bounds: [f32; 3],
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -161,6 +168,8 @@ impl VegetationPlan {
                 start,
                 count: (gpu.len() as u32).saturating_sub(start),
                 vertices: batch.key.lod.vertices(),
+                min_bounds: batch.min_bounds,
+                max_bounds: batch.max_bounds,
             });
         }
         (gpu, draws)
@@ -195,13 +204,50 @@ pub fn plant_bounds(instance: &PlantInstance, base_y: f32) -> (Vec3, Vec3) {
     )
 }
 
+fn spatial_cell(lod: VegetationLod, x: f32, z: f32) -> (i32, i32) {
+    let size = match lod {
+        VegetationLod::Single => SPATIAL_CELL_BLOCKS,
+        VegetationLod::CrossQuad => CROSS_SPATIAL_CELL_BLOCKS,
+        _ => PROXY_SPATIAL_CELL_BLOCKS,
+    };
+    ((x / size).floor() as i32, (z / size).floor() as i32)
+}
+
+fn draw_bounds(instance: &PlantDrawInstance, lod: VegetationLod) -> (Vec3, Vec3) {
+    let proxy_scale = if lod == VegetationLod::ClusterProxy {
+        f32::from(instance.represented.max(1)).sqrt().clamp(1.0, 3.0)
+    } else {
+        1.0
+    };
+    let radius = (0.28 + 0.16 * instance.scale) * proxy_scale;
+    let sway = 0.12 * instance.height;
+    let reach = radius + sway;
+    let [x, y, z] = instance.position;
+    (
+        Vec3::new(x - reach, y, z - reach),
+        Vec3::new(x + reach, y + instance.height, z + reach),
+    )
+}
+
+fn batch_bounds(lod: VegetationLod, instances: &[PlantDrawInstance]) -> ([f32; 3], [f32; 3]) {
+    let mut min = Vec3::splat(f32::INFINITY);
+    let mut max = Vec3::splat(f32::NEG_INFINITY);
+    for instance in instances {
+        let (lo, hi) = draw_bounds(instance, lod);
+        min = min.min(lo);
+        max = max.max(hi);
+    }
+    (min.to_array(), max.to_array())
+}
+
 pub fn plan_view<'a>(
     eye: Vec3,
     instances: impl IntoIterator<Item = &'a PlantInstance>,
     summaries: impl IntoIterator<Item = &'a VegetationSummary>,
     ground_y: impl Fn(f32, f32) -> Option<f32>,
 ) -> VegetationPlan {
-    let mut batches: BTreeMap<VegetationBatchKey, Vec<PlantDrawInstance>> = BTreeMap::new();
+    let mut batches: BTreeMap<(VegetationBatchKey, i32, i32), Vec<PlantDrawInstance>> =
+        BTreeMap::new();
     let mut proxy_cells: BTreeMap<(Species, i32, i32), (PlantDrawInstance, u16, f32, [f32; 3])> =
         BTreeMap::new();
 
@@ -258,25 +304,20 @@ pub fn plan_view<'a>(
             }
             continue;
         }
-        let key = VegetationBatchKey {
-            lod,
-            species: instance.key.species,
-            variant: instance.variant,
-            material: 0,
-        };
+        let (cell_x, cell_z) = spatial_cell(lod, x, z);
+        let key = (
+            VegetationBatchKey {
+                lod,
+                species: instance.key.species,
+                variant: instance.variant,
+                material: 0,
+            },
+            cell_x,
+            cell_z,
+        );
         batches.entry(key).or_default().push(draw);
     }
 
-    for (key, instances) in batches.iter_mut() {
-        if matches!(
-            key.lod,
-            VegetationLod::Single | VegetationLod::CrossQuad
-        ) {
-            instances.sort_by_key(|instance| instance.stable_id);
-        }
-    }
-
-    let mut proxy_batches: BTreeMap<VegetationBatchKey, Vec<PlantDrawInstance>> = BTreeMap::new();
     for ((species, _, _), (mut draw, count, height_sum, color_sum)) in proxy_cells {
         let count = count.max(1);
         draw.represented = count;
@@ -284,29 +325,42 @@ pub fn plan_view<'a>(
         for channel in 0..3 {
             draw.color[channel] = color_sum[channel] / f32::from(count);
         }
-        let key = VegetationBatchKey {
-            lod: VegetationLod::ClusterProxy,
-            species,
-            variant: 0,
-            material: 0,
-        };
-        proxy_batches.entry(key).or_default().push(draw);
-    }
-    for (key, mut instances) in proxy_batches {
-        instances.sort_by_key(|instance| instance.stable_id);
-        batches.insert(key, instances);
+        let (cell_x, cell_z) = spatial_cell(
+            VegetationLod::ClusterProxy,
+            draw.position[0],
+            draw.position[2],
+        );
+        let key = (
+            VegetationBatchKey {
+                lod: VegetationLod::ClusterProxy,
+                species,
+                variant: 0,
+                material: 0,
+            },
+            cell_x,
+            cell_z,
+        );
+        batches.entry(key).or_default().push(draw);
     }
 
     let mut batches: Vec<_> = batches
         .into_iter()
-        .map(|(key, mut instances)| {
-            if matches!(key.lod, VegetationLod::ClusterProxy) {
-                instances.sort_by_key(|instance| instance.stable_id);
-            }
-            VegetationBatch { key, instances }
+        .map(|((key, cell_x, cell_z), mut instances)| {
+            instances.sort_by_key(|instance| instance.stable_id);
+            let (min_bounds, max_bounds) = batch_bounds(key.lod, &instances);
+            (
+                (key, cell_x, cell_z),
+                VegetationBatch {
+                    key,
+                    instances,
+                    min_bounds,
+                    max_bounds,
+                },
+            )
         })
         .collect();
-    batches.sort_by_key(|batch| batch.key);
+    batches.sort_by_key(|(order, _)| *order);
+    let batches = batches.into_iter().map(|(_, batch)| batch).collect();
 
     let mut plan = VegetationPlan {
         batches,
@@ -387,6 +441,8 @@ impl Renderer {
                 start: range.start,
                 count: range.count,
                 vertices: range.vertices,
+                min_bounds: range.min_bounds,
+                max_bounds: range.max_bounds,
             })
             .collect();
     }
@@ -495,6 +551,60 @@ mod tests {
         assert!(max.z - min.z > 0.5);
         assert!(min.y <= 10.0);
         assert!(max.y > 10.0 + item.height);
+    }
+
+    #[test]
+    fn spatial_batches_have_frustum_cullable_bounds() {
+        let items = [
+            instance(0.0, -10.0, 0),
+            instance(0.0, 10.0, 0),
+            instance(40.0, -10.0, 1),
+        ];
+        let plan = plan_view(Vec3::ZERO, items.iter(), [], |_, _| Some(0.0));
+        assert_eq!(plan.batches.len(), 3);
+        for batch in &plan.batches {
+            for item in &batch.instances {
+                let (lo, hi) = draw_bounds(item, batch.key.lod);
+                let batch_min = Vec3::from_array(batch.min_bounds);
+                let batch_max = Vec3::from_array(batch.max_bounds);
+                assert!(batch_min.cmple(lo).all());
+                assert!(batch_max.cmpge(hi).all());
+            }
+        }
+        let camera = crate::camera::Camera::new(Vec3::ZERO, 0.0, 0.0);
+        let frustum = crate::render::frustum::Frustum::from_view_proj(camera.view_proj(16.0 / 9.0));
+        let visible = plan
+            .batches
+            .iter()
+            .filter(|batch| {
+                frustum.intersects_aabb(
+                    Vec3::from_array(batch.min_bounds),
+                    Vec3::from_array(batch.max_bounds),
+                )
+            })
+            .count();
+        assert_eq!(visible, 1);
+        let bounds_of = |batch: &VegetationBatch| draw_bounds(&batch.instances[0], batch.key.lod);
+        assert!(plan
+            .batches
+            .iter()
+            .any(|batch| bounds_of(batch).0.z > 0.0));
+    }
+
+    #[test]
+    fn proxy_bounds_grow_with_the_represented_scale() {
+        let items: Vec<_> = (0..4)
+            .map(|slot| instance(300.0 + slot as f32, 300.0, slot))
+            .collect();
+        let plan = plan_view(Vec3::ZERO, items.iter(), [], |_, _| Some(0.0));
+        let batch = &plan.batches[0];
+        let item = &batch.instances[0];
+        let (_, regular_hi) = draw_bounds(item, VegetationLod::Single);
+        let (_, hi) = draw_bounds(item, VegetationLod::ClusterProxy);
+        let regular_reach = regular_hi.x - item.position[0];
+        let proxy_reach = hi.x - item.position[0];
+        assert!(proxy_reach > regular_reach * 1.5);
+        assert_eq!(batch.max_bounds, hi.to_array());
     }
 
     #[test]

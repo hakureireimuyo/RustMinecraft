@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use glam::{IVec3, Mat4};
+use glam::{IVec3, Mat4, Vec3};
 
 use crate::camera::Camera;
 use crate::gpu::GpuContext;
@@ -497,8 +497,18 @@ impl Renderer {
                 let offset = tile.relative_offset([anchor.x, anchor.y, anchor.z]);
                 let min = offset + tile.min_local;
                 let max = offset + tile.max_local;
-                if !visible(min, max) {
+                let in_frustum = visible(min, max);
+                if !in_frustum {
                     culled += 1;
+                    continue;
+                }
+                in_view_cells += 1;
+                if capture {
+                    candidates.push((tile.hiz_id, min, max));
+                }
+                let occluded = hidden.is_some_and(|s| s.hides(&tile.hiz_id, displacement));
+                if occluded {
+                    occluded_cells += 1;
                     continue;
                 }
                 draw_list.push(DrawRun {
@@ -538,6 +548,11 @@ impl Renderer {
                 pass.set_bind_group(3, &self.shadow_bind_group, &[]);
                 for draw in &self.vegetation_draws {
                     if draw.count == 0 {
+                        continue;
+                    }
+                    let min = Vec3::from_array(draw.min_bounds) - anchor_f;
+                    let max = Vec3::from_array(draw.max_bounds) - anchor_f;
+                    if !visible(min, max) {
                         continue;
                     }
                     pass.draw(0..draw.vertices, draw.start..draw.start + draw.count);

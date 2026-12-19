@@ -8,6 +8,7 @@ use glam::Vec3;
 use crate::camera::Camera;
 use crate::gpu::GpuContext;
 use crate::render::OriginSlots;
+use crate::render::hiz;
 use crate::render::mesh::{SharedMesh, SharedMeshPool};
 use crate::world::World;
 use crate::world::terrain::tile::{TileKey, TileSelectionConfig};
@@ -19,9 +20,14 @@ pub(super) struct TileRenderMesh {
     pub(super) origin: [i32; 3],
     pub(super) min_local: Vec3,
     pub(super) max_local: Vec3,
+    pub(super) hiz_id: hiz::Id,
     neighbors: Vec<mesh::EdgeNeighbor>,
     mask: mesh::NearMask,
     joins: Vec<mesh::TerrainJoin>,
+}
+
+fn tile_hiz_id(origin: [i32; 3], min_local: [i32; 3], max_local: [i32; 3]) -> hiz::Id {
+    [min_local, max_local].map(|p| std::array::from_fn(|axis| origin[axis] + p[axis]))
 }
 
 impl TileRenderMesh {
@@ -48,6 +54,7 @@ impl TileRenderMesh {
         super::mesh::split_water(&mesh.vertices, &mut mesh.indices, &mut water);
         let opaque_count = mesh.indices.len() as u32;
         mesh.indices.append(&mut water);
+        let hiz_id = tile_hiz_id(mesh.origin, mesh.min_local, mesh.max_local);
         let shared = pool.allocate_mesh(
             &gpu.device,
             &gpu.queue,
@@ -72,6 +79,7 @@ impl TileRenderMesh {
                     mesh.max_local[1] as f32,
                     mesh.max_local[2] as f32,
                 ),
+                hiz_id,
                 neighbors,
                 mask,
                 joins,
@@ -221,6 +229,14 @@ mod tests {
     use crate::settings::Settings;
     use crate::texture::MaterialLibrary;
     use std::path::Path;
+
+    #[test]
+    fn tile_hiz_id_uses_world_bounds() {
+        assert_eq!(
+            tile_hiz_id([-64, 0, 128], [0, 10, 0], [32, 20, 32]),
+            [[-64, 10, 128], [-32, 20, 160]]
+        );
+    }
 
     #[test]
     #[ignore = "需要可用的 wgpu 离屏设备"]
