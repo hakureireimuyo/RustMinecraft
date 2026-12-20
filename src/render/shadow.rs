@@ -30,7 +30,9 @@ pub fn sun_direction(time_seconds: f32) -> Vec3 {
         * std::f32::consts::TAU
         + PHASE_OFFSET;
     let elevation = phase.sin() * std::f32::consts::FRAC_PI_2;
-    let azimuth = phase * 0.55 - 3.08;
+    // 方位角必须和相位一样走完整一圈，否则午夜前太阳会从一侧落下、日出时突然跳到另一侧，
+    // 晨昏云层的受光方向也会在周期边界闪断。步进一秒时方位角变化不到 0.2°。
+    let azimuth = phase - 3.08;
     Vec3::new(
         elevation.cos() * azimuth.cos(),
         elevation.sin(),
@@ -232,5 +234,15 @@ mod tests {
         assert!(noon.y > 0.99);
         assert!(night.y < -0.99);
         assert!(sunrise.distance(sun_direction(DAY_CYCLE_SECONDS)) < 0.00001);
+    }
+
+    #[test]
+    fn solar_azimuth_crosses_the_cycle_boundary_without_jumping() {
+        let before = sun_direction(DAY_CYCLE_SECONDS - 1.0);
+        let sunrise = sun_direction(0.0);
+        let after = sun_direction(1.0);
+        assert!(before.distance(sunrise) < 0.01, "sunset-to-sunrise jump: {before:?} -> {sunrise:?}");
+        assert!(sunrise.distance(after) < 0.01, "sunrise step jump: {sunrise:?} -> {after:?}");
+        assert!(before.y < 0.0 && after.y > 0.0);
     }
 }

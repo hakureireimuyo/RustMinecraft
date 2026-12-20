@@ -36,6 +36,7 @@ pub mod noise;
 mod occlusion;
 pub mod scene;
 pub mod spec;
+pub mod state;
 mod store;
 mod streaming;
 #[cfg(feature = "rerun")]

@@ -239,16 +239,13 @@ fn solar_disc(sky: vec3<f32>, ray: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
     return mix(sky, mix(sky + glow, color, disc), visible);
 }
 
-@group(1) @binding(6) var cloud_layer: texture_2d<f32>;
-@group(1) @binding(7) var cloud_sampler: sampler;
-
 fn sky_ray(uv: vec2<f32>) -> vec3<f32> {
     let ndc = uv * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
     let world = globals.inv_view_proj * vec4<f32>(ndc, 0.5, 1.0);
     return normalize(world.xyz / world.w - globals.camera_pos_far.xyz);
 }
 
-// 用地形深度截断积分。云层和谷雾每条视线只采样一次。
+// 方块云贴在地形之后直接预乘叠加；不透明地形深度同时截断云层和谷雾。
 @fragment
 fn fs_clouds(in: SkyVertexOutput) -> @location(0) vec4<f32> {
     let depth = textureLoad(opaque_depth, vec2<i32>(in.uv * globals.sky_params.xy), 0);
@@ -256,20 +253,11 @@ fn fs_clouds(in: SkyVertexOutput) -> @location(0) vec4<f32> {
     let world = globals.inv_view_proj * vec4<f32>(ndc, depth, 1.0);
     let delta = world.xyz / max(world.w, 0.000001) - globals.camera_pos_far.xyz;
     let ray = normalize(delta);
-    let dist = select(length(delta), 12000.0, depth >= 1.0);
-    var layer = vec4<f32>(0.0, 0.0, 0.0, 1.0);
-    let top = f32(globals.camera_anchor.y) + globals.camera_pos_far.y + max(ray.y * dist, 0.0);
-    if top > CLOUD_BOTTOM {
-        layer = overlay_clouds(layer, ray, dist);
-        layer = mix(layer, vec4<f32>(0.0, 0.0, 0.0, 1.0), globals.fog.w);
-    }
+    let dist = select(length(delta), 24000.0, depth >= 1.0);
+    var layer = block_clouds(ray, dist);
+    layer = mix(layer, vec4<f32>(0.0, 0.0, 0.0, 1.0), globals.fog.w);
     layer = valley_fog(layer, ray, dist);
     return vec4<f32>(layer.rgb, 1.0 - layer.a);
-}
-
-@fragment
-fn fs_composite_clouds(in: SkyVertexOutput) -> @location(0) vec4<f32> {
-    return textureSampleLevel(cloud_layer, cloud_sampler, in.uv, 0.0);
 }
 
 @fragment

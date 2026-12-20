@@ -263,8 +263,6 @@ impl Renderer {
         let camera_local = camera.position - anchor_f;
         // 雾带随低地抬升，山峰上方仍保持开阔。
         let valley_level = self.environment.elevation.clamp(100.0, 280.0) as i32;
-        let moisture_center = self.cloud_climate.center.unwrap_or_default().as_vec2()
-            - glam::Vec2::new(anchor_f.x, anchor_f.z);
         let globals = Globals {
             view_proj: view_proj.to_cols_array_2d(),
             camera_pos_far: camera_local.extend(camera.zfar).to_array(),
@@ -274,18 +272,8 @@ impl Renderer {
                     .extend(1.0)
                     .to_array()
             }),
-            moisture_map: [
-                moisture_center.x,
-                moisture_center.y,
-                1.0 / (super::MOISTURE_STEP as f32 * super::MOISTURE_SIZE as f32),
-                0.0,
-            ],
-            weather: [
-                weather.ground,
-                weather.coverage,
-                weather.overcast,
-                weather.dusk,
-            ],
+            cloud_layers: weather.clouds.map(sky::CloudDeck::packed),
+            weather: [weather.ground, 0.0, weather.overcast, 0.0],
             sky_light: atmosphere
                 .ambient
                 .extend(atmosphere.ambient_scale)
@@ -723,17 +711,15 @@ impl Renderer {
             binds = page_binds;
         }
 
-        if let Some(enhanced) = &self.enhanced
-            && globals.fog[3] < 1.0
-        {
+        if self.enhanced.is_some() && globals.fog[3] < 1.0 {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("cloud-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &enhanced.clouds.view,
+                    view: scene_view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(gpu.clear_color),
+                        load: wgpu::LoadOp::Load,
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -751,28 +737,6 @@ impl Renderer {
             pass.set_bind_group(0, &self.globals_bind_group, &[]);
             pass.set_bind_group(3, &self.water_depth, &[]);
             pass.draw(0..3, 0..1);
-            drop(pass);
-
-            let mut composite = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("cloud-composite"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: scene_view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            composite.set_pipeline(&self.pipelines.cloud_composite);
-            composite.set_bind_group(0, &self.globals_bind_group, &[]);
-            composite.set_bind_group(1, &enhanced.clouds.bindings, &[]);
-            composite.draw(0..3, 0..1);
         }
 
         // 场景先写进 HDR，再统一曝光、泛光和色调映射；调试模式只做直通拷贝。

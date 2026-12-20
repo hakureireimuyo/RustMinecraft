@@ -40,21 +40,115 @@ pub(super) fn visibility(air: Air, seconds: f32) -> f32 {
     }
 }
 
+/// 一层方块云：云底海拔、成片覆盖率与整层厚度（方块）。
+/// 高度从低到高固定为层云、积云、卷云；覆盖率为 0 表示这一层不存在。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct CloudDeck {
+    pub base: f32,
+    pub coverage: f32,
+    pub thickness: f32,
+}
+
+impl CloudDeck {
+    pub fn packed(self) -> [f32; 4] {
+        [self.base, self.coverage, self.thickness, 0.0]
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Weather {
     pub ground: f32,
     pub fog: f32,
-    pub coverage: f32,
     pub overcast: f32,
-    pub dusk: f32,
     pub rain: f32,
+    /// 低、中、高三层。自然条件下最多两层同时存在，且各自有独立云底和厚度。
+    pub clouds: [CloudDeck; 3],
+}
+
+/// 三层方块云的基础高度和厚度（方块）。低层厚而低，高层薄而高。
+const CLOUD_DECKS: [(f32, f32); 3] = [(540.0, 30.0), (780.0, 24.0), (1120.0, 10.0)];
+
+fn deck(layer: usize, coverage: f32) -> CloudDeck {
+    let (base, thickness) = CLOUD_DECKS[layer];
+    CloudDeck {
+        base,
+        coverage: coverage.clamp(0.0, 1.0),
+        thickness,
+    }
+}
+
+/// 由地表水汽、温度、地形高度、季节与移动锋面决定各高度云量。
+///
+/// - 低层：湿冷空气、辐射雾或降水形成的层云；
+/// - 中层：日间受热与水汽对流形成的积云，锋前增厚；
+/// - 高层：锋面抬升形成的薄卷云，常在降水到来前出现，随后被厚低云遮蔽。
+fn cloud_layers(
+    air: Air,
+    site: Environment,
+    phase: f32,
+    rain: f32,
+    wet: f32,
+    cool: f32,
+    winter_mist: f32,
+) -> [CloudDeck; 3] {
+    let (low, mid, high) = match air {
+        Air::Auto => {
+            let calm = 1.0 - smoothstep((site.front.abs() - 0.05) / 0.42);
+            let low_source = rain * 0.95
+                + wet * cool * (0.52 + 0.22 * calm)
+                + winter_mist * 0.30;
+            let mut low_coverage = smoothstep((low_source - 0.20) / 0.52);
+
+            // 自由大气的水汽不只来自当地土壤：把长期降雨和锋前抬升也算进对流潜势。
+            // 否则干暖的晴天会被误判成永远无云，而实际常见的疏积云来自上方水汽输送。
+            let moist = smoothstep(
+                (site.humidity + 0.16 * site.rainfall + 0.10 - 0.15) / 0.45,
+            );
+            let warm = smoothstep((site.temperature_c - 1.0) / 22.0);
+            let heating = smoothstep((phase.sin() + 0.10) / 0.80);
+            let mid_raw = moist
+                * (0.20 + 0.36 * warm * (0.48 + 0.52 * heating)
+                    + 0.08 * heating
+                    + 0.26 * site.front.max(0.0));
+            let mut mid_coverage = smoothstep((mid_raw - 0.12) / 0.46).min(0.92);
+
+            // 锋前冰晶云带：锋面指数从负值上升时先出现高层卷云，进入雨带后消退。
+            let cirrus_band = smoothstep((site.front + 0.02) / 0.24)
+                * (1.0 - smoothstep((site.front - 0.24) / 0.38));
+            let mut high_coverage =
+                cirrus_band * (0.16 + 0.24 * (1.0 - 0.55 * wet));
+
+            // 厚低云遮蔽高空，降水区上空很少还能同时看到中、高两层。
+            mid_coverage *= 1.0 - 0.55 * low_coverage;
+            high_coverage *= (1.0 - 0.90 * low_coverage) * (1.0 - 0.65 * rain);
+
+            // 三种高度同时达到可见覆盖率时，让最弱的一层退出，避免三层常驻。
+            if low_coverage > 0.04 && mid_coverage > 0.04 && high_coverage > 0.04 {
+                if low_coverage <= mid_coverage && low_coverage <= high_coverage {
+                    low_coverage = 0.0;
+                } else if mid_coverage <= high_coverage {
+                    mid_coverage = 0.0;
+                } else {
+                    high_coverage = 0.0;
+                }
+            }
+            (low_coverage, mid_coverage, high_coverage)
+        }
+        Air::Ground => (0.64, 0.0, 0.0),
+        Air::Clear => (0.0, 0.22, 0.0),
+        Air::Overcast => (0.86, 0.16, 0.0),
+        Air::Mist => (0.32, 0.0, 0.0),
+        Air::Fog => (0.0, 0.0, 0.0),
+        Air::Storm => (0.95, 0.12, 0.0),
+        Air::Off => (0.0, 0.0, 0.0),
+    };
+    [deck(0, low), deck(1, mid), deck(2, high)]
 }
 
 pub(super) fn weather(air: Air, elapsed: f32, site: Environment) -> Weather {
     let day = elapsed / super::DAY_CYCLE_SECONDS;
     let seconds = elapsed.rem_euclid(super::DAY_CYCLE_SECONDS);
     let phase = seconds * std::f32::consts::TAU / super::DAY_CYCLE_SECONDS;
-    let dusk = smoothstep(0.5 - 0.5 * phase.cos());
     // 一年 32 个游戏日，从春季开始。冬晨的辐射雾只持续到日出后约一分钟。
     let winter = smoothstep((-(day * std::f32::consts::TAU / 32.0).sin() - 0.71) / 0.29);
     let dawn = smoothstep(phase.cos()) * smoothstep((phase.sin() + 0.06) / 0.06)
@@ -75,17 +169,18 @@ pub(super) fn weather(air: Air, elapsed: f32, site: Environment) -> Weather {
     // 可视距离控制空气消光。饱和雾另外要求湿冷和低风速，或显式预览浓雾。
     let still = 1.0 - smoothstep(site.front.abs() / 0.15);
     let saturation = wet * cool * still * smoothstep((site.humidity - 0.81) / 0.10);
-    let (coverage, overcast, fog) = match air {
-        Air::Auto => (-0.045 + 0.30 * rain, 0.93 * rain, saturation),
-        Air::Ground => (0.15, 0.80, 0.0),
-        Air::Clear => (-0.16, 0.0, 0.0),
-        Air::Overcast => (0.17, 0.85, 0.0),
-        Air::Mist => (0.0, 0.35, 0.0),
-        Air::Fog => (0.30, 1.0, 1.0),
-        Air::Storm => (0.30, 1.0, wet * 0.65),
-        Air::Off => (-0.045, 0.0, 0.0),
+    let (overcast, fog) = match air {
+        Air::Auto => (0.93 * rain, saturation),
+        Air::Ground => (0.80, 0.0),
+        Air::Clear => (0.0, 0.0),
+        Air::Overcast => (0.85, 0.0),
+        Air::Mist => (0.35, 0.0),
+        Air::Fog => (1.0, 1.0),
+        Air::Storm => (1.0, wet * 0.65),
+        Air::Off => (0.0, 0.0),
     };
-    Weather { ground, coverage, overcast: overcast.max(fog), dusk, fog, rain }
+    let clouds = cloud_layers(air, site, phase, rain, wet, cool, winter_mist);
+    Weather { ground, fog, overcast: overcast.max(fog), rain, clouds }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -199,27 +294,27 @@ const STOPS: [Stop; 10] = [
     Stop { altitude: 6.0, daylight: 0.90, sun: [1.00, 0.66, 0.36], sun_intensity: 0.95,
            ambient: [0.34, 0.39, 0.57], ambient_scale: 0.85,
            horizon: [0.52, 0.60, 0.78], zenith: [0.06, 0.18, 0.50], night: 0.00, twilight: 0.35 },
-    Stop { altitude: 0.0, daylight: 0.55, sun: [1.00, 0.45, 0.18], sun_intensity: 0.75,
-           ambient: [0.25, 0.26, 0.39], ambient_scale: 0.55,
-           horizon: [0.95, 0.40, 0.16], zenith: [0.10, 0.12, 0.30], night: 0.00, twilight: 1.00 },
-    Stop { altitude: -1.0, daylight: 0.42, sun: [0.95, 0.32, 0.12], sun_intensity: 0.00,
-           ambient: [0.19, 0.20, 0.32], ambient_scale: 0.35,
-           horizon: [0.62, 0.26, 0.16], zenith: [0.07, 0.09, 0.22], night: 0.00, twilight: 0.85 },
-    Stop { altitude: -6.0, daylight: 0.16, sun: [0.85, 0.28, 0.12], sun_intensity: 0.00,
-           ambient: [0.040, 0.048, 0.085], ambient_scale: 0.12,
-           horizon: [0.12, 0.13, 0.24], zenith: [0.020, 0.035, 0.10], night: 0.05, twilight: 0.45 },
-    Stop { altitude: -12.0, daylight: 0.05, sun: [0.30, 0.20, 0.30], sun_intensity: 0.00,
-           ambient: [0.020, 0.026, 0.055], ambient_scale: 0.06,
-           horizon: [0.045, 0.055, 0.13], zenith: [0.006, 0.012, 0.045], night: 0.45, twilight: 0.10 },
-    Stop { altitude: -18.0, daylight: 0.012, sun: [0.10, 0.10, 0.16], sun_intensity: 0.00,
-           ambient: [0.014, 0.020, 0.050], ambient_scale: 0.03,
-           horizon: [0.016, 0.024, 0.070], zenith: [0.002, 0.006, 0.026], night: 0.95, twilight: 0.00 },
+    Stop { altitude: 0.0, daylight: 0.52, sun: [1.00, 0.48, 0.16], sun_intensity: 0.92,
+           ambient: [0.09, 0.16, 0.34], ambient_scale: 0.42,
+           horizon: [0.72, 0.21, 0.045], zenith: [0.012, 0.095, 0.215], night: 0.00, twilight: 1.00 },
+    Stop { altitude: -1.0, daylight: 0.36, sun: [0.95, 0.34, 0.12], sun_intensity: 0.00,
+           ambient: [0.048, 0.09, 0.24], ambient_scale: 0.22,
+           horizon: [0.46, 0.105, 0.028], zenith: [0.010, 0.062, 0.185], night: 0.00, twilight: 0.82 },
+    Stop { altitude: -6.0, daylight: 0.12, sun: [0.85, 0.28, 0.12], sun_intensity: 0.00,
+           ambient: [0.014, 0.032, 0.085], ambient_scale: 0.10,
+           horizon: [0.22, 0.050, 0.028], zenith: [0.005, 0.025, 0.085], night: 0.08, twilight: 0.34 },
+    Stop { altitude: -12.0, daylight: 0.035, sun: [0.30, 0.20, 0.30], sun_intensity: 0.00,
+           ambient: [0.007, 0.016, 0.047], ambient_scale: 0.045,
+           horizon: [0.022, 0.040, 0.11], zenith: [0.002, 0.009, 0.034], night: 0.58, twilight: 0.08 },
+    Stop { altitude: -18.0, daylight: 0.008, sun: [0.10, 0.10, 0.16], sun_intensity: 0.00,
+           ambient: [0.004, 0.009, 0.026], ambient_scale: 0.02,
+           horizon: [0.005, 0.011, 0.035], zenith: [0.0008, 0.003, 0.014], night: 0.98, twilight: 0.00 },
     Stop { altitude: -40.0, daylight: 0.00, sun: [0.05, 0.06, 0.10], sun_intensity: 0.00,
-           ambient: [0.012, 0.018, 0.045], ambient_scale: 0.02,
-           horizon: [0.012, 0.020, 0.060], zenith: [0.002, 0.006, 0.028], night: 1.00, twilight: 0.00 },
+           ambient: [0.003, 0.007, 0.022], ambient_scale: 0.02,
+           horizon: [0.004, 0.009, 0.030], zenith: [0.0006, 0.0025, 0.012], night: 1.00, twilight: 0.00 },
     Stop { altitude: -90.0, daylight: 0.00, sun: [0.05, 0.06, 0.10], sun_intensity: 0.00,
-           ambient: [0.012, 0.018, 0.045], ambient_scale: 0.02,
-           horizon: [0.012, 0.020, 0.060], zenith: [0.002, 0.006, 0.028], night: 1.00, twilight: 0.00 },
+           ambient: [0.003, 0.007, 0.022], ambient_scale: 0.02,
+           horizon: [0.004, 0.009, 0.030], zenith: [0.0006, 0.0025, 0.012], night: 1.00, twilight: 0.00 },
 ];
 
 fn sample(altitude_deg: f32) -> Stop {
@@ -300,6 +395,40 @@ mod tests {
         assert!(weather(Air::Auto, 0.0, saturated).fog > 0.99);
         assert!(visibility(Air::Mist, 0.0) > visibility(Air::Fog, 0.0));
         assert!(visibility(Air::Ground, 0.0) > visibility(Air::Mist, 0.0));
+    }
+
+    #[test]
+    fn natural_cloud_samples_vary_by_climate_and_never_stack_three_layers() {
+        use crate::world::{MapKind, World, terrain::TerrainConfig};
+        let mut seen_low = false;
+        let mut seen_mid = false;
+        let mut seen_high = false;
+        let mut seen_pair = false;
+        for seed in [0u32, 7, 42, 99, 20261208] {
+            let world = World::with_map(TerrainConfig::from_seed(seed), MapKind::Natural);
+            for seconds in [0.0f32, 120.0, 450.0, 700.0] {
+                let site = world.environment(0.0, 210.0, seconds);
+                let w = weather(Air::Auto, seconds, site);
+                let active: Vec<bool> = w
+                    .clouds
+                    .iter()
+                    .map(|deck| deck.coverage > 0.02)
+                    .collect();
+                let count = active.iter().filter(|&&on| on).count();
+                assert!(count <= 2, "seed {seed} t {seconds}: {active:?}");
+                seen_low |= active[0];
+                seen_mid |= active[1];
+                seen_high |= active[2];
+                seen_pair |= count == 2;
+                if seed == 42 && seconds == 450.0 {
+                    assert!(active[1] && !active[0] && !active[2], "温带疏积云: {active:?}");
+                }
+                if seed == 0 && seconds == 0.0 {
+                    assert!(active[2] && !active[0] && !active[1], "干热锋前卷云: {active:?}");
+                }
+            }
+        }
+        assert!(seen_low && seen_mid && seen_high && seen_pair);
     }
 
     #[test]

@@ -23,8 +23,8 @@ pub struct Globals {
     pub snapshot_face_camera: [f32; 4],
     /// 谷雾强度、云量偏移、阴天程度、黄昏权重。
     pub weather: [f32; 4],
-    /// xy = 水汽图中心相对锚点的位置，z = 世界坐标转纹理坐标的比例。
-    pub moisture_map: [f32; 4],
+    /// 低、中、高方块云层：xyz = 云底海拔、覆盖率、层厚（方块）。
+    pub cloud_layers: [[f32; 4]; 3],
     /// xyz = 天空环境光颜色，w = 地面反弹光强度 0..1。
     pub sky_light: [f32; 4],
     /// xyz = 直射光颜色，w = 直射光强度（太阳在地平线下为 0）。

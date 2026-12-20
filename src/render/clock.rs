@@ -45,6 +45,11 @@ impl DayClock {
         self.set_elapsed(day * DAY_CYCLE_SECONDS + seconds);
     }
 
+    /// 从存档恢复累计运行时间。与 set 不同，这里保留完整天数供季节和天气继续演化。
+    pub fn restore_elapsed(&mut self, seconds: f32) {
+        self.set_elapsed(seconds.max(0.0));
+    }
+
     fn set_elapsed(&mut self, seconds: f32) {
         if self.frozen.is_some() {
             self.frozen = Some(seconds);
@@ -94,5 +99,10 @@ mod tests {
         clock.freeze(false);
         assert!(!clock.frozen());
         assert_eq!(clock.now(), 55.0);
+        clock.restore_elapsed(86_500.0);
+        assert_eq!(clock.now(), 100.0);
+        assert_eq!(clock.elapsed(), 86_500.0);
+        clock.add(5.0);
+        assert_eq!(clock.now(), 105.0);
     }
 }

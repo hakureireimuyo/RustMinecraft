@@ -63,7 +63,6 @@ pub struct ChunkPipelines {
     pub shadow_layout: wgpu::BindGroupLayout,
     pub vegetation_layout: wgpu::BindGroupLayout,
     pub sky_pipeline: wgpu::RenderPipeline,
-    pub cloud_composite: wgpu::RenderPipeline,
     pub cloud_pipeline: wgpu::RenderPipeline,
     pub shadow_pipeline: wgpu::RenderPipeline,
     pub water_depth_layout: wgpu::BindGroupLayout,
@@ -115,22 +114,6 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
                         has_dynamic_offset: false,
                         min_binding_size: None,
                     },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
             ],
@@ -386,29 +369,6 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
             count: None,
         }],
     });
-    let cloud_layout = gpu
-        .device
-        .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("cloud-layer-layout"),
-        entries: &[
-            wgpu::BindGroupLayoutEntry {
-                binding: 6,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 7,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                count: None,
-            },
-        ],
-    });
     let sky_pass = |entry: &str, layouts: &[Option<&wgpu::BindGroupLayout>], depth: bool, blend| {
         let layout = gpu
             .device
@@ -463,12 +423,6 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
     let cloud_pipeline = sky_pass(
         "fs_clouds",
         &[Some(&globals_layout), None, None, Some(&water_depth_layout)],
-        false,
-        wgpu::BlendState::REPLACE,
-    );
-    let cloud_composite = sky_pass(
-        "fs_composite_clouds",
-        &[Some(&globals_layout), Some(&cloud_layout)],
         false,
         wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
     );
@@ -575,7 +529,6 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
         vegetation_layout,
         sky_pipeline,
         cloud_pipeline,
-        cloud_composite,
         shadow_pipeline,
         vegetation_pipeline,
         classic_vegetation,

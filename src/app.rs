@@ -194,6 +194,8 @@ struct SessionState {
     preview: Option<PreviewSession>,
     terrain_config: TerrainConfig,
     map_kind: MapKind,
+    save_name: Option<String>,
+    resume_elapsed: Option<f32>,
 }
 
 fn prepare_session(launch: &Launch, settings: &mut Settings) -> SessionState {
@@ -210,6 +212,20 @@ fn prepare_session(launch: &Launch, settings: &mut Settings) -> SessionState {
         LaunchMode::Play => None,
         LaunchMode::Preview(profile) => Some(*profile),
     };
+    let save_name = if preview.is_none() {
+        launch.world.clone()
+    } else {
+        None
+    };
+    let resume_elapsed = save_name.as_ref().and_then(|name| {
+        match crate::world::state::WorldState::load(name) {
+            Ok(state) => state.map(|state| state.elapsed_seconds),
+            Err(error) => {
+                log::warn!("忽略不可用的游戏时间存档: {error}");
+                None
+            }
+        }
+    });
     // 显式种子优先；预览没给种子时随机，游戏模式沿用固定种子。
     let seed = launch
         .seed
@@ -261,6 +277,8 @@ fn prepare_session(launch: &Launch, settings: &mut Settings) -> SessionState {
         }),
         terrain_config,
         map_kind: kind,
+        save_name,
+        resume_elapsed,
     }
 }
 
@@ -339,6 +357,11 @@ pub struct App {
     preview: Option<PreviewSession>,
     terrain_config: TerrainConfig,
     map_kind: MapKind,
+    /// 当前可写入运行状态的存档名；临时世界、预览和标题页为 None。
+    save_name: Option<String>,
+    /// 新渲染器创建后恢复的累计游戏时间（秒）。
+    resume_elapsed: Option<f32>,
+    last_time_save: Instant,
     free: FreeCamera,
     input: InputState,
     /// 光标是否被抓住（抓住时才处理鼠标位移）
@@ -407,6 +430,9 @@ impl App {
             terrain_config: session.terrain_config,
             camera: session.camera,
             map_kind: session.map_kind,
+            save_name: session.save_name,
+            resume_elapsed: session.resume_elapsed,
+            last_time_save: Instant::now(),
             world: session.world,
             free: FreeCamera::off(),
             preview: session.preview,
@@ -464,6 +490,12 @@ impl App {
                 start.elapsed()
             );
         }
+        if preview.is_none()
+            && let Some(elapsed) = self.resume_elapsed.take()
+        {
+            renderer.restore_elapsed_time(elapsed);
+            log::info!("恢复游戏时间: {:.1}s", elapsed);
+        }
         graphics.renderer = Some(renderer);
         if let Some(loading) = &mut self.loading {
             loading.restart_timer();
@@ -473,6 +505,7 @@ impl App {
 
     /// 用一份完整的启动意图替换当前世界会话，并立即进入游戏。
     fn enter_world(&mut self, launch: Launch) {
+        self.persist_time();
         let session = prepare_session(&launch, &mut self.settings);
         let show_debug = session.map_kind.scene().is_none() || session.preview.is_none();
         let loading = session.preview.is_none().then(|| {
@@ -489,6 +522,9 @@ impl App {
         self.preview = session.preview;
         self.terrain_config = session.terrain_config;
         self.map_kind = session.map_kind;
+        self.save_name = session.save_name;
+        self.resume_elapsed = session.resume_elapsed;
+        self.last_time_save = Instant::now();
         self.free = FreeCamera::off();
         self.input = InputState::default();
         self.menu_open = false;
@@ -519,7 +555,29 @@ impl App {
         );
     }
 
+    /// 把当前累计游戏时间写入当前存档。临时世界、预览和标题界面不产生状态文件。
+    fn persist_time(&mut self) {
+        let Some(name) = self.save_name.as_deref() else {
+            return;
+        };
+        let Some(renderer) = self
+            .graphics
+            .as_ref()
+            .and_then(|graphics| graphics.renderer.as_ref())
+        else {
+            return;
+        };
+        let state = crate::world::state::WorldState {
+            elapsed_seconds: renderer.elapsed_time(),
+        };
+        if let Err(error) = state.save(name) {
+            log::warn!("保存游戏时间失败（{name}）: {error}");
+        }
+        self.last_time_save = Instant::now();
+    }
+
     fn return_to_title(&mut self) {
+        self.persist_time();
         self.set_grab(false);
         if let Some(graphics) = &mut self.graphics {
             graphics.renderer = None;
@@ -535,6 +593,8 @@ impl App {
         self.preview = session.preview;
         self.terrain_config = session.terrain_config;
         self.map_kind = session.map_kind;
+        self.save_name = None;
+        self.resume_elapsed = None;
         self.free = FreeCamera::off();
         self.input = InputState::default();
         self.menu_open = false;
@@ -805,7 +865,11 @@ impl App {
         let Some(renderer) = graphics.renderer.as_mut() else {
             return "RENDERER NOT READY".into();
         };
-        match command {
+        let persist = matches!(
+            &command,
+            Command::TimeSet(_) | Command::TimeAdd(_) | Command::TimeFreeze(_)
+        );
+        let status = match command {
             Command::Help => crate::command::HELP.into(),
             Command::TimeSet(seconds) => {
                 renderer.set_time(seconds);
@@ -820,7 +884,11 @@ impl App {
                 time_status(renderer)
             }
             Command::TimeQuery => time_status(renderer),
+        };
+        if persist {
+            self.persist_time();
         }
+        status
     }
 
     fn hovered(&self) -> Option<(Action, i32)> {
@@ -1087,6 +1155,7 @@ impl ApplicationHandler for App {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => {
+                self.persist_time();
                 log::info!("window closed, exit");
                 event_loop.exit();
             }
@@ -1773,6 +1842,12 @@ impl ApplicationHandler for App {
                 }
 
                 // ---- 8. 清瞬时输入 ----
+                if !preview
+                    && self.save_name.is_some()
+                    && self.last_time_save.elapsed() >= Duration::from_secs(5)
+                {
+                    self.persist_time();
+                }
                 self.input.end_frame();
             }
 
@@ -1784,6 +1859,12 @@ impl ApplicationHandler for App {
         if let Some(graphics) = &self.graphics {
             graphics.window.request_redraw();
         }
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        self.persist_time();
     }
 }
 
