@@ -909,6 +909,7 @@ impl App {
         match action {
             Action::Lighting => s.enhanced_lighting = !s.enhanced_lighting,
             Action::Atmosphere => s.atmosphere = s.atmosphere.cycle(direction),
+            Action::Aerial => s.aerial_perspective = !s.aerial_perspective,
             Action::Parallax => s.parallax = !s.parallax,
             Action::Surface => s.surface_shading = !s.surface_shading,
             Action::Hiz => s.hiz = !s.hiz,
@@ -1539,7 +1540,9 @@ impl ApplicationHandler for App {
                 if !preview && !self.free.active() && !loading_active {
                     let visibility = self.graphics.as_ref().map_or(f32::INFINITY, |g| {
                         g.renderer.as_ref().map_or(f32::INFINITY, |renderer| {
-                            renderer.visibility_blocks(renderer.time())
+                            renderer
+                                .aerial_perspective()
+                                .map_or(f32::INFINITY, |value| value.visibility)
                         })
                     });
                     let (detail, summary) = crate::render::vegetation::view_radii(

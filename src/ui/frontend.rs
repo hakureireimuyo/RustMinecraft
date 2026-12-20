@@ -25,9 +25,10 @@ const STEPS: [ColumnStep; 4] = [
     ColumnStep::Four,
     ColumnStep::Eight,
 ];
-const SETTINGS_ROWS: [Action; 11] = [
+const SETTINGS_ROWS: [Action; 12] = [
     Action::Lighting,
     Action::Atmosphere,
+    Action::Aerial,
     Action::Hiz,
     Action::Shadows,
     Action::Parallax,

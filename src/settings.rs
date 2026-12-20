@@ -44,6 +44,7 @@ pub struct Settings {
     pub enhanced_lighting: bool,
     pub parallax: bool,
     pub surface_shading: bool,
+    pub aerial_perspective: bool,
     pub shadows: bool,
     pub vsync: bool,
     pub generation_lod: bool,
@@ -60,6 +61,7 @@ impl Default for Settings {
             enhanced_lighting: false,
             parallax: true,
             surface_shading: true,
+            aerial_perspective: true,
             shadows: true,
             vsync: true,
             generation_lod: false,
@@ -117,6 +119,7 @@ mod tests {
         assert!(!legacy.enhanced_lighting);
         assert!(legacy.shadows);
         assert!(!legacy.parallax);
+        assert!(legacy.aerial_perspective);
     }
 
     #[test]

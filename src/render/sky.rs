@@ -20,23 +20,34 @@ use super::shadow;
 use crate::settings::Air;
 use crate::world::terrain::Environment;
 
-/// 以地表对比度降至约 2% 的距离统一控制散射和远景预算。
-pub(super) fn visibility(air: Air, seconds: f32) -> f32 {
+/// 远景大气透视只由天气类型决定，不读取时刻、玩家位置、海拔或局地气候。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct AerialPerspective {
+    /// 对比度衰减到约 2% 的距离尺度（方块）。
+    pub(crate) visibility: f32,
+    /// 仅在恶劣天气中启用的地平线遮盖权重 0..1；晴好天气不软化物体轮廓。
+    pub(crate) horizon_fade: f32,
+    /// 融入雾色的权重；晴天为 0，只保留空气色的渐远着色。
+    pub(crate) coverage: f32,
+}
+
+pub(super) fn aerial_perspective(air: Air) -> Option<AerialPerspective> {
+    let params = |visibility, horizon_fade, coverage| {
+        Some(AerialPerspective {
+            visibility,
+            horizon_fade,
+            coverage,
+        })
+    };
     match air {
-        Air::Auto => {
-            let phase = seconds * std::f32::consts::TAU / super::DAY_CYCLE_SECONDS;
-            let morning = smoothstep(phase.cos());
-            let dusk = smoothstep(-phase.cos());
-            let night = smoothstep(-phase.sin());
-            4.0 / (0.00032 - 0.00018 * morning + 0.0012 * dusk + 0.00015 * night)
-        }
-        Air::Clear => 32000.0,
-        Air::Overcast => 6500.0,
-        Air::Mist => 2050.0,
-        Air::Ground => 18000.0,
-        Air::Fog => 768.0,
-        Air::Storm => 256.0,
-        Air::Off => f32::INFINITY,
+        // 晴好天气只有远距离着色：可见度很高，且永远不把轮廓羽化到完全消失。
+        Air::Auto | Air::Clear => params(80_000.0, 0.0, 0.0),
+        Air::Overcast => params(20_000.0, 0.15, 0.0),
+        Air::Ground => params(14_000.0, 0.35, 0.0),
+        Air::Mist => params(6_000.0, 0.80, 0.0),
+        Air::Fog => params(800.0, 1.0, 1.0),
+        Air::Storm => params(350.0, 1.0, 0.80),
+        Air::Off => None,
     }
 }
 
@@ -412,20 +423,27 @@ mod tests {
     fn valley_fog_requires_wet_rain_or_a_cold_winter_dawn() {
         let site = Environment { temperature_c: 3.0, humidity: 0.90, rainfall: 0.9, front: -0.2, elevation: 105.0 };
         let winter = 24.0 * DAY_CYCLE_SECONDS;
+        let midday = DAY_CYCLE_SECONDS * 0.25;
         assert_eq!(weather(Air::Auto, 0.0, site).ground, 0.0);
         assert_eq!(weather(Air::Ground, 0.0, site).ground, 0.0);
         assert!(weather(Air::Auto, winter, site).ground > 0.99);
-        assert_eq!(weather(Air::Auto, winter + 90.0, site).ground, 0.0);
+        // 旧版 30 分钟一天中的 90 秒，在真实 24 小时一天中对应 72 分钟。
+        assert_eq!(weather(Air::Auto, winter + 4_320.0, site).ground, 0.0);
         let rain = Environment { front: 0.6, ..site };
-        assert!(weather(Air::Auto, 450.0, rain).ground > 0.99);
+        assert!(weather(Air::Auto, midday, rain).ground > 0.99);
         let dry = Environment { humidity: 0.2, ..rain };
-        assert_eq!(weather(Air::Storm, 450.0, dry).ground, 0.0);
-        assert_eq!(weather(Air::Storm, 450.0, dry).fog, 0.0);
-        assert_eq!(weather(Air::Mist, 450.0, site).fog, 0.0);
+        assert_eq!(weather(Air::Storm, midday, dry).ground, 0.0);
+        assert_eq!(weather(Air::Storm, midday, dry).fog, 0.0);
+        assert_eq!(weather(Air::Mist, midday, site).fog, 0.0);
         let saturated = Environment { humidity: 0.95, front: 0.0, ..site };
         assert!(weather(Air::Auto, 0.0, saturated).fog > 0.99);
-        assert!(visibility(Air::Mist, 0.0) > visibility(Air::Fog, 0.0));
-        assert!(visibility(Air::Ground, 0.0) > visibility(Air::Mist, 0.0));
+        let clear = aerial_perspective(Air::Clear).unwrap();
+        let ground = aerial_perspective(Air::Ground).unwrap();
+        let mist = aerial_perspective(Air::Mist).unwrap();
+        let fog = aerial_perspective(Air::Fog).unwrap();
+        assert!(clear.visibility > ground.visibility);
+        assert!(ground.visibility > mist.visibility);
+        assert!(mist.visibility > fog.visibility);
     }
 
     #[test]
@@ -437,7 +455,7 @@ mod tests {
         let mut seen_pair = false;
         for seed in [0u32, 7, 42, 99, 20261208] {
             let world = World::with_map(TerrainConfig::from_seed(seed), MapKind::Natural);
-            for seconds in [0.0f32, 120.0, 450.0, 700.0] {
+            for seconds in [0.0f32, 5_760.0, 21_600.0, 33_600.0] {
                 let site = world.environment(0.0, 210.0, seconds);
                 let w = weather(Air::Auto, seconds, site);
                 let active: Vec<bool> = w
@@ -451,7 +469,7 @@ mod tests {
                 seen_mid |= active[1];
                 seen_high |= active[2];
                 seen_pair |= count == 2;
-                if seed == 42 && seconds == 450.0 {
+                if seed == 42 && seconds == 21_600.0 {
                     assert!(active[1] && !active[0] && !active[2], "温带疏积云: {active:?}");
                 }
                 if seed == 0 && seconds == 0.0 {
@@ -491,8 +509,8 @@ mod tests {
     fn natural_map_desert_core_has_less_convection_than_temperate_spawn() {
         use crate::world::{MapKind, World, terrain::TerrainConfig};
         let world = World::with_map(TerrainConfig::from_seed(42), MapKind::Natural);
-        let desert_site = world.environment(-5760.0, -8192.0, 450.0);
-        let spawn_site = world.environment(0.0, 0.0, 450.0);
+        let desert_site = world.environment(-5760.0, -8192.0, 21_600.0);
+        let spawn_site = world.environment(0.0, 0.0, 21_600.0);
         let desert = cloud_environment(desert_site);
         let spawn = cloud_environment(spawn_site);
         assert!(desert[1] < 0.15, "desert profile {desert:?}");
@@ -501,14 +519,24 @@ mod tests {
     }
 
     #[test]
-    fn visibility_follows_time_and_weather() {
-        let at = |phase| visibility(Air::Auto, DAY_CYCLE_SECONDS * phase);
-        assert!(at(0.0) > at(0.25) && at(0.25) > at(0.5));
-        assert!((at(0.0) - at(1.0)).abs() < 1.0);
-        assert!(visibility(Air::Clear, 0.0) > at(0.0));
-        assert!(at(0.5) > visibility(Air::Fog, 0.0));
-        assert!(visibility(Air::Fog, 0.0) > visibility(Air::Storm, 0.0));
-        assert_eq!(4.0 / visibility(Air::Off, 0.0), 0.0);
+    fn aerial_perspective_separates_far_tint_from_weather_blur() {
+        let clear = aerial_perspective(Air::Clear).unwrap();
+        let auto = aerial_perspective(Air::Auto).unwrap();
+        let overcast = aerial_perspective(Air::Overcast).unwrap();
+        let mist = aerial_perspective(Air::Mist).unwrap();
+        let fog = aerial_perspective(Air::Fog).unwrap();
+        let storm = aerial_perspective(Air::Storm).unwrap();
+
+        assert_eq!(clear, auto);
+        assert!(clear.visibility.is_finite());
+        assert_eq!(clear.horizon_fade, 0.0, "晴好天气只着色远处物体，不羽化轮廓");
+        assert!(clear.visibility > overcast.visibility);
+        assert!(overcast.visibility > mist.visibility);
+        assert!(mist.visibility > fog.visibility);
+        assert!(fog.visibility > storm.visibility);
+        assert_eq!(storm.horizon_fade, 1.0);
+        assert!(storm.coverage > overcast.coverage);
+        assert!(aerial_perspective(Air::Off).is_none());
     }
 
     #[test]

@@ -155,7 +155,7 @@ fn fs_textured(in: VertexOutput) -> @location(0) vec4<f32> {
     let dy = dpdy(in.uv);
     let dist = distance(globals.camera_pos_far.xyz, in.world_pos);
     // 跨越能见度边界的网格也跳过雾后的材质、视差和阴影采样。
-    if globals.fog.w >= 1.0 && dist >= globals.fog.y {
+    if globals.weather.y >= 1.0 && dist >= globals.fog.y {
         return vec4<f32>(haze_color(globals.horizon_color.rgb), 1.0);
     }
     let world_abs = in.world_pos + vec3<f32>(globals.camera_anchor.xyz);
@@ -237,7 +237,7 @@ fn fs_water(in: VertexOutput) -> @location(0) vec4<f32> {
     }
     let eye = globals.camera_pos_far.xyz - in.world_pos;
     let dist = max(length(eye), 0.001);
-    if dist >= globals.fog.y {
+    if globals.weather.y >= 1.0 && dist >= globals.fog.y {
         discard;
     }
     let view = eye / dist;

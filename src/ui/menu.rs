@@ -11,6 +11,7 @@ use crate::settings::Settings;
 pub enum Action {
     Lighting,
     Atmosphere,
+    Aerial,
     Hiz,
     Shadows,
     Parallax,
@@ -25,9 +26,10 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ROWS: [Self; 13] = [
+    pub const ROWS: [Self; 14] = [
         Self::Lighting,
         Self::Atmosphere,
+        Self::Aerial,
         Self::Hiz,
         Self::Shadows,
         Self::Parallax,
@@ -42,13 +44,20 @@ impl Action {
     ];
 
     pub fn needs_enhanced_lighting(self) -> bool {
-        matches!(self, Self::Atmosphere | Self::Parallax | Self::Surface | Self::Shadows)
+        matches!(
+            self,
+            Self::Atmosphere | Self::Aerial | Self::Parallax | Self::Surface | Self::Shadows
+        )
     }
 
     pub fn label(self, s: &Settings, natural: bool) -> String {
         let on = |b| if b { "ON" } else { "OFF" };
         match self {
             Self::Atmosphere => format!("< ATMOSPHERE: {:?} >", s.atmosphere).to_uppercase(),
+            Self::Aerial => format!(
+                "AERIAL PERSPECTIVE: {}",
+                on(s.aerial_perspective)
+            ),
             Self::Lighting => format!("LIGHTING: {} (F7)", if s.enhanced_lighting { "ENHANCED" } else { "CLASSIC" }),
             Self::Parallax => format!("HEIGHT PARALLAX: {}", on(s.parallax)),
             Self::Surface => format!("PBR SURFACE: {}", on(s.surface_shading)),
