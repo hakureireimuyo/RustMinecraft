@@ -224,16 +224,25 @@ impl Renderer {
         let shadows = self.settings.shadows
             && self.settings.mode == RenderMode::Textured
             && sun_intensity > 0.02;
-        let shadow_matrices = if shadows {
+        let (shadow_matrices, shadow_depth, shadow_texel) = if shadows {
             let shadow_sun = shadow::sun_direction((time_seconds * 2.0).floor() * 0.5);
             let light_eye = snapshot
                 .as_ref()
                 .map_or(camera_eye, |set| set.source_camera.position - anchor_f);
-            std::array::from_fn(|index| {
+            let matrices = std::array::from_fn(|index| {
                 shadow::light_matrix(light_eye, shadow_sun, shadow::RADII[index])
-            })
+            });
+            (
+                matrices,
+                shadow::depth_ranges(shadow_sun),
+                shadow::world_texels(),
+            )
         } else {
-            [Mat4::IDENTITY; shadow::CASCADES]
+            (
+                [Mat4::IDENTITY; shadow::CASCADES],
+                [1.0; 4],
+                [1.0; 4],
+            )
         };
         let (width, height) = gpu.size();
         // 预览保留原来的「按远裁剪面取比例」的雾；游戏内雾由 LOD 分层决定。
@@ -303,6 +312,8 @@ impl Renderer {
                 0,
             ],
             terrain_seed: [self.terrain_seed, 0, 0, 0],
+            shadow_depth,
+            shadow_texel,
         };
         gpu.queue
             .write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&globals));

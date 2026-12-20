@@ -18,6 +18,8 @@ struct Globals {
     shadow_splits: vec4<f32>,
     material_flags: vec4<u32>,
     terrain_seed: vec4<u32>,
+    shadow_depth: vec4<f32>,
+    shadow_texel: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;
@@ -113,8 +115,12 @@ fn cascade_visibility(world: vec3<f32>, normal: vec3<f32>, layer: i32) -> f32 {
     // 不再扩大成一大片半影。远处级联的柔和程度由世界纹素宽度自然决定。
     let radius = texel * 0.5;
     let ndotl = max(dot(normal, globals.sun.xyz), 0.0);
-    let depth_bias = 0.00012 + (1.0 - ndotl) * 0.00012;
-    let depth = p.z - depth_bias;
+    // 低角度日出时深度图要容纳数公里的投影光线，固定归一化偏移会膨胀成几个方块，
+    // 让墙脚和树根附近的影子与物体分离。这里按该级的世界纹素宽度计算偏移，
+    // 再除以实际深度跨度换成比较值；扩大深度范围不会再改变阴影的接合位置。
+    let world_bias = globals.shadow_texel[layer]
+        * (0.45 + 0.55 * (1.0 - ndotl));
+    let depth = p.z - world_bias / max(globals.shadow_depth[layer], 1.0);
     let visible =
         textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-radius.x, -radius.y), layer, depth)
         + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>( radius.x, -radius.y), layer, depth)

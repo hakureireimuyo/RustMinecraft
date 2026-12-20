@@ -51,6 +51,10 @@ pub struct Globals {
     pub material_flags: [u32; 4],
     /// x = 地形种子，用于宏观材质的确定性相位。
     pub terrain_seed: [u32; 4],
+    /// xyz = 三级阴影深度图的深度跨度（方块），用于世界尺度深度偏移。
+    pub shadow_depth: [f32; 4],
+    /// xyz = 三级阴影贴图单个纹素的世界宽度（方块）。
+    pub shadow_texel: [f32; 4],
 }
 
 impl Globals {

@@ -7,6 +7,7 @@
 use glam::{Mat4, Vec3};
 
 use super::clock::DAY_CYCLE_SECONDS;
+use crate::units::MAX_WORLD_HEIGHT;
 
 pub const SIZE: u32 = 2048;
 pub const CASCADES: usize = 3;
@@ -15,6 +16,11 @@ pub const CASCADES: usize = 3;
 pub const RADII: [f32; CASCADES] = [112.0, 384.0, 1024.0];
 /// 级联交界处的混合宽度（方块）。
 pub const BLEND: f32 = 24.0;
+/// 沿太阳方向最多追踪多长的投影光线（方块）。默认远景覆盖半径 6144，
+/// 加一档瓦片余量后仍不足以超出这个距离，再远的地形本来就不在渲染集合里。
+pub const MAX_CASTER_REACH: f32 = 8192.0;
+/// 接收者一侧的深度余量（方块）。
+const RECEIVER_MARGIN: f32 = 320.0;
 
 /// 太阳相位偏移。0 表示 0 秒正好是日出（高度角 0° 上升）。
 const PHASE_OFFSET: f32 = 0.0;
@@ -59,22 +65,62 @@ pub struct CascadeUniform {
     pub view_proj: [[f32; 4]; 4],
 }
 
+/// 单个级联的阴影贴图纹素在世界空间的宽度（方块）。
+pub fn world_texel(radius: f32) -> f32 {
+    2.0 * radius / SIZE as f32
+}
+
+/// 从某个接收点朝太阳到投影体的最大光线长度。
+///
+/// 世界最高点为 MAX_WORLD_HEIGHT，高度差为 h 的投影体需要沿太阳方向走 h / sin(高度角)。
+/// 低太阳高度角时这个值会趋于无穷；此时真正限制阴影的是已加载地形，故截断在
+/// MAX_CASTER_REACH。高太阳时则按世界高度收缩，不额外遍历无用的高空。
+pub fn caster_reach(sun: Vec3) -> f32 {
+    if sun.y <= 0.0 {
+        MAX_CASTER_REACH
+    } else {
+        (MAX_WORLD_HEIGHT as f32 / sun.y).min(MAX_CASTER_REACH)
+    }
+}
+
+/// 返回 (朝太阳一侧的深度, 总深度)。相机附近的接收区只占 radius，
+/// 但深度图的近端还必须装下远处山体，否则山脚到平原的长阴影会只剩零碎片段。
+fn depth_extents(sun: Vec3, radius: f32) -> (f32, f32) {
+    let toward_sun = radius + caster_reach(sun);
+    // 背阳侧只需要容纳接收区，保留与旧实现相同的 320 格余量处理跨级联投影。
+    let depth = toward_sun + radius + RECEIVER_MARGIN;
+    (toward_sun, depth)
+}
+
+/// 每级阴影深度图的完整深度跨度（方块），写入 shader 把世界尺度偏移换算为深度值。
+pub fn depth_ranges(sun: Vec3) -> [f32; 4] {
+    let [near, middle, far] = RADII.map(|radius| depth_extents(sun, radius).1);
+    [near, middle, far, 0.0]
+}
+
+/// 每级贴图的纹素宽度（方块）。横向覆盖半径没有随投影距离放大，近景仍然清晰。
+pub fn world_texels() -> [f32; 4] {
+    let [near, middle, far] = RADII.map(world_texel);
+    [near, middle, far, 0.0]
+}
+
 fn light_rotation(sun: Vec3) -> Mat4 {
     glam::camera::rh::view::look_to_mat4(Vec3::ZERO, -sun, Vec3::Y)
 }
 
 pub fn light_matrix(center: Vec3, sun: Vec3, radius: f32) -> Mat4 {
     let rotation = light_rotation(sun);
-    let texel = 2.0 * radius / SIZE as f32;
+    let texel = world_texel(radius);
     let light_center = rotation.transform_point3(center);
     let snapped = Vec3::new(
         (light_center.x / texel).round() * texel,
         (light_center.y / texel).round() * texel,
         light_center.z.round(),
     );
-    // 阴影投射者可能比接收者更靠近太阳，深度范围要盖住整片地形。
-    let depth = radius * 2.0 + 640.0;
-    let view = Mat4::from_translation(-snapped - Vec3::Z * (depth * 0.5)) * rotation;
+    // 光空间 +Z 指向太阳。把近平面对齐到“接收区+最长投影光线”的太阳侧边界，
+    // 这样相机附近的平原也能收到数公里外山体的投影。
+    let (toward_sun, depth) = depth_extents(sun, radius);
+    let view = Mat4::from_translation(-snapped - Vec3::Z * toward_sun) * rotation;
     glam::camera::rh::proj::directx::orthographic(-radius, radius, -radius, radius, 0.0, depth)
         * view
 }
@@ -93,6 +139,36 @@ mod tests {
         assert!(a.truncate().abs().max_element() <= 2.0 / SIZE as f32 + 0.00001);
         assert!((a.truncate() - b.truncate()).length() < 0.00001);
         assert!(0.0 < b.z && b.z < a.z && a.z < 1.0);
+    }
+
+    #[test]
+    fn low_sun_depth_keeps_distant_mountain_casters_inside_the_map() {
+        let sunrise = sun_direction(time_at_elevation(1.0, true));
+        let center = Vec3::new(100.0, 40.0, -180.0);
+        let matrix = light_matrix(center, sunrise, RADII[0]);
+        let projection = matrix * glam::Vec4::new(center.x, center.y, center.z, 1.0);
+        let center_depth = projection.z / projection.w;
+        // 同一束阳光上的山体与平原共享光空间 XY，只沿深度轴前移。
+        for distance in [150.0, 1_000.0, 4_000.0, MAX_CASTER_REACH] {
+            let projected = matrix.project_point3(center + sunrise * distance);
+            assert!(
+                projected.z > 0.0 && projected.z < center_depth,
+                "caster at {distance} blocks lost: {projected:?}, receiver {center_depth}"
+            );
+            assert!(
+                projected.x.abs() <= 2.0 / SIZE as f32 + 0.00001
+                    && projected.y.abs() <= 2.0 / SIZE as f32 + 0.00001,
+                "caster at {distance} blocks drifted in light XY: {projected:?}"
+            );
+        }
+        let high_sun = sun_direction(time_at_elevation(60.0, true));
+        assert!(caster_reach(sunrise) > caster_reach(high_sun));
+        assert!(depth_ranges(sunrise)[0] > depth_ranges(high_sun)[0]);
+        assert!(
+            depth_ranges(sunrise)[..CASCADES]
+                .windows(2)
+                .all(|pair| pair[1] > pair[0])
+        );
     }
 
     #[test]
