@@ -1,0 +1,8 @@
+[package]
+name = "mc-terrain"
+version = "0.1.0"
+edition = "2024"
+description = "Deterministic, renderer-independent terrain generation"
+publish = false
+
+[dependencies]

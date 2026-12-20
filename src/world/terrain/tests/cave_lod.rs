@@ -232,7 +232,7 @@ fn cave_sampling_survey() {
             let roof = |column: &[SolidSpan]| {
                 let mut layers = column.iter().filter(|span| {
                     span.base == block::STONE
-                        && (height..height + volume::BAND).contains(&(span.start as usize))
+                        && (height..height + DISTURBANCE_BAND).contains(&(span.start as usize))
                 });
                 let first = layers.next()?;
                 Some(first.start..layers.last().unwrap_or(first).end)

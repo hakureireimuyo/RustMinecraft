@@ -7,7 +7,7 @@ use super::{
 const SEA: f32 = 100.0;
 const DROP: f32 = 12.0;
 
-pub(super) struct Drainage {
+pub struct Drainage {
     bend: f32,
     u: f32,
     v: f32,
@@ -19,7 +19,7 @@ pub(super) struct Drainage {
 }
 
 impl Drainage {
-    pub(super) fn sample(noise: &Perlin, x: f32, z: f32, runoff: f32, plateau: f32) -> Self {
+    pub fn sample(noise: &Perlin, x: f32, z: f32, runoff: f32, plateau: f32) -> Self {
         let bend = noise.get(x / 125.0 - 17.6, z / 125.0 + 6.3);
         let u = x + 38.0 * bend;
         let v = z + 26.0 * noise.get(x / 165.0 + 9.8, z / 165.0 - 13.2);
@@ -43,11 +43,7 @@ impl Drainage {
     }
 }
 
-pub(super) fn shape(
-    noise: &Perlin,
-    sample: super::biomes::BiomeSample,
-    height: usize,
-) -> ReliefInfo {
+pub fn shape(noise: &Perlin, sample: super::biomes::BiomeSample, height: usize) -> ReliefInfo {
     let land = sample.height;
     let Drainage {
         bend,
@@ -122,7 +118,7 @@ pub(super) fn shape(
     info
 }
 
-pub(super) fn fill(spans: &mut Vec<SolidSpan>, info: &ReliefInfo) {
+pub fn fill(spans: &mut Vec<SolidSpan>, info: &ReliefInfo) {
     if info.water_level > info.height {
         push_material_span(
             spans,
@@ -137,8 +133,8 @@ pub(super) fn fill(spans: &mut Vec<SolidSpan>, info: &ReliefInfo) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world::coords::ChunkPos;
-    use crate::world::terrain::{Terrain, TerrainConfig};
+    use crate::coords::ChunkPos;
+    use crate::terrain::{Terrain, TerrainConfig};
 
     #[test]
     fn water_beds_and_levels_match_in_near_and_far_columns() {

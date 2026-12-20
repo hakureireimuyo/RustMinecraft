@@ -22,8 +22,8 @@
 
 use std::ops::Range;
 
-use crate::world::coords::{GENERATION_PAGE_X, GENERATION_PAGE_Z};
-use crate::world::noise::Perlin;
+use crate::coords::{GENERATION_PAGE_X, GENERATION_PAGE_Z};
+use crate::noise::Perlin;
 
 /// 采样网格间距（方块）。
 ///
@@ -44,7 +44,7 @@ const MAX_DISPLACEMENT: f32 = 16.0;
 /// 扰动可能影响到的竖直范围：之外必然实心（下方）或必然空气（上方）。
 ///
 /// 必须大于 [`MAX_DISPLACEMENT`]。`solid_ranges` 只扫描这个带宽，带外直接按结论生成区间。
-pub(super) const BAND: usize = 18;
+pub const BAND: usize = 18;
 
 /// 水平特征尺度大一些，保证形体连贯。
 const HORIZONTAL_SCALE: f32 = 128.0;
@@ -53,7 +53,7 @@ const VERTICAL_SCALE: f32 = 12.0;
 
 type Layer = [[f32; GRID_X]; GRID_Z];
 
-pub(super) struct Volume<'a> {
+pub struct Volume<'a> {
     noise: &'a Perlin,
     /// 区块原点，网格按它对齐世界坐标。
     origin: (i32, i32),
@@ -64,7 +64,7 @@ pub(super) struct Volume<'a> {
 }
 
 impl<'a> Volume<'a> {
-    pub(super) fn new(noise: &'a Perlin, ox: i32, oz: i32, height: usize) -> Self {
+    pub fn new(noise: &'a Perlin, ox: i32, oz: i32, height: usize) -> Self {
         Self {
             noise,
             origin: (ox, oz),
@@ -72,14 +72,14 @@ impl<'a> Volume<'a> {
         }
     }
 
-    pub(super) fn origin(&self) -> (i32, i32) {
+    pub fn origin(&self) -> (i32, i32) {
         self.origin
     }
 
     /// 扫描 `lo..hi`，把密度为正（实心）的连续区间追加到 `out`。
     ///
     /// 调用方给 `height ± BAND` 的范围即可：带底必然实心、带顶必然空气。
-    pub(super) fn solid_ranges(
+    pub fn solid_ranges(
         &mut self,
         x: f32,
         z: f32,
@@ -117,7 +117,7 @@ impl<'a> Volume<'a> {
     }
 
     /// 该列最高实心方块之上的高度，用于把树栽在真正的表面上。
-    pub(super) fn top_solid(
+    pub fn top_solid(
         &mut self,
         x: usize,
         z: usize,

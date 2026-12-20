@@ -1,11 +1,11 @@
-﻿//! 大尺度气候场与群系权重。
+//! 大尺度气候场与群系权重。
 //!
 //! 先算区域抬升与上风向山脊，再由纬度、海拔和海洋水汽估计温度与降雨。
 //! 雨量扣除蒸发和排水后决定土壤湿度。气候量采用归一化游戏单位。
 //! 全部采样只取决于世界坐标和种子，远近景与负坐标使用相同规则。
 
 use super::density::smoothstep;
-use crate::world::noise::Perlin;
+use crate::noise::Perlin;
 
 const WARP_SCALE: f32 = 3400.0;
 const WARP_AMP: f32 = 900.0;
@@ -17,7 +17,7 @@ const VOLCANIC_RAMP: (f32, f32) = (0.19, 0.43);
 // Soil moisture intervals must stay disjoint to leave a semi-arid belt.
 const DESERT_EDGE: (f32, f32) = (0.22, 0.37);
 const GRASS_EDGE: (f32, f32) = (0.46, 0.58);
-pub(super) const BIOME_COUNT: usize = 9;
+pub const BIOME_COUNT: usize = 9;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Biome {
@@ -81,7 +81,7 @@ impl Biome {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(super) struct BiomeWeights {
+pub struct BiomeWeights {
     values: [f32; BIOME_COUNT],
 }
 
@@ -90,22 +90,23 @@ impl BiomeWeights {
         Self { values }
     }
 
-    pub(super) fn single(biome: Biome) -> Self {
+    pub fn single(biome: Biome) -> Self {
         let mut values = [0.0; BIOME_COUNT];
         values[biome.index()] = 1.0;
         Self { values }
     }
 
-    pub(super) fn get(self, biome: Biome) -> f32 {
+    pub fn get(self, biome: Biome) -> f32 {
         self.values[biome.index()]
     }
 
-    pub(super) fn sum(self) -> f32 {
+    #[cfg(test)]
+    pub fn sum(self) -> f32 {
         self.values.iter().sum()
     }
 
     /// 相等时按 `DOMINANT_ORDER` 取优先级最高的。
-    pub(super) fn dominant(self) -> (Biome, f32) {
+    pub fn dominant(self) -> (Biome, f32) {
         let mut best = Biome::DOMINANT_ORDER[0];
         let mut max = self.get(best);
         for biome in Biome::DOMINANT_ORDER.into_iter().skip(1) {
@@ -119,21 +120,17 @@ impl BiomeWeights {
     }
 }
 
-pub(super) fn weights(noise: &Perlin, x: f32, z: f32) -> BiomeWeights {
+#[cfg(test)]
+pub fn weights(noise: &Perlin, x: f32, z: f32) -> BiomeWeights {
     weights_with(noise, x, z, None)
 }
 
-pub(super) fn weights_with(
-    noise: &Perlin,
-    x: f32,
-    z: f32,
-    forced: Option<Biome>,
-) -> BiomeWeights {
+pub fn weights_with(noise: &Perlin, x: f32, z: f32, forced: Option<Biome>) -> BiomeWeights {
     sample(noise, x, z, forced).weights
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Climate {
+pub struct Climate {
     pub weights: BiomeWeights,
     pub temperature: f32,
     pub rainfall: f32,
@@ -158,15 +155,19 @@ fn coast(noise: &Perlin, x: f32, z: f32) -> f32 {
     noise.get(x / 1900.0 + 41.04, z / 1900.0 + 32.06)
 }
 
-pub(super) fn ocean(noise: &Perlin, x: f32, z: f32) -> f32 {
+pub fn ocean(noise: &Perlin, x: f32, z: f32) -> f32 {
     smoothstep(coast(noise, x, z), 0.18, 0.55)
 }
 
-pub(super) fn plateau(weights: BiomeWeights) -> f32 {
-    smoothstep(weights.get(Biome::Alpine) + weights.get(Biome::Volcanic), 0.52, 0.96)
+pub fn plateau(weights: BiomeWeights) -> f32 {
+    smoothstep(
+        weights.get(Biome::Alpine) + weights.get(Biome::Volcanic),
+        0.52,
+        0.96,
+    )
 }
 
-pub(super) fn marine_exposure(noise: &Perlin, x: f32, z: f32, weights: BiomeWeights) -> f32 {
+pub fn marine_exposure(noise: &Perlin, x: f32, z: f32, weights: BiomeWeights) -> f32 {
     // 海岸在完全淹没前就有海洋水汽输入，高原内部排除海洋。
     smoothstep(coast(noise, x, z), 0.17, 0.47) * (1.0 - plateau(weights))
 }
@@ -177,7 +178,7 @@ fn precipitation(vapor: f32, elevation: f32, upwind: f32, barrier: f32) -> f32 {
     (vapor + 0.26 * rise - 0.24 * shadow).clamp(0.0, 1.0)
 }
 
-pub(super) fn sample(noise: &Perlin, x: f32, z: f32, forced: Option<Biome>) -> Climate {
+pub fn sample(noise: &Perlin, x: f32, z: f32, forced: Option<Biome>) -> Climate {
     if let Some(biome) = forced {
         let soil = match biome {
             Biome::Desert | Biome::Badlands => 0.15,
@@ -212,7 +213,8 @@ pub(super) fn sample(noise: &Perlin, x: f32, z: f32, forced: Option<Biome>) -> C
     let upwind = |distance: f32| {
         let u = wx - distance;
         let v = wz - distance * drift;
-        114.0 + 101.0 * alpine_weight(uplift(noise, u, v))
+        114.0
+            + 101.0 * alpine_weight(uplift(noise, u, v))
             + 17.0 * noise.get(u / 2350.0 + 17.3, v / 2350.0 - 9.6)
     };
     let near = upwind(1100.0);
@@ -242,10 +244,24 @@ pub(super) fn sample(noise: &Perlin, x: f32, z: f32, forced: Option<Biome>) -> C
     let marsh = wet * smoothstep(soil, 0.60, 0.81) * (1.0 - smoothstep(hills, -0.36, -0.08));
     let forest = (wet - marsh) * smoothstep(soil, 0.53, 0.78);
     let weights = BiomeWeights::from_values([
-        wet - marsh - forest, dry - badlands, karst, alpine, volcanic,
-        semi - karst, forest, marsh, badlands,
+        wet - marsh - forest,
+        dry - badlands,
+        karst,
+        alpine,
+        volcanic,
+        semi - karst,
+        forest,
+        marsh,
+        badlands,
     ]);
-    Climate { weights, temperature, rainfall, soil, relief, highland_core }
+    Climate {
+        weights,
+        temperature,
+        rainfall,
+        soil,
+        relief,
+        highland_core,
+    }
 }
 
 #[cfg(test)]
@@ -274,8 +290,14 @@ mod tests {
                 run = 0;
             }
         }
-        assert_eq!(weights(&noise, -3600.0, -8192.0).dominant().0, Biome::Desert);
-        assert_eq!(weights(&noise, -1840.0, -8192.0).dominant().0, Biome::Plains);
+        assert_eq!(
+            weights(&noise, -3600.0, -8192.0).dominant().0,
+            Biome::Desert
+        );
+        assert_eq!(
+            weights(&noise, -1840.0, -8192.0).dominant().0,
+            Biome::Plains
+        );
         assert!(longest > 800, "steppe width {longest}");
     }
 
@@ -305,7 +327,12 @@ mod tests {
     #[test]
     fn weights_are_deterministic_and_support_negative_coordinates() {
         let noise = Perlin::new(42);
-        for (x, z) in [(0.0, 0.0), (-1.0, -1.0), (-16384.0, 12288.0), (512.5, -768.25)] {
+        for (x, z) in [
+            (0.0, 0.0),
+            (-1.0, -1.0),
+            (-16384.0, 12288.0),
+            (512.5, -768.25),
+        ] {
             let first = weights(&noise, x, z);
             let again = weights(&noise, x, z);
             assert_eq!(first.values, again.values);
@@ -373,10 +400,8 @@ mod tests {
                 for ix in 0..size {
                     let x = -extent + ix as i32 * step;
                     let z = -extent + iz as i32 * step;
-                    grid[iz * size + ix] = weights(&noise, x as f32, z as f32)
-                        .dominant()
-                        .0
-                        .index() as u8;
+                    grid[iz * size + ix] =
+                        weights(&noise, x as f32, z as f32).dominant().0.index() as u8;
                 }
             }
             let mut visited = vec![false; size * size];
@@ -438,7 +463,12 @@ mod tests {
             }
             runs.sort_unstable();
             let run_percentile = |p: usize| runs[runs.len() * p / 100] as f64 / 1000.0;
-            println!("seed {seed} runs P25/P50/P90 = {:.1}/{:.1}/{:.1} km", run_percentile(25), run_percentile(50), run_percentile(90));
+            println!(
+                "seed {seed} runs P25/P50/P90 = {:.1}/{:.1}/{:.1} km",
+                run_percentile(25),
+                run_percentile(50),
+                run_percentile(90)
+            );
             for biome in Biome::ALL {
                 let areas = std::mem::take(&mut components[biome.index()]);
                 let complete_area: usize = areas.iter().sum();

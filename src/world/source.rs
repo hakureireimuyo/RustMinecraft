@@ -4,7 +4,7 @@ use super::{
     coords::ChunkPos,
     scene::Scene,
     surface::{ColumnStep, SurfaceChunk},
-    terrain::{Terrain, TerrainConfig},
+    terrain::{Terrain, TerrainConfig, TerrainTileExt},
 };
 use std::sync::Arc;
 

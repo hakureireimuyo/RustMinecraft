@@ -1,6 +1,7 @@
 use super::*;
 use crate::world::terrain::Terrain;
 use crate::world::terrain::TerrainConfig;
+use crate::world::terrain::TerrainTileExt;
 use crate::world::terrain::tile::TILE_SAMPLE_CELLS;
 
 fn generated_summary(level: u8, x: i32, z: i32) -> TileSummary {

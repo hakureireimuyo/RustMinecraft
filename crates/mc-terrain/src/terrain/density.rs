@@ -21,7 +21,8 @@
 /// 分段缓动曲线：控制点之间做 smoothstep，范围外取端点值。
 ///
 /// 等价于 MC 样条里「所有控制点导数为 0」的特例。控制点必须按 `location` 升序排列。
-pub(super) fn curve(points: &[(f32, f32)], t: f32) -> f32 {
+#[cfg(test)]
+pub fn curve(points: &[(f32, f32)], t: f32) -> f32 {
     let first = points[0];
     if t <= first.0 {
         return first.1;
@@ -39,13 +40,14 @@ pub(super) fn curve(points: &[(f32, f32)], t: f32) -> f32 {
 ///
 /// 这是 MC 嵌套样条展开后的样子：外层样条在 `lo..hi` 上缓动，
 /// 两个控制点的值分别是「外层为 0」和「外层为 1」时的完整表达式。
-pub(super) fn ramp(t: f32, lo: f32, hi: f32, at_lo: f32, at_hi: f32) -> f32 {
+#[cfg(test)]
+pub fn ramp(t: f32, lo: f32, hi: f32, at_lo: f32, at_hi: f32) -> f32 {
     at_lo + smoothstep(t, lo, hi) * (at_hi - at_lo)
 }
 
 /// `t` 在 `lo..hi` 之间做三次缓动，范围外取 0 / 1。
 #[inline]
-pub(super) fn smoothstep(t: f32, lo: f32, hi: f32) -> f32 {
+pub fn smoothstep(t: f32, lo: f32, hi: f32) -> f32 {
     let x = ((t - lo) / (hi - lo)).clamp(0.0, 1.0);
     x * x * (3.0 - 2.0 * x)
 }

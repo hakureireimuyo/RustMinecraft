@@ -539,8 +539,17 @@ impl TileError {
     }
 }
 
-impl Terrain {
-    pub(crate) fn tile_summary(&self, key: TileKey) -> TileSummary {
+/// 游戏渲染层对共享生成器追加的瓦片摘要能力。
+///
+/// `Terrain` 定义在 `mc-terrain`，Rust 不允许外部 crate 再为它写固有 impl；
+/// 因而不是把 LOD/渲染概念塞回基础库，而是在调用侧显式引入这个扩展。
+pub(crate) trait TerrainTileExt {
+    fn tile_summary(&self, key: TileKey) -> TileSummary;
+    fn misses_entrance(&self, key: TileKey) -> bool;
+}
+
+impl TerrainTileExt for Terrain {
+    fn tile_summary(&self, key: TileKey) -> TileSummary {
         let step = key.sample_step();
         let mut summary = summarize(&GeneratedSampler { terrain: self, step }, key);
         summary.sample_forest(self);

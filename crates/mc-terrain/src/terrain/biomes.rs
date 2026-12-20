@@ -4,25 +4,25 @@
 //! 主导群系保留给洞穴、空岛等区域许可；调试可强制单一群系权重。
 
 mod tuning;
-use tuning::*;
 use super::cell_hash;
 use super::climate::{self, Biome, Climate};
 use super::density::smoothstep;
 use super::features::{self, CavePolicy};
-use crate::world::noise::Perlin;
-use crate::world::surface::Surface;
+use crate::noise::Perlin;
+use crate::surface::Surface;
+use tuning::*;
 
 const VOLCANO_SEED: u32 = 0x51e7_2a4f;
 
 #[derive(Clone, Copy, Debug, Default)]
-pub(in crate::world) struct Habitat {
+pub struct Habitat {
     pub trees: f32,
     pub grass: f32,
     pub lavender: f32,
     pub grass_color: [f32; 3],
 }
 
-pub(super) struct BiomeSample {
+pub struct BiomeSample {
     pub drainage: super::water::Drainage,
     pub height: f32,
     pub surface: Surface,
@@ -31,7 +31,7 @@ pub(super) struct BiomeSample {
     pub habitat: Habitat,
 }
 
-pub(super) fn sample(
+pub fn sample(
     seed: u32,
     noise: &Perlin,
     persistence: f32,
@@ -53,8 +53,8 @@ pub(super) fn sample(
     let badlands = weights.get(Biome::Badlands);
     let w_karst = weights.get(Biome::Karst);
     // Rainfall feeds surface channels, while porous limestone drains underground.
-    let runoff = smoothstep(climate.rainfall, 0.23, 0.57)
-        * (1.0 - 0.92 * smoothstep(w_karst, 0.12, 0.58));
+    let runoff =
+        smoothstep(climate.rainfall, 0.23, 0.57) * (1.0 - 0.92 * smoothstep(w_karst, 0.12, 0.58));
     let plateau = climate::plateau(weights);
     let drainage = super::water::Drainage::sample(noise, x, z, runoff, plateau);
     let mut channel = 0.0;
@@ -94,9 +94,11 @@ pub(super) fn sample(
         if plateau > 0.0 {
             let rock = smoothstep(
                 noise.get(x / MESA_REGION + 43.1, z / MESA_REGION - 28.7),
-                0.05, 0.35,
+                0.05,
+                0.35,
             );
-            let mesa = features::mesa(seed, noise, x, z).unwrap_or(0.0) * rock * plateau * MESA_GAIN;
+            let mesa =
+                features::mesa(seed, noise, x, z).unwrap_or(0.0) * rock * plateau * MESA_GAIN;
             feature += mesa;
             mesa_active = mesa > MESA_ROCK_HEIGHT;
         }
@@ -127,8 +129,8 @@ pub(super) fn sample(
                 // 让相邻山峰共享一次宽阔的抬升，沿山脊渐次降低到山鞍。
                 let uplift = noise.get(x / 3100.0 + 8.2, z / 3100.0 - 17.5);
                 let prominence = 0.18 + 0.72 * smoothstep(uplift, -0.28, 0.42);
-                summit = climate.highland_core * ridge.powi(2)
-                    * (massif - 600.0).max(0.0) * prominence;
+                summit =
+                    climate.highland_core * ridge.powi(2) * (massif - 600.0).max(0.0) * prominence;
             }
             feature += strength * (highland + shoulder + summit - 210.0);
             ice_cover = smoothstep(strength * valley, ICE_COVER.start, ICE_COVER.full)
@@ -171,14 +173,20 @@ pub(super) fn sample(
         erosion = rugged * climate.rainfall * 8.0 * (1.0 - smoothstep(wash.abs(), 0.01, 0.21));
     }
     // 同一片褶皱在不同气候区表现为高原、林地山丘或石灰岩脊。
-    let foothills = 185.0 * w_steppe + 255.0 * w_desert + 330.0 * forest
-        + 395.0 * w_karst + 340.0 * badlands + 32.0 * marsh;
+    let foothills = 185.0 * w_steppe
+        + 255.0 * w_desert
+        + 330.0 * forest
+        + 395.0 * w_karst
+        + 340.0 * badlands
+        + 32.0 * marsh;
     if foothills > 0.0 && w_plains < 0.5 {
         let belt = noise.get(x / 1780.0 + 41.7, z / 2150.0 - 12.9);
         if belt > 0.18 {
             let spine = noise.get(x / 530.0 + 2.4, z / 710.0 - 14.3);
             let ridge = (1.0 - spine.abs()).powi(2);
-            base += foothills * smoothstep(belt, 0.18, 0.55) * (0.35 + 0.65 * ridge)
+            base += foothills
+                * smoothstep(belt, 0.18, 0.55)
+                * (0.35 + 0.65 * ridge)
                 * (1.0 - smoothstep(w_plains, 0.0, 0.5));
         }
     }
@@ -199,7 +207,11 @@ pub(super) fn sample(
             Surface::Basalt
         }
     } else if mesa_active {
-        if exposure > 0.0 { Surface::Sandstone } else { Surface::Bare }
+        if exposure > 0.0 {
+            Surface::Sandstone
+        } else {
+            Surface::Bare
+        }
     } else if w_karst > 0.36 + 0.18 * exposure {
         let outcrop = limestone + 22.0 * exposure + 12.0 * w_karst;
         if outcrop > 28.0 {
@@ -257,15 +269,26 @@ pub(super) fn sample(
         Biome::Alpine => CavePolicy::UndergroundOnly { min_cover: 32 },
         Biome::Desert if mesa_active => CavePolicy::Allowed,
         Biome::Desert => CavePolicy::UndergroundOnly { min_cover: 24 },
-        Biome::Plains | Biome::Karst | Biome::Steppe
-        | Biome::Forest | Biome::Marsh | Biome::Badlands => CavePolicy::Allowed,
+        Biome::Plains
+        | Biome::Karst
+        | Biome::Steppe
+        | Biome::Forest
+        | Biome::Marsh
+        | Biome::Badlands => CavePolicy::Allowed,
     };
     let habitat = if surface.supports_grass() {
         habitat(climate, noise, x, z, height, feature)
     } else {
         Habitat::default()
     };
-    BiomeSample { height, surface, cave_policy, biome, habitat, drainage }
+    BiomeSample {
+        height,
+        surface,
+        cave_policy,
+        biome,
+        habitat,
+        drainage,
+    }
 }
 
 // 先求气候适生度，再扣除高海拔、岩坡与冠层占用，最后由各物种采样。
@@ -277,40 +300,68 @@ fn habitat(climate: Climate, noise: &Perlin, x: f32, z: f32, height: f32, featur
     let forest = weights.get(Biome::Forest);
     let marsh = weights.get(Biome::Marsh);
     let moisture = smoothstep(climate.soil, 0.27, 0.64) * (1.0 - 0.85 * karst);
-    let shelter = (1.0 - smoothstep(height, 155.0, 225.0))
-        * (1.0 - smoothstep(feature, 2.0, 8.0));
+    let shelter = (1.0 - smoothstep(height, 155.0, 225.0)) * (1.0 - smoothstep(feature, 2.0, 8.0));
     let grove = noise.get(x / WOODLAND_SCALE + 19.7, z / WOODLAND_SCALE - 5.3);
     let woodland = smoothstep(grove, -0.34, 0.25).max(0.78 * forest);
-    let trees = (plains * PLAINS_TREES + karst * KARST_TREES + steppe * STEPPE_TREES
-        + forest + 0.18 * marsh)
+    let trees = (plains * PLAINS_TREES
+        + karst * KARST_TREES
+        + steppe * STEPPE_TREES
+        + forest
+        + 0.18 * marsh)
         * moisture
         * shelter
         * woodland;
     let exposure = noise.get(x / MEADOW_SCALE - 12.7, z / MEADOW_SCALE + 21.3);
     let meadow = smoothstep(exposure, -0.45, 0.35) * (1.0 - trees);
     let grass = moisture * (0.12 + 0.50 * meadow);
-    let lavender = moisture * shelter
-        * (plains + 0.25 * karst + 0.15 * steppe)
-        * (1.0 - woodland * 0.9);
+    let lavender =
+        moisture * shelter * (plains + 0.25 * karst + 0.15 * steppe) * (1.0 - woodland * 0.9);
     let dry = 1.0 - smoothstep(climate.soil, 0.28, 0.63);
     let grass_color = [0.10 + dry * 0.32, 0.23 + dry * 0.09, 0.038 + dry * 0.08];
-    Habitat { trees, grass, lavender, grass_color }
+    Habitat {
+        trees,
+        grass,
+        lavender,
+        grass_color,
+    }
 }
 
 fn plains_base(noise: &Perlin, persistence: f32, x: f32, z: f32) -> f32 {
-    let rolling = noise.fbm(x / PLAINS.scale + 8.7, z / PLAINS.scale - 4.3, 2, 2.0, persistence);
-    let detail = noise.fbm(x / PLAINS.detail_scale - 13.1, z / PLAINS.detail_scale + 21.6, 2, 2.0, persistence);
+    let rolling = noise.fbm(
+        x / PLAINS.scale + 8.7,
+        z / PLAINS.scale - 4.3,
+        2,
+        2.0,
+        persistence,
+    );
+    let detail = noise.fbm(
+        x / PLAINS.detail_scale - 13.1,
+        z / PLAINS.detail_scale + 21.6,
+        2,
+        2.0,
+        persistence,
+    );
     let basin = smoothstep(
         noise.get(x / BASIN_SCALE - 71.3, z / BASIN_SCALE + 33.7),
         0.18,
         0.55,
     );
-    PLAINS.elevation + PLAINS.amplitude * rolling + PLAINS.detail_amplitude * detail - BASIN_DEPTH * basin
+    PLAINS.elevation + PLAINS.amplitude * rolling + PLAINS.detail_amplitude * detail
+        - BASIN_DEPTH * basin
 }
 
 fn steppe_base(noise: &Perlin, persistence: f32, x: f32, z: f32) -> f32 {
-    let rolling = noise.fbm(x / STEPPE_RELIEF.scale + 21.4, z / STEPPE_RELIEF.scale - 6.8, 2, 2.0, persistence);
-    let detail = noise.get(x / STEPPE_RELIEF.detail_scale - 7.5, z / STEPPE_RELIEF.detail_scale + 18.2);
+    let rolling = noise.fbm(
+        x / STEPPE_RELIEF.scale + 21.4,
+        z / STEPPE_RELIEF.scale - 6.8,
+        2,
+        2.0,
+        persistence,
+    );
+    let detail = noise.get(
+        x / STEPPE_RELIEF.detail_scale - 7.5,
+        z / STEPPE_RELIEF.detail_scale + 18.2,
+    );
     let swale = smoothstep(
         noise.get(x / STEPPE_SWALE_SCALE + 41.2, z / STEPPE_SWALE_SCALE - 17.8),
         0.18,
@@ -323,8 +374,17 @@ fn steppe_base(noise: &Perlin, persistence: f32, x: f32, z: f32) -> f32 {
 }
 
 fn desert_base(noise: &Perlin, persistence: f32, x: f32, z: f32) -> f32 {
-    let swell = noise.fbm(x / DESERT.scale + 17.2, z / DESERT.scale - 9.8, 2, 2.0, persistence);
-    let detail = noise.get(x / DESERT.detail_scale + 26.4, z / DESERT.detail_scale - 5.3);
+    let swell = noise.fbm(
+        x / DESERT.scale + 17.2,
+        z / DESERT.scale - 9.8,
+        2,
+        2.0,
+        persistence,
+    );
+    let detail = noise.get(
+        x / DESERT.detail_scale + 26.4,
+        z / DESERT.detail_scale - 5.3,
+    );
     DESERT.elevation + DESERT.amplitude * swell + DESERT.detail_amplitude * detail
 }
 
@@ -332,8 +392,8 @@ fn dunes(seed: u32, noise: &Perlin, x: f32, z: f32) -> f32 {
     let (sin, cos) = axis(seed, 0x91d4_3b27);
     let across = x * cos + z * sin;
     let along = -x * sin + z * cos;
-    let phase = across / DUNE_WAVELENGTH
-        + 0.38 * noise.get(across / 230.0 + 12.3, along / 520.0 - 8.6);
+    let phase =
+        across / DUNE_WAVELENGTH + 0.38 * noise.get(across / 230.0 + 12.3, along / 520.0 - 8.6);
     let p = phase - phase.floor();
     let ridge = if p < DUNE_CREST {
         smoothstep(p, 0.0, DUNE_CREST)
@@ -345,7 +405,13 @@ fn dunes(seed: u32, noise: &Perlin, x: f32, z: f32) -> f32 {
 }
 
 fn karst_base(noise: &Perlin, persistence: f32, x: f32, z: f32) -> f32 {
-    let swell = noise.fbm(x / KARST.scale - 31.6, z / KARST.scale + 64.8, 2, 2.0, persistence);
+    let swell = noise.fbm(
+        x / KARST.scale - 31.6,
+        z / KARST.scale + 64.8,
+        2,
+        2.0,
+        persistence,
+    );
     let detail = noise.get(x / KARST.detail_scale + 11.4, z / KARST.detail_scale - 22.7);
     KARST.elevation + KARST.amplitude * swell + KARST.detail_amplitude * detail
 }
@@ -370,8 +436,17 @@ fn karst(noise: &Perlin, x: f32, z: f32, rain: f32) -> f32 {
 }
 
 fn alpine_base(noise: &Perlin, persistence: f32, x: f32, z: f32) -> f32 {
-    let broad = noise.fbm(x / ALPINE.scale + 29.4, z / ALPINE.scale - 11.6, 2, 2.0, persistence);
-    let spine = noise.get(x / ALPINE.detail_scale - 8.2, z / ALPINE.detail_scale + 15.9);
+    let broad = noise.fbm(
+        x / ALPINE.scale + 29.4,
+        z / ALPINE.scale - 11.6,
+        2,
+        2.0,
+        persistence,
+    );
+    let spine = noise.get(
+        x / ALPINE.detail_scale - 8.2,
+        z / ALPINE.detail_scale + 15.9,
+    );
     let ridge = (1.0 - spine.abs()).powi(2);
     ALPINE.elevation + ALPINE.amplitude * broad + ALPINE.detail_amplitude * ridge
 }
@@ -394,8 +469,17 @@ fn alpine_valley(seed: u32, noise: &Perlin, x: f32, z: f32) -> (f32, f32) {
 }
 
 fn volcanic_base(noise: &Perlin, persistence: f32, x: f32, z: f32) -> f32 {
-    let swell = noise.fbm(x / VOLCANIC.scale + 37.6, z / VOLCANIC.scale - 16.3, 2, 2.0, persistence);
-    let detail = noise.get(x / VOLCANIC.detail_scale - 12.8, z / VOLCANIC.detail_scale + 29.5);
+    let swell = noise.fbm(
+        x / VOLCANIC.scale + 37.6,
+        z / VOLCANIC.scale - 16.3,
+        2,
+        2.0,
+        persistence,
+    );
+    let detail = noise.get(
+        x / VOLCANIC.detail_scale - 12.8,
+        z / VOLCANIC.detail_scale + 29.5,
+    );
     VOLCANIC.elevation + VOLCANIC.amplitude * swell + VOLCANIC.detail_amplitude * detail
 }
 
@@ -421,12 +505,14 @@ fn cone_height(seed: u32, cx: i32, cz: i32, x: f32, z: f32) -> f32 {
     let jitter = |bits: u32| 0.25 + ((hash >> bits) & 255u32) as f32 / 510.0;
     let center_x = (cx as f32 + jitter(8)) * VOLCANO_CELL;
     let center_z = (cz as f32 + jitter(16)) * VOLCANO_CELL;
-    let radius = CONE_RADIUS.0 + ((hash >> 24) & 31u32) as f32 * ((CONE_RADIUS.1 - CONE_RADIUS.0) / 31.0);
+    let radius =
+        CONE_RADIUS.0 + ((hash >> 24) & 31u32) as f32 * ((CONE_RADIUS.1 - CONE_RADIUS.0) / 31.0);
     let distance = (x - center_x).hypot(z - center_z);
     if distance >= radius {
         return 0.0;
     }
-    let height = CONE_HEIGHT.0 + ((hash >> 20) & 15u32) as f32 * ((CONE_HEIGHT.1 - CONE_HEIGHT.0) / 15.0);
+    let height =
+        CONE_HEIGHT.0 + ((hash >> 20) & 15u32) as f32 * ((CONE_HEIGHT.1 - CONE_HEIGHT.0) / 15.0);
     let t = 1.0 - distance / radius;
     let rim = radius * 0.22;
     let cone = height * t * (0.65 + 0.35 * t);
@@ -440,8 +526,7 @@ fn cone_height(seed: u32, cx: i32, cz: i32, x: f32, z: f32) -> f32 {
     let across = ((z - center_z) * cos - (x - center_x) * sin) / rim;
     let wall = smoothstep(r, 0.46, 1.0);
     let tilt = 0.075 * along;
-    let breach = smoothstep(-along, 0.46, 0.94)
-        * (1.0 - smoothstep(across.abs(), 0.05, 0.36));
+    let breach = smoothstep(-along, 0.46, 0.94) * (1.0 - smoothstep(across.abs(), 0.05, 0.36));
     let damage = 0.04 + 0.19 * (hash & 255) as f32 / 255.0;
     let crater = height * (0.83 + tilt - CRATER_DEPTH_RATIO * (1.0 - wall) - damage * breach);
     crater + (cone - crater) * smoothstep(r, 1.0, 1.65)
@@ -517,9 +602,13 @@ mod tests {
         for z in (-512..512).step_by(8) {
             for x in (-512..512).step_by(8) {
                 let site = sample(42, &noise, 0.5, Some(Biome::Karst), x as f32, z as f32);
-                assert!(!matches!(site.surface, Surface::Grass | Surface::PrairieGrass));
+                assert!(!matches!(
+                    site.surface,
+                    Surface::Grass | Surface::PrairieGrass
+                ));
                 rock += usize::from(matches!(
-                    site.surface, Surface::Limestone | Surface::WeatheredLimestone
+                    site.surface,
+                    Surface::Limestone | Surface::WeatheredLimestone
                 ));
                 highest = highest.max(site.height);
                 lowest = lowest.min(site.height);

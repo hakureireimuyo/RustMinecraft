@@ -32,7 +32,6 @@ pub mod chunk;
 pub mod light;
 pub mod coords;
 pub mod mesher;
-pub mod noise;
 mod occlusion;
 pub mod scene;
 pub mod spec;
