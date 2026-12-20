@@ -251,7 +251,7 @@ fn valley_fog(base: vec4<f32>, ray: vec3<f32>, dist: f32) -> vec4<f32> {
 // ---------------- 方块云 ----------------
 // 三层云底由 CPU 按温湿度、降水、季节和锋面生成。每层都是 MC 风格的平面方块云：
 // 只和视线求交一次，云格占据的世界空间 XZ 单元决定是否有云，不再做体积步进。
-const CLOUD_CELL_PERIOD: i32 = 512;
+const CLOUD_CELL_PERIOD: i32 = 480;
 
 struct CloudLighting {
     sun_tint: vec3<f32>,
@@ -347,12 +347,49 @@ fn cloud_periodic_noise(cell: vec2<i32>, cells: i32, seed: vec2<f32>) -> f32 {
 fn cloud_occupied(world_xz: vec2<f32>, layer: i32, coverage: f32) -> bool {
     if coverage <= 0.02 { return false; }
     let cell = cloud_cell(world_xz, layer);
+    if layer == 1 {
+        return mid_cloud_occupied(cell, coverage);
+    }
     let seed = cloud_seed(layer);
     let broad = cloud_periodic_noise(cell, 32, seed);
     let detail = cloud_periodic_noise(cell, 64, seed + vec2<f32>(7.1, 3.7));
     let shape = broad * 0.68 + detail * 0.32;
     let threshold = mix(0.72, 0.32, clamp(coverage, 0.0, 1.0));
     return shape > threshold;
+}
+
+// C1：中层由彼此分离的云团组成。覆盖率控制候选格点上“生成云团”的概率，
+// 而不是在一整张连续噪声面上挖洞；每个云团有独立的长宽与间隔。
+fn mid_cloud_occupied(cell: vec2<i32>, coverage: f32) -> bool {
+    let spacing = 16;
+    let sites = CLOUD_CELL_PERIOD / spacing;
+    let probability = pow(clamp(coverage, 0.0, 1.0), 0.85);
+    let base = vec2<i32>(cell.x / spacing, cell.y / spacing);
+    let center_cell = vec2<f32>(cell) + vec2<f32>(0.5);
+    for (var oz = -1; oz <= 1; oz++) {
+        for (var ox = -1; ox <= 1; ox++) {
+            let raw = base + vec2<i32>(ox, oz);
+            let wrapped = vec2<i32>(
+                (raw.x + sites) % sites,
+                (raw.y + sites) % sites);
+            let seed = cloud_seed(1);
+            let site = vec2<f32>(wrapped);
+            if hash21(site + seed) > probability { continue; }
+            let jitter = vec2<f32>(
+                hash21(site + seed + vec2<f32>(37.1, 19.3)),
+                hash21(site + seed + vec2<f32>(11.7, 53.9))) - vec2<f32>(0.5);
+            let center = (vec2<f32>(raw) + vec2<f32>(0.5)) * f32(spacing) + jitter * 4.8;
+            let extent = vec2<f32>(
+                hash21(site + seed + vec2<f32>(71.3, 5.1)),
+                hash21(site + seed + vec2<f32>(23.9, 89.7)));
+            let half_size = vec2<f32>(3.0, 3.0) + extent * vec2<f32>(2.2, 2.5);
+            let offset = abs(center_cell - center);
+            if offset.x <= half_size.x && offset.y <= half_size.y {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 fn cloud_layer_height(layer: i32) -> f32 {
