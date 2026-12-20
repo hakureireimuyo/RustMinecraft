@@ -95,6 +95,7 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
             greedy: config::greedy(),
             post: capture.post && config::post(),
             terrain_seed: seed,
+            cloud_debug: config::cloud_debug(),
         },
     );
     let (width, height) = gpu.size();
@@ -158,6 +159,11 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
 
     let layout = settings.layout();
     let deadline = Instant::now() + Duration::from_secs_f32(capture.wait.max(0.0));
+    let capture_started = Instant::now();
+    let mut gpu_totals = [0.0f64; crate::render::timing::SPANS];
+    let mut gpu_counts = [0u32; crate::render::timing::SPANS];
+    let mut cloud_report = crate::render::cloud::CloudStats::default();
+    let mut cloud_shadow_rebuilds = 0u32;
     let mut frames = 0u32;
     let mut stability = FrameStability::default();
     let mut frame_complete = false;
@@ -223,6 +229,30 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
         let submit_started = Instant::now();
         renderer.render(&mut gpu, &camera, UiFrame::default());
         submit_samples.push(submit_started.elapsed().as_secs_f32() * 1000.0);
+        for (index, value) in renderer.stats.gpu_ms.iter().enumerate() {
+            if *value >= 0.0 {
+                gpu_totals[index] += f64::from(*value);
+                gpu_counts[index] += 1;
+            }
+        }
+        let clouds = renderer.stats.clouds;
+        cloud_report.canonical_prisms = clouds.canonical_prisms;
+        cloud_report.canonical_fragments = clouds.canonical_fragments;
+        cloud_report.canonical_smooth = clouds.canonical_smooth;
+        cloud_report.canonical_volumes = clouds.canonical_volumes;
+        cloud_report.draw_instances = clouds.draw_instances;
+        cloud_report.draw_fragments = clouds.draw_fragments;
+        cloud_report.draw_smooth = clouds.draw_smooth;
+        cloud_report.draw_volumes = clouds.draw_volumes;
+        cloud_report.upload_bytes = clouds.upload_bytes;
+        cloud_report.field_rebuild_ms += clouds.field_rebuild_ms;
+        if clouds.shadow_rebuilds > 0 {
+            cloud_shadow_rebuilds += clouds.shadow_rebuilds;
+            cloud_report.shadow_prisms = clouds.shadow_prisms;
+            cloud_report.shadow_ray_tests = clouds.shadow_ray_tests;
+            cloud_report.shadow_ray_hits = clouds.shadow_ray_hits;
+            cloud_report.shadow_rebuild_ms += clouds.shadow_rebuild_ms;
+        }
         frames += 1;
         if flight_frame == 0 && capture.converge_frame {
             let ready = preview.is_some()
@@ -293,6 +323,7 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
     }
 
     let stats = renderer.stats;
+    let capture_seconds = capture_started.elapsed().as_secs_f32();
     submit_samples.sort_by(f32::total_cmp);
     let submit_p95 = if submit_samples.is_empty() {
         0.0
@@ -308,6 +339,40 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
         stats.binds,
         stats.cull_ms,
         submit_p95,
+    );
+    let gpu_ms = std::array::from_fn::<_, { crate::render::timing::SPANS }, _>(|index| {
+        if gpu_counts[index] == 0 {
+            -1.0
+        } else {
+            (gpu_totals[index] / f64::from(gpu_counts[index])) as f32
+        }
+    });
+    log::info!(
+        "capture perf: frames={} seconds={:.3} fps={:.1} gpu_shadow_ms={:.3} gpu_sky_ms={:.3} gpu_main_ms={:.3} gpu_post_ms={:.3} gpu_total_ms={:.3}",
+        frames,
+        capture_seconds,
+        frames as f32 / capture_seconds.max(0.001),
+        gpu_ms[0], gpu_ms[1], gpu_ms[2], gpu_ms[3],
+        gpu_ms.iter().filter(|value| **value >= 0.0).sum::<f32>(),
+    );
+    cloud_report.shadow_rebuilds = cloud_shadow_rebuilds;
+    log::info!(
+        "capture clouds: prisms={} (fragment={} smooth={} volume={}) draw={} (fragment={} smooth={} volume={}) shadow_rebuilds={} last_shadow_prisms={} last_shadow_rays={} last_shadow_hits={} field_total_ms={:.3} shadow_total_ms={:.3} instance_bytes={}",
+        cloud_report.canonical_prisms,
+        cloud_report.canonical_fragments,
+        cloud_report.canonical_smooth,
+        cloud_report.canonical_volumes,
+        cloud_report.draw_instances,
+        cloud_report.draw_fragments,
+        cloud_report.draw_smooth,
+        cloud_report.draw_volumes,
+        cloud_report.shadow_rebuilds,
+        cloud_report.shadow_prisms,
+        cloud_report.shadow_ray_tests,
+        cloud_report.shadow_ray_hits,
+        cloud_report.field_rebuild_ms,
+        cloud_report.shadow_rebuild_ms,
+        cloud_report.upload_bytes,
     );
     log::info!(
         "capture veg: instances={} draws={} upload_bytes={} coverage_tiles={} macro_tiles={} pending={} active={} summaries={} instance_tiles={}",

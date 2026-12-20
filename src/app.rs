@@ -474,6 +474,7 @@ impl App {
                 greedy: crate::config::greedy(),
                 post: crate::config::post(),
                 terrain_seed: self.terrain_config.seed,
+                cloud_debug: crate::config::cloud_debug(),
             },
         );
         if let Some(profile) = preview {

@@ -5,6 +5,8 @@ struct Globals {
     snapshot_face_camera: vec4<f32>,
     weather: vec4<f32>,
     cloud_layers: array<vec4<f32>, 3>,
+    cloud_environment: vec4<f32>,
+    cloud_shadow: vec4<f32>,
     sky_light: vec4<f32>,
     sun_light: vec4<f32>,
     horizon_color: vec4<f32>,
@@ -25,6 +27,8 @@ struct Globals {
 @group(0) @binding(0) var<uniform> globals: Globals;
 @group(3) @binding(0) var shadow_map: texture_depth_2d_array;
 @group(3) @binding(1) var shadow_sampler: sampler_comparison;
+@group(3) @binding(4) var cloud_shadow_cache: texture_2d<f32>;
+@group(3) @binding(5) var cloud_shadow_sampler: sampler;
 
 // 颜色与强度由 CPU 的太阳高度角调色板给出（见 src/render/sky.rs）。
 const GROUND_BOUNCE: vec3<f32> = vec3<f32>(0.25, 0.20, 0.155);
@@ -249,8 +253,8 @@ fn valley_fog(base: vec4<f32>, ray: vec3<f32>, dist: f32) -> vec4<f32> {
 
 
 // ---------------- 方块云 ----------------
-// 三层云底由 CPU 按温湿度、降水、季节和锋面生成。每层都是 MC 风格的平面方块云：
-// 只和视线求交一次，云格占据的世界空间 XZ 单元决定是否有云，不再做体积步进。
+// 三层云量由 CPU 按温湿度、降水、季节和锋面生成。低层与高层仍是单张平面方块云；
+// 中层在局地环境允许的范围内生成不同高度、厚度和面积的云柱，并做解析射线求交。
 const CLOUD_CELL_PERIOD: i32 = 480;
 
 struct CloudLighting {
@@ -344,52 +348,16 @@ fn cloud_periodic_noise(cell: vec2<i32>, cells: i32, seed: vec2<f32>) -> f32 {
     return mix(mix(a, b, local.x), mix(c, d, local.x), local.y);
 }
 
-fn cloud_occupied(world_xz: vec2<f32>, layer: i32, coverage: f32) -> bool {
-    if coverage <= 0.02 { return false; }
+// 低层与高层仍是轻量的周期平面云；中层三维云体由 CPU 统一生成并单独栅格化。
+fn cloud_density(world_xz: vec2<f32>, layer: i32, coverage: f32) -> f32 {
+    if coverage <= 0.02 { return 0.0; }
     let cell = cloud_cell(world_xz, layer);
-    if layer == 1 {
-        return mid_cloud_occupied(cell, coverage);
-    }
     let seed = cloud_seed(layer);
     let broad = cloud_periodic_noise(cell, 32, seed);
     let detail = cloud_periodic_noise(cell, 64, seed + vec2<f32>(7.1, 3.7));
     let shape = broad * 0.68 + detail * 0.32;
     let threshold = mix(0.72, 0.32, clamp(coverage, 0.0, 1.0));
-    return shape > threshold;
-}
-
-// C1：中层由彼此分离的云团组成。覆盖率控制候选格点上“生成云团”的概率，
-// 而不是在一整张连续噪声面上挖洞；每个云团有独立的长宽与间隔。
-fn mid_cloud_occupied(cell: vec2<i32>, coverage: f32) -> bool {
-    let spacing = 16;
-    let sites = CLOUD_CELL_PERIOD / spacing;
-    let probability = pow(clamp(coverage, 0.0, 1.0), 0.85);
-    let base = vec2<i32>(cell.x / spacing, cell.y / spacing);
-    let center_cell = vec2<f32>(cell) + vec2<f32>(0.5);
-    for (var oz = -1; oz <= 1; oz++) {
-        for (var ox = -1; ox <= 1; ox++) {
-            let raw = base + vec2<i32>(ox, oz);
-            let wrapped = vec2<i32>(
-                (raw.x + sites) % sites,
-                (raw.y + sites) % sites);
-            let seed = cloud_seed(1);
-            let site = vec2<f32>(wrapped);
-            if hash21(site + seed) > probability { continue; }
-            let jitter = vec2<f32>(
-                hash21(site + seed + vec2<f32>(37.1, 19.3)),
-                hash21(site + seed + vec2<f32>(11.7, 53.9))) - vec2<f32>(0.5);
-            let center = (vec2<f32>(raw) + vec2<f32>(0.5)) * f32(spacing) + jitter * 4.8;
-            let extent = vec2<f32>(
-                hash21(site + seed + vec2<f32>(71.3, 5.1)),
-                hash21(site + seed + vec2<f32>(23.9, 89.7)));
-            let half_size = vec2<f32>(3.0, 3.0) + extent * vec2<f32>(2.2, 2.5);
-            let offset = abs(center_cell - center);
-            if offset.x <= half_size.x && offset.y <= half_size.y {
-                return true;
-            }
-        }
-    }
-    return false;
+    return select(0.0, 1.0, shape > threshold);
 }
 
 fn cloud_layer_height(layer: i32) -> f32 {
@@ -398,7 +366,7 @@ fn cloud_layer_height(layer: i32) -> f32 {
     return 1.20;
 }
 
-// 返回预乘散射色与剩余透射率。位于云下时命中云底，从云上俯视时命中云顶。
+// 低、高层的平面云继续在全屏 pass 中合成；中层由 cloud_volume_pipeline 绘制真实三维云体。
 fn block_clouds(ray: vec3<f32>, dist: f32) -> vec4<f32> {
     let camera = globals.camera_pos_far.xyz;
     let anchor = vec3<f32>(f32(globals.camera_anchor.x), f32(globals.camera_anchor.y),
@@ -408,8 +376,8 @@ fn block_clouds(ray: vec3<f32>, dist: f32) -> vec4<f32> {
     var scatter = vec3<f32>(0.0);
     var trans = 1.0;
     for (var order = 0; order < 3; order++) {
-        // 由近到远叠加：向上先遇到低层，向下先遇到高层。
         let layer = select(order, 2 - order, ray.y < 0.0);
+        if layer == 1 { continue; }
         let deck = globals.cloud_layers[layer];
         let coverage = deck.y;
         if coverage <= 0.02 { continue; }
@@ -428,11 +396,9 @@ fn block_clouds(ray: vec3<f32>, dist: f32) -> vec4<f32> {
         if travel < 0.0 || travel >= dist { continue; }
         let position = camera + ray * travel;
         let world_xz = anchor.xz + position.xz;
-        if !cloud_occupied(world_xz, layer, coverage) { continue; }
-        let height = cloud_layer_height(layer);
-        let face_light = select(0.84, 1.0, top_hit);
+        if cloud_density(world_xz, layer, coverage) <= 0.0 { continue; }
         let grain = 0.94 + 0.12 * hash21(vec2<f32>(cloud_cell(world_xz, layer)) + cloud_seed(layer));
-        let color = cloud_color(lighting, face_light, height) * grain;
+        let color = cloud_color(lighting, select(0.84, 1.0, top_hit), cloud_layer_height(layer)) * grain;
         let fade = 1.0 - smoothstep(12000.0, 20000.0, travel);
         let opacity = 0.90 * fade;
         scatter += trans * opacity * color;
@@ -442,7 +408,16 @@ fn block_clouds(ray: vec3<f32>, dist: f32) -> vec4<f32> {
     return vec4<f32>(scatter, trans);
 }
 
-// 方块云沿太阳方向投到地表：使用与渲染云格相同的周期格网、覆盖率与风相位。
+// 中层云影来自 CPU 用同一批 CloudPrism 沿太阳方向投影出的透射率缓存。
+fn mid_cloud_transmission(world: vec3<f32>) -> f32 {
+    let cache = globals.cloud_shadow;
+    if cache.w <= 0.0 { return 1.0; }
+    let uv = (world.xz - cache.xy) * cache.z + vec2<f32>(0.5);
+    if uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 { return 1.0; }
+    return textureSampleLevel(cloud_shadow_cache, cloud_shadow_sampler, uv, 0).r;
+}
+
+// 低、高层仍按太阳方向查询平面云；中层只采样低分辨率缓存，不再逐地形像素搜索云体。
 fn cloud_shadow(world: vec3<f32>) -> f32 {
     let sun = globals.sun.xyz;
     if sun.y <= 0.035 || globals.fog.w >= 1.0 {
@@ -451,8 +426,9 @@ fn cloud_shadow(world: vec3<f32>) -> f32 {
     let anchor = vec3<f32>(f32(globals.camera_anchor.x), f32(globals.camera_anchor.y),
         f32(globals.camera_anchor.z));
     let world_y = f32(globals.camera_anchor.y) + world.y;
-    var trans = 1.0;
+    var trans = mid_cloud_transmission(world);
     for (var layer = 0; layer < 3; layer++) {
+        if layer == 1 { continue; }
         let deck = globals.cloud_layers[layer];
         if deck.y <= 0.02 { continue; }
         let height = deck.x - world_y;
@@ -460,7 +436,7 @@ fn cloud_shadow(world: vec3<f32>) -> f32 {
         let travel = height / sun.y;
         if travel > 24000.0 { continue; }
         let world_xz = anchor.xz + world.xz + sun.xz * travel;
-        if cloud_occupied(world_xz, layer, deck.y) {
+        if cloud_density(world_xz, layer, deck.y) > 0.0 {
             trans *= 0.30;
         }
     }

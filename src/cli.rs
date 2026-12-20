@@ -82,6 +82,7 @@ const COMMON: &str = "\
   MC_WOBBLE / MC_BIOME / MC_NO_GREEDY / MC_OCCLUSION / MC_NO_SHADOWS / MC_NO_VSYNC / MC_MODE /
   MC_RESOURCE_PACK / MC_LIGHTING (classic 或 enhanced)
   MC_ATMOSPHERE (auto / clear / overcast / mist / ground / fog / storm / off)
+  MC_CLOUD_DEBUG (fragments / smooth / volumes / shadow / off)
 
 示例：
   minecraft new hills --seed 999 --algorithm generation-lod

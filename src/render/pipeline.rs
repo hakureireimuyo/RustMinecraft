@@ -64,6 +64,7 @@ pub struct ChunkPipelines {
     pub vegetation_layout: wgpu::BindGroupLayout,
     pub sky_pipeline: wgpu::RenderPipeline,
     pub cloud_pipeline: wgpu::RenderPipeline,
+    pub cloud_volume_pipeline: wgpu::RenderPipeline,
     pub shadow_pipeline: wgpu::RenderPipeline,
     pub water_depth_layout: wgpu::BindGroupLayout,
     pub water_pipeline: wgpu::RenderPipeline,
@@ -138,6 +139,22 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
                     binding: 1,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
             ],
@@ -426,6 +443,45 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
         false,
         wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
     );
+    let cloud_volume_layout = gpu
+        .device
+        .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("mid-cloud-volume-pipeline-layout"),
+            bind_group_layouts: &[Some(&globals_layout), None, None, Some(&water_depth_layout)],
+            immediate_size: 0,
+        });
+    let cloud_volume_pipeline = gpu
+        .device
+        .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("mid-cloud-volume-pipeline"),
+            layout: Some(&cloud_volume_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_cloud_volume"),
+                compilation_options: Default::default(),
+                buffers: &[Some(super::cloud::instance_layout())],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: Some(wgpu::Face::Back),
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_cloud_volume"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: SCENE_FORMAT,
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
 
     let layout = gpu
         .device
@@ -529,6 +585,7 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
         vegetation_layout,
         sky_pipeline,
         cloud_pipeline,
+        cloud_volume_pipeline,
         shadow_pipeline,
         vegetation_pipeline,
         classic_vegetation,

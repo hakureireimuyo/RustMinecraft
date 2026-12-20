@@ -23,8 +23,12 @@ pub struct Globals {
     pub snapshot_face_camera: [f32; 4],
     /// 谷雾强度、云量偏移、阴天程度、黄昏权重。
     pub weather: [f32; 4],
-    /// 低、中、高方块云层：xyz = 云底海拔、覆盖率、层厚（方块）。
+    /// 低、中、高方块云层：xyz = 基准海拔、覆盖率、高度跨度（方块），w 保留给各层风格。
     pub cloud_layers: [[f32; 4]; 3],
+    /// 局地中层云谱：x = 水汽，y = 对流潜势，z = 碎云倾向，w = 平缓层状云倾向。
+    pub cloud_environment: [f32; 4],
+    /// 低分辨率世界空间云影：xy = 缓存中心（相对锚点），z = 1 / 直径，w = 是否有效。
+    pub cloud_shadow: [f32; 4],
     /// xyz = 天空环境光颜色，w = 地面反弹光强度 0..1。
     pub sky_light: [f32; 4],
     /// xyz = 直射光颜色，w = 直射光强度（太阳在地平线下为 0）。

@@ -114,6 +114,14 @@ pub fn post() -> bool {
     std::env::var_os("MC_NO_POST").is_none()
 }
 
+/// 中层云调试：fragments / smooth / volumes 只显示对应云类及其阴影，shadow 只显示云影。
+pub fn cloud_debug() -> crate::render::cloud::CloudDebug {
+    std::env::var("MC_CLOUD_DEBUG")
+        .ok()
+        .and_then(|value| crate::render::cloud::CloudDebug::parse(&value))
+        .unwrap_or_default()
+}
+
 /// 额外的材质包目录（`MC_RESOURCE_PACK`）。
 pub fn resource_pack() -> Option<PathBuf> {
     std::env::var_os("MC_RESOURCE_PACK").map(PathBuf::from)
@@ -134,6 +142,7 @@ fn parse_anisotropy(value: Option<&str>) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::parse_anisotropy;
+    use crate::render::cloud::CloudDebug;
 
     #[test]
     fn anisotropy_accepts_comparison_presets_and_clamps() {
@@ -145,5 +154,15 @@ mod tests {
         assert_eq!(parse_anisotropy(Some("0")), 1);
         assert_eq!(parse_anisotropy(Some("32")), 16);
         assert_eq!(parse_anisotropy(Some("bad")), 4);
+    }
+
+    #[test]
+    fn cloud_debug_names_select_one_family_or_shadow_only() {
+        assert_eq!(CloudDebug::parse("fragments"), Some(CloudDebug::Fragments));
+        assert_eq!(CloudDebug::parse("smooth"), Some(CloudDebug::Smooth));
+        assert_eq!(CloudDebug::parse("volume"), Some(CloudDebug::Volumes));
+        assert_eq!(CloudDebug::parse("shadows"), Some(CloudDebug::ShadowOnly));
+        assert_eq!(CloudDebug::parse("off"), Some(CloudDebug::Off));
+        assert_eq!(CloudDebug::parse("unknown"), None);
     }
 }

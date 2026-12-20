@@ -40,7 +40,7 @@ pub(super) fn visibility(air: Air, seconds: f32) -> f32 {
     }
 }
 
-/// 一层方块云：云底海拔、成片覆盖率与整层厚度（方块）。
+/// 一层方块云：基准海拔、成片覆盖率与整层高度跨度（方块）；中层跨度内包含各云类的云底与云顶。
 /// 高度从低到高固定为层云、积云、卷云；覆盖率为 0 表示这一层不存在。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct CloudDeck {
@@ -63,10 +63,16 @@ pub(super) struct Weather {
     pub rain: f32,
     /// 低、中、高三层。自然条件下最多两层同时存在，且各自有独立云底和厚度。
     pub clouds: [CloudDeck; 3],
+    /// 局地中层云谱：水汽、对流潜势、碎云倾向、平缓层状云倾向，均归一化到 0..1。
+    pub cloud_environment: [f32; 4],
 }
 
-/// 三层方块云的基础高度和厚度（方块）。低层厚而低，高层薄而高。
-const CLOUD_DECKS: [(f32, f32); 3] = [(540.0, 30.0), (780.0, 24.0), (1120.0, 10.0)];
+/// 三层方块云的基准高度和高度跨度（方块）。中层在 720～1080 米间按云类决定云底与云顶。
+const CLOUD_DECKS: [(f32, f32); 3] = [(540.0, 30.0), (720.0, 360.0), (1120.0, 10.0)];
+
+/// 中层云统一高度带，供着色器与 CPU 云场模型共用。
+pub(super) const MID_CLOUD_BASE: f32 = 720.0;
+pub(super) const MID_CLOUD_BAND_LAYERS: i32 = 30;
 
 fn deck(layer: usize, coverage: f32) -> CloudDeck {
     let (base, thickness) = CLOUD_DECKS[layer];
@@ -145,6 +151,24 @@ fn cloud_layers(
     [deck(0, low), deck(1, mid), deck(2, high)]
 }
 
+/// 把局地气候折算成中层各形态的生成权重：干热空气只能形成零碎薄云或稀疏平云，
+/// 只有同时具备水汽、温暖空气和锋面抬升的环境才容易发展出高厚体积云。
+fn cloud_environment(site: Environment) -> [f32; 4] {
+    let moisture = smoothstep((site.humidity + 0.16 * site.rainfall + 0.10 - 0.15) / 0.45);
+    let warmth = smoothstep((site.temperature_c - 1.0) / 22.0);
+    let lift = smoothstep((site.front + 0.12) / 0.50);
+    let rain_feed = smoothstep(site.rainfall / 0.80);
+    let convection = moisture * warmth * (0.45 + 0.55 * lift) * (0.65 + 0.35 * rain_feed);
+    let fragments = (1.05 - 0.45 * moisture) * (0.75 + 0.25 * (1.0 - warmth));
+    let layers = 0.25 + 0.65 * moisture * (0.55 + 0.45 * (1.0 - convection));
+    [
+        moisture,
+        convection.clamp(0.0, 1.0),
+        fragments.clamp(0.0, 1.0),
+        layers.clamp(0.0, 1.0),
+    ]
+}
+
 pub(super) fn weather(air: Air, elapsed: f32, site: Environment) -> Weather {
     let day = elapsed / super::DAY_CYCLE_SECONDS;
     let seconds = elapsed.rem_euclid(super::DAY_CYCLE_SECONDS);
@@ -180,7 +204,14 @@ pub(super) fn weather(air: Air, elapsed: f32, site: Environment) -> Weather {
         Air::Off => (0.0, 0.0),
     };
     let clouds = cloud_layers(air, site, phase, rain, wet, cool, winter_mist);
-    Weather { ground, fog, overcast: overcast.max(fog), rain, clouds }
+    Weather {
+        ground,
+        fog,
+        overcast: overcast.max(fog),
+        rain,
+        clouds,
+        cloud_environment: cloud_environment(site),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -429,6 +460,44 @@ mod tests {
             }
         }
         assert!(seen_low && seen_mid && seen_high && seen_pair);
+    }
+
+    #[test]
+    fn local_climate_limits_towering_clouds_in_dry_air_but_not_in_moist_temperate_air() {
+        let desert = Environment {
+            temperature_c: 32.0,
+            humidity: 0.12,
+            rainfall: 0.10,
+            front: -0.25,
+            elevation: 420.0,
+        };
+        let temperate = Environment {
+            temperature_c: 18.0,
+            humidity: 0.90,
+            rainfall: 0.85,
+            front: 0.20,
+            elevation: 30.0,
+        };
+        let dry = cloud_environment(desert);
+        let moist = cloud_environment(temperate);
+        assert!(dry.iter().chain(&moist).all(|value| (0.0..=1.0).contains(value)));
+        assert!(dry[1] < 0.05, "dry convection: {dry:?}");
+        assert!(moist[1] > dry[1] * 12.0, "dry {dry:?}, moist {moist:?}");
+        assert!(dry[2] > moist[2], "dry air should favor fragments: {dry:?} vs {moist:?}");
+        assert!(dry[3] < moist[3], "moist air should favor even layers: {dry:?} vs {moist:?}");
+    }
+
+    #[test]
+    fn natural_map_desert_core_has_less_convection_than_temperate_spawn() {
+        use crate::world::{MapKind, World, terrain::TerrainConfig};
+        let world = World::with_map(TerrainConfig::from_seed(42), MapKind::Natural);
+        let desert_site = world.environment(-5760.0, -8192.0, 450.0);
+        let spawn_site = world.environment(0.0, 0.0, 450.0);
+        let desert = cloud_environment(desert_site);
+        let spawn = cloud_environment(spawn_site);
+        assert!(desert[1] < 0.15, "desert profile {desert:?}");
+        assert!(desert[1] < spawn[1] * 0.5, "desert {desert:?}, spawn {spawn:?}");
+        assert!(desert[2] > spawn[2], "desert {desert:?}, spawn {spawn:?}");
     }
 
     #[test]

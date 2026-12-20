@@ -260,6 +260,93 @@ fn fs_clouds(in: SkyVertexOutput) -> @location(0) vec4<f32> {
     return vec4<f32>(layer.rgb, 1.0 - layer.a);
 }
 
+// 中层三维云体的实例化方盒。实例缓冲区由 CPU 云场模型生成；这里只负责空间变换和着色。
+struct CloudInstanceInput {
+    @location(0) center_half_x: vec4<f32>,
+    @location(1) half_yz_kind: vec4<f32>,
+    @location(2) density_tone: vec4<f32>,
+};
+
+struct CloudVolumeOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) world_pos: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) @interpolate(flat) kind: f32,
+    @location(3) @interpolate(flat) density: f32,
+    @location(4) @interpolate(flat) tone: f32,
+};
+
+const CLOUD_CUBE_SIGNS = array<vec3<f32>, 36>(
+    vec3<f32>(-1.0, 1.0, 1.0), vec3<f32>(1.0, 1.0, 1.0), vec3<f32>(1.0, 1.0, -1.0),
+    vec3<f32>(-1.0, 1.0, 1.0), vec3<f32>(1.0, 1.0, -1.0), vec3<f32>(-1.0, 1.0, -1.0),
+    vec3<f32>(-1.0, -1.0, -1.0), vec3<f32>(1.0, -1.0, -1.0), vec3<f32>(1.0, -1.0, 1.0),
+    vec3<f32>(-1.0, -1.0, -1.0), vec3<f32>(1.0, -1.0, 1.0), vec3<f32>(-1.0, -1.0, 1.0),
+    vec3<f32>(1.0, -1.0, -1.0), vec3<f32>(1.0, 1.0, -1.0), vec3<f32>(1.0, 1.0, 1.0),
+    vec3<f32>(1.0, -1.0, -1.0), vec3<f32>(1.0, 1.0, 1.0), vec3<f32>(1.0, -1.0, 1.0),
+    vec3<f32>(-1.0, -1.0, 1.0), vec3<f32>(-1.0, 1.0, 1.0), vec3<f32>(-1.0, 1.0, -1.0),
+    vec3<f32>(-1.0, -1.0, 1.0), vec3<f32>(-1.0, 1.0, -1.0), vec3<f32>(-1.0, -1.0, -1.0),
+    vec3<f32>(-1.0, -1.0, 1.0), vec3<f32>(1.0, -1.0, 1.0), vec3<f32>(1.0, 1.0, 1.0),
+    vec3<f32>(-1.0, -1.0, 1.0), vec3<f32>(1.0, 1.0, 1.0), vec3<f32>(-1.0, 1.0, 1.0),
+    vec3<f32>(1.0, -1.0, -1.0), vec3<f32>(-1.0, -1.0, -1.0), vec3<f32>(-1.0, 1.0, -1.0),
+    vec3<f32>(1.0, -1.0, -1.0), vec3<f32>(-1.0, 1.0, -1.0), vec3<f32>(1.0, 1.0, -1.0),
+);
+
+const CLOUD_CUBE_NORMALS = array<vec3<f32>, 6>(
+    vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, -1.0, 0.0),
+    vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(-1.0, 0.0, 0.0),
+    vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(0.0, 0.0, -1.0),
+);
+
+@vertex
+fn vs_cloud_volume(@builtin(vertex_index) vertex: u32, instance: CloudInstanceInput) -> CloudVolumeOutput {
+    let face = vertex / 6u;
+    let center = vec3<f32>(instance.center_half_x.x, instance.center_half_x.y - f32(globals.camera_anchor.y),
+        instance.center_half_x.z);
+    let half = vec3<f32>(instance.center_half_x.w, instance.half_yz_kind.x, instance.half_yz_kind.y);
+    let local = CLOUD_CUBE_SIGNS[vertex] * half;
+    let world_pos = center + local;
+    var out: CloudVolumeOutput;
+    out.position = globals.view_proj * vec4<f32>(world_pos, 1.0);
+    out.world_pos = world_pos;
+    out.normal = CLOUD_CUBE_NORMALS[face];
+    out.kind = instance.half_yz_kind.z;
+    out.density = instance.density_tone.x;
+    out.tone = instance.density_tone.y;
+    return out;
+}
+
+@fragment
+fn fs_cloud_volume(in: CloudVolumeOutput) -> @location(0) vec4<f32> {
+    // 不透明地形已被解析到单采样 HDR 目标；深度从既有场景深度读取，云盒无需额外深度缓冲。
+    let terrain_depth = textureLoad(opaque_depth, vec2<i32>(in.position.xy), 0);
+    if in.position.z >= terrain_depth { discard; }
+    let delta = in.world_pos - globals.camera_pos_far.xyz;
+    let distance = length(delta);
+    let ray = delta / max(distance, 0.0001);
+    var lod = 1.0;
+    if in.kind < 0.5 {
+        lod = 1.0 - smoothstep(450.0, 950.0, distance);
+    } else if in.kind < 1.5 {
+        lod = 1.0 - smoothstep(850.0, 1900.0, distance);
+    } else {
+        lod = smoothstep(260.0, 780.0, distance);
+    }
+    lod *= 1.0 - smoothstep(12000.0, 20000.0, distance);
+    if lod <= 0.0 { return vec4<f32>(0.0); }
+    let sun_flat = globals.sun.xz / max(length(globals.sun.xz), 0.0001);
+    let facing = max(dot(in.normal.xz, sun_flat), 0.0);
+    var face_light = mix(0.72, 0.90, facing);
+    if in.normal.y > 0.5 {
+        face_light = 1.0;
+    } else if in.normal.y < -0.5 {
+        face_light = 0.64;
+    }
+    let grain = 0.94 + 0.12 * in.tone;
+    let color = cloud_color(cloud_lighting(ray), face_light, 0.58) * grain;
+    let opacity = 0.90 * lod * (0.82 + 0.18 * in.density);
+    return vec4<f32>(color * opacity, opacity);
+}
+
 @fragment
 fn fs_sky(in: SkyVertexOutput) -> @location(0) vec4<f32> {
     if globals.fog.w >= 1.0 {

@@ -261,6 +261,20 @@ impl Renderer {
         let fog_end = fog_end.min(visibility);
         let fog_start = fog_start.min(fog_end * 0.8);
         let camera_local = camera.position - anchor_f;
+        let cloud_shadow = self.clouds.prepare(
+            gpu,
+            &self.weather,
+            time_seconds,
+            anchor,
+            camera_local,
+            world_eye,
+            view_proj,
+            sun,
+            self.environment.elevation,
+            self.enhanced.is_some() && self.settings.mode == RenderMode::Textured,
+            self.settings.shadows,
+            self.cloud_debug,
+        );
         // 雾带随低地抬升，山峰上方仍保持开阔。
         let valley_level = self.environment.elevation.clamp(100.0, 280.0) as i32;
         let globals = Globals {
@@ -273,6 +287,8 @@ impl Renderer {
                     .to_array()
             }),
             cloud_layers: weather.clouds.map(sky::CloudDeck::packed),
+            cloud_environment: weather.cloud_environment,
+            cloud_shadow,
             weather: [weather.ground, 0.0, weather.overcast, 0.0],
             sky_light: atmosphere
                 .ambient
@@ -737,6 +753,14 @@ impl Renderer {
             pass.set_bind_group(0, &self.globals_bind_group, &[]);
             pass.set_bind_group(3, &self.water_depth, &[]);
             pass.draw(0..3, 0..1);
+            let cloud_instances = self.clouds.instance_count();
+            if cloud_instances > 0 {
+                pass.set_pipeline(&self.pipelines.cloud_volume_pipeline);
+                pass.set_bind_group(0, &self.globals_bind_group, &[]);
+                pass.set_bind_group(3, &self.water_depth, &[]);
+                pass.set_vertex_buffer(0, self.clouds.instance_buffer().slice(..));
+                pass.draw(0..36, 0..cloud_instances);
+            }
         }
 
         // 场景先写进 HDR，再统一曝光、泛光和色调映射；调试模式只做直通拷贝。
@@ -793,6 +817,7 @@ impl Renderer {
             vegetation_upload_bytes: self.vegetation_upload_bytes,
             vegetation_coverage_tiles: self.vegetation_coverage_tiles,
             vegetation_macro_tiles: self.vegetation_macro_tiles,
+            clouds: self.clouds.stats,
         };
 
         if capture {
@@ -954,6 +979,7 @@ fn lighting_toggle_restores_classic_sky_and_releases_shadow_maps() {
         greedy: true,
         post: false,
         terrain_seed: 42,
+        cloud_debug: Default::default(),
     };
     let mut renderer = Renderer::new(&gpu, materials, &settings, options);
     renderer.enable_capture(&gpu, 320, 180);
@@ -1000,6 +1026,7 @@ fn snapshot_replays_frozen_submission_from_the_observer_camera() {
         greedy: true,
         post: false,
         terrain_seed: 42,
+        cloud_debug: Default::default(),
     };
     let mut renderer = Renderer::new(&gpu, materials, &settings, options);
     renderer.enable_capture(&gpu, 320, 180);
@@ -1050,6 +1077,7 @@ fn snapshot_geometry_is_not_recullled_or_captured_for_the_observer() {
         greedy: true,
         post: false,
         terrain_seed: 0,
+        cloud_debug: Default::default(),
     };
     let mut renderer = Renderer::new(&gpu, materials, &settings, options);
     let kind = MapKind::named("occlusion-test").unwrap();

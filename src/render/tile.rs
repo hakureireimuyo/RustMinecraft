@@ -416,6 +416,7 @@ mod tests {
                 greedy: true,
                 post: false,
                 terrain_seed: 42,
+                cloud_debug: Default::default(),
             },
         );
         let mut world = World::new(42);
