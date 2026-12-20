@@ -76,20 +76,34 @@ fn panorama_noise(azimuth: f32, elevation: f32, period: i32, salt: f32) -> f32 {
 const CLOUD_TAU: f32 = 6.28318530718;
 const CLOUD_CELL_ASPECT: f32 = 0.46;
 const CLOUD_DENSITY_CUTOFF: f32 = 0.28;
-// 地形边界与数学地平线之间有负仰角差；云层从这里开始淡入，填补天空盒底部的环带。
-const CLOUD_HORIZON_START: f32 = -0.32;
-const CLOUD_HORIZON_FULL: f32 = -0.015;
+const CLOUD_BASE_MIN: f32 = -0.30;
+const CLOUD_BASE_MAX: f32 = -0.02;
+const CLOUD_THICKNESS_MIN: f32 = 0.09;
+const CLOUD_THICKNESS_MAX: f32 = 0.32;
 
 struct CloudCellular {
     first: f32,
     second: f32,
     offset: vec2<f32>,
-    radius: f32,
     tone: f32,
 };
 
-/// 周期 Worley 场：返回最近、次近云泡特征点的距离，以及从特征点到采样点的方向。
-/// 半径和色调由每个特征点独立决定，云泡因此有大小差异，F2-F1 则给出相邻云泡间的凹谷。
+fn ring_hash(cell: i32, period: i32, salt: f32) -> f32 {
+    let wrapped = ((cell % period) + period) % period;
+    return hash21(vec2<f32>(f32(wrapped), salt));
+}
+
+/// 一维方位周期场，用来给不同云团分配独立的底高、厚度和存在区间。
+fn ring_noise(azimuth: f32, cells: i32, salt: f32) -> f32 {
+    let p = azimuth * f32(cells);
+    let cell = i32(floor(p));
+    var local = fract(p);
+    local = local * local * (3.0 - 2.0 * local);
+    return mix(ring_hash(cell, cells, salt), ring_hash(cell + 1, cells, salt), local);
+}
+
+/// 周期 Worley 场。特征点在完整格内随机移动，半径按 0.55～1.65 缩放，
+/// 并各自拥有不同的横纵比例；偏移、半径、比例和色调都由最近特征点独立决定。
 fn cloud_cellular(
     azimuth: f32,
     elevation: f32,
@@ -113,9 +127,10 @@ fn cloud_cellular(
                 hash21(id + vec2<f32>(19.1, 7.7)),
                 hash21(id + vec2<f32>(37.3, 23.9)),
             );
+            // 几乎允许特征点落在整格任意位置，避免等间距圆心形成菱形行列。
             let feature = vec2<f32>(
-                f32(cell.x) + 0.15 + 0.70 * jitter.x,
-                f32(cell.y) + 0.15 + 0.70 * jitter.y,
+                f32(cell.x) + 0.02 + 0.96 * jitter.x,
+                f32(cell.y) + 0.02 + 0.96 * jitter.y,
             );
             let offset = grid - feature;
             let feature_distance = length(offset);
@@ -129,22 +144,28 @@ fn cloud_cellular(
             }
         }
     }
-    // 半径大于半格间距，相邻泡体的密度底座会重叠成连续积云，而不是互相分离的圆斑。
-    let radius = 0.82 + 0.46 * hash21(nearest_id + vec2<f32>(3.4, 41.3));
+
+    let scale = 0.92 * mix(0.55, 1.65, hash21(nearest_id + vec2<f32>(3.4, 41.3)));
+    let stretch = vec2<f32>(
+        mix(0.70, 1.35, hash21(nearest_id + vec2<f32>(11.7, 53.9))),
+        mix(0.70, 1.35, hash21(nearest_id + vec2<f32>(47.3, 5.1))),
+    );
+    let axes = max(vec2<f32>(scale * stretch.x, scale * stretch.y), vec2<f32>(0.001));
+    let normalized_offset = nearest_offset / axes;
+    let radial = length(normalized_offset);
+    let second_radial = second / max(scale, 0.001);
     let tone = hash21(nearest_id + vec2<f32>(27.1, 13.9));
-    return CloudCellular(first, second, nearest_offset, radius, tone);
+    return CloudCellular(radial, second_radial, nearest_offset, tone);
 }
 
-/// 独立的宏观高度窗口，只负责把远景云群限制在低空环幕；局部细节强弱由云体内部的
-/// 垂直结构权重控制，二者不混用。
-fn cloud_horizon_envelope(elevation: f32) -> f32 {
-    let lower = smoothstep(CLOUD_HORIZON_START, CLOUD_HORIZON_FULL, elevation);
-    let upper = 1.0 - smoothstep(0.10, 0.30, elevation);
-    return lower * upper;
+/// 下虚上实：底部在 32% 高度内缓慢显现，顶部只在最后 8% 高度收边。
+fn cloud_vertical_density(h: f32) -> f32 {
+    let base = smoothstep(0.0, 0.32, h);
+    let top = 1.0 - smoothstep(0.92, 1.0, h);
+    return base * top;
 }
 
-/// 天空盒远景：宏观云团决定分布，Worley 云泡与多尺度起伏共同决定云体形状，
-/// 各云泡的局部坡面再与太阳方向计算直接受光；低太阳逆光时另计遮挡与透射。
+/// 天空盒远景：宏观云团先独立给出底部与顶部，再在该垂直轮廓内展开随机尺度云泡。
 fn skybox_far_clouds(base: vec3<f32>, ray: vec3<f32>) -> vec3<f32> {
     if globals.cloud_environment.w < 0.5 {
         return base;
@@ -167,48 +188,62 @@ fn skybox_far_clouds(base: vec3<f32>, ray: vec3<f32>) -> vec3<f32> {
     let azimuth = fract(atan2(rotated.x, rotated.y) / CLOUD_TAU + 1.0);
     let elevation = asin(clamp(ray.y, -1.0, 1.0));
     let elevation_pixels = fwidth(elevation);
-    let altitude_window = cloud_horizon_envelope(elevation);
-    if altitude_window <= 0.0001 {
+
+    // P0.1：三个独立低频场决定云团位置、底部高度和厚度，不再共享统一仰角包络。
+    let cluster_wave = ring_noise(azimuth, 5, 13.7);
+    let macro_cut = mix(0.67, 0.47, cover);
+    let cluster_margin = cluster_wave - macro_cut;
+    if cluster_margin <= 0.0 {
+        return base;
+    }
+    let macro_presence = smoothstep(0.0, 0.11, cluster_margin);
+
+    let base_wave = ring_noise(azimuth, 7, 41.3);
+    let growth_wave = ring_noise(azimuth, 4, 73.1);
+    let cloud_base = mix(CLOUD_BASE_MIN, CLOUD_BASE_MAX, base_wave);
+    let raw_thickness = mix(CLOUD_THICKNESS_MIN, CLOUD_THICKNESS_MAX, growth_wave);
+    let cloud_thickness = raw_thickness * macro_presence;
+    let macro_top = cloud_base + cloud_thickness;
+    let max_crown_lift = 0.05 * macro_presence;
+    if elevation <= cloud_base || elevation >= macro_top + max_crown_lift {
         return base;
     }
 
-    // L0：少数大型云团。这里只建立大尺度存在范围；下面所有高频层都不能在其间隙里造云。
-    let macro_field = panorama_noise(azimuth, elevation, 7, 13.7);
-    let macro_cut = mix(0.66, 0.44, cover);
-    let macro_margin = macro_field - macro_cut;
-    if macro_margin <= -0.085 {
-        return base;
-    }
-    let macro_presence = smoothstep(-0.085, 0.105, macro_margin);
-
-    // 中尺度域扭曲改变宏观云团内部云泡的分布，使轮廓既有隆起也有凹折。
+    // 域扭曲只改变云泡坐标，宏观位置、底部和总体厚度保持独立。
     let warp_x = panorama_noise(azimuth, elevation, 24, 29.3);
     let warp_y = panorama_noise(azimuth, elevation, 24, 47.1);
     let warped_azimuth = fract(azimuth + (warp_x - 0.5) * 0.010);
     let warped_elevation = elevation + (warp_y - 0.5) * 0.012;
 
-    // L1：云泡。半径逐特征点变化，次近邻距离在相邻泡体之间刻出凹谷。
-    let billow_cell = cloud_cellular(warped_azimuth, warped_elevation, 128, 71.9);
-    let radial = billow_cell.first / max(billow_cell.radius, 0.001);
+    // P0.3：随机位置、随机半径、随机横纵比例的云泡。F1 形成圆顶，F2-F1 形成融合凹谷。
+    let billow_cell = cloud_cellular(warped_azimuth, warped_elevation, 112, 71.9);
+    let radial = billow_cell.first;
     let cap = 1.0 - smoothstep(0.12, 1.0, radial);
-    let crease = smoothstep(0.015, 0.34, billow_cell.second - billow_cell.first);
+    let gap = max(billow_cell.second - billow_cell.first, 0.0);
+    let crease = smoothstep(0.015, 0.34, gap);
     let billow = cap * mix(0.30, 1.0, crease);
 
-    // 垂直结构只调细节强度：底部平缓低对比，中上部隆起和凹谷逐渐完整。
-    let upper_weight = smoothstep(-0.010, 0.125, elevation);
+    // 云泡泡峰抬升本团局部顶部，凹谷压低顶部；底部保持相对平整。
+    let crown_lift = macro_presence * (billow - 0.35) * 0.075;
+    let local_top = macro_top + crown_lift;
+    if elevation <= cloud_base || elevation >= local_top {
+        return base;
+    }
+    let h = clamp((elevation - cloud_base) / max(local_top - cloud_base, 0.001), 0.0, 1.0);
+    let vertical = cloud_vertical_density(h);
+
+    // P0.2：相对高度 h 同时驱动非对称密度与内部细节强度。
+    let upper_weight = smoothstep(0.08, 0.88, h);
     let detail_gain = mix(0.24, 1.0, upper_weight);
     let billow_height = mix(0.50, billow, detail_gain);
-    // 谷底保留较高的公共密度底座，凹谷只产生起伏和阴影，不再切断整座云团。
-    let billow_density = 0.46 + 0.54 * billow_height;
-    let coarse_density = macro_presence * billow_density * altitude_window;
+    let billow_density = 0.34 + 0.66 * billow_height;
+    let coarse_density = macro_presence * vertical * billow_density;
     if coarse_density < 0.185 {
         return base;
     }
 
-    // L2：中高频表面起伏，只调制已经存在的云泡，不改变宏观位置与间隙。
+    // 中高频层只调制已有云体，不改变云团位置；屏幕不足以承载时衰减细结构。
     let relief = panorama_noise(warped_azimuth, warped_elevation, 256, 51.7);
-
-    // L3：更细的碎云结构；屏幕无法承载时通过角度像素覆盖衰减，避免高频闪烁。
     let fine_span = abs(elevation_pixels) * 384.0 * CLOUD_CELL_ASPECT;
     let fine_resolved = 1.0 - smoothstep(0.38, 0.80, fine_span);
     var fine = 0.5;
@@ -226,7 +261,7 @@ fn skybox_far_clouds(base: vec3<f32>, ray: vec3<f32>) -> vec3<f32> {
         return base;
     }
 
-    // L4：把太阳变换到当前视线的局部切平面。billow_light 是朝太阳的切向光。
+    // 保留既有太阳方向、云泡伪法线与低角度遮挡/透射公式，只把梯度输入接到新云体。
     let sun_world = normalize(globals.sun.xyz);
     let ray_rotated = normalize(vec3<f32>(rotated.x, ray.y, rotated.y));
     let sun_rotated = vec3<f32>(
@@ -262,9 +297,6 @@ fn skybox_far_clouds(base: vec3<f32>, ray: vec3<f32>) -> vec3<f32> {
         anisotropic_length > 0.0001,
     );
     let front_light = -sun_view;
-
-    // 每个云泡都是朝向观察者的半球：横向法线来自最近特征点的放射方向，
-    // 法线朝向太阳的一侧独立变亮，另一侧和相邻泡之间的凹谷保持阴影。
     let radial_norm = clamp(radial, 0.0, 1.0);
     let offset_direction = billow_cell.offset
         / max(length(billow_cell.offset), 0.0001);
@@ -272,16 +304,13 @@ fn skybox_far_clouds(base: vec3<f32>, ray: vec3<f32>) -> vec3<f32> {
     let dome_ndotl = dot(offset_direction, billow_light) * radial_norm
         + normal_z * front_light;
 
-    // 低频场只补一个朝太阳的整体坡面；中高频起伏为每个云泡增加局部亮暗
-    // 与褶皱阴影，不再对全部层级重复中心差分。
     let relief_step = 0.012;
-    let macro_toward_sun = panorama_noise(
-        azimuth + light_east * relief_step * CLOUD_CELL_ASPECT,
-        elevation + light_up * relief_step,
-        7,
+    let cluster_toward_sun = ring_noise(
+        fract(azimuth + light_east * relief_step * CLOUD_CELL_ASPECT),
+        5,
         13.7,
     );
-    let macro_slope = macro_toward_sun - macro_field;
+    let macro_slope = cluster_toward_sun - cluster_wave;
     let relief_light = mix(0.16, 0.58, upper_weight) * (relief - 0.5);
     let fine_light = 0.12 * fine_resolved * (fine_effective - 0.5);
     let surface_ndotl = dome_ndotl * (0.82 + 0.36 * relief)
@@ -291,7 +320,6 @@ fn skybox_far_clouds(base: vec3<f32>, ray: vec3<f32>) -> vec3<f32> {
     let sun_visibility = smoothstep(-0.04, 0.10, sun_world.y);
     let lit_face = smoothstep(-0.055, 0.33, surface_ndotl) * sun_visibility;
 
-    // 受光云泡保留清楚轮廓；背光面和云底允许更宽的羽化。
     let hard_edge = smoothstep(-0.045, 0.030, mass);
     let soft_edge = smoothstep(-0.050, 0.190, mass);
     let edge_alpha = mix(soft_edge, hard_edge, lit_face);
@@ -300,8 +328,6 @@ fn skybox_far_clouds(base: vec3<f32>, ray: vec3<f32>) -> vec3<f32> {
     }
 
     let lighting = cloud_lighting(ray);
-
-    // 太阳极低且隔着云看太阳时：厚云泡遮挡直接光，薄边允许红橙透射。
     let low_sun = 1.0 - smoothstep(0.08, 0.30, sun_world.y);
     let looking_through = smoothstep(0.12, 0.82, sun_view);
     let low_backlight = low_sun * looking_through;
@@ -321,7 +347,6 @@ fn skybox_far_clouds(base: vec3<f32>, ray: vec3<f32>) -> vec3<f32> {
     let solar_glow = smoothstep(-0.09, 0.035, sun_world.y);
     painted = mix(painted, ember, clamp(thin_transmission * solar_glow, 0.0, 0.92));
 
-    // 天空色主要进入背光面、底部与软边；受光云泡保留亮白和局部色温对比。
     let distant_air = mix(air_color(ray), globals.horizon_color.rgb, 0.20);
     let air_mix = clamp(
         0.44 * (1.0 - lit_face)
