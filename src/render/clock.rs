@@ -1,11 +1,15 @@
 //! 昼夜时钟：可设置、可加减、可冻结。
 //!
-//! 一整天 30 分钟（1800 秒）。游戏模式从启动时刻开始走；预览和截图默认停在 0 秒。
+//! 一整天 24 小时（86,400 秒）。游戏模式从启动时刻开始走；预览和截图默认停在同一太阳高度。
 //! 指令只改这个时钟，渲染、天空动画和太阳方向都共用同一个时间。
 
 use std::time::Instant;
 
-pub const DAY_CYCLE_SECONDS: f32 = 1800.0;
+pub const DAY_CYCLE_SECONDS: f32 = 86_400.0;
+
+/// 实时画面的太阳、天空色、天气与云层周转每 60 秒取一次新状态。
+/// 水面和植被动画仍使用连续时钟，不随天空一起跳步。
+pub const VISUAL_UPDATE_SECONDS: f32 = 60.0;
 
 /// 预览和截图的默认时刻：太阳约 48°，和以前的默认光照一致。
 /// 0 秒本身是日出，需要明亮基线时不要用 0。
@@ -34,6 +38,16 @@ impl DayClock {
     pub fn elapsed(&self) -> f32 {
         self.frozen
             .unwrap_or_else(|| self.offset + self.start.map_or(0.0, |s| s.elapsed().as_secs_f32()))
+    }
+
+    /// 实时画面按分钟取整；冻结和显式设置的时间保持精确，便于截图复现。
+    pub fn visual_elapsed(&self) -> f32 {
+        let elapsed = self.elapsed();
+        if self.frozen.is_some() {
+            elapsed
+        } else {
+            (elapsed / VISUAL_UPDATE_SECONDS).floor() * VISUAL_UPDATE_SECONDS
+        }
     }
 
     pub fn frozen(&self) -> bool {
@@ -85,7 +99,7 @@ mod tests {
         assert_eq!(clock.now(), 123.0);
         clock.add(10.0);
         assert_eq!(clock.now(), 133.0);
-        clock.set(1900.0);
+        clock.set(DAY_CYCLE_SECONDS + 100.0);
         assert_eq!(clock.now(), 100.0);
         clock.freeze(true);
         assert!(clock.frozen());
@@ -93,9 +107,9 @@ mod tests {
         assert_eq!(clock.now(), 50.0);
         clock.add(5.0);
         assert_eq!(clock.now(), 55.0);
-        assert_eq!(clock.elapsed(), 1855.0);
+        assert_eq!(clock.elapsed(), DAY_CYCLE_SECONDS + 55.0);
         clock.add(DAY_CYCLE_SECONDS);
-        assert_eq!(clock.elapsed(), 3655.0);
+        assert_eq!(clock.elapsed(), 2.0 * DAY_CYCLE_SECONDS + 55.0);
         clock.freeze(false);
         assert!(!clock.frozen());
         assert_eq!(clock.now(), 55.0);
@@ -104,5 +118,20 @@ mod tests {
         assert_eq!(clock.elapsed(), 86_500.0);
         clock.add(5.0);
         assert_eq!(clock.now(), 105.0);
+    }
+
+    #[test]
+    fn live_visual_time_steps_once_per_minute_while_frozen_time_is_exact() {
+        assert_eq!(DAY_CYCLE_SECONDS, 86_400.0);
+        let mut clock = DayClock::new(None);
+        clock.set(59.9);
+        assert_eq!(clock.visual_elapsed(), 0.0);
+        clock.set(60.0);
+        assert_eq!(clock.visual_elapsed(), 60.0);
+        clock.set(125.5);
+        assert_eq!(clock.visual_elapsed(), 120.0);
+        clock.freeze(true);
+        clock.set(59.9);
+        assert_eq!(clock.visual_elapsed(), 59.9);
     }
 }

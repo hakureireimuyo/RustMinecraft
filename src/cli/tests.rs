@@ -311,7 +311,7 @@
             Ok(Request::Capture { flight_x: Some(60), .. })));
         assert!(parse(&["play", "--wait", "1"]).is_err());
         assert!(parse(&["play", "--time", "noon"]).is_err());
-        assert!(parse(&["capture", "--time", "1800"]).is_err());
+        assert!(parse(&["capture", "--time", "86400"]).is_err());
         let Request::Capture { time, .. } = parse(&["capture", "--time", "noon"]).unwrap() else {
             panic!("expected capture");
         };

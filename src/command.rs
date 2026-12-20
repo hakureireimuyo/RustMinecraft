@@ -69,7 +69,9 @@ pub fn time_value(text: &str) -> Result<f32, String> {
         "night" => time_at_elevation(-18.0, false),
         "midnight" => time_at_elevation(-90.0, true),
         other => other.parse::<f32>().map_err(|_| {
-            format!("BAD TIME: {text} (USE DAY/NOON/SUNSET/NIGHT/MIDNIGHT/SUNRISE OR 0..1800 SECONDS)")
+            format!(
+                "BAD TIME: {text} (USE DAY/NOON/SUNSET/NIGHT/MIDNIGHT/SUNRISE OR 0..{DAY_CYCLE_SECONDS:.0} SECONDS)"
+            )
         })?,
     };
     if !seconds.is_finite() || !(0.0..DAY_CYCLE_SECONDS).contains(&seconds) {
@@ -117,7 +119,7 @@ mod tests {
     fn rejects_unknown_commands_and_out_of_range_time() {
         assert!(parse("").is_err());
         assert!(parse("/fly").unwrap_err().contains("UNKNOWN COMMAND"));
-        assert!(parse("/time set 1800").is_err());
+        assert!(parse("/time set 86400").is_err());
         assert!(parse("/time set -1").is_err());
         assert!(parse("/time set dusk").is_err());
         assert!(parse("/time freeze maybe").is_err());

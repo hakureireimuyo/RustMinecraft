@@ -145,7 +145,9 @@ impl Terrain {
             temperature_c = 42.0 + 0.021 * elevation + heat;
             humidity *= 0.18;
         }
-        let front = self.noise.get(x / 2800.0 - seconds / 240.0, z / 3300.0 + 14.3);
+        // 旧版 30 分钟一天时锋面每 240 秒漂移一格；24 小时一天保持相同昼夜比例，
+        // 因此改为每 11,520 秒漂移一格，避免天气系统仍按现实秒快速变化。
+        let front = self.noise.get(x / 2800.0 - seconds / 11_520.0, z / 3300.0 + 14.3);
         Environment { elevation, temperature_c, humidity, rainfall: climate.rainfall, front }
     }
 
