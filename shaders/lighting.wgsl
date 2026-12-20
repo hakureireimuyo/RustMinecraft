@@ -32,19 +32,20 @@ const GROUND_BOUNCE: vec3<f32> = vec3<f32>(0.25, 0.20, 0.155);
 const MOON_LIGHT: vec3<f32> = vec3<f32>(0.20, 0.30, 0.58);
 
 fn ambient_light(n: vec3<f32>, visibility: f32) -> vec3<f32> {
-    // 侧壁能看到明亮的地平线。背阳一侧在晨昏时更多地受冷色天光影响。
+    // 天空补光独立于直射光是否到达：受光面不会因为照到太阳就被扣掉环境光，
+    // 否则阴影面反而比受光面拿到更多补光，直接把投影对比度抹平。
     let facing = max(dot(n.xz, globals.sun.xz), 0.0);
     let horizon = mix(globals.horizon_color.rgb, globals.zenith_color.rgb,
         globals.sky_phase.y * (1.0 - facing) * 0.8);
-    let sunlight = max(dot(n, globals.sun.xyz), 0.0) * visibility * globals.sky_params.w
-        * (1.0 - globals.weather.z);
     let fill = mix(horizon, globals.zenith_color.rgb, 0.22);
-    let fill_strength = 0.74 * globals.sky_light.w * (1.0 - sunlight) + globals.sky_phase.x;
+    let fill_strength = 0.38 * globals.sky_light.w + globals.sky_phase.x;
     let sky = globals.sky_light.rgb + fill * fill_strength;
     let sky_weight = 0.5 + 0.5 * n.y + 0.24 * (1.0 - abs(n.y));
     let ground = mix(globals.sky_light.rgb * 0.32, GROUND_BOUNCE * globals.sky_light.w,
         globals.sky_params.w);
-    return mix(ground, sky, sky_weight);
+    // 阴影里只剩天光和地面反弹；压低这一部分，才能让投影轮廓在强烈直射光下读得出来。
+    // visibility 同时包含地形级联阴影和云影，因此两者会一起变深。
+    return mix(ground, sky, sky_weight) * mix(0.48, 1.0, visibility);
 }
 
 fn sun_color() -> vec3<f32> {
@@ -108,7 +109,9 @@ fn cascade_visibility(world: vec3<f32>, normal: vec3<f32>, layer: i32) -> f32 {
     }
     let uv = p.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
     let texel = 1.0 / vec2<f32>(textureDimensions(shadow_map));
-    let radius = texel * 0.75;
+    // 硬件双线性比较已提供抗锯齿；四点偏移取半纹素，保留干净的软边，
+    // 不再扩大成一大片半影。远处级联的柔和程度由世界纹素宽度自然决定。
+    let radius = texel * 0.5;
     let ndotl = max(dot(normal, globals.sun.xyz), 0.0);
     let depth_bias = 0.00012 + (1.0 - ndotl) * 0.00012;
     let depth = p.z - depth_bias;
@@ -222,7 +225,11 @@ fn valley_fog(base: vec4<f32>, ray: vec3<f32>, dist: f32) -> vec4<f32> {
         depth += segment * layer * smoothstep(0.32, 0.72, bank * 0.7 + wisp * 0.3);
     }
     let mist = globals.horizon_color.rgb * 0.68 + globals.sky_light.rgb * 0.55;
-    return mix(vec4<f32>(mist, 0.0), base, exp(-depth * 0.013 * globals.weather.x));
+    let transmission = exp(-depth * 0.013 * globals.weather.x);
+    let opacity = 1.0 - transmission;
+    // 预乘合成：雾遮住身后的云，同时保留已有云层剩余的透射率。
+    return vec4<f32>(base.rgb * transmission + mist * opacity,
+        base.a * transmission + opacity);
 }
 
 // 气候固定在地表上，云的细节随风移动。
@@ -311,14 +318,16 @@ fn cumulus(uv: vec2<f32>, h: f32, moisture: f32) -> f32 {
 fn overlay_clouds(base: vec4<f32>, ray: vec3<f32>, dist: f32) -> vec4<f32> {
     let camera = globals.camera_pos_far.xyz;
     let bottom = CLOUD_BOTTOM;
-    let span = layer_range(ray.y, min(4800.0, dist), bottom, bottom + 400.0);
+    // 低太阳高度角时，贴着地平线的光线要走很远才碰到云底。截到 4.8 km
+    // 会在云层之前停止步进，日轮就永远不会被晨昏云遮住。
+    let span = layer_range(ray.y, min(12000.0, dist), bottom, bottom + 400.0);
     var color = base;
     if ray.y > 0.0 { color = high_clouds(color, ray, dist); }
     if span.y > span.x {
         let steps = clamp((span.y - span.x) / 42.0, 12.0, 48.0);
         let stride = (span.y - span.x) / steps;
         var trans = 1.0;
-        var scatter = vec4<f32>(0.0);
+        var scatter = vec3<f32>(0.0);
         let sun = globals.sun.xyz;
         let rim = pow(max(dot(ray, sun), 0.0), 12.0);
         for (var i = 0; f32(i) < steps; i++) {
@@ -334,13 +343,15 @@ fn overlay_clouds(base: vec4<f32>, ray: vec3<f32>, dist: f32) -> vec4<f32> {
             if density < 0.001 { continue; }
             let cover = cumulus(uv + sun.xz * (70.0 / CLOUD_PERIOD), h + sun.y * (70.0 / thickness), moisture);
             let light = clamp(0.69 + 0.42 * h - 0.75 * cover + rim * (1.0 - density), 0.0, 1.0);
-            let fade = 1.0 - smoothstep(950.0, 4800.0, travel);
-            let alpha = 1.0 - exp(-0.017 * segment * density * fade);
-            scatter += trans * alpha * mix(base, vec4<f32>(cloud_color(ray, light), 0.0), fade);
-            trans *= 1.0 - alpha;
+            let fade = 1.0 - smoothstep(8000.0, 12000.0, travel);
+            // 预乘输出只累计散射光和不透明度。旧写法把 alpha 也混进颜色累加器，
+            // 远处 fade < 1 时多出的 alpha 会抬高总透射率，云反而越远越透明。
+            let opacity = 1.0 - exp(-0.017 * segment * density * fade);
+            scatter += trans * opacity * cloud_color(ray, light);
+            trans *= 1.0 - opacity;
             if trans < 0.015 { break; }
         }
-        color = scatter + color * trans;
+        color = vec4<f32>(scatter + color.rgb * trans, color.a * trans);
     }
     if ray.y < 0.0 { color = high_clouds(color, ray, dist); }
     return color;

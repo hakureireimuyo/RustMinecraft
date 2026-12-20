@@ -220,12 +220,15 @@ fn star_field(ray: vec3<f32>) -> vec2<f32> {
     return vec2<f32>(present * inside * shape * brightness, seed);
 }
 
-// 用单位方向的弦长近似小角距，低太阳高度角下扩大日轮和半影。
+// 用单位方向的弦长近似小角距。日出日落放大日轮是刻意的风格化，
+// 但放大后半径仍不超过白天的两倍多，避免遮住大半天际。
 fn solar_disc(sky: vec3<f32>, ray: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
     let low = 1.0 - smoothstep(0.0, 0.55, sun.y);
-    let radius = mix(0.017, 0.061, low);
+    let radius = mix(0.0145, 0.032, low);
     let angle = length(ray - sun);
-    let edge = max(fwidth(angle) * 0.5 + 0.00001, 0.014 * low);
+    // 屏幕上一像素的抗锯齿宽度随距离自然变化；低角度只保留一圈薄半影，
+    // 不再用固定的大角度模糊把整个日轮化成光斑。
+    let edge = max(fwidth(angle) * 0.5 + 0.00001, radius * 0.20 * low);
     let disc = 1.0 - smoothstep(radius - edge, radius + edge, angle);
     let visible = smoothstep(-0.008, 0.008, ray.y) * smoothstep(-0.075, 0.0, sun.y);
     let white = vec3<f32>(7.0);
