@@ -1,10 +1,12 @@
 # Minecraft：Rust 体素地形实验
 
-[开发进度与文档索引](docs/refactor/progress.md) · [性能优化记录](docs/refactor/results/performance-optimization.md) · [开发原则](AGENT.md) · [材质包](docs/materials.md)
+[开发进度与文档索引](docs/refactor/progress.md) · [独立表现实验区](labs/space-lab/README.md) · [性能优化记录](docs/refactor/results/performance-optimization.md) · [开发原则](AGENT.md) · [材质包](docs/materials.md)
 
 一个用 Rust、wgpu 和 winit 构建的桌面体素世界。**游戏模式**随玩家移动加载区块；**地形预览**一次性生成有边界的世界，适合从高处比较地貌、种子和采样精度。
 
 两种模式都使用 CPU 线程池并行生成区块。游戏模式按由近到远的顺序分批加载，每批之间检查帧预算；线程数不改变同一种子的地形。需要限制线程数时，可在启动前设置 `RAYON_NUM_THREADS`。
+
+需要隔离验证天空、地形或其他表现算法时，使用独立的 [space-lab](labs/space-lab/README.md)。它从同一工作区运行，但使用自己的窗口、离屏渲染和相机；纯地形生成由共享的 `mc-terrain` 提供，游戏运行时不依赖实验代码。
 
 默认使用经典光照，按方块朝向和昼夜亮度显示材质原色，使用方形日月与透明水面。云层、雾、大气透视、实时阴影、视差、PBR 和泛光仅在增强模式下生效。按 **F7** 或在 Esc 暂停菜单的 **LIGHTING** 一行切换 `CLASSIC` / `ENHANCED`，选择会保存。截图对照可设置 `MC_LIGHTING=classic` 或 `MC_LIGHTING=enhanced`。
 

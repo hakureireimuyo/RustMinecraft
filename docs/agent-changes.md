@@ -4,6 +4,13 @@
 
 ## 2026-12-21
 
+### 新增独立空间实验区 space-lab
+
+- 范围：新增 `labs/space-lab` 独立包、窗口与离屏渲染器、CLI、边界测试和说明文档；根工作区登记新成员，根 README 增加入口，游戏运行时代码不变。
+- 行为：`space-lab list` 列出 `skybox` 与 `terrain`；`capture` 无窗口输出 PNG，`view` 提供独立环绕相机；`skybox` 用光线映射验证太阳、昼夜配色、地平线和星空；`terrain` 直接调用 `mc_terrain::Terrain::generate_far_surface`，支持种子、世界高度、群系、持久度、扰动、尺寸和生成步长，并报告生成与建网耗时。
+- 边界：`space-lab` 仅依赖 `mc-terrain` 与平台基础库，不依赖 `minecraft`；游戏也不依赖 `space-lab`。自动测试检查两边 Cargo 元数据，禁止新增向上或反向依赖。
+- 验证：`cargo fmt -p space-lab -- --check`；`cargo test --locked --workspace` 共 296 通过、13 个原有基准/GPU 用例忽略，其中 `mc-terrain` 42、游戏 244、lab 单元 8、边界 2。NVIDIA RTX 3050 / Vulkan 固定 640×360 捕获成功：`skybox.png` 两轮 SHA-256 前缀均为 `fb9cbb281177c273`，午夜 `skybox-night.png` 为 `137f82ab23771d0b`；`terrain --seed 42 --size 1x --generation-step 4` 两轮均为 `fb7154ef3bb6d045`，4096 采样列、43964 顶点、21982 三角形。`view skybox` 与 `view terrain` 隐藏窗口启动 3 秒均保持运行并输出 GPU/控件日志。
+
 ### 提取确定性地形生成基础层 — `4b2bf96`
 
 - 范围：新增零依赖库 `crates/mc-terrain`；迁移 `src/world/terrain` 的纯生成模块、噪声、方块表、坐标、列表面与二进制读写原语；游戏侧改为兼容门面和瓦片扩展 trait。
