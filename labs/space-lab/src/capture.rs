@@ -3,7 +3,7 @@ use std::time::Instant;
 
 use crate::cli::Invocation;
 use crate::gpu::{Gpu, HEADLESS_FORMAT};
-use crate::space::{SpaceFrame, create};
+use crate::space::SpaceFrame;
 
 pub struct CaptureReport {
     pub path: PathBuf,
@@ -15,15 +15,16 @@ pub struct CaptureReport {
 
 pub fn capture(invocation: &Invocation) -> Result<CaptureReport, String> {
     let started = Instant::now();
-    let width = invocation.options.width;
-    let height = invocation.options.height;
+    let width = invocation.common.width;
+    let height = invocation.common.height;
+    let time_seconds = invocation.experiment.time_seconds();
     let gpu = Gpu::headless()?;
-    let mut space = create(invocation.kind, &gpu, HEADLESS_FORMAT, &invocation.options)?;
+    let mut space =
+        invocation
+            .experiment
+            .clone()
+            .create(&gpu, HEADLESS_FORMAT, &invocation.common)?;
     space.resize(&gpu, width, height);
-    let time_seconds = invocation
-        .options
-        .time_seconds
-        .unwrap_or_else(|| invocation.kind.default_time());
     let frame = SpaceFrame {
         viewport: [width, height],
         camera: space.camera(),

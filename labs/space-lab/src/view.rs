@@ -11,7 +11,7 @@ use winit::window::{Window, WindowId};
 use crate::camera::OrbitCamera;
 use crate::cli::Invocation;
 use crate::gpu::{self, Gpu};
-use crate::space::{Space, SpaceFrame, SpaceKind, create};
+use crate::space::{Space, SpaceFrame};
 
 pub fn view(invocation: &Invocation) -> Result<(), String> {
     let event_loop = EventLoop::new().map_err(|err| format!("创建窗口事件循环失败: {err}"))?;
@@ -46,16 +46,16 @@ impl ViewApp {
         if self.state.is_some() {
             return Ok(());
         }
-        let options = &self.invocation.options;
-        let kind = self.invocation.kind;
+        let common = &self.invocation.common;
+        let kind = self.invocation.kind();
         let attributes = Window::default_attributes()
             .with_title(format!(
                 "space-lab | {} | drag orbit | wheel zoom | R reset | Esc quit",
                 kind.name()
             ))
             .with_inner_size(LogicalSize::new(
-                f64::from(options.width),
-                f64::from(options.height),
+                f64::from(common.width),
+                f64::from(common.height),
             ));
         let window = Arc::new(
             event_loop
@@ -84,7 +84,13 @@ impl ViewApp {
         config.format = format;
         config.present_mode = wgpu::PresentMode::AutoVsync;
         surface.configure(&gpu.device, &config);
-        let mut space = create(kind, &gpu, format, options)?;
+        let base_time = self.invocation.experiment.time_seconds();
+        let time_rate = self.invocation.experiment.time_rate();
+        let mut space = self
+            .invocation
+            .experiment
+            .clone()
+            .create(&gpu, format, common)?;
         space.resize(&gpu, config.width, config.height);
         log::info!("{}", space.summary());
         log::info!("view controls: drag=orbit wheel=zoom R=reset Esc=quit");
@@ -94,10 +100,10 @@ impl ViewApp {
             surface,
             config,
             gpu,
-            kind,
+            time_rate,
             space,
             initial_camera,
-            base_time: options.time_seconds.unwrap_or_else(|| kind.default_time()),
+            base_time,
             started: Instant::now(),
             dragging: false,
             cursor: None,
@@ -189,7 +195,7 @@ struct RunningView {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     gpu: Gpu,
-    kind: SpaceKind,
+    time_rate: f32,
     space: Box<dyn Space>,
     initial_camera: OrbitCamera,
     base_time: f32,
@@ -218,8 +224,11 @@ impl RunningView {
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
         let elapsed_seconds = self.started.elapsed().as_secs_f32();
-        let time_seconds =
-            (self.base_time + elapsed_seconds * self.kind.time_rate()).rem_euclid(86_400.0);
+        let time_seconds = if self.time_rate == 0.0 {
+            self.base_time
+        } else {
+            (self.base_time + elapsed_seconds * self.time_rate).rem_euclid(86_400.0)
+        };
         let space_frame = SpaceFrame {
             viewport: [self.config.width, self.config.height],
             camera: self.space.camera(),

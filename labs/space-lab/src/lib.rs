@@ -1,9 +1,9 @@
 pub mod camera;
 pub mod capture;
 pub mod cli;
+pub mod experiments;
 pub mod gpu;
 pub mod space;
-pub mod spaces;
 pub mod view;
 
 use cli::Command;
@@ -20,7 +20,7 @@ where
             Ok(())
         }
         Command::List => {
-            println!("space-lab spaces:");
+            println!("space-lab experiments:");
             for kind in SpaceKind::ALL {
                 println!("  {:<8} {}", kind.name(), kind.description());
             }

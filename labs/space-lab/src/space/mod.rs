@@ -1,10 +1,9 @@
 use std::fmt;
+use std::path::PathBuf;
 use std::str::FromStr;
 
 use crate::camera::OrbitCamera;
-use crate::cli::LabOptions;
 use crate::gpu::Gpu;
-use crate::spaces::{skybox::SkyboxSpace, terrain::TerrainSpace};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpaceKind {
@@ -24,22 +23,8 @@ impl SpaceKind {
 
     pub const fn description(self) -> &'static str {
         match self {
-            Self::Skybox => "程序化天空穹顶：方向映射、太阳、昼夜配色与夜空层级",
-            Self::Terrain => "真实 mc-terrain 生成器预览：按种子、群系与采样步长生成地形表面",
-        }
-    }
-
-    pub const fn default_time(self) -> f32 {
-        match self {
-            Self::Skybox => 30_600.0,
-            Self::Terrain => 30_600.0,
-        }
-    }
-
-    pub const fn time_rate(self) -> f32 {
-        match self {
-            Self::Skybox => 180.0,
-            Self::Terrain => 0.0,
+            Self::Skybox => "程序化天空穹顶：只验证方向映射、太阳、昼夜与星空",
+            Self::Terrain => "独立高度场实验：固定光照，只让频率、脊线与域扭曲等假设变化",
         }
     }
 }
@@ -59,9 +44,17 @@ impl FromStr for SpaceKind {
             .find(|kind| kind.name().eq_ignore_ascii_case(value))
             .ok_or_else(|| {
                 let names: Vec<_> = Self::ALL.into_iter().map(Self::name).collect();
-                format!("未知空间 `{value}`；可用空间：{}", names.join("、"))
+                format!("未知实验 `{value}`；可用实验：{}", names.join("、"))
             })
     }
+}
+
+/// Only output mechanics live here. Algorithm inputs are owned by each experiment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommonOptions {
+    pub width: u32,
+    pub height: u32,
+    pub output: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy)]
@@ -72,7 +65,7 @@ pub struct SpaceFrame {
     pub elapsed_seconds: f32,
 }
 
-/// A self-contained visual experiment. A space owns its generation, animation and GPU resources.
+/// A self-contained experiment. It owns its assumptions, algorithm, parameters and GPU resources.
 pub trait Space {
     fn camera(&self) -> OrbitCamera;
     fn camera_mut(&mut self) -> &mut OrbitCamera;
@@ -86,18 +79,6 @@ pub trait Space {
         frame: &SpaceFrame,
     ) -> Result<(), String>;
     fn summary(&self) -> String;
-}
-
-pub fn create(
-    kind: SpaceKind,
-    gpu: &Gpu,
-    format: wgpu::TextureFormat,
-    options: &LabOptions,
-) -> Result<Box<dyn Space>, String> {
-    match kind {
-        SpaceKind::Skybox => Ok(Box::new(SkyboxSpace::new(gpu, format, options))),
-        SpaceKind::Terrain => Ok(Box::new(TerrainSpace::new(gpu, format, options)?)),
-    }
 }
 
 #[cfg(test)]

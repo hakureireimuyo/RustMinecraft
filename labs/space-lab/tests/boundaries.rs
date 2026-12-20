@@ -54,7 +54,7 @@ fn terrain_foundation_has_no_upward_or_platform_dependencies() {
 }
 
 #[test]
-fn space_lab_only_depends_on_foundation_crates_and_the_game_cannot_see_it() {
+fn space_lab_has_no_repository_dependencies_and_the_game_cannot_see_it() {
     let metadata = metadata();
     let lab = dependencies(&metadata, "space-lab");
     let allowed: BTreeSet<String> = [
@@ -63,7 +63,6 @@ fn space_lab_only_depends_on_foundation_crates_and_the_game_cannot_see_it() {
         "glam",
         "image",
         "log",
-        "mc-terrain",
         "pollster",
         "serde_json",
         "wgpu",
@@ -81,9 +80,9 @@ fn space_lab_only_depends_on_foundation_crates_and_the_game_cannot_see_it() {
     assert!(!actual.contains("minecraft"));
     for dependency in lab {
         if let Some(path) = dependency["path"].as_str() {
-            assert_eq!(
-                dependency["name"], "mc-terrain",
-                "unexpected path dependency {path}"
+            panic!(
+                "space-lab must stay independent of repository crates; found `{}` at {path}",
+                dependency["name"]
             );
         }
     }

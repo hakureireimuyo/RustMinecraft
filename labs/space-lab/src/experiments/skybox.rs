@@ -1,8 +1,8 @@
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
 
+use super::arguments;
 use crate::camera::OrbitCamera;
-use crate::cli::LabOptions;
 use crate::gpu::Gpu;
 use crate::space::{Space, SpaceFrame};
 
@@ -15,6 +15,53 @@ struct SkyUniform {
     view: [f32; 4],
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct SkyboxConfig {
+    pub time_seconds: f32,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub distance: f32,
+    pub fov: f32,
+    pub target: [f32; 3],
+}
+
+impl Default for SkyboxConfig {
+    fn default() -> Self {
+        Self {
+            time_seconds: 30_600.0,
+            yaw: 58.0,
+            pitch: -20.0,
+            distance: 8.0,
+            fov: 65.0,
+            target: [0.0, 0.0, 0.0],
+        }
+    }
+}
+
+impl SkyboxConfig {
+    pub fn parse(args: &[String]) -> Result<Self, String> {
+        let mut config = Self::default();
+        for (flag, value) in arguments::pairs(args)? {
+            match flag {
+                "--time" => config.time_seconds = arguments::finite(flag, value)?,
+                "--yaw" => config.yaw = arguments::finite(flag, value)?,
+                "--pitch" => config.pitch = arguments::ranged_f32(flag, value, -85.0, 85.0)?,
+                "--distance" => {
+                    config.distance = arguments::ranged_f32(flag, value, 0.1, 10_000.0)?
+                }
+                "--fov" => config.fov = arguments::ranged_f32(flag, value, 10.0, 140.0)?,
+                "--target" => config.target = arguments::target(value)?,
+                other => {
+                    return Err(format!(
+                        "skybox 不接受选项 `{other}`；它只验证天空，不读取地形或天气参数"
+                    ));
+                }
+            }
+        }
+        Ok(config)
+    }
+}
+
 pub struct SkyboxSpace {
     pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
@@ -24,7 +71,7 @@ pub struct SkyboxSpace {
 }
 
 impl SkyboxSpace {
-    pub fn new(gpu: &Gpu, format: wgpu::TextureFormat, options: &LabOptions) -> Self {
+    pub fn new(gpu: &Gpu, format: wgpu::TextureFormat, config: &SkyboxConfig) -> Self {
         let device = &gpu.device;
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("space-lab-sky-layout"),
@@ -88,16 +135,27 @@ impl SkyboxSpace {
             cache: None,
         });
 
-        let mut camera = OrbitCamera::new(Vec3::ZERO, 8.0, 58.0, -20.0, 65.0);
-        apply_camera_options(&mut camera, options);
+        let mut camera = OrbitCamera::new(
+            Vec3::from_array(config.target),
+            config.distance,
+            config.yaw,
+            config.pitch,
+            config.fov,
+        );
+        arguments::apply_camera(
+            &mut camera,
+            Some(config.yaw),
+            Some(config.pitch),
+            Some(config.distance),
+            Some(config.fov),
+            Some(config.target),
+        );
         Self {
             pipeline,
             bind_group,
             uniform,
             camera,
-            last_time: options
-                .time_seconds
-                .unwrap_or_else(|| crate::space::SpaceKind::Skybox.default_time()),
+            last_time: config.time_seconds,
         }
     }
 }
@@ -163,18 +221,5 @@ impl Space for SkyboxSpace {
             "space=skybox algorithm=ray_mapped_procedural_dome time={:.1}s yaw={:.1} pitch={:.1} fov={:.1}",
             self.last_time, self.camera.yaw, self.camera.pitch, self.camera.fov_y
         )
-    }
-}
-
-fn apply_camera_options(camera: &mut OrbitCamera, options: &LabOptions) {
-    camera.yaw = options.yaw.unwrap_or(camera.yaw).rem_euclid(360.0);
-    camera.pitch = options.pitch.unwrap_or(camera.pitch).clamp(-85.0, 85.0);
-    camera.distance = options
-        .distance
-        .unwrap_or(camera.distance)
-        .clamp(0.1, 10_000.0);
-    camera.fov_y = options.fov.unwrap_or(camera.fov_y).clamp(10.0, 140.0);
-    if let Some(target) = options.target {
-        camera.target = Vec3::from_array(target);
     }
 }

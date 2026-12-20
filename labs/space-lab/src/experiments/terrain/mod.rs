@@ -1,33 +1,119 @@
-pub mod preview;
+mod field;
 
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
-use mc_terrain::surface::ColumnStep;
 
+use super::arguments;
 use crate::camera::OrbitCamera;
-use crate::cli::LabOptions;
 use crate::gpu::Gpu;
-use crate::space::{Space, SpaceFrame};
+use crate::space::{CommonOptions, Space, SpaceFrame};
 
-use self::preview::{TerrainPreviewSettings, TerrainVertex, build_preview};
+use field::{TerrainVertex, build_field};
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const CLEAR_COLOR: wgpu::Color = wgpu::Color {
-    r: 0.20,
-    g: 0.36,
-    b: 0.62,
+    r: 0.022,
+    g: 0.032,
+    b: 0.050,
     a: 1.0,
 };
-const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 3] =
-    wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3];
+const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 2] =
+    wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TerrainConfig {
+    pub seed: u32,
+    pub cells: u32,
+    pub extent: f32,
+    pub relief: f32,
+    pub frequency: f32,
+    pub octaves: u32,
+    pub persistence: f32,
+    pub lacunarity: f32,
+    pub ridge: f32,
+    pub warp: f32,
+    yaw: Option<f32>,
+    pitch: Option<f32>,
+    distance: Option<f32>,
+    fov: Option<f32>,
+    target: Option<[f32; 3]>,
+}
+
+impl Default for TerrainConfig {
+    fn default() -> Self {
+        Self {
+            seed: 42,
+            cells: 128,
+            extent: 256.0,
+            relief: 120.0,
+            frequency: 2.2,
+            octaves: 5,
+            persistence: 0.5,
+            lacunarity: 2.0,
+            ridge: 0.65,
+            warp: 0.25,
+            yaw: None,
+            pitch: None,
+            distance: None,
+            fov: None,
+            target: None,
+        }
+    }
+}
+
+impl TerrainConfig {
+    pub fn parse(args: &[String]) -> Result<Self, String> {
+        let mut config = Self::default();
+        for (flag, value) in arguments::pairs(args)? {
+            match flag {
+                "--seed" => config.seed = arguments::u32_value(flag, value)?,
+                "--cells" => {
+                    config.cells = arguments::u32_value(flag, value)?;
+                    if !(16..=512).contains(&config.cells) {
+                        return Err(format!("`--cells` 需要在 16..=512 内，收到 `{value}`"));
+                    }
+                }
+                "--extent" => config.extent = arguments::ranged_f32(flag, value, 32.0, 4096.0)?,
+                "--relief" => config.relief = arguments::ranged_f32(flag, value, 1.0, 2048.0)?,
+                "--frequency" => config.frequency = arguments::ranged_f32(flag, value, 0.1, 32.0)?,
+                "--octaves" => {
+                    config.octaves = arguments::u32_value(flag, value)?;
+                    if !(1..=8).contains(&config.octaves) {
+                        return Err(format!("`--octaves` 需要在 1..=8 内，收到 `{value}`"));
+                    }
+                }
+                "--persistence" => {
+                    config.persistence = arguments::ranged_f32(flag, value, 0.0, 1.0)?
+                }
+                "--lacunarity" => config.lacunarity = arguments::ranged_f32(flag, value, 1.0, 4.0)?,
+                "--ridge" => config.ridge = arguments::ranged_f32(flag, value, 0.0, 1.0)?,
+                "--warp" => config.warp = arguments::ranged_f32(flag, value, 0.0, 2.0)?,
+                "--yaw" => config.yaw = Some(arguments::finite(flag, value)?),
+                "--pitch" => config.pitch = Some(arguments::ranged_f32(flag, value, -85.0, 85.0)?),
+                "--distance" => {
+                    config.distance = Some(arguments::ranged_f32(flag, value, 0.1, 10_000.0)?)
+                }
+                "--fov" => config.fov = Some(arguments::ranged_f32(flag, value, 10.0, 140.0)?),
+                "--target" => config.target = Some(arguments::target(value)?),
+                other => {
+                    return Err(format!(
+                        "terrain 不接受选项 `{other}`；它不读取游戏时间、天气、群系或生产地形配置"
+                    ));
+                }
+            }
+        }
+        Ok(config)
+    }
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct TerrainUniform {
     view_projection: [[f32; 4]; 4],
-    sun_direction: [f32; 4],
+    light_direction: [f32; 4],
     camera_position: [f32; 4],
     fog_color: [f32; 4],
+    // fog_start, fog_end, exposure, reference_relief
     params: [f32; 4],
 }
 
@@ -42,35 +128,17 @@ pub struct TerrainSpace {
     target_format: wgpu::TextureFormat,
     camera: OrbitCamera,
     stats_summary: String,
+    reference_relief: f32,
 }
 
 impl TerrainSpace {
     pub fn new(
         gpu: &Gpu,
         format: wgpu::TextureFormat,
-        options: &LabOptions,
+        common: &CommonOptions,
+        config: &TerrainConfig,
     ) -> Result<Self, String> {
-        let settings = TerrainPreviewSettings {
-            seed: options.seed.unwrap_or(mc_terrain::terrain::WORLD_SEED),
-            world_height: options
-                .world_height
-                .unwrap_or(mc_terrain::units::DEFAULT_WORLD_HEIGHT),
-            biome: options.biome.flatten(),
-            persistence: options.persistence.unwrap_or(0.5),
-            wobble: options.wobble.unwrap_or(true),
-            size_multiplier: options.size_multiplier.unwrap_or(1),
-            column_step: options
-                .generation_step
-                .and_then(ColumnStep::from_step)
-                .unwrap_or(ColumnStep::Four),
-        };
-        let preview = build_preview(settings);
-        if preview.indices.is_empty() {
-            return Err(format!(
-                "地形预览没有生成任何表面（seed={}）；请检查生成参数",
-                settings.seed
-            ));
-        }
+        let field = build_field(config);
         let device = &gpu.device;
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("space-lab-terrain-layout"),
@@ -150,36 +218,33 @@ impl TerrainSpace {
         use wgpu::util::DeviceExt;
         let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("space-lab-terrain-vertices"),
-            contents: bytemuck::cast_slice(&preview.vertices),
+            contents: bytemuck::cast_slice(&field.vertices),
             usage: wgpu::BufferUsages::VERTEX,
         });
         let indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("space-lab-terrain-indices"),
-            contents: bytemuck::cast_slice(&preview.indices),
+            contents: bytemuck::cast_slice(&field.indices),
             usage: wgpu::BufferUsages::INDEX,
         });
-        let index_count = u32::try_from(preview.indices.len())
-            .map_err(|_| "地形预览索引数超出 u32 范围".to_string())?;
-        let stats = preview.stats;
-        let span = f32::from(stats.max_height.saturating_sub(stats.min_height)).max(1.0);
+        let index_count = u32::try_from(field.indices.len())
+            .map_err(|_| "地形实验索引数超出 u32 范围".to_string())?;
+        let stats = field.stats;
         let mut camera = OrbitCamera::new(
-            Vec3::new(0.0, f32::from(stats.min_height) + span * 0.45, 0.0),
-            stats.blocks_across as f32 * 1.05,
-            35.0,
+            Vec3::new(0.0, stats.mean_height * 0.45, 0.0),
+            config.extent * 1.08,
             32.0,
+            30.0,
             55.0,
         );
-        camera.yaw = options.yaw.unwrap_or(camera.yaw).rem_euclid(360.0);
-        camera.pitch = options.pitch.unwrap_or(camera.pitch).clamp(-85.0, 85.0);
-        camera.distance = options
-            .distance
-            .unwrap_or(camera.distance)
-            .clamp(0.1, 10_000.0);
-        camera.fov_y = options.fov.unwrap_or(camera.fov_y).clamp(10.0, 140.0);
-        if let Some(target) = options.target {
-            camera.target = Vec3::from_array(target);
-        }
-        let depth_view = create_depth_view(device, options.width, options.height);
+        arguments::apply_camera(
+            &mut camera,
+            config.yaw,
+            config.pitch,
+            config.distance,
+            config.fov,
+            config.target,
+        );
+        let depth_view = create_depth_view(device, common.width, common.height);
         let stats_summary = stats.summary();
         log::info!("{stats_summary}");
         Ok(Self {
@@ -193,6 +258,7 @@ impl TerrainSpace {
             target_format: format,
             camera,
             stats_summary,
+            reference_relief: config.relief,
         })
     }
 }
@@ -218,15 +284,15 @@ impl Space for TerrainSpace {
         frame: &SpaceFrame,
     ) -> Result<(), String> {
         let aspect = frame.viewport[0].max(1) as f32 / frame.viewport[1].max(1) as f32;
-        let sun = sun_direction(frame.time_seconds);
         let eye = frame.camera.eye();
         let near_fog = frame.camera.distance * 1.45;
+        let light = Vec3::new(-0.45, 0.78, 0.43).normalize();
         let uniform = TerrainUniform {
             view_projection: frame.camera.view_projection(aspect).to_cols_array_2d(),
-            sun_direction: sun.extend(0.0).to_array(),
+            light_direction: light.extend(0.0).to_array(),
             camera_position: eye.extend(1.0).to_array(),
-            fog_color: [0.20, 0.36, 0.62, 1.0],
-            params: [near_fog, near_fog * 2.6, 1.15, 0.0],
+            fog_color: [0.022, 0.032, 0.050, 1.0],
+            params: [near_fog, near_fog * 2.8, 1.1, self.reference_relief],
         };
         gpu.queue
             .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
@@ -291,9 +357,4 @@ fn create_depth_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Te
             view_formats: &[],
         })
         .create_view(&wgpu::TextureViewDescriptor::default())
-}
-
-fn sun_direction(time_seconds: f32) -> Vec3 {
-    let phase = time_seconds.rem_euclid(86_400.0) / 86_400.0 * std::f32::consts::TAU;
-    Vec3::new(phase.cos() * 0.78, phase.sin() * 0.95, -0.25).normalize()
 }

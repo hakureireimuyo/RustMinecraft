@@ -1,94 +1,117 @@
 # space-lab
 
-独立的表现实验区。它从仓库的 Rust 工具链与工作区构建环境启动，但不链接 `minecraft` 游戏二进制，也不使用游戏的渲染器、场景缓存、设置或世界存档。每个空间自己决定算法、数据、相机和 GPU 管线。
+以最终结果为导向的表现算法试验台。每个实验从一个明确、狭窄的假设开始，只保留验证该假设所需的变量，用最短路径看到结果，再把结论带回游戏里思考如何实现。
 
-## 依赖方向
+这里不是游戏的缩微版，也不是生产地形预览器。它不读取游戏世界、时间、天气、群系、设置、材质包或存档，不从 `minecraft` 或 `mc-terrain` 导入任何代码。
+
+## 边界
 
 ```text
-                 ┌──────────────────────────┐
-                 │ crates/mc-terrain        │
-                 │ 纯 CPU 确定性地形基础层 │
-                 └────────┬─────────────────┘
-                          │ 单向向下依赖
-              ┌───────────┴───────────┐
-              ▼                       ▼
-     minecraft 游戏运行时       labs/space-lab 实验区
-     （瓦片、存档、渲染）       （独立空间、预览、截图）
+minecraft 游戏运行时 ──▶ crates/mc-terrain（生产地形基础）
+
+labs/space-lab
+  ├─▶ wgpu / winit         设备、窗口、管线
+  ├─▶ glam                 相机数学
+  ├─▶ bytemuck / image     上传与参考图
+  └─▶ 本目录内各实验自己的算法、着色器和参数
 ```
 
-- `space-lab` 只依赖 `mc-terrain` 这一项仓库内基础代码，以及 `wgpu`、`winit`、`glam` 等通用平台库。
-- `minecraft` 不依赖 `space-lab`。`space-lab` 也不能引用游戏模块。
-- 两者共享地形算法，是为了让实验看到真实生成结果而不是第二份简化实现；GPU、相机、LOD、缓存和呈现仍各自独立。
-- `space-lab/tests/boundaries.rs` 会读取 Cargo 元数据并阻止依赖方向被无意破坏。
+- 仓库内路径依赖：**无**。`tests/boundaries.rs` 读取 Cargo 元数据，禁止 lab 重新依赖仓库内任何 crate，也禁止游戏依赖 lab。
+- 公共代码只提供 GPU 设备、窗口事件循环、环绕相机、离屏 PNG 读回和空间注册；它不知道群系、天气、方块或生产地形。
+- 每个实验拥有自己的配置解析、算法、网格/数据和 WGSL。实验之间不互相引用；删除一个实验只需移除它的目录和注册表条目。
 
 ## 快速使用
 
-从仓库根目录运行：
-
 ```powershell
-# 查看已注册空间
+# 列出当前实验
 cargo run -p space-lab --locked -- list
 
-# 离屏生成固定参数截图，默认写入 captures/lab/<space>.png
+# 固定参数捕获；默认写入 captures/lab/<experiment>.png
 cargo run -p space-lab --locked -- capture skybox
-cargo run -p space-lab --locked -- capture terrain --seed 42 --size 1x --generation-step 4
+cargo run -p space-lab --locked -- capture terrain
 
-# 打开独立交互窗口
+# 独立交互窗口
 cargo run -p space-lab --locked -- view skybox
-cargo run -p space-lab --locked -- view terrain --seed 42 --size 1x --generation-step 4
+cargo run -p space-lab --locked -- view terrain
 ```
 
-`view` 的控制：按住左键拖动环绕，滚轮缩放，`R` 恢复初始机位，`Esc` 退出。
-
-## 已有空间
-
-### `skybox`
-
-全屏光线方向映射的程序化天空穹顶，不读取游戏材质或着色器。用于控制变量验证方向重建、太阳光晕、昼夜天空配色、地平线 Twilight 过渡和夜间星空。
-
-- 默认 `--time 30600`、`--yaw 58`、`--pitch -20`、`--fov 65`。
-- `--time` 是一天内的秒数：`0` 日出、`21600` 正午、`43200` 日落、`64800` 午夜。
-- 这是新建的验证样品，用于确认实验区能完全独立搭建渲染空间，并非游戏现有天空着色器的移植版本。
-
-### `terrain`
-
-直接调用 `mc_terrain::terrain::Terrain::generate_far_surface` 的真实生成器预览。相同参数与游戏共享同一套群系、气候、高度、水体、洞穴筛选、空岛与树木选址代码。
-
-```powershell
-cargo run -p space-lab --locked -- capture terrain `
-  --seed 42 --size 1x --generation-step 4 `
-  --width 1280 --height 720 --output captures/lab/terrain-42.png
-```
+公共选项只有运行环境相关的三项：
 
 | 选项 | 默认 | 作用 |
 | --- | --- | --- |
-| `--seed <u32>` | `20261208` | 生成种子 |
-| `--height-limit 512\|1024\|2048` | `2048` | 世界高度上限；`--height` 是 PNG 高度，二者分开 |
-| `--biome <名字>` | `none` | 强制群系或恢复自然气候；支持 `plains`、`desert`、`karst`、`alpine`、`volcanic`、`steppe`、`forest`、`marsh`、`badlands` |
-| `--persistence <0..1>` | `0.5` | 群系地形噪声的持久度 |
-| `--wobble on\|off` | `on` | 是否使用三维岩层扰动 |
-| `--size <1x..8x>` | `1x` | 预览边长；`1x` 是 16×16 区块、256 方块宽 |
-| `--generation-step 1\|2\|4\|8` | `4` | 生成列采样步长；越小越细，耗时和顶点数越高 |
-| `--yaw/--pitch/--distance/--fov/--target` | 空间自选 | 固定相机，用于可复现截图 |
+| `--width <px>` | `1280` | PNG 或初始窗口宽度，范围 1..=8192 |
+| `--height <px>` | `720` | PNG 或初始窗口高度，范围 1..=8192；不是地形高度 |
+| `--output <png>` | `captures/lab/<experiment>.png` | 仅 `capture`，指定参考图路径 |
 
-当前 lab 地形呈现器将实际生成列的最后实心区间画成顶面，并在相邻列高度下降处补出断面；颜色来自 `mc-terrain` 的方块表。它在截图后打印种子、高度范围、采样列数、顶点数、三角形数以及生成/建网耗时。
+`view` 控制：左键拖动环绕，滚轮缩放，`R` 恢复初始相机，`Esc` 退出。
 
-它目前是**地表算法预览**：洞穴和空岛会影响真实采样结果与顶端高度，但 lab 的简化网格尚不绘制地下洞穴壁、空岛底面、游戏材质贴图、植被实例和增强光影。需要这些完整画面时仍使用游戏的 `preview`/`capture`；需要独立验证生成参数或搭建新表现算法时使用这里。
+## 实验一：`terrain` 有种子高度场假设
 
-## 固定参数与输出
+这个实验只回答一个问题：**把平滑多频噪声与脊线多频噪声混合，能否稳定、快速地产生有结构的山脊高度场？**
 
-`capture` 是离屏、无窗口流程，使用 `Rgba8UnormSrgb` 目标并直接读回 PNG。天空时间、相机和地形参数都来自命令行，不读取环境变量或用户设置；相同 GPU 和驱动下重复捕获会得到相同像素。
+固定前提：
 
-默认输出位于 `captures/lab/`，该目录被仓库忽略。`RUST_LOG` 可以调高 `space-lab` 或 wgpu 日志级别。
+- 结果是单值二维高度场，默认跨度 256、表面起伏幅度 120；不生成洞穴、悬空、水体、方块、生物群系、气候或树木。
+- 着色只用于读图：固定一个来自左上方的方向光、固定环境填充、固定天空色雾，以及只看高度和坡度的诊断色带。没有游戏时间、天气、纹理或 PBR。
+- 每格高度是 `(x, z)` 的纯函数；细节来自实验目录内的私有梯度噪声与确定性种子置换表，不调用生产地形库。
+- 网格是连续的 `(cells+1)²` 顶点高度面，法线由相邻采样中心差分求得，默认 16641 顶点、32768 三角形。
 
-## 添加一个独立空间
+默认捕获：
 
-1. 在 `src/spaces/<名字>/mod.rs` 实现 `Space`：自己持有数据、管线和资源。
-2. 在 `src/space/mod.rs` 的 `SpaceKind` 和 `create` 注册入口；需要新选项时在 `cli.rs` 显式解析并验证。
-3. 只依赖 `camera`、`gpu`、`space` 等薄公共层和允许的底层库；不要引用另一个空间或 `minecraft`。
-4. 给纯算法增加确定性单元测试，再用固定命令捕获一张参考 PNG。若只是新增渲染空间，先让开发者观察参考图，不要自动调参。
+```powershell
+cargo run -p space-lab --locked -- capture terrain `
+  --width 640 --height 360 --seed 42 --cells 128 `
+  --frequency 2.2 --octaves 5 --ridge 0.65 --warp 0.25 `
+  --output captures/lab/terrain.png
+```
 
-若某个效果已被判定值得写入游戏，按明确步骤移植到游戏或提取为 `crates/` 下的共享基础库；不要通过让游戏依赖 `space-lab` 来“直接复用”。这样实验区始终可以自由改动和废弃，而游戏运行时保持稳定。
+| 选项 | 默认 | 范围 | 控制的假设 |
+| --- | --- | --- | --- |
+| `--seed <u32>` | `42` | u32 | 置换表与整体地貌相位 |
+| `--cells <n>` | `128` | 16..=512 | 每边采样单元数；只改变分辨率，不改变理想高度函数 |
+| `--extent <f32>` | `256` | 32..=4096 | 世界跨度；会改变归一化后的采样范围 |
+| `--relief <f32>` | `120` | 1..=2048 | 高度场最大起伏幅度；另加固定 4.0 基底 |
+| `--frequency <f32>` | `2.2` | 0.1..=32 | 单位跨度内的基础噪声周期数 |
+| `--octaves <n>` | `5` | 1..=8 | 频率倍乘次数 |
+| `--persistence <f32>` | `0.5` | 0..=1 | 每层振幅衰减 |
+| `--lacunarity <f32>` | `2.0` | 1..=4 | 每层频率倍乘 |
+| `--ridge <f32>` | `0.65` | 0..=1 | `0` 为纯平滑 fBM，`1` 为纯加权脊线噪声 |
+| `--warp <f32>` | `0.25` | 0..=2 | 用低维噪声弯曲采样域，打破规则走向 |
+| `--yaw / --pitch / --distance / --fov / --target` | 实验默认 | 同相机约束 | 只改变观察机位 |
+
+可直接做单变量对照；两条命令只改变 `ridge` 和 `warp`：
+
+```powershell
+cargo run -p space-lab --locked -- capture terrain --seed 42 --output captures/lab/terrain-ridged.png
+cargo run -p space-lab --locked -- capture terrain --seed 42 --ridge 0 --warp 0 --output captures/lab/terrain-smooth.png
+```
+
+捕获结束会打印所有实际输入、实际高度范围/均值、顶点与三角形数、采样耗时和建网耗时。`terrain` 会拒绝 `--time`、`--biome` 等不属于该假设的选项，防止实验悄悄混入第二套机制。
+
+当前算法位于 [`src/experiments/terrain/field.rs`](src/experiments/terrain/field.rs)，GPU 呈现位于同目录 `mod.rs` 和相邻 `terrain.wgsl`。
+
+## 实验二：`skybox` 程序化天空穹顶
+
+这个实验独立验证方向映射、太阳光晕、昼夜配色、地平线过渡和星空；不读取游戏天空、云、天气或材质。
+
+```powershell
+cargo run -p space-lab --locked -- capture skybox --time 30600 --yaw 58 --pitch -20
+cargo run -p space-lab --locked -- capture skybox --time 64800 --yaw 58 --pitch -12 --output captures/lab/skybox-night.png
+```
+
+`--time` 是一天内秒数：`0` 日出、`21600` 正午、`43200` 日落、`64800` 午夜；这是此实验自己的简化太阳模型。还支持 `--yaw`、`--pitch`、`--distance`、`--fov`、`--target`。它不接受地形参数。
+
+## 添加下一个实验
+
+适合直接新建一个实验的问题包括：某种脊线/侵蚀/阶梯化地形算法、某套天空盒方向映射、云层 LOD 生成与合并策略、局部光柱或海面等单一环境效果。
+
+1. 在 `src/experiments/<名字>/` 新建目录，写清一句可证伪的假设和固定前提。
+2. 在自己的模块里定义 `Config` 和严格校验的选项；不要往公共 `CommonOptions` 加领域字段。
+3. 纯算法先返回 CPU 数据并配确定性和边界测试；需要看图时再在自己的 `mod.rs` 和 WGSL 中上传、着色。
+4. 在 `experiments/mod.rs` 注册一个 `ExperimentConfig` 分支，并在 `SpaceKind` 增加名字。其他实验无需改动。
+5. 用固定参数捕获参考图，由开发者判断效果并决定下一轮只改哪个变量。
+
+实验成功后，把获得的认识或经过改写的实现带回游戏。游戏不得依赖 lab；如果某个能力确实成为游戏与实验共同需要的生产基础，应像 `mc-terrain` 一样独立成无平台依赖的基础 crate，而不是让实验台承担运行时职责。
 
 ## 验证
 
@@ -97,4 +120,4 @@ cargo test --locked -p space-lab
 cargo fmt -p space-lab -- --check
 ```
 
-测试包含 CLI 校验、相机基、真实生成器预览的确定性与种子差异，以及 Cargo 依赖方向边界。
+含 CLI/实验选项隔离、相机、独立高度场的确定性/种子差异/有效变量/网格边界，以及“lab 无仓库内依赖、游戏不依赖 lab”的自动检查。
