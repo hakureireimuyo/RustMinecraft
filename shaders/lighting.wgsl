@@ -159,18 +159,17 @@ fn air_color(ray: vec3<f32>) -> vec3<f32> {
 }
 
 fn atmosphere(color: vec3<f32>, world: vec3<f32>, dist: f32) -> vec3<f32> {
+    // 关闭远景大气或处于晴好基线之外时，不进入空气混色。
+    if globals.fog.z <= 0.0 {
+        return color;
+    }
     let delta = world - globals.camera_pos_far.xyz;
     let ray = delta / max(dist, 0.0001);
-    // 每格一米。沿视线积分指数密度，从较低端起算，避免高空俯视时指数溢出。
-    let lower = f32(globals.camera_anchor.y) + min(world.y, globals.camera_pos_far.y);
-    let density = exp((100.0 - max(lower, -500.0)) / 900.0);
-    let span = abs(delta.y) / 900.0;
-    var mean = 1.0 - 0.5 * span;
-    if span > 0.001 {
-        mean = (1.0 - exp(-span)) / span;
-    }
-    let optical_depth = globals.fog.z * dist * mix(density * mean, 1.0, globals.fog.w);
-    let edge = smoothstep(globals.fog.x, globals.fog.y, dist);
+    // 常态大气透视是纯距离消光：远物只被空气色着色，轮廓保持清晰。
+    let optical_depth = globals.fog.z * dist;
+    // 只有薄雾、浓雾、地面雾与风暴才叠加地平线遮盖，使远处物体真正变软。
+    let edge = smoothstep(globals.fog.x, globals.fog.y, dist)
+        * clamp(globals.weather.y, 0.0, 1.0);
     let transmission = exp(-optical_depth) * (1.0 - edge);
     if globals.fog.w >= 1.0 {
         return mix(haze_color(globals.horizon_color.rgb), color, transmission);
@@ -251,195 +250,18 @@ fn valley_fog(base: vec4<f32>, ray: vec3<f32>, dist: f32) -> vec4<f32> {
     return vec4<f32>(base.rgb * transmission + mist * opacity, base.a * transmission);
 }
 
-
-// ---------------- 方块云 ----------------
-// 三层云量由 CPU 按温湿度、降水、季节和锋面生成。低层与高层仍是单张平面方块云；
-// 中层在局地环境允许的范围内生成不同高度、厚度和面积的云柱，并做解析射线求交。
-const CLOUD_CELL_PERIOD: i32 = 480;
-
-struct CloudLighting {
-    sun_tint: vec3<f32>,
-    facing: f32,
-    gate: f32,
-}
-
-fn cloud_lighting(ray: vec3<f32>) -> CloudLighting {
-    let low_sun = 1.0 - smoothstep(0.04, 0.44, globals.sun.y);
-    let ray_flat = ray.xz / max(length(ray.xz), 0.0001);
-    let sun_flat = globals.sun.xz / max(length(globals.sun.xz), 0.0001);
-    let azimuth = max(dot(ray_flat, sun_flat), 0.0);
-    let elevation_fade = exp(-max(ray.y, 0.0) * 1.85);
-    let directional = mix(max(dot(ray, globals.sun.xyz), 0.0), azimuth * elevation_fade,
-        low_sun * smoothstep(0.10, 0.42, length(globals.sun.xz)));
-
-    let red = vec3<f32>(0.95, 0.065, 0.006);
-    let orange = vec3<f32>(1.50, 0.23, 0.006);
-    let yellow = vec3<f32>(1.55, 1.18, 0.006);
-    let warm = mix(mix(red, orange, smoothstep(0.0, 0.48, directional)), yellow,
-        smoothstep(0.54, 0.92, directional));
-    let dawn_gate = smoothstep(0.015, 0.38, directional);
-    let sun_tint = mix(vec3<f32>(1.26, 1.29, 1.34), warm * dawn_gate, low_sun);
-    return CloudLighting(sun_tint, directional, mix(1.0, dawn_gate, low_sun));
-}
-
-// 云层越高越早接住地平线下的阳光：低层仍留在深蓝暗部，高层先染上红金色。
-fn cloud_sunlight(height: f32) -> f32 {
-    let rise = 0.025 - 0.205 * height;
-    return smoothstep(rise, rise + 0.12, globals.sun.y);
-}
-
-fn cloud_color(lighting: CloudLighting, light: f32, height: f32) -> vec3<f32> {
-    let altitude = clamp(height, 0.0, 1.0);
-    let daylight = smoothstep(0.045, 0.44, globals.sun.y);
-    let dawn_level = mix(0.16, 1.0, smoothstep(-0.24, -0.045, globals.sun.y));
-    let high_side = smoothstep(0.02, 0.90, altitude);
-    let away = mix(0.25, 1.0, smoothstep(0.0, 0.55, lighting.facing));
-    let dawn_ambient = mix(vec3<f32>(0.018, 0.038, 0.105),
-        vec3<f32>(0.095, 0.185, 0.40), high_side) * dawn_level * away;
-    let sky_fill = vec3<f32>(0.025, 0.050, 0.110) * lighting.facing * dawn_level
-        * mix(0.35, 1.0, high_side);
-    let day_ambient = mix(vec3<f32>(0.24, 0.32, 0.46),
-        vec3<f32>(0.44, 0.52, 0.68), high_side);
-    let ambient = mix(dawn_ambient + sky_fill, day_ambient, daylight)
-        * (1.0 - 0.24 * globals.weather.z);
-    let direct = clamp(light, 0.0, 1.0) * cloud_sunlight(height);
-    let visible_direct = direct * lighting.gate * (1.0 - 0.48 * globals.weather.z);
-    let ambient_weight = max(1.0 - 1.18 * visible_direct, 0.06);
-    return ambient * ambient_weight + lighting.sun_tint * visible_direct;
-}
-
-fn cloud_cell_size(layer: i32) -> f32 {
-    if layer == 0 { return 10.0; }
-    if layer == 1 { return 12.0; }
-    return 16.0;
-}
-
-fn cloud_seed(layer: i32) -> vec2<f32> {
-    let index = f32(layer);
-    return vec2<f32>(17.3 + index * 41.7, 9.4 + index * 23.9);
-}
-
-// 把世界坐标量化到固定大小的云格。风让整张格网按整数格向东移动，并在周期边界无缝回绕。
-fn cloud_cell(world_xz: vec2<f32>, layer: i32) -> vec2<i32> {
-    let size = cloud_cell_size(layer);
-    let raw = vec2<i32>(floor(world_xz / size));
-    let drift = i32(floor(globals.sky_phase.z * f32(CLOUD_CELL_PERIOD)));
-    let x = (raw.x + drift) % CLOUD_CELL_PERIOD;
-    let z = raw.y % CLOUD_CELL_PERIOD;
-    return vec2<i32>(select(x, x + CLOUD_CELL_PERIOD, x < 0),
-        select(z, z + CLOUD_CELL_PERIOD, z < 0));
-}
-
-fn cloud_lattice(cell: vec2<i32>, cells: i32, seed: vec2<f32>) -> f32 {
-    let wrapped = vec2<f32>(f32(cell.x % cells), f32(cell.y % cells));
-    return hash21(wrapped + seed);
-}
-
-// 周期值噪声在云格中心取值，等值线再量化到整格：云团因此由完整的方块拼成。
-fn cloud_periodic_noise(cell: vec2<i32>, cells: i32, seed: vec2<f32>) -> f32 {
-    let p = vec2<f32>(cell) * (f32(cells) / f32(CLOUD_CELL_PERIOD));
-    let low = vec2<i32>(floor(p));
-    var local = fract(p);
-    local = local * local * (vec2<f32>(3.0) - 2.0 * local);
-    let a = cloud_lattice(low, cells, seed);
-    let b = cloud_lattice(low + vec2<i32>(1, 0), cells, seed);
-    let c = cloud_lattice(low + vec2<i32>(0, 1), cells, seed);
-    let d = cloud_lattice(low + vec2<i32>(1, 1), cells, seed);
-    return mix(mix(a, b, local.x), mix(c, d, local.x), local.y);
-}
-
-// 低层与高层仍是轻量的周期平面云；中层三维云体由 CPU 统一生成并单独栅格化。
-fn cloud_density(world_xz: vec2<f32>, layer: i32, coverage: f32) -> f32 {
-    if coverage <= 0.02 { return 0.0; }
-    let cell = cloud_cell(world_xz, layer);
-    let seed = cloud_seed(layer);
-    let broad = cloud_periodic_noise(cell, 32, seed);
-    let detail = cloud_periodic_noise(cell, 64, seed + vec2<f32>(7.1, 3.7));
-    let shape = broad * 0.68 + detail * 0.32;
-    let threshold = mix(0.72, 0.32, clamp(coverage, 0.0, 1.0));
-    return select(0.0, 1.0, shape > threshold);
-}
-
-fn cloud_layer_height(layer: i32) -> f32 {
-    if layer == 0 { return 0.22; }
-    if layer == 1 { return 0.58; }
-    return 1.20;
-}
-
-// 低、高层的平面云继续在全屏 pass 中合成；中层由 cloud_volume_pipeline 绘制真实三维云体。
-fn block_clouds(ray: vec3<f32>, dist: f32) -> vec4<f32> {
-    let camera = globals.camera_pos_far.xyz;
-    let anchor = vec3<f32>(f32(globals.camera_anchor.x), f32(globals.camera_anchor.y),
-        f32(globals.camera_anchor.z));
-    let camera_y = f32(globals.camera_anchor.y) + camera.y;
-    let lighting = cloud_lighting(ray);
-    var scatter = vec3<f32>(0.0);
-    var trans = 1.0;
-    for (var order = 0; order < 3; order++) {
-        let layer = select(order, 2 - order, ray.y < 0.0);
-        if layer == 1 { continue; }
-        let deck = globals.cloud_layers[layer];
-        let coverage = deck.y;
-        if coverage <= 0.02 { continue; }
-        let base = deck.x;
-        let top = base + deck.z;
-        var travel = -1.0;
-        var top_hit = false;
-        if ray.y > 0.0003 {
-            travel = (base - camera_y) / ray.y;
-        } else if ray.y < -0.0003 {
-            travel = (top - camera_y) / ray.y;
-            top_hit = true;
-        } else if camera_y >= base && camera_y <= top {
-            travel = 0.0;
-        }
-        if travel < 0.0 || travel >= dist { continue; }
-        let position = camera + ray * travel;
-        let world_xz = anchor.xz + position.xz;
-        if cloud_density(world_xz, layer, coverage) <= 0.0 { continue; }
-        let grain = 0.94 + 0.12 * hash21(vec2<f32>(cloud_cell(world_xz, layer)) + cloud_seed(layer));
-        let color = cloud_color(lighting, select(0.84, 1.0, top_hit), cloud_layer_height(layer)) * grain;
-        let fade = 1.0 - smoothstep(12000.0, 20000.0, travel);
-        let opacity = 0.90 * fade;
-        scatter += trans * opacity * color;
-        trans *= 1.0 - opacity;
-        if trans < 0.02 { break; }
-    }
-    return vec4<f32>(scatter, trans);
-}
-
-// 中层云影来自 CPU 用同一批 CloudPrism 沿太阳方向投影出的透射率缓存。
-fn mid_cloud_transmission(world: vec3<f32>) -> f32 {
-    let cache = globals.cloud_shadow;
-    if cache.w <= 0.0 { return 1.0; }
-    let uv = (world.xz - cache.xy) * cache.z + vec2<f32>(0.5);
-    if uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 { return 1.0; }
-    return textureSampleLevel(cloud_shadow_cache, cloud_shadow_sampler, uv, 0).r;
-}
-
-// 低、高层仍按太阳方向查询平面云；中层只采样低分辨率缓存，不再逐地形像素搜索云体。
+// 近景云团沿太阳方向投到地面的透射率由 CPU 写入世界空间缓存；地形与植被只采样这一次。
 fn cloud_shadow(world: vec3<f32>) -> f32 {
     let sun = globals.sun.xyz;
-    if sun.y <= 0.035 || globals.fog.w >= 1.0 {
+    if sun.y <= 0.035 || globals.fog.w >= 1.0 || globals.cloud_shadow.w <= 0.0 {
         return 1.0;
     }
-    let anchor = vec3<f32>(f32(globals.camera_anchor.x), f32(globals.camera_anchor.y),
-        f32(globals.camera_anchor.z));
-    let world_y = f32(globals.camera_anchor.y) + world.y;
-    var trans = mid_cloud_transmission(world);
-    for (var layer = 0; layer < 3; layer++) {
-        if layer == 1 { continue; }
-        let deck = globals.cloud_layers[layer];
-        if deck.y <= 0.02 { continue; }
-        let height = deck.x - world_y;
-        if height <= 0.0 { continue; }
-        let travel = height / sun.y;
-        if travel > 24000.0 { continue; }
-        let world_xz = anchor.xz + world.xz + sun.xz * travel;
-        if cloud_density(world_xz, layer, deck.y) > 0.0 {
-            trans *= 0.30;
-        }
+    let cache = globals.cloud_shadow;
+    let uv = (world.xz - cache.xy) * cache.z + vec2<f32>(0.5);
+    if uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 {
+        return 1.0;
     }
+    let transmission = textureSampleLevel(cloud_shadow_cache, cloud_shadow_sampler, uv, 0).r;
     let strength = smoothstep(0.035, 0.18, sun.y);
-    return 1.0 - 0.76 * strength * (1.0 - trans);
+    return 1.0 - 0.76 * strength * (1.0 - transmission);
 }

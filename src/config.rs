@@ -26,7 +26,9 @@ fn apply_environment(settings: &mut Settings) {
     if let Ok(value) = std::env::var("MC_ATMOSPHERE") {
         match serde_json::from_value(value.to_lowercase().into()) {
             Ok(air) => settings.atmosphere = air,
-            Err(_) => log::warn!("MC_ATMOSPHERE 可选 auto / clear / overcast / mist / ground / fog / storm / off"),
+            Err(_) => log::warn!(
+                "MC_ATMOSPHERE 可选 auto / clear / overcast / mist / ground / fog / storm / off"
+            ),
         }
     }
     if let Ok(mode) = std::env::var("MC_LIGHTING") {
@@ -34,6 +36,13 @@ fn apply_environment(settings: &mut Settings) {
             "classic" => settings.enhanced_lighting = false,
             "enhanced" => settings.enhanced_lighting = true,
             _ => log::warn!("MC_LIGHTING 可选 classic 或 enhanced"),
+        }
+    }
+    if let Ok(value) = std::env::var("MC_AERIAL_PERSPECTIVE") {
+        match value.to_ascii_lowercase().as_str() {
+            "on" | "true" | "1" => settings.aerial_perspective = true,
+            "off" | "false" | "0" => settings.aerial_perspective = false,
+            _ => log::warn!("MC_AERIAL_PERSPECTIVE 可选 on 或 off"),
         }
     }
     settings.hiz |= std::env::var_os("MC_OCCLUSION").is_some();
@@ -76,7 +85,9 @@ pub fn far_radius_blocks() -> Option<f32> {
 
 /// 性能日志目录（`MC_METRICS_DIR`，默认 `metrics/`）。
 pub fn metrics_dir() -> PathBuf {
-    std::env::var("MC_METRICS_DIR").unwrap_or_else(|_| "metrics".into()).into()
+    std::env::var("MC_METRICS_DIR")
+        .unwrap_or_else(|_| "metrics".into())
+        .into()
 }
 
 /// 本次运行的标签（`MC_STAGE`），写进 CSV 便于按实验分组。
@@ -114,7 +125,7 @@ pub fn post() -> bool {
     std::env::var_os("MC_NO_POST").is_none()
 }
 
-/// 中层云调试：fragments / smooth / volumes 只显示对应云类及其阴影，shadow 只显示云影。
+/// 云层调试：clusters 只看近景云团，backdrop 只看天空盒远景，shadow 只显示云影。
 pub fn cloud_debug() -> crate::render::cloud::CloudDebug {
     std::env::var("MC_CLOUD_DEBUG")
         .ok()
@@ -157,12 +168,12 @@ mod tests {
     }
 
     #[test]
-    fn cloud_debug_names_select_one_family_or_shadow_only() {
-        assert_eq!(CloudDebug::parse("fragments"), Some(CloudDebug::Fragments));
-        assert_eq!(CloudDebug::parse("smooth"), Some(CloudDebug::Smooth));
-        assert_eq!(CloudDebug::parse("volume"), Some(CloudDebug::Volumes));
+    fn cloud_debug_names_select_observation_layers_or_shadow_only() {
+        assert_eq!(CloudDebug::parse("clusters"), Some(CloudDebug::Clusters));
+        assert_eq!(CloudDebug::parse("backdrop"), Some(CloudDebug::Backdrop));
         assert_eq!(CloudDebug::parse("shadows"), Some(CloudDebug::ShadowOnly));
         assert_eq!(CloudDebug::parse("off"), Some(CloudDebug::Off));
+        assert_eq!(CloudDebug::parse("fragments"), None);
         assert_eq!(CloudDebug::parse("unknown"), None);
     }
 }

@@ -1,8 +1,8 @@
-//! 中层程序云的统一空间模型与 GPU 资源。
+//! 两层云系统：天空盒里的二维远景，以及带屏幕误差 LOD 的近景巨型云团。
 //!
-//! 这里一次性生成确定性的三维云体列表。天空渲染把同一批云体作为实例化方盒绘制，
-//! 地形云影则把同一批云体沿太阳方向投影到低分辨率世界空间缓存。生成、显示和阴影
-//! 不再各自执行噪声或候选点搜索；环境只决定配方，距离 LOD 只决定同一批云体的可见权重。
+//! 近景目录只在天气配方变化时生成。每个云团保存一个世界身份，三档 LOD 都从同一组
+//! 云底、云顶与主躯干展开为少量粗方块；CPU 只提交投影尺寸足够大且位于视锥内的实例。
+//! 同一批云团的粗档方盒投射出世界空间云影，避免天空、远景与地面阴影各自生成。
 
 use std::time::Instant;
 
@@ -14,33 +14,75 @@ use crate::gpu::GpuContext;
 use super::frustum::Frustum;
 use super::sky::Weather;
 
-const CELL_SIZE: f32 = 12.0;
-const PERIOD_CELLS: i32 = 480;
-const PERIOD: f32 = PERIOD_CELLS as f32 * CELL_SIZE;
-const BAND_BASE: f32 = super::sky::MID_CLOUD_BASE;
+mod generator;
+use generator::{boxes_for, generate_clusters, near_coverage, select_lod};
+
+/// 云团目录的周期为 24 × 2 km；它只决定近景大气，不限制地形或玩家活动范围。
+pub(super) const CLUSTER_CELL_SIZE: f32 = 2048.0;
+pub(super) const CLUSTER_GRID: i32 = 24;
+const CLUSTER_PERIOD: f32 = CLUSTER_CELL_SIZE * CLUSTER_GRID as f32;
+const DRIFT_STEP: f32 = 12.0;
+const DRIFT_STEPS_PER_DAY: f32 = 480.0;
+
+/// 逐项调校天空盒远景期间关闭近景中高度云团；重新启用时恢复整条目录、LOD、实例与云影链。
+const NEAR_CLOUD_LOD_ENABLED: bool = false;
+
+/// 近景云团的高度与淡出区间；后者以米计，并由 WGSL 使用同值。
+pub(super) const CLOUD_BASE: f32 = 720.0;
+pub(super) const CLUSTER_FADE_END: f32 = 12_000.0;
+
+/// 以投影到屏幕上的云团半径选档，避免 1080p 与 540p 共用固定世界距离。
+pub(super) const CLUSTER_LOD_DETAIL_UP_PX: f32 = 104.0;
+pub(super) const CLUSTER_LOD_DETAIL_DOWN_PX: f32 = 88.0;
+pub(super) const CLUSTER_LOD_MERGED_UP_PX: f32 = 40.0;
+pub(super) const CLUSTER_LOD_MERGED_DOWN_PX: f32 = 33.0;
 
 /// 云影缓存覆盖以相机为中心的 8.192 公里见方区域，每个纹素代表地面 32 米。
 pub const SHADOW_SIZE: u32 = 256;
 pub const SHADOW_HALF_EXTENT: f32 = 4096.0;
 const SHADOW_REBUILD_DISTANCE: f32 = 256.0;
 
-/// 三类云保持独立的空间尺度；数值同时驱动渲染实例和阴影投影。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
-pub enum CloudKind {
-    Fragment = 0,
-    Smooth = 1,
-    Volume = 2,
+pub enum ClusterKind {
+    /// 共同低底、多个凸起和不等高顶块组成的积云型巨团。
+    Tower,
+    /// 水平延展、层叠较薄的层积云型巨团。
+    Bank,
 }
 
-/// `MC_CLOUD_DEBUG` 的可视化模式：按云类过滤渲染与云影，或只显示云影。
+impl ClusterKind {
+    fn shader_code(self) -> f32 {
+        match self {
+            Self::Tower => 0.0,
+            Self::Bank => 1.0,
+        }
+    }
+
+    fn extinction(self) -> f32 {
+        match self {
+            Self::Tower => 0.021,
+            Self::Bank => 0.030,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ClusterLod {
+    Detailed = 0,
+    Merged = 1,
+    Coarse = 2,
+}
+
+/// `MC_CLOUD_DEBUG` 只改变观察范围，不改变程序云或阴影所依据的天气。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CloudDebug {
     #[default]
     Off,
-    Fragments,
-    Smooth,
-    Volumes,
+    /// 只显示近景云团几何与其阴影，隐藏天空盒远景。
+    Clusters,
+    /// 只显示天空盒里的二维远景，不提交近景云团。
+    Backdrop,
+    /// 隐藏全部云画面，只保留地面云影。
     ShadowOnly,
 }
 
@@ -48,84 +90,67 @@ impl CloudDebug {
     pub fn parse(value: &str) -> Option<Self> {
         match value.to_ascii_lowercase().as_str() {
             "off" | "all" => Some(Self::Off),
-            "fragments" | "fragment" => Some(Self::Fragments),
-            "smooth" => Some(Self::Smooth),
-            "volumes" | "volume" => Some(Self::Volumes),
+            "clusters" | "near" => Some(Self::Clusters),
+            "backdrop" | "far" => Some(Self::Backdrop),
             "shadow" | "shadows" => Some(Self::ShadowOnly),
             _ => None,
         }
     }
 
-    fn renders(self, kind: CloudKind) -> bool {
-        match self {
-            Self::Off => true,
-            Self::Fragments => kind == CloudKind::Fragment,
-            Self::Smooth => kind == CloudKind::Smooth,
-            Self::Volumes => kind == CloudKind::Volume,
-            Self::ShadowOnly => false,
-        }
+    pub(super) fn renders_clusters(self) -> bool {
+        matches!(self, Self::Off | Self::Clusters)
     }
 
-    fn shadows(self, kind: CloudKind) -> bool {
-        match self {
-            Self::Off | Self::ShadowOnly => true,
-            Self::Fragments => kind == CloudKind::Fragment,
-            Self::Smooth => kind == CloudKind::Smooth,
-            Self::Volumes => kind == CloudKind::Volume,
-        }
+    pub(super) fn renders_backdrop(self) -> bool {
+        matches!(self, Self::Off | Self::Backdrop)
+    }
+
+    fn casts_shadows(self) -> bool {
+        !matches!(self, Self::Backdrop)
     }
 }
 
-impl CloudKind {
-    fn index(self) -> usize {
-        self as usize
-    }
-
-    fn max_view_distance(self) -> f32 {
-        match self {
-            Self::Fragment => 950.0,
-            Self::Smooth => 1900.0,
-            Self::Volume => 20000.0,
-        }
-    }
-
-    /// 每米光学消光系数；再乘以各云体的归一化密度，厚云体自然产生更深的投影。
-    fn extinction(self) -> f32 {
-        match self {
-            Self::Fragment => 0.026,
-            Self::Smooth => 0.040,
-            Self::Volume => 0.016,
-        }
-    }
-}
-
-/// 一个确定性的三维云体部件。体积云由三层密度不同的云盒叠成，平缓云由主片与两片
-/// 较薄侧瓣并合；所有部件都是真实三维范围，因此可直接用于射线求交或投影。
+/// 一次天气配方生成的云团；LOD 方盒由 `boxes_for` 按需展开，不驻留多套网格。
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct CloudPrism {
-    pub center: Vec3,
-    pub half: Vec3,
-    pub kind: CloudKind,
+pub(super) struct CloudCluster {
+    pub center: Vec2,
+    pub base_y: f32,
+    pub half_extent: Vec2,
+    pub rise: f32,
+    pub apparent_radius: f32,
+    pub kind: ClusterKind,
     pub density: f32,
     pub tone: f32,
+    pub lean: Vec2,
+    pub shape_seed: u32,
 }
 
-impl CloudPrism {
+impl CloudCluster {
     pub fn min_y(&self) -> f32 {
-        self.center.y - self.half.y
+        self.base_y
     }
 
     pub fn max_y(&self) -> f32 {
-        self.center.y + self.half.y
+        self.base_y + self.rise
     }
 }
 
-/// 传给实例化方盒管线的 48 字节数据。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct CloudBlock {
+    pub center: Vec3,
+    pub half: Vec3,
+    pub tone: f32,
+}
+
+/// 传给实例化粗方盒管线的 48 字节数据。
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
 pub struct CloudGpu {
+    /// xyz = 方盒中心的世界坐标，w = x 半尺寸。
     pub center_half_x: [f32; 4],
+    /// x = y 半尺寸，y = z 半尺寸，z = 云团类别，w 保留。
     pub half_yz_kind: [f32; 4],
+    /// x = 密度，y = 色调，z = LOD 档位，w 保留。
     pub density_tone: [f32; 4],
 }
 
@@ -139,19 +164,20 @@ pub fn instance_layout() -> wgpu::VertexBufferLayout<'static> {
     }
 }
 
-/// 便于 HUD、截图报告和回归测试共用的每帧云系统计数。
-#[derive(Clone, Copy, Debug, Default)]
+/// `capture clouds` 与回归测试共用的每帧云系统观测值。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CloudStats {
-    pub canonical_prisms: usize,
-    pub canonical_fragments: usize,
-    pub canonical_smooth: usize,
-    pub canonical_volumes: usize,
-    pub draw_instances: usize,
-    pub draw_fragments: usize,
-    pub draw_smooth: usize,
-    pub draw_volumes: usize,
+    pub clusters: usize,
+    pub tower_clusters: usize,
+    pub bank_clusters: usize,
+    pub draw_clusters: usize,
+    pub draw_boxes: usize,
+    pub draw_detailed: usize,
+    pub draw_merged: usize,
+    pub draw_coarse: usize,
+    pub backdrop_enabled: bool,
     pub shadow_rebuilds: u32,
-    pub shadow_prisms: u32,
+    pub shadow_boxes: u32,
     pub shadow_ray_tests: u32,
     pub shadow_ray_hits: u32,
     pub field_rebuild_ms: f32,
@@ -169,7 +195,7 @@ impl RecipeKey {
     fn from_weather(weather: &Weather) -> Self {
         let quantize = |value: f32| (value.clamp(0.0, 1.0) * 2048.0).round() as u32;
         Self {
-            coverage: quantize(weather.clouds[1].coverage),
+            coverage: quantize(near_coverage(weather)),
             environment: weather.cloud_environment.map(quantize),
         }
     }
@@ -183,9 +209,12 @@ struct ShadowKey {
 }
 
 pub struct CloudSystem {
-    field: Vec<CloudPrism>,
+    world_seed: u32,
+    clusters: Vec<CloudCluster>,
     recipe: Option<RecipeKey>,
     generation: u64,
+    previous_lod: Vec<Option<ClusterLod>>,
+    next_lod: Vec<Option<ClusterLod>>,
     instances: Vec<CloudGpu>,
     instance_buffer: wgpu::Buffer,
     instance_capacity: usize,
@@ -200,11 +229,11 @@ pub struct CloudSystem {
 }
 
 impl CloudSystem {
-    pub fn new(device: &wgpu::Device) -> Self {
-        let instance_capacity = 256;
+    pub fn new(device: &wgpu::Device, world_seed: u32) -> Self {
+        let instance_capacity = 512;
         let instance_buffer = create_instance_buffer(device, instance_capacity);
         let shadow_texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("mid-cloud-shadow-cache"),
+            label: Some("cloud-shadow-cache"),
             size: wgpu::Extent3d {
                 width: SHADOW_SIZE,
                 height: SHADOW_SIZE,
@@ -219,7 +248,7 @@ impl CloudSystem {
         });
         let shadow_view = shadow_texture.create_view(&wgpu::TextureViewDescriptor::default());
         let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("mid-cloud-shadow-sampler"),
+            label: Some("cloud-shadow-sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
             address_mode_v: wgpu::AddressMode::ClampToEdge,
             mag_filter: wgpu::FilterMode::Linear,
@@ -227,9 +256,12 @@ impl CloudSystem {
             ..Default::default()
         });
         Self {
-            field: Vec::new(),
+            world_seed,
+            clusters: Vec::new(),
             recipe: None,
             generation: 0,
+            previous_lod: Vec::new(),
+            next_lod: Vec::new(),
             instances: Vec::new(),
             instance_buffer,
             instance_capacity,
@@ -260,15 +292,17 @@ impl CloudSystem {
         &self.shadow_sampler
     }
 
-    pub fn field(&self) -> &[CloudPrism] {
-        &self.field
+    #[cfg(test)]
+    pub(super) fn clusters(&self) -> &[CloudCluster] {
+        &self.clusters
     }
 
     pub fn gpu_bytes(&self) -> u64 {
         self.instance_buffer.size() + u64::from(SHADOW_SIZE * SHADOW_SIZE)
     }
 
-    /// 每帧更新可见实例与云影缓存。天气配方、风和太阳方向不变时不会重建云场或阴影。
+    /// 每帧只重建受天气、风或太阳影响的缓存；相机移动时仅重新选可见实例与 LOD。
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn prepare(
         &mut self,
         gpu: &GpuContext,
@@ -278,6 +312,7 @@ impl CloudSystem {
         camera_local: Vec3,
         world_eye: Vec3,
         view_proj: Mat4,
+        focal_px: f32,
         sun: Vec3,
         reference_height: f32,
         enabled: bool,
@@ -285,12 +320,19 @@ impl CloudSystem {
         debug: CloudDebug,
     ) -> [f32; 4] {
         let mut stats = CloudStats {
-            canonical_prisms: self.field.len(),
+            clusters: self.clusters.len(),
             ..Default::default()
         };
-        if !enabled {
+        if !enabled || !NEAR_CLOUD_LOD_ENABLED {
+            self.clusters.clear();
+            self.recipe = None;
+            self.shadow_key = None;
             self.instances.clear();
+            self.previous_lod.clear();
+            self.next_lod.clear();
             self.shadow_uniform[3] = 0.0;
+            stats.clusters = 0;
+            stats.backdrop_enabled = enabled && debug.renders_backdrop();
             self.stats = stats;
             return self.shadow_uniform;
         }
@@ -298,23 +340,30 @@ impl CloudSystem {
         let recipe = RecipeKey::from_weather(weather);
         if self.recipe != Some(recipe) {
             let started = Instant::now();
-            self.field = generate_field(weather);
+            self.clusters = generate_clusters(weather, self.world_seed);
             self.recipe = Some(recipe);
             self.generation = self.generation.wrapping_add(1);
+            self.previous_lod = vec![None; self.clusters.len()];
+            self.next_lod = vec![None; self.clusters.len()];
             self.shadow_key = None;
             stats.field_rebuild_ms = started.elapsed().as_secs_f32() * 1000.0;
         }
-        stats.canonical_prisms = self.field.len();
-        for prism in &self.field {
-            match prism.kind {
-                CloudKind::Fragment => stats.canonical_fragments += 1,
-                CloudKind::Smooth => stats.canonical_smooth += 1,
-                CloudKind::Volume => stats.canonical_volumes += 1,
-            }
-        }
+        stats.clusters = self.clusters.len();
+        stats.tower_clusters = self
+            .clusters
+            .iter()
+            .filter(|cluster| cluster.kind == ClusterKind::Tower)
+            .count();
+        stats.bank_clusters = stats.clusters - stats.tower_clusters;
+        stats.backdrop_enabled = debug.renders_backdrop();
 
         let drift = cloud_drift(time_seconds);
-        self.build_instances(anchor, camera_local, view_proj, drift, debug, &mut stats);
+        if debug.renders_clusters() {
+            self.build_instances(anchor, camera_local, view_proj, focal_px, drift, &mut stats);
+        } else {
+            self.instances.clear();
+            self.previous_lod.fill(None);
+        }
         let needed = self.instances.len().max(1);
         if needed > self.instance_capacity {
             self.instance_capacity = needed.next_power_of_two();
@@ -338,7 +387,11 @@ impl CloudSystem {
         };
         let camera_world = Vec2::new(world_eye.x, world_eye.z);
         let moved = camera_world.distance(self.shadow_center) > SHADOW_REBUILD_DISTANCE;
-        let active_sun = shadows_enabled && sun.y > 0.035 && sun.dot(Vec3::Y) > 0.0;
+        let active_sun = shadows_enabled
+            && debug.casts_shadows()
+            && !self.clusters.is_empty()
+            && sun.y > 0.035
+            && sun.dot(Vec3::Y) > 0.0;
         if !active_sun {
             self.shadow_uniform[3] = 0.0;
         } else {
@@ -346,12 +399,11 @@ impl CloudSystem {
                 let started = Instant::now();
                 self.shadow_center = camera_world;
                 let report = build_shadow_cache(
-                    &self.field,
+                    &self.clusters,
                     drift,
                     self.shadow_center,
                     sun,
                     reference_height,
-                    debug,
                     &mut self.shadow_bytes,
                 );
                 gpu.queue.write_texture(
@@ -376,7 +428,7 @@ impl CloudSystem {
                 self.shadow_key = Some(key);
                 self.shadow_uniform[3] = 1.0;
                 stats.shadow_rebuilds = 1;
-                stats.shadow_prisms = report.prisms;
+                stats.shadow_boxes = report.boxes;
                 stats.shadow_ray_tests = report.ray_tests;
                 stats.shadow_ray_hits = report.ray_hits;
                 stats.shadow_rebuild_ms = started.elapsed().as_secs_f32() * 1000.0;
@@ -395,79 +447,99 @@ impl CloudSystem {
         anchor: IVec3,
         camera_local: Vec3,
         view_proj: Mat4,
+        focal_px: f32,
         drift: i64,
-        debug: CloudDebug,
         stats: &mut CloudStats,
     ) {
         self.instances.clear();
+        self.next_lod.fill(None);
         let frustum = Frustum::from_view_proj(view_proj);
-        let drift_m = drift as f32 * CELL_SIZE;
-        for prism in &self.field {
-            if !debug.renders(prism.kind) {
-                continue;
-            }
-            let range = prism.kind.max_view_distance() + prism.half.length();
-            let base_x = (prism.center.x - drift_m - anchor.x as f32).rem_euclid(PERIOD);
-            let base_z = (prism.center.z - drift_m - anchor.z as f32).rem_euclid(PERIOD);
-            // 近距离只取最近周期副本；体积云的最远可见距离更长，枚举中心附近所有副本。
-            let kx0 = ((camera_local.x - range - base_x) / PERIOD).ceil() as i32;
-            let kx1 = ((camera_local.x + range - base_x) / PERIOD).floor() as i32;
-            let kz0 = ((camera_local.z - range - base_z) / PERIOD).ceil() as i32;
-            let kz1 = ((camera_local.z + range - base_z) / PERIOD).floor() as i32;
-            let min_y = prism.min_y() - anchor.y as f32;
-            let max_y = prism.max_y() - anchor.y as f32;
+        let drift_m = drift as f32 * DRIFT_STEP;
+        let anchor_y = anchor.y as f32;
+        let mut pending: Vec<(f32, CloudGpu)> = Vec::new();
+        let mut blocks = Vec::new();
+
+        for (index, cluster) in self.clusters.iter().enumerate() {
+            let base_x = (cluster.center.x - drift_m - anchor.x as f32).rem_euclid(CLUSTER_PERIOD);
+            let base_z = (cluster.center.y - drift_m - anchor.z as f32).rem_euclid(CLUSTER_PERIOD);
+            let range = CLUSTER_FADE_END + cluster.apparent_radius;
+            let kx0 = ((camera_local.x - range - base_x) / CLUSTER_PERIOD).ceil() as i32;
+            let kx1 = ((camera_local.x + range - base_x) / CLUSTER_PERIOD).floor() as i32;
+            let kz0 = ((camera_local.z - range - base_z) / CLUSTER_PERIOD).ceil() as i32;
+            let kz1 = ((camera_local.z + range - base_z) / CLUSTER_PERIOD).floor() as i32;
+            let center_y = cluster.base_y + cluster.rise * 0.5 - anchor_y;
             for kz in kz0..=kz1 {
-                let z = base_z + kz as f32 * PERIOD;
+                let z = base_z + kz as f32 * CLUSTER_PERIOD;
                 for kx in kx0..=kx1 {
-                    let x = base_x + kx as f32 * PERIOD;
-                    let min = Vec3::new(x - prism.half.x, min_y, z - prism.half.z);
-                    let max = Vec3::new(x + prism.half.x, max_y, z + prism.half.z);
-                    let closest = camera_local.clamp(min, max);
-                    let limit = prism.kind.max_view_distance();
-                    if camera_local.distance_squared(closest) > limit * limit {
-                        continue;
-                    }
+                    let x = base_x + kx as f32 * CLUSTER_PERIOD;
+                    let center = Vec3::new(x, center_y, z);
+                    let half = Vec3::new(
+                        cluster.half_extent.x,
+                        cluster.rise * 0.5,
+                        cluster.half_extent.y,
+                    );
+                    let min = center - half;
+                    let max = center + half;
                     if !frustum.intersects_aabb(min, max) {
                         continue;
                     }
-                    let instance = CloudGpu {
-                        center_half_x: [x, prism.center.y, z, prism.half.x],
-                        half_yz_kind: [prism.half.y, prism.half.z, prism.kind.index() as f32, 0.0],
-                        density_tone: [prism.density, prism.tone, 0.0, 0.0],
-                    };
-                    self.instances.push(instance);
-                    match prism.kind {
-                        CloudKind::Fragment => stats.draw_fragments += 1,
-                        CloudKind::Smooth => stats.draw_smooth += 1,
-                        CloudKind::Volume => stats.draw_volumes += 1,
+                    let distance = camera_local.distance(center);
+                    if distance > range {
+                        continue;
+                    }
+                    let lod = select_lod(
+                        cluster.apparent_radius,
+                        distance,
+                        focal_px,
+                        self.previous_lod[index],
+                    );
+                    self.next_lod[index] = Some(lod);
+                    blocks.clear();
+                    boxes_for(cluster, lod, |block| blocks.push(block));
+                    stats.draw_clusters += 1;
+                    match lod {
+                        ClusterLod::Detailed => stats.draw_detailed += 1,
+                        ClusterLod::Merged => stats.draw_merged += 1,
+                        ClusterLod::Coarse => stats.draw_coarse += 1,
+                    }
+                    stats.draw_boxes += blocks.len();
+                    let distance_sq = distance * distance;
+                    for block in &blocks {
+                        pending.push((
+                            distance_sq,
+                            CloudGpu {
+                                center_half_x: [
+                                    x + block.center.x,
+                                    block.center.y,
+                                    z + block.center.z,
+                                    block.half.x,
+                                ],
+                                half_yz_kind: [
+                                    block.half.y,
+                                    block.half.z,
+                                    cluster.kind.shader_code(),
+                                    0.0,
+                                ],
+                                density_tone: [cluster.density, block.tone, lod as u32 as f32, 0.0],
+                            },
+                        ));
                     }
                 }
             }
         }
-        // 同屏优先级：先远后近；半透明云体按此顺序预乘混合，重叠侧瓣自然加深核心。
-        let anchor_y = anchor.y as f32;
-        self.instances.sort_unstable_by(|a, b| {
-            let da = (Vec3::new(
-                a.center_half_x[0],
-                a.center_half_x[1] - anchor_y,
-                a.center_half_x[2],
-            ) - camera_local)
-                .length_squared();
-            let db = (Vec3::new(
-                b.center_half_x[0],
-                b.center_half_x[1] - anchor_y,
-                b.center_half_x[2],
-            ) - camera_local)
-                .length_squared();
-            db.total_cmp(&da)
-        });
-        stats.draw_instances = self.instances.len();
+
+        // 无深度缓冲的半透明粗方盒先远后近；排序键取云团中心，避免同一团内相同距离抖动。
+        pending.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+        self.instances
+            .extend(pending.into_iter().map(|(_, instance)| instance));
+        std::mem::swap(&mut self.previous_lod, &mut self.next_lod);
+        debug_assert_eq!(stats.draw_boxes, self.instances.len());
     }
 }
 
 fn create_instance_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("mid-cloud-instances"),
+        label: Some("cloud-cluster-instances"),
         size: (capacity.max(1) * std::mem::size_of::<CloudGpu>()) as u64,
         usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
@@ -475,303 +547,14 @@ fn create_instance_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffe
 }
 
 fn cloud_drift(time_seconds: f32) -> i64 {
-    (time_seconds / super::DAY_CYCLE_SECONDS * PERIOD_CELLS as f32).floor() as i64
-}
-
-// ---- 确定性解析云场 ---------------------------------------------------------
-// 以下哈希和噪声只在这里执行一次，结果保存为 CloudPrism；WGSL 不再重复生成云。
-
-fn fract(value: f32) -> f32 {
-    value - value.floor()
-}
-
-/// 与旧 WGSL `hash21` 同为 f32 运算，保留原来的云团位置和大小分布。
-fn hash21(p: Vec2) -> f32 {
-    let mut p3 = Vec3::new(
-        fract(p.x * 0.1031),
-        fract(p.y * 0.1030),
-        fract(p.x * 0.0973),
-    );
-    let shifted = Vec3::new(p3.y, p3.z, p3.x) + Vec3::splat(33.33);
-    p3 += Vec3::splat(p3.dot(shifted));
-    fract((p3.x + p3.y) * p3.z)
-}
-
-fn smoothstep(edge0: f32, edge1: f32, value: f32) -> f32 {
-    let t = ((value - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
-fn lattice(cell: (i32, i32), cells: i32, seed: Vec2) -> f32 {
-    hash21(Vec2::new((cell.0 % cells) as f32, (cell.1 % cells) as f32) + seed)
-}
-
-fn periodic_noise(cell: (i32, i32), cells: i32, seed: Vec2) -> f32 {
-    let scale = cells as f32 / PERIOD_CELLS as f32;
-    let p = Vec2::new(cell.0 as f32, cell.1 as f32) * scale;
-    let low = (p.x.floor() as i32, p.y.floor() as i32);
-    let mut local = Vec2::new(fract(p.x), fract(p.y));
-    local = local * local * (Vec2::splat(3.0) - 2.0 * local);
-    let a = lattice(low, cells, seed);
-    let b = lattice((low.0 + 1, low.1), cells, seed);
-    let c = lattice((low.0, low.1 + 1), cells, seed);
-    let d = lattice((low.0 + 1, low.1 + 1), cells, seed);
-    let x0 = a + (b - a) * local.x;
-    let x1 = c + (d - c) * local.x;
-    x0 + (x1 - x0) * local.y
-}
-
-fn weather_gate(cell: (i32, i32)) -> f32 {
-    let broad = periodic_noise(cell, 7, Vec2::new(63.2, 18.9));
-    let medium = periodic_noise(cell, 17, Vec2::new(12.7, 94.1));
-    smoothstep(0.16, 0.61, broad * 0.68 + medium * 0.32)
-}
-
-fn gentle_gate(cell: (i32, i32)) -> f32 {
-    let broad = periodic_noise(cell, 13, Vec2::new(41.2, 77.8));
-    let detail = periodic_noise(cell, 31, Vec2::new(9.4, 22.6));
-    ((broad * 0.72 + detail * 0.28 - 0.16) / 0.48).clamp(0.0, 1.0)
-}
-
-#[derive(Clone, Copy)]
-struct Site {
-    center_cells: Vec2,
-    half_cells: Vec2,
-    base_layers: f32,
-    thickness: f32,
-    tone: f32,
-    variant_seed: Vec2,
-}
-
-#[allow(clippy::too_many_arguments)]
-fn generate_sites(
-    probability: f32,
-    sites_count: i32,
-    half_min: f32,
-    half_span: f32,
-    base_choices: f32,
-    thick_min: f32,
-    thick_span: f32,
-    gate_power: f32,
-    density_scale: f32,
-    gentle: bool,
-    salt: Vec2,
-) -> Vec<Site> {
-    let spacing = PERIOD_CELLS as f32 / sites_count as f32;
-    let seed = Vec2::new(17.3 + 41.7, 9.4 + 23.9) + salt;
-    let mut out = Vec::new();
-    for rz in 0..sites_count {
-        for rx in 0..sites_count {
-            let site = Vec2::new(rx as f32, rz as f32);
-            let jitter = Vec2::new(
-                hash21(site + seed + Vec2::new(37.1, 19.3)),
-                hash21(site + seed + Vec2::new(11.7, 53.9)),
-            );
-            let extent = Vec2::new(
-                hash21(site + seed + Vec2::new(71.3, 5.1)),
-                hash21(site + seed + Vec2::new(23.9, 89.7)),
-            );
-            let center_cells = (site + jitter) * spacing;
-            let cell = (center_cells.x.floor() as i32, center_cells.y.floor() as i32);
-            let gate = if gentle {
-                gentle_gate(cell)
-            } else {
-                weather_gate(cell)
-            };
-            let local_probability = probability * density_scale * gate.powf(gate_power);
-            if hash21(site + seed) > local_probability {
-                continue;
-            }
-            let base_layers = (hash21(site + seed + Vec2::new(15.3, 73.1)) * base_choices).floor();
-            let height_roll = hash21(site + seed + Vec2::new(64.1, 27.7)).sqrt();
-            let max_thickness = super::sky::MID_CLOUD_BAND_LAYERS as f32 - base_layers;
-            let thickness =
-                (thick_min + (height_roll * (thick_span + 1.0)).floor()).min(max_thickness);
-            let tone = hash21(site + seed + Vec2::new(92.4, 18.2));
-            out.push(Site {
-                center_cells,
-                half_cells: Vec2::splat(half_min) + extent * Vec2::splat(half_span),
-                base_layers,
-                thickness,
-                tone,
-                variant_seed: site + seed,
-            });
-        }
-    }
-    out
-}
-
-pub(super) fn generate_field(weather: &Weather) -> Vec<CloudPrism> {
-    let coverage = weather.clouds[1].coverage.clamp(0.0, 1.0);
-    if coverage <= 0.02 {
-        return Vec::new();
-    }
-    let probability = coverage.powf(0.85);
-    let local = weather.cloud_environment;
-    let mut prisms = Vec::new();
-
-    for site in generate_sites(
-        probability,
-        48,
-        0.55,
-        2.3,
-        13.0,
-        1.0,
-        0.0,
-        1.0,
-        0.90 * local[2],
-        false,
-        Vec2::new(3.1, 81.7),
-    ) {
-        let base_y = BAND_BASE + site.base_layers * CELL_SIZE;
-        let half_y = site.thickness * CELL_SIZE * 0.5;
-        let center = Vec3::new(
-            site.center_cells.x * CELL_SIZE,
-            base_y + half_y,
-            site.center_cells.y * CELL_SIZE,
-        );
-        prisms.push(CloudPrism {
-            center,
-            half: Vec3::new(
-                site.half_cells.x * CELL_SIZE,
-                half_y,
-                site.half_cells.y * CELL_SIZE,
-            ),
-            kind: CloudKind::Fragment,
-            density: 0.64,
-            tone: site.tone,
-        });
-    }
-
-    for site in generate_sites(
-        probability,
-        24,
-        2.2,
-        5.8,
-        13.0,
-        2.0,
-        1.0,
-        0.65,
-        0.80 * local[3] * local[3],
-        true,
-        Vec2::new(29.3, 47.1),
-    ) {
-        let base_y = BAND_BASE + site.base_layers * CELL_SIZE;
-        let half_y = site.thickness * CELL_SIZE * 0.5;
-        let center = Vec3::new(
-            site.center_cells.x * CELL_SIZE,
-            base_y + half_y,
-            site.center_cells.y * CELL_SIZE,
-        );
-        let half_x = site.half_cells.x * CELL_SIZE;
-        let half_z = site.half_cells.y * CELL_SIZE;
-        prisms.push(CloudPrism {
-            center,
-            half: Vec3::new(half_x, half_y, half_z),
-            kind: CloudKind::Smooth,
-            density: 0.82,
-            tone: site.tone,
-        });
-        // 两片较薄侧瓣向外错出，主片边缘不再是单一巨大矩形；重叠处密度自然升高。
-        for lobe in 0..2 {
-            let offset = Vec2::new(43.7 + lobe as f32 * 17.1, 67.3 + lobe as f32 * 5.7);
-            let r = Vec2::new(
-                hash21(site.variant_seed + offset),
-                hash21(site.variant_seed + offset + Vec2::new(9.3, 21.7)),
-            );
-            let r2 = Vec2::new(
-                hash21(site.variant_seed + offset + Vec2::new(31.1, 44.3)),
-                hash21(site.variant_seed + offset + Vec2::new(57.9, 13.7)),
-            );
-            let sx = if (lobe == 0) == (r.x < 0.5) {
-                -1.0
-            } else {
-                1.0
-            };
-            let sz = if r.y < 0.5 { -1.0 } else { 1.0 };
-            let lobe_hx = half_x * (0.34 + 0.24 * r2.x);
-            let lobe_hz = half_z * (0.34 + 0.24 * r2.y);
-            let lobe_hy = half_y * (0.72 + 0.20 * r.x);
-            prisms.push(CloudPrism {
-                center: Vec3::new(
-                    center.x + sx * (half_x - lobe_hx * 0.62),
-                    base_y + lobe_hy,
-                    center.z + sz * (half_z - lobe_hz * 0.62),
-                ),
-                half: Vec3::new(lobe_hx, lobe_hy, lobe_hz),
-                kind: CloudKind::Smooth,
-                density: 0.52,
-                tone: fract(site.tone + 0.19 + lobe as f32 * 0.23),
-            });
-        }
-    }
-
-    // 对流潜势低于 0.18 时没有足够抬升维持云塔；越过门槛后才逐渐增加高厚体积云。
-    let tower_convection = ((local[1] - 0.18) / 0.82).clamp(0.0, 1.0);
-    let tower_scale = 0.45 * tower_convection.powf(1.20);
-    for site in generate_sites(
-        probability,
-        6,
-        18.0,
-        50.0,
-        11.0,
-        10.0,
-        10.0,
-        0.90,
-        tower_scale,
-        false,
-        Vec2::new(73.3, 29.9),
-    ) {
-        let base_y = BAND_BASE + site.base_layers * CELL_SIZE;
-        let total_h = site.thickness * CELL_SIZE;
-        let half_x = site.half_cells.x * CELL_SIZE;
-        let half_z = site.half_cells.y * CELL_SIZE;
-        let lean_r = [
-            hash21(site.variant_seed + Vec2::new(11.1, 43.7)),
-            hash21(site.variant_seed + Vec2::new(27.3, 81.9)),
-            hash21(site.variant_seed + Vec2::new(63.5, 19.1)),
-            hash21(site.variant_seed + Vec2::new(91.7, 55.3)),
-        ];
-        let lean = Vec2::new(
-            (lean_r[0] - lean_r[1]) * half_x * 0.34,
-            (lean_r[2] - lean_r[3]) * half_z * 0.34,
-        );
-        // 下宽上窄的三级云塔：高度连续相连，密度和宽度逐级变化，形成可读的垂直结构。
-        let tiers = [
-            (0.46, 1.00, 1.00, 0.0, 0.70),
-            (0.32, 0.76, 0.74, 0.48, 0.86),
-            (0.22, 0.46, 0.48, 1.00, 0.96),
-        ];
-        let mut y = base_y;
-        for (index, (height_fraction, width_x, width_z, lean_amount, density)) in
-            tiers.into_iter().enumerate()
-        {
-            let tier_h = total_h * height_fraction;
-            let half_y = tier_h * 0.5;
-            let dx = lean.x * lean_amount;
-            let dz = lean.y * lean_amount;
-            prisms.push(CloudPrism {
-                center: Vec3::new(
-                    site.center_cells.x * CELL_SIZE + dx,
-                    y + half_y,
-                    site.center_cells.y * CELL_SIZE + dz,
-                ),
-                half: Vec3::new(half_x * width_x, half_y, half_z * width_z),
-                kind: CloudKind::Volume,
-                density,
-                tone: fract(site.tone + index as f32 * 0.17),
-            });
-            y += tier_h;
-        }
-    }
-    prisms
+    (time_seconds / super::DAY_CYCLE_SECONDS * DRIFT_STEPS_PER_DAY).floor() as i64
 }
 
 // ---- 低分辨率世界空间云影缓存 ---------------------------------------------
 
 #[derive(Clone, Copy, Debug, Default)]
 struct ShadowReport {
-    prisms: u32,
+    boxes: u32,
     ray_tests: u32,
     ray_hits: u32,
 }
@@ -810,68 +593,70 @@ fn ray_box_path(origin: Vec3, direction: Vec3, min: Vec3, max: Vec3) -> Option<f
 }
 
 fn build_shadow_cache(
-    field: &[CloudPrism],
+    clusters: &[CloudCluster],
     drift: i64,
     center: Vec2,
     sun: Vec3,
     reference_height: f32,
-    debug: CloudDebug,
     bytes: &mut [u8],
 ) -> ShadowReport {
     let size = SHADOW_SIZE as usize;
     let texel = 2.0 * SHADOW_HALF_EXTENT / SHADOW_SIZE as f32;
     let mut optical_depth = vec![0.0f32; size * size];
-    let drift_m = drift as f32 * CELL_SIZE;
+    let drift_m = drift as f32 * DRIFT_STEP;
     let inv_sy = 1.0 / sun.y.max(0.001);
     let sx = sun.x * inv_sy;
     let sz = sun.z * inv_sy;
     let mut report = ShadowReport::default();
+    let mut blocks = Vec::new();
 
-    for prism in field {
-        if !debug.shadows(prism.kind) {
-            continue;
-        }
-        let base_x = (prism.center.x - drift_m - center.x).rem_euclid(PERIOD);
-        let base_z = (prism.center.z - drift_m - center.y).rem_euclid(PERIOD);
-        let low = prism.min_y();
-        let high = prism.max_y();
-        let low_rel = low - reference_height;
-        let high_rel = high - reference_height;
-        for kz in -3..=3 {
-            let z = base_z + kz as f32 * PERIOD;
-            let (zmin, zmax) = projected_axis(z, prism.half.z, low_rel, high_rel, sz);
-            if zmax < -SHADOW_HALF_EXTENT || zmin > SHADOW_HALF_EXTENT {
-                continue;
-            }
-            for kx in -3..=3 {
-                let x = base_x + kx as f32 * PERIOD;
-                let (xmin, xmax) = projected_axis(x, prism.half.x, low_rel, high_rel, sx);
-                if xmax < -SHADOW_HALF_EXTENT || xmin > SHADOW_HALF_EXTENT {
+    for cluster in clusters {
+        let base_x = (cluster.center.x - drift_m - center.x).rem_euclid(CLUSTER_PERIOD);
+        let base_z = (cluster.center.y - drift_m - center.y).rem_euclid(CLUSTER_PERIOD);
+        blocks.clear();
+        boxes_for(cluster, ClusterLod::Coarse, |block| blocks.push(block));
+        let sigma = cluster.kind.extinction() * cluster.density;
+        for block in &blocks {
+            let low = block.center.y - block.half.y;
+            let high = block.center.y + block.half.y;
+            let low_rel = low - reference_height;
+            let high_rel = high - reference_height;
+            for kz in -3..=3 {
+                let z = base_z + block.center.z + kz as f32 * CLUSTER_PERIOD;
+                let (zmin, zmax) = projected_axis(z, block.half.z, low_rel, high_rel, sz);
+                if zmax < -SHADOW_HALF_EXTENT || zmin > SHADOW_HALF_EXTENT {
                     continue;
                 }
-                let ix0 = (((xmin + SHADOW_HALF_EXTENT) / texel).floor() as i32)
-                    .clamp(0, size as i32 - 1) as usize;
-                let ix1 = (((xmax + SHADOW_HALF_EXTENT) / texel).ceil() as i32)
-                    .clamp(0, size as i32) as usize;
-                let iz0 = (((zmin + SHADOW_HALF_EXTENT) / texel).floor() as i32)
-                    .clamp(0, size as i32 - 1) as usize;
-                let iz1 = (((zmax + SHADOW_HALF_EXTENT) / texel).ceil() as i32)
-                    .clamp(0, size as i32) as usize;
-                if ix0 >= ix1 || iz0 >= iz1 {
-                    continue;
-                }
-                report.prisms += 1;
-                let min = Vec3::new(x - prism.half.x, low - reference_height, z - prism.half.z);
-                let max = Vec3::new(x + prism.half.x, high - reference_height, z + prism.half.z);
-                let sigma = prism.kind.extinction() * prism.density;
-                for iz in iz0..iz1 {
-                    let gz = -SHADOW_HALF_EXTENT + (iz as f32 + 0.5) * texel;
-                    for ix in ix0..ix1 {
-                        let gx = -SHADOW_HALF_EXTENT + (ix as f32 + 0.5) * texel;
-                        report.ray_tests += 1;
-                        if let Some(path) = ray_box_path(Vec3::new(gx, 0.0, gz), sun, min, max) {
-                            optical_depth[iz * size + ix] += sigma * path;
-                            report.ray_hits += 1;
+                for kx in -3..=3 {
+                    let x = base_x + block.center.x + kx as f32 * CLUSTER_PERIOD;
+                    let (xmin, xmax) = projected_axis(x, block.half.x, low_rel, high_rel, sx);
+                    if xmax < -SHADOW_HALF_EXTENT || xmin > SHADOW_HALF_EXTENT {
+                        continue;
+                    }
+                    let ix0 = (((xmin + SHADOW_HALF_EXTENT) / texel).floor() as i32)
+                        .clamp(0, size as i32 - 1) as usize;
+                    let ix1 = (((xmax + SHADOW_HALF_EXTENT) / texel).ceil() as i32)
+                        .clamp(0, size as i32) as usize;
+                    let iz0 = (((zmin + SHADOW_HALF_EXTENT) / texel).floor() as i32)
+                        .clamp(0, size as i32 - 1) as usize;
+                    let iz1 = (((zmax + SHADOW_HALF_EXTENT) / texel).ceil() as i32)
+                        .clamp(0, size as i32) as usize;
+                    if ix0 >= ix1 || iz0 >= iz1 {
+                        continue;
+                    }
+                    report.boxes += 1;
+                    let min = Vec3::new(x - block.half.x, low_rel, z - block.half.z);
+                    let max = Vec3::new(x + block.half.x, high_rel, z + block.half.z);
+                    for iz in iz0..iz1 {
+                        let gz = -SHADOW_HALF_EXTENT + (iz as f32 + 0.5) * texel;
+                        for ix in ix0..ix1 {
+                            let gx = -SHADOW_HALF_EXTENT + (ix as f32 + 0.5) * texel;
+                            report.ray_tests += 1;
+                            if let Some(path) = ray_box_path(Vec3::new(gx, 0.0, gz), sun, min, max)
+                            {
+                                optical_depth[iz * size + ix] += sigma * path;
+                                report.ray_hits += 1;
+                            }
                         }
                     }
                 }
@@ -893,113 +678,4 @@ fn build_shadow_cache(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::render::sky::CloudDeck;
-
-    fn weather(coverage: f32, environment: [f32; 4]) -> Weather {
-        Weather {
-            ground: 0.0,
-            fog: 0.0,
-            overcast: 0.0,
-            rain: 0.0,
-            clouds: [
-                CloudDeck::default(),
-                CloudDeck {
-                    base: BAND_BASE,
-                    coverage,
-                    thickness: 360.0,
-                },
-                CloudDeck::default(),
-            ],
-            cloud_environment: environment,
-        }
-    }
-
-    #[test]
-    fn field_is_deterministic_and_respects_altitude_and_density_layers() {
-        let recipe = weather(0.75, [0.80, 0.68, 0.55, 0.62]);
-        let a = generate_field(&recipe);
-        let b = generate_field(&recipe);
-        assert_eq!(a, b);
-        assert!(a.iter().any(|p| p.kind == CloudKind::Fragment));
-        assert!(a.iter().any(|p| p.kind == CloudKind::Smooth));
-        assert!(a.iter().any(|p| p.kind == CloudKind::Volume));
-        for prism in &a {
-            assert!(prism.min_y() >= BAND_BASE - 0.01);
-            assert!(prism.max_y() <= BAND_BASE + 360.0 + 0.01);
-            assert!((0.0..=1.0).contains(&prism.density));
-            assert!(prism.half.is_finite() && prism.half.cmpgt(Vec3::ZERO).all());
-        }
-        let volumes: Vec<_> = a.iter().filter(|p| p.kind == CloudKind::Volume).collect();
-        assert!(volumes.len() >= 6, "每朵体积云至少三层");
-        assert!(volumes.iter().any(|p| p.density < 0.75));
-        assert!(volumes.iter().any(|p| p.density > 0.90));
-    }
-
-    #[test]
-    fn dry_air_suppresses_towering_clouds_that_moist_air_allows() {
-        // 数值取自 seed 42 自然地图的沙漠核心，不能把略湿的土壤误当成强对流。
-        let dry = weather(0.22, [0.497, 0.113, 0.687, 0.557]);
-        let moist = weather(0.75, [0.95, 0.72, 0.48, 0.68]);
-        let dry_field = generate_field(&dry);
-        let moist_field = generate_field(&moist);
-        assert!(!dry_field.iter().any(|p| p.kind == CloudKind::Volume));
-        assert!(moist_field.iter().any(|p| p.kind == CloudKind::Volume));
-        let dry_fragments = dry_field
-            .iter()
-            .filter(|p| p.kind == CloudKind::Fragment)
-            .count();
-        assert!(dry_fragments > 0);
-    }
-
-    #[test]
-    fn shadow_cache_uses_actual_height_and_density() {
-        let prism = CloudPrism {
-            center: Vec3::new(0.0, 900.0, 0.0),
-            half: Vec3::new(80.0, 60.0, 60.0),
-            kind: CloudKind::Volume,
-            density: 0.86,
-            tone: 0.5,
-        };
-        let sun = Vec3::new(0.25, 0.90, 0.0).normalize();
-        let size = SHADOW_SIZE as usize;
-        let mut bytes = vec![255u8; size * size];
-        let report = build_shadow_cache(
-            &[prism],
-            0,
-            Vec2::ZERO,
-            sun,
-            100.0,
-            CloudDebug::Off,
-            &mut bytes,
-        );
-        assert!(report.ray_hits > 0);
-        assert!(bytes.iter().any(|value| *value < 250));
-        // 太阳从 +X 照来，云体投影应落在 -X 一侧；相同水平位置只改云高会移动投影。
-        let mut lower = prism;
-        lower.center.y -= 100.0;
-        let mut lower_bytes = vec![255u8; size * size];
-        build_shadow_cache(
-            &[lower],
-            0,
-            Vec2::ZERO,
-            sun,
-            100.0,
-            CloudDebug::Off,
-            &mut lower_bytes,
-        );
-        assert!(bytes != lower_bytes);
-        let mut repeated = vec![255u8; size * size];
-        build_shadow_cache(
-            &[prism],
-            0,
-            Vec2::ZERO,
-            sun,
-            100.0,
-            CloudDebug::Off,
-            &mut repeated,
-        );
-        assert_eq!(bytes, repeated);
-    }
-}
+mod tests;

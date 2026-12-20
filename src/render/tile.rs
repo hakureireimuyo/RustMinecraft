@@ -144,8 +144,10 @@ impl super::Renderer {
         camera: &Camera,
         far_radius_blocks: f32,
     ) {
-        // 按 256 格分档，额外加载一圈，避免昼夜变化时不断重排远景。
-        let visible = self.visibility_blocks(self.time());
+        // 按 256 格分档，额外加载一圈；远景驻留半径只跟随当前天气的可见度。
+        let visible = self
+            .aerial_perspective()
+            .map_or(f32::INFINITY, |value| value.visibility);
         let radius = far_radius_blocks.min((visible / 256.0).ceil() * 256.0 + 256.0);
         let mut config = TileSelectionConfig::for_view(
             camera.position.to_array(),

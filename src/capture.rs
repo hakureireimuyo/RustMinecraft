@@ -35,7 +35,7 @@ fn save_frame(renderer: &Renderer, gpu: &GpuContext, path: &std::path::Path) -> 
         height,
         image::ExtendedColorType::Rgba8,
     )
-        .map_err(|err| format!("写入 {} 失败: {err}", path.display()))
+    .map_err(|err| format!("写入 {} 失败: {err}", path.display()))
 }
 
 #[derive(Default)]
@@ -207,7 +207,9 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
             let (detail, summary) = crate::render::vegetation::view_radii(
                 layout.distance_blocks(),
                 far_radius,
-                renderer.visibility_blocks(renderer.time()),
+                renderer
+                    .aerial_perspective()
+                    .map_or(f32::INFINITY, |value| value.visibility),
             );
             world.vegetation_mut().advance_view(
                 crate::world::vegetation::WorldXZ::new(camera.position.x, camera.position.z),
@@ -236,19 +238,20 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
             }
         }
         let clouds = renderer.stats.clouds;
-        cloud_report.canonical_prisms = clouds.canonical_prisms;
-        cloud_report.canonical_fragments = clouds.canonical_fragments;
-        cloud_report.canonical_smooth = clouds.canonical_smooth;
-        cloud_report.canonical_volumes = clouds.canonical_volumes;
-        cloud_report.draw_instances = clouds.draw_instances;
-        cloud_report.draw_fragments = clouds.draw_fragments;
-        cloud_report.draw_smooth = clouds.draw_smooth;
-        cloud_report.draw_volumes = clouds.draw_volumes;
+        cloud_report.clusters = clouds.clusters;
+        cloud_report.tower_clusters = clouds.tower_clusters;
+        cloud_report.bank_clusters = clouds.bank_clusters;
+        cloud_report.draw_clusters = clouds.draw_clusters;
+        cloud_report.draw_boxes = clouds.draw_boxes;
+        cloud_report.draw_detailed = clouds.draw_detailed;
+        cloud_report.draw_merged = clouds.draw_merged;
+        cloud_report.draw_coarse = clouds.draw_coarse;
+        cloud_report.backdrop_enabled = clouds.backdrop_enabled;
         cloud_report.upload_bytes = clouds.upload_bytes;
         cloud_report.field_rebuild_ms += clouds.field_rebuild_ms;
         if clouds.shadow_rebuilds > 0 {
             cloud_shadow_rebuilds += clouds.shadow_rebuilds;
-            cloud_report.shadow_prisms = clouds.shadow_prisms;
+            cloud_report.shadow_boxes = clouds.shadow_boxes;
             cloud_report.shadow_ray_tests = clouds.shadow_ray_tests;
             cloud_report.shadow_ray_hits = clouds.shadow_ray_hits;
             cloud_report.shadow_rebuild_ms += clouds.shadow_rebuild_ms;
@@ -352,22 +355,26 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
         frames,
         capture_seconds,
         frames as f32 / capture_seconds.max(0.001),
-        gpu_ms[0], gpu_ms[1], gpu_ms[2], gpu_ms[3],
+        gpu_ms[0],
+        gpu_ms[1],
+        gpu_ms[2],
+        gpu_ms[3],
         gpu_ms.iter().filter(|value| **value >= 0.0).sum::<f32>(),
     );
     cloud_report.shadow_rebuilds = cloud_shadow_rebuilds;
     log::info!(
-        "capture clouds: prisms={} (fragment={} smooth={} volume={}) draw={} (fragment={} smooth={} volume={}) shadow_rebuilds={} last_shadow_prisms={} last_shadow_rays={} last_shadow_hits={} field_total_ms={:.3} shadow_total_ms={:.3} instance_bytes={}",
-        cloud_report.canonical_prisms,
-        cloud_report.canonical_fragments,
-        cloud_report.canonical_smooth,
-        cloud_report.canonical_volumes,
-        cloud_report.draw_instances,
-        cloud_report.draw_fragments,
-        cloud_report.draw_smooth,
-        cloud_report.draw_volumes,
+        "capture clouds: clusters={} (tower={} bank={}) backdrop={} draw_clusters={} boxes={} lod=[detailed={} merged={} coarse={}] shadow_rebuilds={} last_shadow_boxes={} last_shadow_rays={} last_shadow_hits={} field_total_ms={:.3} shadow_total_ms={:.3} instance_bytes={}",
+        cloud_report.clusters,
+        cloud_report.tower_clusters,
+        cloud_report.bank_clusters,
+        cloud_report.backdrop_enabled,
+        cloud_report.draw_clusters,
+        cloud_report.draw_boxes,
+        cloud_report.draw_detailed,
+        cloud_report.draw_merged,
+        cloud_report.draw_coarse,
         cloud_report.shadow_rebuilds,
-        cloud_report.shadow_prisms,
+        cloud_report.shadow_boxes,
         cloud_report.shadow_ray_tests,
         cloud_report.shadow_ray_hits,
         cloud_report.field_rebuild_ms,

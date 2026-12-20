@@ -196,7 +196,7 @@ impl Renderer {
         self.cluster_frame = self.cluster_frame.wrapping_add(1);
         // 快照可能仍引用上一实时帧正在退休的聚簇；冻结期间绝不能回收这些页。
         if !frozen {
-        self.cluster_pool.reclaim(self.cluster_frame);
+            self.cluster_pool.reclaim(self.cluster_frame);
         }
         self.prepare_origin_buffer(gpu);
         // 渲染坐标统一减去相机整数锚点，相机跨大坐标时矩阵与顶点仍保持小数精度。
@@ -207,13 +207,19 @@ impl Renderer {
             world_eye,
             view_proj,
         } = ViewBasis::new(camera, gpu.aspect_ratio());
-        // Time zero is daylight with an oblique sun, so terrain relief stays visible in previews.
-        let elapsed = self.clock.now();
+        // 水面和植被用连续时间；天空、天气与云只用分钟步进的视觉时间。
+        let animation_time = self.clock.now();
+        let visual_time = self.clock.visual_elapsed().rem_euclid(super::DAY_CYCLE_SECONDS);
         let time_seconds = if freeze_time {
-            *self.held_time.get_or_insert(elapsed)
+            *self.held_time.get_or_insert(animation_time)
         } else {
             self.held_time = None;
-            elapsed
+            visual_time
+        };
+        let animation_time = if freeze_time {
+            time_seconds
+        } else {
+            animation_time
         };
         let sun = shadow::sun_direction(time_seconds);
         let atmosphere = sky::Atmosphere::from_sun(sun);
@@ -238,11 +244,7 @@ impl Renderer {
                 shadow::world_texels(),
             )
         } else {
-            (
-                [Mat4::IDENTITY; shadow::CASCADES],
-                [1.0; 4],
-                [1.0; 4],
-            )
+            ([Mat4::IDENTITY; shadow::CASCADES], [1.0; 4], [1.0; 4])
         };
         let (width, height) = gpu.size();
         // 预览保留原来的「按远裁剪面取比例」的雾；游戏内雾由 LOD 分层决定。
@@ -257,10 +259,14 @@ impl Renderer {
         } else {
             self.layout.fog_blocks()
         };
-        let visibility = self.visibility_blocks(time_seconds);
+        let aerial = self.aerial_perspective();
+        let visibility = aerial.map_or(f32::INFINITY, |value| value.visibility);
         let fog_end = fog_end.min(visibility);
         let fog_start = fog_start.min(fog_end * 0.8);
+        let fog_coverage = aerial.map_or(0.0, |value| value.coverage);
+        let horizon_fade = aerial.map_or(0.0, |value| value.horizon_fade);
         let camera_local = camera.position - anchor_f;
+        let focal_px = height as f32 * 0.5 / (camera.fov_y * 0.5).tan().max(0.0001);
         let cloud_shadow = self.clouds.prepare(
             gpu,
             &self.weather,
@@ -269,6 +275,7 @@ impl Renderer {
             camera_local,
             world_eye,
             view_proj,
+            focal_px,
             sun,
             self.environment.elevation,
             self.enhanced.is_some() && self.settings.mode == RenderMode::Textured,
@@ -287,9 +294,13 @@ impl Renderer {
                     .to_array()
             }),
             cloud_layers: weather.clouds.map(sky::CloudDeck::packed),
-            cloud_environment: weather.cloud_environment,
+            cloud_environment: {
+                let mut environment = weather.cloud_environment;
+                environment[3] = f32::from(self.cloud_debug.renders_backdrop());
+                environment
+            },
             cloud_shadow,
-            weather: [weather.ground, 0.0, weather.overcast, 0.0],
+            weather: [weather.ground, horizon_fade, weather.overcast, 0.0],
             sky_light: atmosphere
                 .ambient
                 .extend(atmosphere.ambient_scale)
@@ -300,14 +311,14 @@ impl Renderer {
             light_view_proj: shadow_matrices.map(|matrix| matrix.to_cols_array_2d()),
             sun: sun.extend(if shadows { 1.0 } else { 0.0 }).to_array(),
             inv_view_proj: view_proj.inverse().to_cols_array_2d(),
-            sky_params: [width as f32, height as f32, time_seconds, daylight],
+            sky_params: [width as f32, height as f32, animation_time, daylight],
             sky_phase: [
                 atmosphere.night,
                 atmosphere.twilight,
                 time_seconds / super::DAY_CYCLE_SECONDS,
                 weather.rain,
             ],
-            fog: [fog_start, fog_end, 4.0 / visibility, weather.fog],
+            fog: [fog_start, fog_end, 4.0 / visibility, fog_coverage],
             shadow_splits: shadow::splits(),
             material_flags: [
                 self.settings.parallax as u32,
@@ -392,12 +403,12 @@ impl Renderer {
             )
         } else {
             let ready = self.hiz.as_mut().is_some_and(|h| h.prepare(Instant::now()));
-        let hidden = self
-            .hiz
-            .as_ref()
-            .map(hiz::HiZ::hidden)
+            let hidden = self
+                .hiz
+                .as_ref()
+                .map(hiz::HiZ::hidden)
                 .filter(|ready| ready.matches(camera, gpu.size(), geometry_generation));
-        let hiz_ms = self.hiz.as_ref().map_or(0.0, hiz::HiZ::last_ms);
+            let hiz_ms = self.hiz.as_ref().map_or(0.0, hiz::HiZ::last_ms);
             let displacement = hidden.map_or(0.0, |s| s.displacement_squared(world_eye));
             (hidden, ready, hiz_ms, displacement)
         };
@@ -458,60 +469,74 @@ impl Renderer {
                 cull_ms = cull_start.elapsed().as_secs_f32() * 1000.0;
             } else {
                 draw_list = Vec::new();
-            let mut water = Vec::new();
+                let mut water = Vec::new();
                 for cluster in self
                     .clusters
                     .values()
                     .flatten()
                     .chain(self.retired.values())
                 {
-                let offset = cluster.relative_offset([anchor.x, anchor.y, anchor.z]);
+                    let offset = cluster.relative_offset([anchor.x, anchor.y, anchor.z]);
                     if !visible(offset + cluster.min_local, offset + cluster.max_local) {
-                    culled += 1;
-                    continue;
-                }
-
-                let mut run_start: Option<u32> = None;
-                let mut run_count = 0u32;
-                let mut cluster_draws = 0usize;
-
-                for c in &cluster.sections {
-                    let min = offset + c.min_local;
-                    let max = offset + c.max_local;
-                    let in_frustum = visible(min, max);
-                    in_view_cells += usize::from(in_frustum);
-                    if capture && in_frustum {
-                        candidates.push((c.id, min, max));
+                        culled += 1;
+                        continue;
                     }
+
+                    let mut run_start: Option<u32> = None;
+                    let mut run_count = 0u32;
+                    let mut cluster_draws = 0usize;
+
+                    for c in &cluster.sections {
+                        let min = offset + c.min_local;
+                        let max = offset + c.max_local;
+                        let in_frustum = visible(min, max);
+                        in_view_cells += usize::from(in_frustum);
+                        if capture && in_frustum {
+                            candidates.push((c.id, min, max));
+                        }
                         let occluded =
                             in_frustum && hidden.is_some_and(|s| s.hides(&c.id, displacement));
-                    occluded_cells += usize::from(occluded);
-                    if in_frustum && !occluded {
-                        if c.water_count > 0 {
-                            let distance = camera_local.distance_squared((min + max) * 0.5);
+                        occluded_cells += usize::from(occluded);
+                        if in_frustum && !occluded {
+                            if c.water_count > 0 {
+                                let distance = camera_local.distance_squared((min + max) * 0.5);
                                 water.push((
                                     distance,
                                     DrawRun {
-                                pool: 0,
-                                pipeline: 2,
-                                material: 0,
-                                mesh: cluster.mesh,
-                                start: c.water_start,
-                                count: c.water_count,
-                                instance: cluster.origin_slot,
+                                        pool: 0,
+                                        pipeline: 2,
+                                        material: 0,
+                                        mesh: cluster.mesh,
+                                        start: c.water_start,
+                                        count: c.water_count,
+                                        instance: cluster.origin_slot,
                                     },
                                 ));
-                            triangles += c.water_count as usize / 3;
+                                triangles += c.water_count as usize / 3;
+                            }
+                            if c.index_count == 0 {
+                                continue;
+                            }
+                            if run_start.is_none() {
+                                run_start = Some(c.index_start);
+                            }
+                            run_count += c.index_count;
+                            triangles += c.index_count as usize / 3;
+                        } else if let Some(s) = run_start.take() {
+                            draw_list.push(DrawRun {
+                                pool: 0,
+                                pipeline: 0,
+                                material: 0,
+                                mesh: cluster.mesh,
+                                start: s,
+                                count: run_count,
+                                instance: cluster.origin_slot,
+                            });
+                            run_count = 0;
+                            cluster_draws += 1;
                         }
-                        if c.index_count == 0 {
-                            continue;
-                        }
-                        if run_start.is_none() {
-                            run_start = Some(c.index_start);
-                        }
-                        run_count += c.index_count;
-                        triangles += c.index_count as usize / 3;
-                    } else if let Some(s) = run_start.take() {
+                    }
+                    if let Some(s) = run_start {
                         draw_list.push(DrawRun {
                             pool: 0,
                             pipeline: 0,
@@ -521,74 +546,60 @@ impl Renderer {
                             count: run_count,
                             instance: cluster.origin_slot,
                         });
-                        run_count = 0;
                         cluster_draws += 1;
                     }
+
+                    draws += cluster_draws;
+                    drawn += usize::from(cluster_draws > 0);
                 }
-                if let Some(s) = run_start {
+                for tile in self.tile_meshes.values() {
+                    let offset = tile.relative_offset([anchor.x, anchor.y, anchor.z]);
+                    let min = offset + tile.min_local;
+                    let max = offset + tile.max_local;
+                    let in_frustum = visible(min, max);
+                    if !in_frustum {
+                        culled += 1;
+                        continue;
+                    }
+                    in_view_cells += 1;
+                    if capture {
+                        candidates.push((tile.hiz_id, min, max));
+                    }
+                    let occluded = hidden.is_some_and(|s| s.hides(&tile.hiz_id, displacement));
+                    if occluded {
+                        occluded_cells += 1;
+                        continue;
+                    }
                     draw_list.push(DrawRun {
-                        pool: 0,
+                        pool: 1,
                         pipeline: 0,
                         material: 0,
-                        mesh: cluster.mesh,
-                        start: s,
-                        count: run_count,
-                        instance: cluster.origin_slot,
+                        mesh: tile.mesh,
+                        start: 0,
+                        count: tile.mesh.opaque_count,
+                        instance: tile.origin_slot,
                     });
-                    cluster_draws += 1;
-                }
-
-                draws += cluster_draws;
-                drawn += usize::from(cluster_draws > 0);
-            }
-            for tile in self.tile_meshes.values() {
-                let offset = tile.relative_offset([anchor.x, anchor.y, anchor.z]);
-                let min = offset + tile.min_local;
-                let max = offset + tile.max_local;
-                let in_frustum = visible(min, max);
-                if !in_frustum {
-                    culled += 1;
-                    continue;
-                }
-                in_view_cells += 1;
-                if capture {
-                    candidates.push((tile.hiz_id, min, max));
-                }
-                let occluded = hidden.is_some_and(|s| s.hides(&tile.hiz_id, displacement));
-                if occluded {
-                    occluded_cells += 1;
-                    continue;
-                }
-                draw_list.push(DrawRun {
-                    pool: 1,
-                    pipeline: 0,
-                    material: 0,
-                    mesh: tile.mesh,
-                    start: 0,
-                    count: tile.mesh.opaque_count,
-                    instance: tile.origin_slot,
-                });
-                if tile.mesh.index_count > tile.mesh.opaque_count {
-                    let distance = camera_local.distance_squared((min + max) * 0.5);
+                    if tile.mesh.index_count > tile.mesh.opaque_count {
+                        let distance = camera_local.distance_squared((min + max) * 0.5);
                         water.push((
                             distance,
                             DrawRun {
-                        pool: 1,
-                        pipeline: 2,
-                        material: 0,
-                        mesh: tile.mesh,
-                        start: tile.mesh.opaque_count,
-                        count: tile.mesh.index_count - tile.mesh.opaque_count,
-                        instance: tile.origin_slot,
+                                pool: 1,
+                                pipeline: 2,
+                                material: 0,
+                                mesh: tile.mesh,
+                                start: tile.mesh.opaque_count,
+                                count: tile.mesh.index_count - tile.mesh.opaque_count,
+                                instance: tile.origin_slot,
                             },
                         ));
+                    }
+                    triangles += tile.mesh.index_count as usize / 3;
+                    draws += 1;
+                    drawn += 1;
+                    far_tiles += 1;
                 }
-                triangles += tile.mesh.index_count as usize / 3;
-                draws += 1;
-                drawn += 1;
-                far_tiles += 1;
-            }
-            draw_list.sort_unstable_by_key(DrawRun::sort_key);
+                draw_list.sort_unstable_by_key(DrawRun::sort_key);
                 water.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
                 water_runs = water.into_iter().map(|(_, run)| run).collect();
                 vegetation_runs = self
@@ -727,7 +738,8 @@ impl Renderer {
             binds = page_binds;
         }
 
-        if self.enhanced.is_some() && globals.fog[3] < 1.0 {
+        let cloud_instances = self.clouds.instance_count();
+        if self.enhanced.is_some() && globals.fog[3] < 1.0 && cloud_instances > 0 {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("cloud-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -749,18 +761,13 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.pipelines.cloud_pipeline);
+            pass.set_pipeline(&self.pipelines.cloud_cluster_pipeline);
             pass.set_bind_group(0, &self.globals_bind_group, &[]);
             pass.set_bind_group(3, &self.water_depth, &[]);
-            pass.draw(0..3, 0..1);
-            let cloud_instances = self.clouds.instance_count();
-            if cloud_instances > 0 {
-                pass.set_pipeline(&self.pipelines.cloud_volume_pipeline);
-                pass.set_bind_group(0, &self.globals_bind_group, &[]);
-                pass.set_bind_group(3, &self.water_depth, &[]);
-                pass.set_vertex_buffer(0, self.clouds.instance_buffer().slice(..));
-                pass.draw(0..36, 0..cloud_instances);
-            }
+            pass.set_vertex_buffer(0, self.clouds.instance_buffer().slice(..));
+            pass.draw(0..36, 0..cloud_instances);
+            triangles += cloud_instances as usize * 12;
+            draws += 1;
         }
 
         // 场景先写进 HDR，再统一曝光、泛光和色调映射；调试模式只做直通拷贝。
@@ -843,25 +850,25 @@ impl Renderer {
             } else if let Some(trends) = ui.trends {
                 self.hud.trends(trends, w, h);
             } else if let Some(text) = ui.overlay {
-            let lines: Vec<&str> = text.lines().collect();
+                let lines: Vec<&str> = text.lines().collect();
 
-            let scale = 2.0f32;
-            let line_h = 8.0 * scale + 2.0;
-            let pad = 6.0f32;
-            let max_chars = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
-            let box_w = max_chars as f32 * 8.0 * scale + pad * 2.0;
-            let box_h = lines.len() as f32 * line_h + pad * 2.0;
+                let scale = 2.0f32;
+                let line_h = 8.0 * scale + 2.0;
+                let pad = 6.0f32;
+                let max_chars = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
+                let box_w = max_chars as f32 * 8.0 * scale + pad * 2.0;
+                let box_h = lines.len() as f32 * line_h + pad * 2.0;
 
-            self.hud.rect(8.0, 8.0, box_w, box_h, [0.0, 0.0, 0.0, 0.55]);
-            for (i, line) in lines.iter().enumerate() {
-                self.hud.text(
-                    8.0 + pad,
-                    8.0 + pad + i as f32 * line_h,
-                    scale,
-                    [1.0, 1.0, 1.0, 1.0],
-                    line,
-                );
-            }
+                self.hud.rect(8.0, 8.0, box_w, box_h, [0.0, 0.0, 0.0, 0.55]);
+                for (i, line) in lines.iter().enumerate() {
+                    self.hud.text(
+                        8.0 + pad,
+                        8.0 + pad + i as f32 * line_h,
+                        scale,
+                        [1.0, 1.0, 1.0, 1.0],
+                        line,
+                    );
+                }
             }
             if let Some(console) = ui.console {
                 crate::ui::console::draw(&mut self.hud, (w, h), console);
@@ -991,7 +998,7 @@ fn lighting_toggle_restores_classic_sky_and_releases_shadow_maps() {
         renderer.apply_settings(&gpu, &settings);
         renderer.update_weather(&gpu.queue, &world, camera.position);
         assert_eq!(
-            renderer.visibility_blocks(renderer.time()).is_finite(),
+            renderer.aerial_perspective().is_some(),
             enhanced
         );
         assert_eq!(renderer.enhanced.is_some(), enhanced);

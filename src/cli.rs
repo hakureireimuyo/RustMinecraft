@@ -81,8 +81,9 @@ const COMMON: &str = "\
   MC_STAGE / MC_METRICS_DIR / MC_ANISOTROPY / MC_VIEW_RADIUS / MC_LOAD_RADIUS / MC_FAR_RADIUS / MC_PERSISTENCE /
   MC_WOBBLE / MC_BIOME / MC_NO_GREEDY / MC_OCCLUSION / MC_NO_SHADOWS / MC_NO_VSYNC / MC_MODE /
   MC_RESOURCE_PACK / MC_LIGHTING (classic 或 enhanced)
+  MC_AERIAL_PERSPECTIVE (on / off；关闭所有距离雾与地平线大气透视)
   MC_ATMOSPHERE (auto / clear / overcast / mist / ground / fog / storm / off)
-  MC_CLOUD_DEBUG (fragments / smooth / volumes / shadow / off)
+  MC_CLOUD_DEBUG (clusters / backdrop / shadow / off)
 
 示例：
   minecraft new hills --seed 999 --algorithm generation-lod
@@ -1064,14 +1065,14 @@ fn bake(open: Open, detail: Option<i32>, distance: Option<i32>) -> Result<(), St
         layout.detail_blocks(),
         layout.distance_blocks(),
         |done, total| {
-        if done == total || done - last_report >= 1024 {
-            last_report = done;
-            println!(
-                "  {done}/{total} 区块  {:.1}s",
-                started.elapsed().as_secs_f32()
-            );
-        }
-    },
+            if done == total || done - last_report >= 1024 {
+                last_report = done;
+                println!(
+                    "  {done}/{total} 区块  {:.1}s",
+                    started.elapsed().as_secs_f32()
+                );
+            }
+        },
     );
     println!(
         "预生成完成：{} 区块（完整 {} / 远处列数据 {}），耗时 {:.1}s",

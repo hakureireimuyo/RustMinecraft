@@ -102,7 +102,7 @@ pub struct RenderStats {
     pub vegetation_upload_bytes: usize,
     pub vegetation_coverage_tiles: usize,
     pub vegetation_macro_tiles: usize,
-    /// 统一中层云场、实例化渲染与云影缓存的最近一帧统计。
+    /// 天空盒二维远景、近景云团 LOD 与云影缓存的最近一帧统计。
     pub clouds: cloud::CloudStats,
 }
 
@@ -175,6 +175,7 @@ struct RenderSettings {
     enhanced_lighting: bool,
     parallax: bool,
     surface_shading: bool,
+    aerial_perspective: bool,
     shadows: bool,
     mode: RenderMode,
 }
@@ -186,6 +187,7 @@ impl RenderSettings {
             enhanced_lighting: settings.enhanced_lighting,
             parallax: settings.enhanced_lighting && settings.parallax,
             surface_shading: settings.enhanced_lighting && settings.surface_shading,
+            aerial_perspective: settings.enhanced_lighting && settings.aerial_perspective,
             shadows: settings.enhanced_lighting && settings.shadows,
             mode: settings.mode,
         }
@@ -270,14 +272,14 @@ impl EnhancedLighting {
         });
         let shadow_array_view = shadow_texture.create_view(&wgpu::TextureViewDescriptor::default());
         let shadow_views: [wgpu::TextureView; shadow::CASCADES] = std::array::from_fn(|layer| {
-                shadow_texture.create_view(&wgpu::TextureViewDescriptor {
-                    label: Some("sun-shadow-layer"),
-                    dimension: Some(wgpu::TextureViewDimension::D2),
-                    base_array_layer: layer as u32,
-                    array_layer_count: Some(1),
-                    ..Default::default()
-                })
-            });
+            shadow_texture.create_view(&wgpu::TextureViewDescriptor {
+                label: Some("sun-shadow-layer"),
+                dimension: Some(wgpu::TextureViewDimension::D2),
+                base_array_layer: layer as u32,
+                array_layer_count: Some(1),
+                ..Default::default()
+            })
+        });
         let shadow_sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("sun-shadow-comparison-sampler"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -308,13 +310,13 @@ impl EnhancedLighting {
             ],
         });
         let cascade_buffers: [wgpu::Buffer; shadow::CASCADES] = std::array::from_fn(|_| {
-                gpu.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("shadow-cascade-uniform"),
-                    size: std::mem::size_of::<shadow::CascadeUniform>() as u64,
-                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                })
-            });
+            gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("shadow-cascade-uniform"),
+                size: std::mem::size_of::<shadow::CascadeUniform>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        });
         let cascade_bind_groups: [wgpu::BindGroup; shadow::CASCADES] =
             std::array::from_fn(|index| {
                 gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -443,12 +445,10 @@ impl Renderer {
         let globals_bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("globals-bind-group"),
             layout: &pipelines.globals_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: globals_buffer.as_entire_binding(),
-                },
-            ],
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: globals_buffer.as_entire_binding(),
+            }],
         });
         let origin_capacity = 64usize;
         let origin_buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
@@ -487,7 +487,7 @@ impl Renderer {
         let hiz = settings
             .hiz
             .then(|| hiz::HiZ::new(&gpu.device, &depth_view, (width, height)));
-        let clouds = cloud::CloudSystem::new(&gpu.device);
+        let clouds = cloud::CloudSystem::new(&gpu.device, options.terrain_seed);
         let enhanced = EnhancedLighting::new(gpu, &pipelines, settings, &clouds);
 
         let post = post::Post::new(
@@ -722,9 +722,9 @@ impl Renderer {
         });
         let mut encoder = gpu
             .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("capture-encoder"),
-                });
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("capture-encoder"),
+            });
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
                 texture: &target.texture,
@@ -939,24 +939,21 @@ impl Renderer {
         world: &crate::world::World,
         eye: glam::Vec3,
     ) {
-        let elapsed = self.clock.elapsed();
+        let elapsed = self.clock.visual_elapsed();
         self.environment = world.environment(eye.x, eye.z, elapsed);
         if self.enhanced.is_some() {
             self.weather = sky::weather(self.settings.atmosphere, elapsed, self.environment);
         }
     }
 
-    pub(crate) fn visibility_blocks(&self, seconds: f32) -> f32 {
-        if self.enhanced.is_some() && self.settings.mode == RenderMode::Textured {
-            let clear = sky::visibility(self.settings.atmosphere, seconds);
-            if self.settings.atmosphere == crate::settings::Air::Auto {
-                // 按消光系数叠加雨幕和浓雾，短视距本身不会生成雾。
-                (clear.recip() + self.weather.rain / 1350.0 + self.weather.fog / 620.0).recip()
-            } else {
-                clear
-            }
+    pub(crate) fn aerial_perspective(&self) -> Option<sky::AerialPerspective> {
+        if self.enhanced.is_some()
+            && self.settings.mode == RenderMode::Textured
+            && self.settings.aerial_perspective
+        {
+            sky::aerial_perspective(self.settings.atmosphere)
         } else {
-            f32::INFINITY
+            None
         }
     }
 
