@@ -4,7 +4,7 @@
 
 ## 2026-12-21
 
-### 新增独立空间实验区 space-lab
+### 新增独立空间实验区 space-lab — `4f74287`
 
 - 范围：新增 `labs/space-lab` 独立包、窗口与离屏渲染器、CLI、边界测试和说明文档；根工作区登记新成员，根 README 增加入口，游戏运行时代码不变。
 - 行为：`space-lab list` 列出 `skybox` 与 `terrain`；`capture` 无窗口输出 PNG，`view` 提供独立环绕相机；`skybox` 用光线映射验证太阳、昼夜配色、地平线和星空；`terrain` 直接调用 `mc_terrain::Terrain::generate_far_surface`，支持种子、世界高度、群系、持久度、扰动、尺寸和生成步长，并报告生成与建网耗时。
