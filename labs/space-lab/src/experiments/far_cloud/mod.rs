@@ -12,13 +12,16 @@ use crate::space::{CommonOptions, Space, SpaceFrame};
 static RANDOM_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 pub(super) const NAME: &str = "far-cloud";
-pub(super) const DESCRIPTION: &str = "极远地平线云系：暖亮云冠、冷色虚化暗部与大气融合";
-pub(super) const HELP: &str = "  far-cloud --seed --haze --warmth --detail --exposure --yaw --pitch --distance --fov --target（view 按 N 换种子）
-    space-lab capture far-cloud --seed 7 --haze 1.0 --warmth 1.0";
+pub(super) const DESCRIPTION: &str =
+    "极远低空环形云带：首尾周期衔接、有限仰角与随太阳变化的体积受光";
+pub(super) const HELP: &str = "  far-cloud --seed --sun-azimuth --sun-elevation --haze --warmth --detail --exposure --yaw --pitch --distance --fov --target（view 按 N 换种子）
+    space-lab capture far-cloud --seed 7 --sun-azimuth -146 --sun-elevation 42";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct FarCloudConfig {
     pub seed: u32,
+    pub sun_azimuth: f32,
+    pub sun_elevation: f32,
     pub haze: f32,
     pub warmth: f32,
     pub detail: f32,
@@ -34,6 +37,8 @@ impl Default for FarCloudConfig {
     fn default() -> Self {
         Self {
             seed: 7,
+            sun_azimuth: -146.0,
+            sun_elevation: 42.0,
             haze: 1.0,
             warmth: 1.0,
             detail: 1.0,
@@ -62,6 +67,12 @@ impl FarCloudConfig {
         for (flag, value) in arguments::pairs(args)? {
             match flag {
                 "--seed" => config.seed = arguments::u32_value(flag, value)?,
+                "--sun-azimuth" => {
+                    config.sun_azimuth = arguments::ranged_f32(flag, value, -180.0, 180.0)?
+                }
+                "--sun-elevation" => {
+                    config.sun_elevation = arguments::ranged_f32(flag, value, 3.0, 85.0)?
+                }
                 "--haze" => config.haze = arguments::ranged_f32(flag, value, 0.0, 1.5)?,
                 "--warmth" => config.warmth = arguments::ranged_f32(flag, value, 0.0, 2.0)?,
                 "--detail" => config.detail = arguments::ranged_f32(flag, value, 0.0, 2.0)?,
@@ -75,7 +86,7 @@ impl FarCloudConfig {
                 "--target" => config.target = Some(arguments::target(value)?),
                 other => {
                     return Err(format!(
-                        "far-cloud 不接受选项 `{other}`；它只验证远处云体轮廓与边界光，不读取时间、天气或地形参数"
+                        "far-cloud 不接受选项 `{other}`；它只在有限仰角环带内验证极远云体的体积受光，不读取时间、天气或地形参数"
                     ));
                 }
             }
@@ -96,6 +107,8 @@ struct FarCloudUniform {
     controls: [f32; 4],
     // Two seed-dependent noise offsets.
     seed: [f32; 4],
+    // Sun azimuth and elevation in radians, unused, unused.
+    light: [f32; 4],
 }
 
 pub struct FarCloudSpace {
@@ -106,6 +119,8 @@ pub struct FarCloudSpace {
     controls: [f32; 4],
     seed_value: u32,
     seed: [f32; 4],
+    sun_azimuth: f32,
+    sun_elevation: f32,
 }
 
 impl FarCloudSpace {
@@ -190,6 +205,8 @@ impl FarCloudSpace {
             controls: [config.haze, config.warmth, config.detail, config.exposure],
             seed_value: config.seed,
             seed: seed_uniforms(config.seed),
+            sun_azimuth: config.sun_azimuth,
+            sun_elevation: config.sun_elevation,
         }
     }
 }
@@ -244,6 +261,12 @@ impl Space for FarCloudSpace {
             ],
             controls: self.controls,
             seed: self.seed,
+            light: [
+                self.sun_azimuth.to_radians(),
+                self.sun_elevation.to_radians(),
+                0.0,
+                0.0,
+            ],
         };
         gpu.queue
             .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
@@ -271,9 +294,10 @@ impl Space for FarCloudSpace {
 
     fn summary(&self) -> String {
         format!(
-            "experiment=far-cloud hypothesis=distant_horizon_cumulus_density_field layer=far seed={} density_hint={:.3} haze={:.3} warmth={:.3} detail={:.3} exposure={:.3} yaw={:.1} pitch={:.1} fov={:.1}",
+            "experiment=far-cloud hypothesis=extremely_distant_low_cloud_ring_band layer=far seed={} band_elevation=0.25..7.50 ring_cells=48x1.0 sun_azimuth={:.1} sun_elevation={:.1} haze={:.3} warmth={:.3} detail={:.3} exposure={:.3} yaw={:.1} pitch={:.1} fov={:.1}",
             self.seed_value,
-            0.65 + self.seed[2] * 0.90,
+            self.sun_azimuth,
+            self.sun_elevation,
             self.controls[0],
             self.controls[1],
             self.controls[2],
@@ -331,14 +355,28 @@ mod tests {
     fn cli_options() {
         use crate::cli::{Command, parse};
         use crate::experiments::ExperimentConfig;
-        let Command::Capture(invocation) = parse(["capture", "far-cloud", "--seed", "91"]).unwrap()
-        else {
+        let Command::Capture(invocation) = parse([
+            "capture",
+            "far-cloud",
+            "--seed",
+            "91",
+            "--sun-azimuth",
+            "35",
+            "--sun-elevation",
+            "28",
+        ])
+        .unwrap() else {
             panic!("expected capture");
         };
         let ExperimentConfig::FarCloud(config) = invocation.experiment else {
             panic!("expected far-cloud");
         };
         assert_eq!(config.seed, 91);
+        assert_eq!(config.sun_azimuth, 35.0);
+        assert_eq!(config.sun_elevation, 28.0);
+        assert_eq!(config.haze, FarCloudConfig::default().haze);
+        assert!(parse(["capture", "far-cloud", "--sun-azimuth", "181"]).is_err());
+        assert!(parse(["capture", "far-cloud", "--sun-elevation", "2"]).is_err());
         assert!(parse(["capture", "far-cloud", "--time", "12"]).is_err());
     }
 }
