@@ -1,6 +1,6 @@
 # Minecraft：Rust 体素地形实验
 
-[开发进度与文档索引](docs/refactor/progress.md) · [独立表现实验区](labs/space-lab/README.md) · [性能优化记录](docs/refactor/results/performance-optimization.md) · [开发原则](AGENT.md) · [材质包](docs/materials.md)
+[开发进度与文档索引](docs/refactor/progress.md) · [程序化世界的演化架构](docs/world-generation-architecture.md) · [独立表现实验区](labs/space-lab/README.md) · [性能优化记录](docs/refactor/results/performance-optimization.md) · [开发原则](AGENT.md) · [材质包](docs/materials.md)
 
 一个用 Rust、wgpu 和 winit 构建的桌面体素世界。**游戏模式**随玩家移动加载区块；**地形预览**一次性生成有边界的世界，适合从高处比较地貌、种子和采样精度。
 
