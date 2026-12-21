@@ -1,59 +1,70 @@
-# far-cloud · 极远低空双层云景
+# far-cloud · 三层远云
 
-研究极远低空的云系如何通过角尺度、遮挡和空气透视表现远近，同时保留随太阳方向变化的体积受光。在一个全屏着色器里按观察方向采样两层同心天空壳。两层共用视点，距离只用于角域缩放，移动相机没有平移视差。
+**从最远到最近依次为第一、第二、第三层。** 编号决定遮挡顺序。云种、投影范围和受光高度分别设置。实验在一个全屏着色器中按世界方向采样同心天空壳，用角尺度、遮挡和空气透视表达远近。相机平移没有视差。
+
+| 层 | 当前云种与投影 | 日出过渡中心 |
+| --- | --- | --- |
+| 第一层（最外、最远） | 卷积云近似，上半球投影，地平线附近渐隐 | −3.4° |
+| 第二层 | 较远的低空云系，每圈 96 格，混入更多天空色 | −1.7° |
+| 第三层（最内、最近） | 较近的低空云系，每圈 48 格，云冠更大 | −0.6° |
 
 ## 固定条件
 
-- **环带矩形。** 横向覆盖完整 360° 方位角；纵向只覆盖 `0.25°–7.50°` 仰角，共 `7.25°` 高。仰角落在矩形之外时直接保留天空，因此这条带只能产生贴近地平线的远云，不会画出头顶近云。
-- **远近投影。** 内外层距离比 1∶2，环向分别 48 和 96 格，采样坐标为方位角乘距离、仰角乘距离再减 1°。同样大小的外层云占约一半视角，更贴近地平线，混入更多天空色。两层用不同噪声偏移，先将外层与天空混合，再覆盖内层。内层完全不透明时跳过外层。
-- **云系范围。** 周期扭曲后的方位分成五段，每段 72°。两层的中心反向错开至多各 11°，半宽分别为 10°–21° 和 15°–23°。两层在每段边界两侧各留至少 2° 空隙，避免一层填满另一层所有缺口。靠近云系两端逐渐降低云冠并淡出。角度限值在扭曲坐标下定义，实际视角随种子变化。
-- **局部堆叠。** 每层内部用四格尺度的周期噪声控制连续云底，每簇有主冠与四个侧冠。云量、生长量和随机值共同决定侧冠上是否再长出一排小云团。
-- **受光。** 各层用局部坐标 ±0.12° 的中心差分估算法线，按原始世界视线构造切空间，沿太阳投影取两处邻域深度估算遮蔽。近景亮面轮廓过渡宽度为局部 0.16°，宽视场按像素角宽放宽，暗面薄边混入更多天空色。每个参与受光的层采样七次高度场。层间只做透明度合成，省略互投阴影和体积散射。
-- **背景。** 海面与天空仍是固定诊断色；天空渐变的方位依赖已改为连续的 `direction.x`，以免旧版背景在 `--yaw 180` 处的竖缝混入接缝验收。太阳参数只驱动云的受光，不改天空颜色或水面反光。
-
-默认机位沿用 `yaw 0°`、`pitch −17.6°`、`fov 55°`，对照用 640×360；`pitch` 为负表示仰视。宽画幅看整条低空环带，缩小视场并把视线中心移到近地平线的 `--pitch -3 --fov 18` 可近看一块云体的明暗面。
+- **第一层。** 用方向的水平分量除以 `0.32 + direction.y` 后采样高空薄云。投影在天顶连续，接近地平线时压缩纹理。大尺度噪声控制云区，定向细纹随像素角宽衰减。
+- **第二、三层。** 仅这两层受 `0.25°–7.50°` 仰角范围约束。距离比为 2∶1，采样坐标为方位角乘距离、仰角乘距离再减 1°。第二层云团占约一半视角，更贴近地平线。先画第一层，再依次覆盖第二、三层。第三层完全不透明时跳过对应的第二层采样。
+- **分层日照。** 直接光权重在各层中心角前后 0.45° 平滑过渡。未受光的云保留冷色环境光。太阳从 0° 升到 8° 时晨光暖色逐渐过渡到白天色阶。中心角是实验设定，未根据地球曲率或真实海拔计算。太阳参数只影响云，海天背景固定。
+- **第二、三层云系范围。** 周期扭曲后的方位分成五段，每段 72°。两层的中心反向错开至多各 11°，半宽分别为 15°–23° 和 10°–21°。两层在每段边界两侧各留至少 2° 空隙，避免一层填满另一层所有缺口。靠近云系两端逐渐降低云冠并淡出。角度限值在扭曲坐标下定义，实际视角随种子变化。
+- **局部堆叠。** 第二、三层内部用四格尺度的周期噪声控制连续云底，每簇有主冠与四个侧冠。云量、生长量和随机值共同决定侧冠上是否再长出一排小云团。
+- **受光。** 第二、三层用局部坐标 ±0.12° 的中心差分估算法线，按原始世界视线构造切空间，沿太阳投影取两处邻域深度估算遮蔽。近景亮面轮廓过渡宽度为局部 0.16°，宽视场按像素角宽放宽，暗面薄边混入更多天空色。这两层的每个受光片元各采样七次高度场。层间只做透明度合成，省略互投阴影和体积散射。
 
 ## 复现与单变量对照
 
+默认机位为 `yaw 0°`、`pitch −17.6°`、`fov 55°`。负 pitch 表示仰视。窗口中用鼠标转向，滚轮调视场，按 N 切换种子。
+
 ```powershell
+cargo run --locked -p space-lab -- view far-cloud --seed 7 --sun-elevation -2.5
+cargo run --locked -p space-lab -- view far-cloud --seed 7 --layer 1 --pitch -55
+cargo run --locked -p space-lab -- view far-cloud --seed 7 --layer low --pitch -3 --fov 18
+
 $wide = @('--seed','7','--width','640','--height','360')
 $close = $wide + @('--yaw','0','--pitch','-3','--fov','18')
-
-foreach ($layer in 'inner','outer','both') {
-    cargo run --locked -p space-lab -- capture far-cloud @close --layer $layer --output "captures/far-cloud-depth/$layer.png"
+foreach ($angle in '-2.5','-1.15','0') {
+    foreach ($layer in '1','2','3','all') {
+        cargo run --locked -p space-lab -- capture far-cloud @wide --layer $layer --sun-elevation $angle --output "captures/far-cloud-three/sun-$angle-$layer.png"
+    }
 }
 foreach ($yaw in 0,90,180,270) {
-    cargo run --locked -p space-lab -- capture far-cloud @wide --pitch -3 --fov 60 --yaw $yaw --output "captures/far-cloud-depth/new$yaw.png"
+    cargo run --locked -p space-lab -- capture far-cloud @wide --layer low --pitch -3 --fov 60 --yaw $yaw --output "captures/far-cloud-depth/new$yaw.png"
 }
-
-# 宽幅默认帧：检查低空集中与四向周期
-cargo run --locked -p space-lab -- capture far-cloud @wide --output captures/far-cloud-ring/default.png
-cargo run --locked -p space-lab -- capture far-cloud @wide --yaw 180 --output captures/far-cloud-ring/yaw-180.png
-
-# 同一云块：只改太阳方位（仰角同为 42°）
-cargo run --locked -p space-lab -- capture far-cloud @close --sun-azimuth -146 --output captures/far-cloud-ring/sun-az-minus146.png
-cargo run --locked -p space-lab -- capture far-cloud @close --sun-azimuth -100 --output captures/far-cloud-ring/sun-az-minus100.png
-cargo run --locked -p space-lab -- capture far-cloud @close --sun-azimuth 146 --output captures/far-cloud-ring/sun-az-plus146.png
-
-# 只改太阳高度
-cargo run --locked -p space-lab -- capture far-cloud @close --sun-azimuth -146 --sun-elevation 20 --output captures/far-cloud-ring/sun-el-20.png
-cargo run --locked -p space-lab -- capture far-cloud @close --sun-azimuth -146 --sun-elevation 60 --output captures/far-cloud-ring/sun-el-60.png
+cargo run --locked -p space-lab -- capture far-cloud @close --layer low --sun-azimuth -100 --output captures/far-cloud-three/side.png
 ```
 
 | 参数 | 默认值与范围 | 解释结果时的注意点 |
 | --- | --- | --- |
 | `--seed` | 7，u32 | 改变云簇参数、噪声偏移与海面波纹；`view` 按 N 换种子 |
-| `--layer` | 默认 `both` | `inner` 只看内层，`outer` 只看外层，`both` 合成两层 |
+| `--layer` | 默认 `all` | `1`、`2`、`3` 单独看对应层，`low` 合成第二、三层，`all` 合成三层 |
 | `--sun-azimuth` | −146°，−180° 至 180° | 世界方位角；`0°` 朝默认视线中心（−Z），正值转向 +X。只改变云体受光 |
-| `--sun-elevation` | 42°，3° 至 85° | 太阳离地平线的高度；低于 3° 不建模，也不会改变天空配色 |
+| `--sun-elevation` | 42°，−6° 至 85° | 世界太阳仰角，负值用于日出前后对照 |
 | `--detail` | 1，0 至 2 | 只缩放细尺度密度扰动及对应高度梯度 |
 | `--haze` | 1，0 至 1.5 | 把云色向诊断天空色融合；阴影侧和受光侧使用不同权重，不是统一透明系数 |
-| `--warmth` | 1，0 至 2 | 只调整高受光区的暖色 |
+| `--warmth` | 1，0 至 2 | 控制晨光暖色和低空云亮面暖色 |
 | `--exposure` | 1，0.25 至 3 | 作用于整张图，过高时亮部截断 |
 
 ## 观察记录与适用范围
 
-### 双层角域投影
+### 三层远云
+
+2026-12-22，RTX 5060 / Vulkan，种子 7，640×360。按上述机位分别捕获各层。用红通道超过 110/255 的像素数检查亮区出现顺序，固定背景低于该阈值。
+
+| 太阳仰角 | 第一层 | 第二层 | 第三层 |
+| --- | ---: | ---: | ---: |
+| −2.5° | 38834 | 0 | 0 |
+| −1.15° | 38833 | 2022 | 0 |
+| 0° | 38833 | 2023 | 3847 |
+
+白天近景的第二层、第三层和两层合成分别与 `213effa` 对应帧逐像素一致。用 `cargo test --locked -p space-lab --lib far_cloud -- --ignored` 检查日照顺序、低空缺口、遮挡和太阳换向。第一层云形和高度关系待视觉判断，尚未测量 GPU 成本。
+
+### 双层角域投影（`213effa`，现用 `--layer low` 复现）
 
 2026-12-21，RTX 5060 / Vulkan（621.24），640×360。按上述四向机位，每 0.25° 取最接近画面中心的机位，逐行投影到最近像素。带内任一 RGB 通道偏离诊断天空超过 8/255 即计为该方向有云。首尾相接统计最长连续角度，包含不同云团沿视线重叠的情况。
 

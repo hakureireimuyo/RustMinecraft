@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | 山脊混合怎样改变起伏 | [terrain](src/experiments/terrain/README.md) | 连续高度场、固定光源，省略区块与群系 |
 | 观察方向和太阳时刻怎样影响天空 | [skybox](src/experiments/skybox/README.md) | 简化太阳轨迹，省略天气与云 |
-| 极远低空云系如何表现远近和受光 | [far-cloud](src/experiments/far_cloud/README.md) | 双层角域投影、局部云系、浮雕受光与固定海天背景 |
+| 远云如何表现空间关系和日出时的分层受光 | [far-cloud](src/experiments/far_cloud/README.md) | 从远到近依次为第一层半球高云、第二层和第三层低空云系，固定海天背景 |
 
 要核对实际世界的生成结果，用 [mc-terrain](../../crates/mc-terrain/README.md) 的测试或[游戏预览与固定场景](../../README.md)。两个系统中的同名参数和种子各有定义，不能用实验截图作为游戏真值。
 

@@ -2,14 +2,16 @@ struct FarCloudUniform {
     forward: vec4<f32>,
     right: vec4<f32>,
     up: vec4<f32>,
-    // tan(fov_y / 2), aspect, draw inner, draw outer
-    view: vec4<f32>,
+    // tan(fov_y / 2), aspect
+    view: vec2<f32>,
+    // Sun azimuth and elevation in radians.
+    light: vec2<f32>,
     // haze, warmth, detail, exposure
     controls: vec4<f32>,
     // Four reproducible random controls derived from the seed.
     seed: vec4<f32>,
-    // Sun azimuth and elevation in radians, unused, unused.
-    light: vec4<f32>,
+    // First (farthest), second, third (nearest), padding.
+    layers: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> cloud: FarCloudUniform;
@@ -149,21 +151,22 @@ const CELL_DEG: f32 = 7.5;
 
 struct Shell {
     distance: f32,
+    sunrise_deg: f32,
     seed: vec2<f32>,
 }
 
 // Each sector has room for two displaced banks and a shared clear interval.
 // A smooth azimuth warp varies the spacing, with derivative bounded above zero.
-fn bank_weight(azimuth: f32, outer: bool) -> f32 {
+fn bank_weight(azimuth: f32, is_second: bool) -> f32 {
     let angle = azimuth * DEG_TO_RAD;
     let phase = azimuth + 12.0 * sin(angle + 6.2831853 * cloud.seed.x)
         + 5.0 * sin(3.0 * angle + 6.2831853 * cloud.seed.y);
     let sector = floor(phase / 72.0 + 0.5);
     let key = vec2<f32>(sector - 5.0 * floor(sector / 5.0), cloud.seed.z * 91.0);
     let offset = 22.0 * hash21(key) - 11.0;
-    let center = select(offset, -offset, outer);
-    let size = hash21(key + select(vec2<f32>(2.7, 5.1), vec2<f32>(8.1, 3.4), outer));
-    let radius = select(10.0 + 11.0 * size, 15.0 + 8.0 * size, outer);
+    let center = select(offset, -offset, is_second);
+    let size = hash21(key + select(vec2<f32>(2.7, 5.1), vec2<f32>(8.1, 3.4), is_second));
+    let radius = select(10.0 + 11.0 * size, 15.0 + 8.0 * size, is_second);
     let x = phase - sector * 72.0 - center;
     return 1.0 - smoothstep(radius * 0.56, radius, abs(x));
 }
@@ -307,17 +310,56 @@ fn atmospheric_blend(
     return mix(raw, sky, amount);
 }
 
+// Effective horizon angles are artistic controls for height, independent of
+// angular scale. Keep the original daytime palette once the sun is high.
+fn sunlight(day: vec3<f32>, sunrise_deg: f32) -> vec3<f32> {
+    let elevation = cloud.light.y * RAD_TO_DEG;
+    let direct = smoothstep(sunrise_deg - 0.45, sunrise_deg + 0.45, elevation);
+    let dawn = (1.0 - smoothstep(0.0, 8.0, elevation)) * cloud.controls.y;
+    let tint = mix(vec3<f32>(1.0), vec3<f32>(1.42, 0.72, 0.46), min(dawn, 1.0));
+    let ambient = vec3<f32>(0.019, 0.034, 0.067) + day * 0.085;
+    return mix(ambient, day * tint, direct);
+}
+
+// Layer 1 uses the ray projected onto a high sheet. The denominator limits
+// compression near the horizon and the projection stays continuous at zenith.
+fn first_layer(direction: vec3<f32>, sky: vec3<f32>, pixel_deg: f32) -> vec4<f32> {
+    let scale = 3.8 / (0.32 + direction.y);
+    let p = direction.xz * scale + cloud.seed.zw * 57.0;
+    let drift = fbm2(p * 0.64, 3);
+    let flow = p + vec2<f32>(drift, noise2(p + vec2<f32>(9.7))) * 0.32;
+    let bank = fbm2(flow * vec2<f32>(0.64, 1.23), 4);
+    let envelope = smoothstep(-0.14, 0.35, bank) * smoothstep(0.0, 0.24, direction.y);
+    if (envelope <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+
+    // Break the ripples into small rounded patches. Fade subpixel detail.
+    let uv = flow * vec2<f32>(5.5, 10.0);
+    let footprint = pixel_deg * DEG_TO_RAD * scale * 10.0;
+    let detail = (1.0 - smoothstep(0.12, 0.60, footprint)) * cloud.controls.z;
+    let ripple = noise2(uv) * 0.34 + noise2(uv * 2.1) * 0.12;
+    let mass = bank + ripple * detail;
+    let opacity = envelope * smoothstep(-0.13, 0.49, mass) * 0.76;
+    let toward_sun = vec2<f32>(sin(cloud.light.x), -cos(cloud.light.x));
+    let slope = (noise2(uv) - noise2(uv + 0.18 * toward_sun)) * detail;
+    let light = smoothstep(-0.38, 0.64, mass + slope * cos(cloud.light.y));
+    let day = mix(vec3<f32>(0.29, 0.37, 0.49), vec3<f32>(0.82, 0.82, 0.78), light);
+    let color = atmospheric_blend(sunlight(day, -3.4), sky, light, 0.32, 0.13);
+    return vec4<f32>(color, opacity);
+}
+
 // Project both concentric shells from the same eye. A farther shell covers
 // more local cells per degree and projects the same cloud base lower.
-fn sample_shell(
+fn sample_low_shell(
     angles: vec2<f32>,
     direction: vec3<f32>,
     sky: vec3<f32>,
     pixel_deg: f32,
     shell: Shell,
 ) -> vec4<f32> {
-    let outer = shell.distance > 1.0;
-    let weight = bank_weight(angles.x, outer);
+    let is_second = shell.distance > 1.0;
+    let weight = bank_weight(angles.x, is_second);
     let height = angles.y * shell.distance - 1.0;
     if (weight <= 0.0 || height <= 0.0 || height >= BAND_HEIGHT_DEG) {
         return vec4<f32>(0.0);
@@ -332,10 +374,10 @@ fn sample_shell(
         return vec4<f32>(0.0);
     }
     let light = cloud_light(point, direction, field, shell);
-    let raw = cloud_palette(light, cloud.controls.y);
+    let raw = sunlight(cloud_palette(light, cloud.controls.y), shell.sunrise_deg);
     let fringe = 1.0 - smoothstep(0.0, 0.38, field);
     let color = atmospheric_blend(raw, sky, light,
-        select(0.42, 0.69, outer) + 0.38 * fringe, select(0.05, 0.48, outer));
+        select(0.42, 0.69, is_second) + 0.38 * fringe, select(0.05, 0.48, is_second));
     let v = point.y / BAND_HEIGHT_DEG;
     let window = smoothstep(0.0, 0.10, v) * (1.0 - smoothstep(0.82, 1.0, v));
     let edge = smoothstep(-0.08, max(0.08, pixel_deg * shell.distance), field);
@@ -359,21 +401,26 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
     let elevation_deg = asin(clamp(direction.y, -1.0, 1.0)) * RAD_TO_DEG;
     // Use ray width instead of differencing wrapped azimuth at the seam.
     let pixel_deg = max(length(dpdx(direction)), length(dpdy(direction))) * RAD_TO_DEG;
-    // Everything outside the rectangle is sky: the band bounds the cloud height.
+    if (cloud.layers.x > 0.0 && direction.y > 0.0) {
+        let first = first_layer(direction, sky, pixel_deg);
+        color = mix(color, first.rgb, first.a);
+    }
+    // Only the two lower shells are confined to the horizon band.
     if (elevation_deg > BAND_BOTTOM_DEG && elevation_deg < BAND_TOP_DEG) {
         let angles = vec2<f32>(azimuth_deg, elevation_deg);
         let seed = cloud.seed.xy * vec2<f32>(137.1, 173.7)
             + cloud.seed.zw * vec2<f32>(43.9, 59.3);
-        var inner = vec4<f32>(0.0);
-        if (cloud.view.z > 0.0) {
-            inner = sample_shell(angles, direction, sky, pixel_deg, Shell(1.0, seed));
+        var third = vec4<f32>(0.0);
+        if (cloud.layers.z > 0.0) {
+            let near_shell = Shell(1.0, -0.6, seed);
+            third = sample_low_shell(angles, direction, sky, pixel_deg, near_shell);
         }
-        if (cloud.view.w > 0.0 && inner.a < 1.0) {
-            let distant = Shell(2.0, seed.yx + vec2<f32>(31.7, 11.3));
-            let outer = sample_shell(angles, direction, sky, pixel_deg, distant);
-            color = mix(color, outer.rgb, outer.a);
+        if (cloud.layers.y > 0.0 && third.a < 1.0) {
+            let distant = Shell(2.0, -1.7, seed.yx + vec2<f32>(31.7, 11.3));
+            let second = sample_low_shell(angles, direction, sky, pixel_deg, distant);
+            color = mix(color, second.rgb, second.a);
         }
-        color = mix(color, inner.rgb, inner.a);
+        color = mix(color, third.rgb, third.a);
     }
 
     color = clamp(color * cloud.controls.w, vec3<f32>(0.0), vec3<f32>(1.0));
