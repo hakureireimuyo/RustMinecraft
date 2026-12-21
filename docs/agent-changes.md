@@ -6,12 +6,6 @@
 
 ## 2026-12-21
 
-### 新增全景体积云层穿层积分实验
-
-- 范围：`labs/space-lab` 新增独立 `cloud-layer` 实验（注册、Rust 配置、WGSL 与就近说明），更新试验台索引；保留 `far-cloud` 不变作为局部伪体积基线，不接入生产云层。
-- 行为：默认观察点位于 `0.12 km`，视线与 `1.10–2.20 km` 的有限厚度层求交；64 步中点采样，从三维噪声得到密度，按步长淡出欠分辨的高频八度，再用 4 个太阳方向样本做 Beer–Lambert 自遮蔽。固定一层世界密度场支持 `--coverage`、`--detail`、`--haze`、`--warmth`、`--exposure`、`--steps` 与通用相机选项，整圈不使用方位角分面；背景天空渐变改为连续函数。当前只做静态单帧，不含时间累积、风移、相位散射、地形遮挡或 GPU 计时。
-- 验证：`cargo fmt -p space-lab -- --check`、`git diff --check`；`cargo test --locked -p space-lab` 16 通过；`cargo clippy --locked -p space-lab --all-targets -- -D warnings` 通过；`space-lab list` 与 `help` 实际输出包含新实验。RTX 3050 Laptop / Vulkan 640×360：默认帧两次 SHA-256 均为 `1eb6d1cb46259e77d047a84a3e7750c88438b87b96f8911a79d5a094e3411656`；`coverage` 0.35 / 0.75、`yaw` 90 / 180 / 270、8 步与关闭雾的固定对照已生成，数值与观察记录见实验 README。`cargo test --locked --workspace` 中 `mc-terrain` 42 通过（2 忽略）；`minecraft` 225 通过、12 失败、11 忽略，失败均在写入已有 `worlds`、设置与临时目录时被 Windows 文件权限拒绝，与本次仅改 `space-lab` 的实验无关。
-
 ### 按阅读目的组织项目文档并建立同步维护规则
 
 - 新增[文档导航](README.md)、[项目架构](architecture.md)、[维护规则](maintenance.md)与[历史索引](history.md)。分开当前进度、局部设计、候选方向和历史证据，修正地形链接、版本归属与云影状态。
