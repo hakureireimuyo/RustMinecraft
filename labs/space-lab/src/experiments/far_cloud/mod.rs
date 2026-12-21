@@ -351,41 +351,61 @@ mod tests {
         assert_ne!(first, second);
     }
 
+    fn render_frame(seed: &str, pitch: &str, fov: &str, azimuth: &str) -> image::RgbImage {
+        use crate::cli::{Command, parse};
+
+        let path =
+            std::env::temp_dir().join(format!("far-cloud-{}-{seed}-{fov}.png", std::process::id()));
+        let Command::Capture(invocation) = parse([
+            "capture",
+            "far-cloud",
+            "--seed",
+            seed,
+            "--width",
+            "320",
+            "--height",
+            "180",
+            "--pitch",
+            pitch,
+            "--fov",
+            fov,
+            "--sun-azimuth",
+            azimuth,
+            "--output",
+            path.to_str().unwrap(),
+        ])
+        .unwrap() else {
+            panic!("expected capture");
+        };
+        crate::capture::capture(&invocation).unwrap();
+        let frame = image::open(&path).unwrap().into_rgb8();
+        std::fs::remove_file(path).unwrap();
+        frame
+    }
+
+    #[test]
+    #[ignore = "requires a headless GPU adapter"]
+    fn wide_cloud_banks_span_dense_regions_and_leave_gaps_elsewhere() {
+        let visible_columns = |seed| {
+            let frame = render_frame(seed, "-17.6", "55", "-146");
+            // The diagnostic sky and sea stay below this red-channel threshold.
+            (0..frame.width())
+                .filter(|&x| (0..frame.height()).any(|y| frame.get_pixel(x, y)[0] > 110))
+                .count()
+        };
+        let dense = visible_columns("7");
+        let broken = visible_columns("8");
+        assert!(
+            dense >= 310 && broken < 305,
+            "dense={dense}, broken={broken}"
+        );
+    }
+
     #[test]
     #[ignore = "requires a headless GPU adapter"]
     fn opposite_sun_azimuths_relight_both_sides_only_inside_the_band() {
-        use crate::cli::{Command, parse};
-
-        let render = |azimuth: &str| {
-            let path = std::env::temp_dir().join(format!("far-cloud-{}.png", std::process::id()));
-            let Command::Capture(invocation) = parse([
-                "capture",
-                "far-cloud",
-                "--seed",
-                "7",
-                "--width",
-                "320",
-                "--height",
-                "180",
-                "--pitch",
-                "-3",
-                "--fov",
-                "18",
-                "--sun-azimuth",
-                azimuth,
-                "--output",
-                path.to_str().unwrap(),
-            ])
-            .unwrap() else {
-                panic!("expected capture");
-            };
-            crate::capture::capture(&invocation).unwrap();
-            let frame = image::open(&path).unwrap().into_rgb8();
-            std::fs::remove_file(path).unwrap();
-            frame
-        };
-        let left = render("-146");
-        let right = render("146");
+        let left = render_frame("7", "-3", "18", "-146");
+        let right = render_frame("7", "-3", "18", "146");
         let mut brighter = 0;
         let mut darker = 0;
         let (sin_pitch, cos_pitch) = 3.0_f32.to_radians().sin_cos();

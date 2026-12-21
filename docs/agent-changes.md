@@ -6,6 +6,11 @@
 
 ## 2026-12-21
 
+### 让多云区连成云层并收紧云冠亮面边界
+
+- 仅改 `space-lab/far-cloud`。跨格云底连接密集区域，部分厚云侧冠叠加小云团。收窄亮面与局部遮挡过渡，暗面薄边增加天空色。条件及对照见[实验记录](../labs/space-lab/src/experiments/far_cloud/README.md)。
+- `cargo test --locked --workspace --quiet` 通过 293 项、忽略 15 项，`cargo test --locked -p space-lab --lib far_cloud -- --ignored` 两项通过，实验包 fmt 和 Clippy 通过。种子 7 宽幅最长连续云段由 316 列增至 640 列，种子 8 为 373 列。固定云形的侧光亮部绿通道邻差 95 分位由 12 增至 26。
+
 ### 调整远云环带的云冠轮廓与局部遮蔽
 
 - 仅改 `space-lab/far-cloud`，在原 48 格周期环带里平滑连接云底和云冠，以中心差分和两处邻域深度估算受光，透明度独立于太阳角。固定帧和限制见[实验记录](../labs/space-lab/src/experiments/far_cloud/README.md)。

@@ -165,13 +165,28 @@ fn relief(point: vec2<f32>) -> f32 {
         periodic_fbm(uv * 3.0, RING_PERIOD * 3.0, 3, seed.yx),
     );
     let p = point + warp * vec2<f32>(0.46, 0.32);
-    let cell = floor(p.x / CELL_DEG);
-    var field = -2.0;
+    // A single profile spans several cells. Sample along azimuth only so the
+    // bottom and crest of the bank share the same breaks in cloud cover.
+    let along = vec2<f32>(p.x / CELL_DEG, 0.0);
+    let region = periodic_fbm(along * 0.25, RING_PERIOD * 0.25, 3, seed);
+    let cover = smoothstep(-0.38, 0.32, region);
+    let ridge = periodic_fbm(along, RING_PERIOD, 3, seed.yx);
+    let bottom = 0.36 + 0.14 * ridge;
+    let thickness = cover * (2.75 + 0.94 * ridge) - 0.32;
+    // Round the cross section at mid-height so the bank has no horizontal
+    // normal discontinuity. Keep the zero crossings at the base and crest.
+    let half_height = thickness * 0.5;
+    let mid_distance = abs(p.y - bottom - half_height);
+    let rounding = clamp(half_height, 0.0, 0.64);
+    let blend = max(rounding - mid_distance, 0.0);
+    var field = half_height - mid_distance - blend * blend / max(2.0 * rounding, 0.001);
+
+    let cell = floor(along.x);
     for (var i = -1; i <= 1; i++) {
         // Wrap only the identity. Positions must stay local across ?180?.
         let index = cell + f32(i);
         let key = seed + vec2<f32>(index - RING_PERIOD * floor(index / RING_PERIOD), 0.0);
-        let growth = hash21(key);
+        let growth = mix(hash21(key), 1.0, cover * 0.42);
         let shift = hash21(key + vec2<f32>(7.4, 2.1)) - 0.5;
         let lean = hash21(key + vec2<f32>(3.7, 8.6)) - 0.5;
         let x = p.x - (index + 0.5 + shift * 0.38) * CELL_DEG;
@@ -179,6 +194,8 @@ fn relief(point: vec2<f32>) -> f32 {
         let y = p.y - base;
         let width = 1.15 + 3.65 * smoothstep(0.10, 0.68, growth);
         let radius = 0.44 + 2.38 * growth * growth;
+        let stacking = smoothstep(0.48, 0.86, growth) * cover
+            * smoothstep(0.25, 0.75, hash21(key + vec2<f32>(8.2, 19.6)));
         field = join_dome(field, vec2<f32>(x, y - 0.42), vec2<f32>(width, 0.68 + radius * 0.24));
         field = join_dome(field, vec2<f32>(x - lean * width, y - radius * 0.94),
             vec2<f32>(radius * 1.12, radius));
@@ -188,6 +205,16 @@ fn relief(point: vec2<f32>) -> f32 {
             let size = radius * (0.32 + random * 0.40);
             let center = vec2<f32>(width * side, size * (0.65 + 0.65 * random));
             field = join_dome(field, vec2<f32>(x, y) - center, vec2<f32>(1.24, 1.0) * size);
+            // Raise a second row from the shoulders, with each cap still
+            // embedded in its parent even when the bank tapers away.
+            if (stacking > 0.0) {
+                let bud = hash21(key + vec2<f32>(37.8, f32(j) * 9.1));
+                let cap = size * (0.38 + 0.30 * bud);
+                let lift = size * stacking * (0.96 + 0.32 * bud);
+                let crest = center + vec2<f32>((bud - 0.5) * size * 0.72, lift);
+                let stacked = join_dome(field, vec2<f32>(x, y) - crest, vec2<f32>(1.08, 1.0) * cap);
+                field = mix(field, stacked, smoothstep(0.0, 0.25, stacking));
+            }
         }
     }
     let erosion = periodic_fbm(uv * 12.0, RING_PERIOD * 12.0, 3, seed + vec2<f32>(5.2, 29.7));
@@ -222,7 +249,7 @@ fn cloud_light(point: vec2<f32>, direction: vec3<f32>, field: f32) -> f32 {
     for (var t = 0.55; t < 2.0; t *= 3.0) {
         let blocker = depth(relief(point + local.xy * t));
         let clearance = blocker - depth(field) - local.z * t;
-        shadow = max(shadow, smoothstep(0.02, 0.52, min(blocker, clearance)));
+        shadow = max(shadow, smoothstep(0.08, 0.32, min(blocker, clearance)));
     }
     let rim = (1.0 - smoothstep(0.0, 0.48, field)) * max(-local.z, 0.0);
     return 0.10 + (0.90 * diffuse + 0.54 * rim) * (1.0 - 0.68 * shadow);
@@ -237,7 +264,7 @@ fn cloud_palette(light: f32, warmth: f32) -> vec3<f32> {
     color = mix(
         color,
         vec3<f32>(0.385, 0.390, 0.415),
-        smoothstep(0.34, 0.66, light),
+        mix(smoothstep(0.34, 0.66, light), smoothstep(0.46, 0.55, light), 0.72),
     );
     let warm_weight = clamp(smoothstep(0.76, 0.985, light) * warmth, 0.0, 1.0);
     return mix(color, vec3<f32>(0.660, 0.560, 0.405), warm_weight);
@@ -273,6 +300,8 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
 
     let azimuth_deg = atan2(direction.x, -direction.z) * RAD_TO_DEG;
     let elevation_deg = asin(clamp(direction.y, -1.0, 1.0)) * RAD_TO_DEG;
+    // Use ray width instead of differencing wrapped azimuth at the seam.
+    let pixel_deg = max(length(dpdx(direction)), length(dpdy(direction))) * RAD_TO_DEG;
     // Everything outside the rectangle is sky: the band bounds the cloud height.
     if (elevation_deg > BAND_BOTTOM_DEG && elevation_deg < BAND_TOP_DEG) {
         let point = vec2<f32>(azimuth_deg, elevation_deg - BAND_BOTTOM_DEG);
@@ -280,10 +309,12 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
         if (field > -0.08) {
             let light = cloud_light(point, direction, field);
             let raw = cloud_palette(light, cloud.controls.y);
-            let cloud_color = atmospheric_blend(raw, sky, light, 0.42, 0.050);
+            // Feather the shadow into the air without moving the silhouette.
+            let fringe = 1.0 - smoothstep(0.0, 0.38, field);
+            let cloud_color = atmospheric_blend(raw, sky, light, 0.42 + 0.38 * fringe, 0.050);
             let v = point.y / BAND_HEIGHT_DEG;
             let window = smoothstep(0.0, 0.10, v) * (1.0 - smoothstep(0.82, 1.0, v));
-            let alpha = smoothstep(-0.08, 0.32, field) * window;
+            let alpha = smoothstep(-0.08, max(0.08, pixel_deg), field) * window;
             color = mix(color, cloud_color, alpha);
         }
     }
