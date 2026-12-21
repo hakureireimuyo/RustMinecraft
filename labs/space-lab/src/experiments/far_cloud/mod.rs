@@ -12,14 +12,31 @@ use crate::space::{CommonOptions, Space, SpaceFrame};
 static RANDOM_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 pub(super) const NAME: &str = "far-cloud";
-pub(super) const DESCRIPTION: &str =
-    "极远低空环形云带：首尾周期衔接、有限仰角与随太阳变化的体积受光";
-pub(super) const HELP: &str = "  far-cloud --seed --sun-azimuth --sun-elevation --haze --warmth --detail --exposure --yaw --pitch --distance --fov --target（view 按 N 换种子）
+pub(super) const DESCRIPTION: &str = "极远低空双层云景：分离的云系、远近遮挡与随太阳变化的体积受光";
+pub(super) const HELP: &str = "  far-cloud --seed --layer both|inner|outer --sun-azimuth --sun-elevation --haze --warmth --detail --exposure --yaw --pitch --distance --fov --target（view 按 N 换种子）
     space-lab capture far-cloud --seed 7 --sun-azimuth -146 --sun-elevation 42";
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Layer {
+    Both,
+    Inner,
+    Outer,
+}
+
+impl Layer {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Both => "both",
+            Self::Inner => "inner",
+            Self::Outer => "outer",
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct FarCloudConfig {
     pub seed: u32,
+    layer: Layer,
     pub sun_azimuth: f32,
     pub sun_elevation: f32,
     pub haze: f32,
@@ -37,6 +54,7 @@ impl Default for FarCloudConfig {
     fn default() -> Self {
         Self {
             seed: 7,
+            layer: Layer::Both,
             sun_azimuth: -146.0,
             sun_elevation: 42.0,
             haze: 1.0,
@@ -67,6 +85,18 @@ impl FarCloudConfig {
         for (flag, value) in arguments::pairs(args)? {
             match flag {
                 "--seed" => config.seed = arguments::u32_value(flag, value)?,
+                "--layer" => {
+                    config.layer = match value {
+                        "both" => Layer::Both,
+                        "inner" => Layer::Inner,
+                        "outer" => Layer::Outer,
+                        _ => {
+                            return Err(format!(
+                                "--layer 收到 {value}，请使用 both、inner 或 outer"
+                            ));
+                        }
+                    }
+                }
                 "--sun-azimuth" => {
                     config.sun_azimuth = arguments::ranged_f32(flag, value, -180.0, 180.0)?
                 }
@@ -101,7 +131,7 @@ struct FarCloudUniform {
     forward: [f32; 4],
     right: [f32; 4],
     up: [f32; 4],
-    // tan(fov_y / 2), aspect, unused, unused
+    // tan(fov_y / 2), aspect, draw inner, draw outer
     view: [f32; 4],
     // haze, warmth, detail, exposure
     controls: [f32; 4],
@@ -117,6 +147,7 @@ pub struct FarCloudSpace {
     uniform: wgpu::Buffer,
     camera: OrbitCamera,
     controls: [f32; 4],
+    layer: Layer,
     seed_value: u32,
     seed: [f32; 4],
     sun_azimuth: f32,
@@ -203,6 +234,7 @@ impl FarCloudSpace {
             uniform,
             camera,
             controls: [config.haze, config.warmth, config.detail, config.exposure],
+            layer: config.layer,
             seed_value: config.seed,
             seed: seed_uniforms(config.seed),
             sun_azimuth: config.sun_azimuth,
@@ -256,8 +288,8 @@ impl Space for FarCloudSpace {
             view: [
                 (frame.camera.fov_y.to_radians() * 0.5).tan(),
                 aspect,
-                0.0,
-                0.0,
+                f32::from(self.layer != Layer::Outer),
+                f32::from(self.layer != Layer::Inner),
             ],
             controls: self.controls,
             seed: self.seed,
@@ -294,7 +326,8 @@ impl Space for FarCloudSpace {
 
     fn summary(&self) -> String {
         format!(
-            "experiment=far-cloud hypothesis=extremely_distant_low_cloud_ring_band layer=far seed={} band_elevation=0.25..7.50 ring_cells=48x1.0 sun_azimuth={:.1} sun_elevation={:.1} haze={:.3} warmth={:.3} detail={:.3} exposure={:.3} yaw={:.1} pitch={:.1} fov={:.1}",
+            "experiment=far-cloud hypothesis=distant_cloud_shells layer={} seed={} band_elevation=0.25..7.50 ring_cells=48,96 sun_azimuth={:.1} sun_elevation={:.1} haze={:.3} warmth={:.3} detail={:.3} exposure={:.3} yaw={:.1} pitch={:.1} fov={:.1}",
+            self.layer.name(),
             self.seed_value,
             self.sun_azimuth,
             self.sun_elevation,
@@ -351,22 +384,28 @@ mod tests {
         assert_ne!(first, second);
     }
 
-    fn render_frame(seed: &str, pitch: &str, fov: &str, azimuth: &str) -> image::RgbImage {
+    fn render_frame(yaw: &str, fov: &str, azimuth: &str, layer: &str) -> image::RgbImage {
         use crate::cli::{Command, parse};
 
-        let path =
-            std::env::temp_dir().join(format!("far-cloud-{}-{seed}-{fov}.png", std::process::id()));
+        let path = std::env::temp_dir().join(format!(
+            "far-cloud-{}-{yaw}-{fov}-{layer}.png",
+            std::process::id()
+        ));
         let Command::Capture(invocation) = parse([
             "capture",
             "far-cloud",
             "--seed",
-            seed,
+            "7",
+            "--layer",
+            layer,
+            "--yaw",
+            yaw,
             "--width",
             "320",
             "--height",
             "180",
             "--pitch",
-            pitch,
+            "-3",
             "--fov",
             fov,
             "--sun-azimuth",
@@ -385,27 +424,45 @@ mod tests {
 
     #[test]
     #[ignore = "requires a headless GPU adapter"]
-    fn wide_cloud_banks_span_dense_regions_and_leave_gaps_elsewhere() {
-        let visible_columns = |seed| {
-            let frame = render_frame(seed, "-17.6", "55", "-146");
-            // The diagnostic sky and sea stay below this red-channel threshold.
-            (0..frame.width())
+    fn cloud_shells_leave_open_sky_around_the_horizon() {
+        // Each frame covers slightly more than 90 degrees horizontally.
+        for yaw in ["0", "90", "180", "270"] {
+            let frame = render_frame(yaw, "60", "-146", "both");
+            let visible = (0..frame.width())
                 .filter(|&x| (0..frame.height()).any(|y| frame.get_pixel(x, y)[0] > 110))
-                .count()
-        };
-        let dense = visible_columns("7");
-        let broken = visible_columns("8");
+                .count();
+            assert!(visible < 310, "yaw={yaw}: {visible} bright columns");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a headless GPU adapter"]
+    fn inner_clouds_occlude_part_of_the_outer_layer() {
+        let inner = render_frame("0", "18", "-146", "inner");
+        let outer = render_frame("0", "18", "-146", "outer");
+        let both = render_frame("0", "18", "-146", "both");
+        let mut covered = 0;
+        let mut exposed = 0;
+        for (x, y, pixel) in both.enumerate_pixels() {
+            let front = inner.get_pixel(x, y);
+            let back = outer.get_pixel(x, y);
+            // The diagnostic sky in this view has red below 110.
+            if back[0] > 110 && front[0].abs_diff(back[0]) > 10 {
+                covered += usize::from(front[0] > 110 && pixel == front);
+                exposed += usize::from(front[0] < 100 && pixel == back);
+            }
+        }
         assert!(
-            dense >= 310 && broken < 305,
-            "dense={dense}, broken={broken}"
+            covered > 20 && exposed > 20,
+            "{covered} covered, {exposed} exposed"
         );
     }
 
     #[test]
     #[ignore = "requires a headless GPU adapter"]
     fn opposite_sun_azimuths_relight_both_sides_only_inside_the_band() {
-        let left = render_frame("7", "-3", "18", "-146");
-        let right = render_frame("7", "-3", "18", "146");
+        let left = render_frame("0", "18", "-146", "both");
+        let right = render_frame("0", "18", "146", "both");
         let mut brighter = 0;
         let mut darker = 0;
         let (sin_pitch, cos_pitch) = 3.0_f32.to_radians().sin_cos();
@@ -449,6 +506,8 @@ mod tests {
             panic!("expected far-cloud");
         };
         assert_eq!(config.seed, 91);
+        assert_eq!(config.layer, Layer::Both);
+        assert!(parse(["capture", "far-cloud", "--layer", "bad"]).is_err());
         assert_eq!(config.sun_azimuth, 35.0);
         assert_eq!(config.sun_elevation, 28.0);
         assert_eq!(config.haze, FarCloudConfig::default().haze);

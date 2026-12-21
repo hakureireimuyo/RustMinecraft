@@ -6,6 +6,11 @@
 
 ## 2026-12-21
 
+### 用内外两层天空投影分隔低空云系
+
+- 范围为 `space-lab/far-cloud`。内外层以 1∶2 距离投影，错开云系并共享晴空间隙，保留原低空范围和世界太阳方向。`view` 与 `capture` 可用 `--layer both|inner|outer` 对照。详见[实验记录](../labs/space-lab/src/experiments/far_cloud/README.md)。
+- `cargo test --locked --workspace --quiet` 通过 293 项、忽略 16 项，`cargo test --locked -p space-lab --lib far_cloud -- --ignored` 通过三项。种子 7 四向捕获中，最长连续可见云段由 138° 降至 54.75°。种子 8 和 42 分别为 69.25° 和 39.25°。目前用角尺度和空气透视表现距离，未建模平移视差。
+
 ### 让多云区连成云层并收紧云冠亮面边界
 
 - 仅改 `space-lab/far-cloud`。跨格云底连接密集区域，部分厚云侧冠叠加小云团。收窄亮面与局部遮挡过渡，暗面薄边增加天空色。条件及对照见[实验记录](../labs/space-lab/src/experiments/far_cloud/README.md)。
