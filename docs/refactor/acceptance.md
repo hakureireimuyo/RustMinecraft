@@ -1,5 +1,7 @@
 # 验收协议与交付模板
 
+**验收方法** · [文档导航](../README.md)
+
 [路线图](../world-render-refactor.md) · [S0 基准](stages/s0-baseline.md)
 
 

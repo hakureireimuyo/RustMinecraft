@@ -1,5 +1,7 @@
 # S3.5 分层生态生成与植被 LOD 记录
 
+**历史记录** · [历史索引](../../history.md) · [当前进度](../progress.md)
+
 [路线图](../../world-render-refactor.md) · [S3.5 任务](../stages/s3-5-vegetation.md) · [S3 记录](s3-results.md)
 
 执行日期：2026-12-14。前置提交：`08c46d8`（S3）。

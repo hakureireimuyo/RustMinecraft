@@ -1,5 +1,7 @@
 # S0 建立可复现基准，确认资源生效
 
+**历史方案** · [历史索引](../../history.md) · [当前进度](../progress.md)
+
 [路线图](../../world-render-refactor.md) · [验收与交付](../acceptance.md) · [技术参考](../references.md)
 
 前置阅读 [源码基线](../results/baseline-notes.md)。本阶段交付目标为冻结地形真值、资源绑定和性能基线。

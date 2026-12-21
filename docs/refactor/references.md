@@ -1,5 +1,7 @@
 # 技术参考与适用边界
 
+**参考资料** · [文档导航](../README.md)
+
 [路线图](../world-render-refactor.md) · [S0 基准](stages/s0-baseline.md)
 
 

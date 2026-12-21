@@ -1,5 +1,7 @@
 # 方块身份与材质包
 
+**局部设计** · [文档导航](README.md)
+
 仓库附带[草地示例包](../assets/assets/pbr/exports/)。[资源定位器](../src/assets.rs)分别查找场景和材质。开发时优先读取 `assets/pbr/`，该目录缺失时才读取 `assets/assets/pbr/`。若本地已创建前者，可用 `MC_RESOURCE_PACK` 显式加载示例包。未绑定或解码失败的面使用无高度回退材质，着色器按方块 ID 显示纯色。
 
 程序和包唯一共享的材质标识是**稳定字符串方块 ID**，例如 `grass` 或干草原的 `dry_grass`。它来自[方块注册表](../src/world/block.rs)，不是内部整数、文件名、材质名或 GPU 层号。`dry_grass` 未绑定时按顶面/侧面显示不同的纯色回退。在 MC PBR v2 的 `blocks.json` 中，优先读 `blocks[].id`；旧 Blender 导出没有这个字段时，直接把原来的 `name` 当作 ID。提供 `id` 后，`name` 可以改为显示名。未知 ID 不参与绑定；包内六面的 `faces`、`face_exports` 和材质清单按导出规范互相引用即可。

@@ -1,5 +1,7 @@
 # S2 稀疏立方体与尺寸实验记录
 
+**历史记录** · [历史索引](../../history.md) · [当前进度](../progress.md)
+
 [路线图](../../world-render-refactor.md) · [S2 任务](../stages/s2-sections.md) · [S1 记录](s1-results.md)
 
 执行日期：2026-12-14。前置提交：`e6bc561`（S1）。

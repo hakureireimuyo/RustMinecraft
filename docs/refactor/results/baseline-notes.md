@@ -1,5 +1,7 @@
 # 现有实现与风险定位
 
+**历史记录** · [历史索引](../../history.md) · [当前进度](../progress.md)
+
 [路线图](../../world-render-refactor.md) · [S0 基准](../stages/s0-baseline.md)
 
 

@@ -1,5 +1,7 @@
 # S1 解耦坐标与世界尺度
 
+**历史方案** · [历史索引](../../history.md) · [当前进度](../progress.md)
+
 [路线图](../../world-render-refactor.md) · [验收与交付](../acceptance.md) · [技术参考](../references.md)
 
 前置阅读 [S0](s0-baseline.md)。本阶段交付目标为把距离统一为方块，分离生成页与渲染尺寸。

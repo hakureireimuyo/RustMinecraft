@@ -1,6 +1,6 @@
 # Minecraft：Rust 体素地形实验
 
-[开发进度与文档索引](docs/refactor/progress.md) · [程序化世界的演化架构](docs/world-generation-architecture.md) · [独立表现实验区](labs/space-lab/README.md) · [性能优化记录](docs/refactor/results/performance-optimization.md) · [开发原则](AGENT.md) · [材质包](docs/materials.md)
+**运行手册** · [项目文档导航](docs/README.md) · [必读框架](docs/architecture.md) · [当前进度](docs/refactor/progress.md) · [未来目标](docs/refactor/future.md) · [历史索引](docs/history.md)
 
 一个用 Rust、wgpu 和 winit 构建的桌面体素世界。**游戏模式**随玩家移动加载区块；**地形预览**一次性生成有边界的世界，适合从高处比较地貌、种子和采样精度。
 
@@ -264,7 +264,7 @@ F3 面板会同时显示生成页半径与方块半径（如 `DETAIL 16CH/256B  
 - **地图**：`--algorithm natural` 使用自然地形；`--algorithm generation-lod` 用于对比远景稀疏生成与近景细化。`--map occlusion-test` 是固定的遮挡测试场，不用于浏览随机地貌。`maps` 命令列出所有可选项。
 - **记录**：默认只在内存中保留曲线。加 `--metrics` 会直接显示图表，并将同一批每秒样本写入 `metrics/`；隐藏图表不影响记录。可用 `MC_METRICS_DIR` 更改输出目录。CSV 表头前的 `# key=value` 行记录环境、分辨率、FOV、线程、画质和材质绑定摘要；每秒行同时给出逐帧样本算出的 P50/P95/P99，以及队列深度、最老任务等待、丢弃、缓存命中、上传字节和内存/显存估算；流式与建网预算另列在 `stream_in_flight`、`reserved_bytes`、`deferred_backpressure`、`mesh_in_flight`、`mesh_reserved_bytes`、`pending_uploads` 等列。GPU 时间戳不可用时写 `-1`，后处理耗时单独列在 `gpu_post_ms` 并计入 `gpu_total_ms`。游戏设置保存在启动目录的 `settings.json`。材质加载日志会列出有效资源包路径、绑定面数和回退原因。
 - **源码入口**：[气候场与群系权重](crates/mc-terrain/src/terrain/climate.rs)、[群系剖面与局部特征](crates/mc-terrain/src/terrain/biomes.rs)、[曲线原语](crates/mc-terrain/src/terrain/density.rs)、[三维密度场](crates/mc-terrain/src/terrain/volume.rs)、[洞穴、空岛与植被](crates/mc-terrain/src/terrain.rs)、[区块网格](src/world/mesher.rs)、[后处理与接触遮蔽](src/render/post.rs)、[预览渲染 LOD](src/render/cluster/preview.rs)。
-- **地形调参**见[地貌与植被参数](src/world/terrain/biomes/tuning.rs)。气候阈值在 `climate.rs`，三维扰动在 `volume.rs`。各参数的作用和缓存版本见[群系设计](docs/refactor/biomes.md)。
+- **地形调参**见[地貌与植被参数](crates/mc-terrain/src/terrain/biomes/tuning.rs)。气候阈值在 `climate.rs`，三维扰动在 `volume.rs`。各参数的作用和缓存版本见[群系设计](docs/refactor/biomes.md)。
 
 ## 用 Rerun 快速验证地形生成
 

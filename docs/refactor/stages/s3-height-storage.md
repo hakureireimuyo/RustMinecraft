@@ -1,10 +1,12 @@
 # S3 世界高度、生成与存档
 
+**历史方案** · [历史索引](../../history.md) · [当前进度](../progress.md)
+
 [路线图](../../world-render-refactor.md) · [验收与交付](../acceptance.md) · [技术参考](../references.md)
 
 前置阅读 [S2](s2-sections.md)。本阶段交付目标为验证 512/1024/2048 高度、存档和缓存隔离。
 
-1. 从 [terrain](../../../src/world/terrain.rs)、[volume](../../../src/world/terrain/volume.rs)、[features](../../../src/world/terrain/features.rs) 开始分离地貌参数与世界边界。二维高度和群系按水平页共享。三维密度只评估有可能生成内容的纵向带，按需分配层缓存。审查 `CHUNK_SIZE_Y / GRID + 1` 一类定长数组及线程栈。保留原始噪声坐标、采样相位、树冠跨页生成和种子确定性。
+1. 从 [terrain](../../../src/world/terrain.rs)、[volume](../../../crates/mc-terrain/src/terrain/volume.rs)、[features](../../../crates/mc-terrain/src/terrain/features.rs) 开始分离地貌参数与世界边界。二维高度和群系按水平页共享。三维密度只评估有可能生成内容的纵向带，按需分配层缓存。审查 `CHUNK_SIZE_Y / GRID + 1` 一类定长数组及线程栈。保留原始噪声坐标、采样相位、树冠跨页生成和种子确定性。
 2. 在 512 配置验证一致性后再跑 1024、2048。扩大合法 Y 范围与调整地貌振幅各自提交。用专门场景覆盖高空岛、深井、顶层树冠、不同高度的洞口。检查出生点、碰撞、出界查询、预览相机、阴影深度、可见包围盒、导出以及 `max_y` 语义。
 3. 先在内部测试参数中试验高度。若向玩家暴露世界高度，写入 [WorldSpec](../../../src/world/spec.rs) 的版本化世界参数，建议 `height: u16`，校验允许值。同步 `new/set/show/open`、[launch](../../../src/launch.rs)、固定场景限制、[bake](../../../src/world/bake.rs) 和 [viz](../../../src/world/viz.rs)。旧世界的 512 高度与原地貌参数须可恢复。
 4. [区域缓存](../../../src/world/store.rs) 为 32×32 生成页，4 KiB 扇区，v1 长度项 `u16`。对 2048 高交替薄层构造大于 65535 字节的合法记录，验证长度与偏移计算。审查 [surface](../../../src/world/surface.rs) 的累计 `u32` 偏移及 `coarse_columns` 的 `u16` 偏移。采用检查转换，在必要处扩宽。若升级区域长度到 `u32`，两张 1024 项表加 8 字节头共 8200 字节，头部至少 3 个扇区，重新推导所有偏移。

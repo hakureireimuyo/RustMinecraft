@@ -1,5 +1,7 @@
 # S3 世界高度、生成与存档记录
 
+**历史记录** · [历史索引](../../history.md) · [当前进度](../progress.md)
+
 [路线图](../../world-render-refactor.md) · [S3 任务](../stages/s3-height-storage.md) · [S2 记录](s2-results.md)
 
 执行日期：2026-12-14。前置提交：`a5021fb`（S2 文档结论）。

@@ -1,5 +1,7 @@
 # S4 异步流式、局部建网和背压
 
+**历史方案** · [历史索引](../../history.md) · [当前进度](../progress.md)
+
 [路线图](../../world-render-refactor.md) · [验收与交付](../acceptance.md) · [技术参考](../references.md)
 
 前置阅读 [S3](s3-height-storage.md)、[S3.5](s3-5-vegetation.md)。本阶段交付目标为调度地形、生态和网格任务，限制内存与延迟。

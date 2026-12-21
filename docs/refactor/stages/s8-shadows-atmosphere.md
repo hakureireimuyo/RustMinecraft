@@ -1,5 +1,7 @@
 # S8 级联阴影与大气透视
 
+**历史方案** · [历史索引](../../history.md) · [当前进度](../progress.md)
+
 [路线图](../../world-render-refactor.md) · [验收与交付](../acceptance.md) · [技术参考](../references.md)
 
 前置阅读 [S3](s3-height-storage.md)、[S5](s5-terrain-lod.md)、[S6](s6-gpu.md)、[S7](s7-materials.md)。本阶段交付目标为分级更新阴影并统一天空和远景散射。

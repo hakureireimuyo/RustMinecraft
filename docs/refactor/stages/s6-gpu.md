@@ -1,5 +1,7 @@
 # S6 共享 GPU 缓冲与可见性
 
+**历史方案** · [历史索引](../../history.md) · [当前进度](../progress.md)
+
 [路线图](../../world-render-refactor.md) · [验收与交付](../acceptance.md) · [技术参考](../references.md)
 
 前置阅读 [S5](s5-terrain-lod.md)。本阶段交付目标为共享缓冲并验证可见性与资源回收。

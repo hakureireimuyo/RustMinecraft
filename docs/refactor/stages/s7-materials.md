@@ -1,5 +1,7 @@
 # S7 材质绘制和纹理过滤
 
+**历史方案** · [历史索引](../../history.md) · [当前进度](../progress.md)
+
 [路线图](../../world-render-refactor.md) · [验收与交付](../acceptance.md) · [技术参考](../references.md)
 
 前置阅读 [S0](s0-baseline.md)、[S3.5](s3-5-vegetation.md)、[S5](s5-terrain-lod.md)。纹理过滤可在 S0 后独立开始，植被合成依赖 S3.5 与 S5。本阶段交付目标为过滤贴图、混合宏观材质与植被覆盖。
