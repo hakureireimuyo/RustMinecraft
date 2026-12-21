@@ -48,11 +48,10 @@ impl ViewApp {
         }
         let common = &self.invocation.common;
         let kind = self.invocation.kind();
+        let title =
+            format!("space-lab | {kind} | move mouse look | wheel zoom | R reset | Esc quit");
         let attributes = Window::default_attributes()
-            .with_title(format!(
-                "space-lab | {} | move mouse look | wheel zoom | N random | R reset | Esc quit",
-                kind.name()
-            ))
+            .with_title(&title)
             .with_inner_size(LogicalSize::new(
                 f64::from(common.width),
                 f64::from(common.height),
@@ -84,26 +83,20 @@ impl ViewApp {
         config.format = format;
         config.present_mode = wgpu::PresentMode::AutoVsync;
         surface.configure(&gpu.device, &config);
-        let base_time = self.invocation.experiment.time_seconds();
-        let time_rate = self.invocation.experiment.time_rate();
-        let mut space = self
-            .invocation
-            .experiment
-            .clone()
-            .create(&gpu, format, common)?;
+        let mut space = self.invocation.experiment.create(&gpu, format, common)?;
         space.resize(&gpu, config.width, config.height);
         log::info!("{}", space.summary());
-        log::info!("view controls: move-mouse=look wheel=zoom N=random R=reset Esc=quit");
+        let title = format!("{title}{}", space.extra_controls());
+        window.set_title(&title);
+        log::info!("{title}");
         let initial_camera = space.camera();
         self.state = Some(RunningView {
             window,
             surface,
             config,
             gpu,
-            time_rate,
             space,
             initial_camera,
-            base_time,
             started: Instant::now(),
             cursor: None,
         });
@@ -145,10 +138,8 @@ impl ApplicationHandler for ViewApp {
                     match code {
                         KeyCode::Escape => event_loop.exit(),
                         KeyCode::KeyR => *state.space.camera_mut() = state.initial_camera,
-                        KeyCode::KeyN => {
-                            if state.space.randomize() {
-                                log::info!("randomized: {}", state.space.summary());
-                            }
+                        _ if state.space.key_pressed(code) => {
+                            log::info!("{}", state.space.summary())
                         }
                         _ => {}
                     }
@@ -192,10 +183,8 @@ struct RunningView {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     gpu: Gpu,
-    time_rate: f32,
     space: Box<dyn Space>,
     initial_camera: OrbitCamera,
-    base_time: f32,
     started: Instant,
     cursor: Option<PhysicalPosition<f64>>,
 }
@@ -220,15 +209,9 @@ impl RunningView {
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
         let elapsed_seconds = self.started.elapsed().as_secs_f32();
-        let time_seconds = if self.time_rate == 0.0 {
-            self.base_time
-        } else {
-            (self.base_time + elapsed_seconds * self.time_rate).rem_euclid(86_400.0)
-        };
         let space_frame = SpaceFrame {
             viewport: [self.config.width, self.config.height],
             camera: self.space.camera(),
-            time_seconds,
             elapsed_seconds,
         };
         self.space.update(&self.gpu, &space_frame);

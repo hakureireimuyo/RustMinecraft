@@ -17,18 +17,14 @@ pub fn capture(invocation: &Invocation) -> Result<CaptureReport, String> {
     let started = Instant::now();
     let width = invocation.common.width;
     let height = invocation.common.height;
-    let time_seconds = invocation.experiment.time_seconds();
     let gpu = Gpu::headless()?;
-    let mut space =
-        invocation
-            .experiment
-            .clone()
-            .create(&gpu, HEADLESS_FORMAT, &invocation.common)?;
+    let mut space = invocation
+        .experiment
+        .create(&gpu, HEADLESS_FORMAT, &invocation.common)?;
     space.resize(&gpu, width, height);
     let frame = SpaceFrame {
         viewport: [width, height],
         camera: space.camera(),
-        time_seconds,
         elapsed_seconds: 0.0,
     };
     space.update(&gpu, &frame);

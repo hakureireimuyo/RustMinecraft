@@ -6,7 +6,7 @@
 
 两种模式都使用 CPU 线程池并行生成区块。游戏模式按由近到远的顺序分批加载，每批之间检查帧预算；线程数不改变同一种子的地形。需要限制线程数时，可在启动前设置 `RAYON_NUM_THREADS`。
 
-需要以最少假设快速验证天空、地形或其他表现算法时，使用独立的 [space-lab](labs/space-lab/README.md)。它从同一工作区运行，但只依赖通用 GPU/窗口基础库，拥有自己的实验算法、着色器、相机和离屏捕获，不依赖 `mc-terrain` 或任何游戏运行时代码。
+研究单个表现问题时，先看 [Space Lab 的对照方法与回归流程](labs/space-lab/README.md)。运行 `cargo run --locked -p space-lab -- list` 可列出独立的地形、天空和远云实验。要核对实际世界的生成规则，使用 [mc-terrain](crates/mc-terrain/README.md) 和游戏预览。验证远云回归时开启增强光照。
 
 默认使用经典光照，按方块朝向和昼夜亮度显示材质原色，使用方形日月与透明水面。云层、雾、大气透视、实时阴影、视差、PBR 和泛光仅在增强模式下生效。按 **F7** 或在 Esc 暂停菜单的 **LIGHTING** 一行切换 `CLASSIC` / `ENHANCED`，选择会保存。截图对照可设置 `MC_LIGHTING=classic` 或 `MC_LIGHTING=enhanced`。
 
@@ -263,7 +263,7 @@ F3 面板会同时显示生成页半径与方块半径（如 `DETAIL 16CH/256B  
 - **中层云诊断**：`MC_CLOUD_DEBUG=fragments|smooth|volumes` 可单独观察某一云类及其云影，`MC_CLOUD_DEBUG=shadow` 隐藏云体只观察地面投影。`capture perf` 输出 GPU 分 pass 耗时与固定时长帧率；`capture clouds` 输出规范云体、可见实例、阴影重建时间及射线测试/命中数。
 - **地图**：`--algorithm natural` 使用自然地形；`--algorithm generation-lod` 用于对比远景稀疏生成与近景细化。`--map occlusion-test` 是固定的遮挡测试场，不用于浏览随机地貌。`maps` 命令列出所有可选项。
 - **记录**：默认只在内存中保留曲线。加 `--metrics` 会直接显示图表，并将同一批每秒样本写入 `metrics/`；隐藏图表不影响记录。可用 `MC_METRICS_DIR` 更改输出目录。CSV 表头前的 `# key=value` 行记录环境、分辨率、FOV、线程、画质和材质绑定摘要；每秒行同时给出逐帧样本算出的 P50/P95/P99，以及队列深度、最老任务等待、丢弃、缓存命中、上传字节和内存/显存估算；流式与建网预算另列在 `stream_in_flight`、`reserved_bytes`、`deferred_backpressure`、`mesh_in_flight`、`mesh_reserved_bytes`、`pending_uploads` 等列。GPU 时间戳不可用时写 `-1`，后处理耗时单独列在 `gpu_post_ms` 并计入 `gpu_total_ms`。游戏设置保存在启动目录的 `settings.json`。材质加载日志会列出有效资源包路径、绑定面数和回退原因。
-- **源码入口**：[气候场与群系权重](src/world/terrain/climate.rs)、[群系剖面与局部特征](src/world/terrain/biomes.rs)、[曲线原语](src/world/terrain/density.rs)、[三维密度场](src/world/terrain/volume.rs)、[洞穴、空岛与植被](src/world/terrain.rs)、[区块网格](src/world/mesher.rs)、[后处理与接触遮蔽](src/render/post.rs)、[预览渲染 LOD](src/render/cluster/preview.rs)。
+- **源码入口**：[气候场与群系权重](crates/mc-terrain/src/terrain/climate.rs)、[群系剖面与局部特征](crates/mc-terrain/src/terrain/biomes.rs)、[曲线原语](crates/mc-terrain/src/terrain/density.rs)、[三维密度场](crates/mc-terrain/src/terrain/volume.rs)、[洞穴、空岛与植被](crates/mc-terrain/src/terrain.rs)、[区块网格](src/world/mesher.rs)、[后处理与接触遮蔽](src/render/post.rs)、[预览渲染 LOD](src/render/cluster/preview.rs)。
 - **地形调参**见[地貌与植被参数](src/world/terrain/biomes/tuning.rs)。气候阈值在 `climate.rs`，三维扰动在 `volume.rs`。各参数的作用和缓存版本见[群系设计](docs/refactor/biomes.md)。
 
 ## 用 Rerun 快速验证地形生成

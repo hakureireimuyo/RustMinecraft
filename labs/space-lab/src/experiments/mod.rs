@@ -1,69 +1,96 @@
+mod arguments;
 pub mod far_cloud;
 pub mod skybox;
 pub mod terrain;
 
-mod arguments;
-
 use crate::gpu::Gpu;
-use crate::space::{CommonOptions, Space, SpaceKind};
+use crate::space::{CommonOptions, Space};
+use std::{fmt, str::FromStr};
 
-/// Each variant owns all assumptions and inputs of one experiment.
-#[derive(Clone, Debug, PartialEq)]
-pub enum ExperimentConfig {
-    Skybox(skybox::SkyboxConfig),
-    FarCloud(far_cloud::FarCloudConfig),
-    Terrain(terrain::TerrainConfig),
+// Keep the parsed config typed and make the CLI and factory exhaustive by construction.
+macro_rules! register {
+    ($($module:ident => $kind:ident($config:ident)),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum SpaceKind { $($kind),+ }
+
+        #[derive(Clone, Debug, PartialEq)]
+        pub enum ExperimentConfig { $($kind($module::$config)),+ }
+
+        impl SpaceKind {
+            pub const ALL: &'static [Self] = &[$(Self::$kind),+];
+
+            pub const fn name(self) -> &'static str {
+                match self { $(Self::$kind => $module::NAME),+ }
+            }
+
+            pub const fn description(self) -> &'static str {
+                match self { $(Self::$kind => $module::DESCRIPTION),+ }
+            }
+
+            pub fn help(self) -> &'static str {
+                match self { $(Self::$kind => $module::HELP),+ }
+            }
+        }
+
+        pub fn parse(kind: SpaceKind, args: &[String]) -> Result<ExperimentConfig, String> {
+            match kind {
+                $(SpaceKind::$kind => $module::$config::parse(args).map(ExperimentConfig::$kind)),+
+            }
+        }
+
+        impl ExperimentConfig {
+            pub fn kind(&self) -> SpaceKind {
+                match self { $(Self::$kind(_) => SpaceKind::$kind),+ }
+            }
+
+            pub fn create(&self, gpu: &Gpu, format: wgpu::TextureFormat, common: &CommonOptions)
+                -> Result<Box<dyn Space>, String>
+            {
+                match self { $(Self::$kind(config) => config.create(gpu, format, common)),+ }
+            }
+        }
+    };
 }
 
-impl ExperimentConfig {
-    pub fn kind(&self) -> SpaceKind {
-        match self {
-            Self::Skybox(_) => SpaceKind::Skybox,
-            Self::FarCloud(_) => SpaceKind::FarCloud,
-            Self::Terrain(_) => SpaceKind::Terrain,
-        }
-    }
+register! {
+    skybox => Skybox(SkyboxConfig),
+    far_cloud => FarCloud(FarCloudConfig),
+    terrain => Terrain(TerrainConfig),
+}
 
-    pub fn time_seconds(&self) -> f32 {
-        match self {
-            Self::Skybox(config) => config.time_seconds,
-            Self::FarCloud(_) => 0.0,
-            // Terrain uses a fixed key light; the clock is not an input to the experiment.
-            Self::Terrain(_) => 0.0,
-        }
-    }
-
-    pub fn time_rate(&self) -> f32 {
-        match self {
-            Self::Skybox(_) => 180.0,
-            Self::FarCloud(_) | Self::Terrain(_) => 0.0,
-        }
-    }
-
-    pub fn create(
-        self,
-        gpu: &Gpu,
-        format: wgpu::TextureFormat,
-        common: &CommonOptions,
-    ) -> Result<Box<dyn Space>, String> {
-        match self {
-            Self::Skybox(config) => Ok(Box::new(skybox::SkyboxSpace::new(gpu, format, &config))),
-            Self::FarCloud(config) => Ok(Box::new(far_cloud::FarCloudSpace::new(
-                gpu, format, &config,
-            ))),
-            Self::Terrain(config) => Ok(Box::new(terrain::TerrainSpace::new(
-                gpu, format, common, &config,
-            )?)),
-        }
+impl fmt::Display for SpaceKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
     }
 }
 
-pub fn parse(kind: SpaceKind, args: &[String]) -> Result<ExperimentConfig, String> {
-    match kind {
-        SpaceKind::Skybox => skybox::SkyboxConfig::parse(args).map(ExperimentConfig::Skybox),
-        SpaceKind::FarCloud => {
-            far_cloud::FarCloudConfig::parse(args).map(ExperimentConfig::FarCloud)
+impl FromStr for SpaceKind {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|kind| kind.name().eq_ignore_ascii_case(value))
+            .ok_or_else(|| {
+                let names: Vec<_> = Self::ALL.iter().copied().map(Self::name).collect();
+                format!("未知实验 `{value}`；可用实验：{}", names.join("、"))
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn space_names_parse_without_changing_the_registry() {
+        for &kind in SpaceKind::ALL {
+            let config = parse(kind, &[]).unwrap();
+            assert_eq!(config.kind(), kind);
+            assert!(kind.help().contains(kind.name()));
+            assert_eq!(kind.name().parse::<SpaceKind>().unwrap(), kind);
         }
-        SpaceKind::Terrain => terrain::TerrainConfig::parse(args).map(ExperimentConfig::Terrain),
+        assert!("missing".parse::<SpaceKind>().is_err());
     }
 }

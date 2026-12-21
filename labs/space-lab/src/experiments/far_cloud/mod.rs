@@ -7,9 +7,14 @@ use glam::Vec3;
 use super::arguments;
 use crate::camera::OrbitCamera;
 use crate::gpu::Gpu;
-use crate::space::{Space, SpaceFrame};
+use crate::space::{CommonOptions, Space, SpaceFrame};
 
 static RANDOM_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+pub(super) const NAME: &str = "far-cloud";
+pub(super) const DESCRIPTION: &str = "极远地平线云系：暖亮云冠、冷色虚化暗部与大气融合";
+pub(super) const HELP: &str = "  far-cloud --seed --haze --warmth --detail --exposure --yaw --pitch --distance --fov --target（view 按 N 换种子）
+    space-lab capture far-cloud --seed 7 --haze 1.0 --warmth 1.0";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct FarCloudConfig {
@@ -43,6 +48,15 @@ impl Default for FarCloudConfig {
 }
 
 impl FarCloudConfig {
+    pub(super) fn create(
+        &self,
+        gpu: &Gpu,
+        format: wgpu::TextureFormat,
+        _common: &CommonOptions,
+    ) -> Result<Box<dyn Space>, String> {
+        Ok(Box::new(FarCloudSpace::new(gpu, format, self)))
+    }
+
     pub fn parse(args: &[String]) -> Result<Self, String> {
         let mut config = Self::default();
         for (flag, value) in arguments::pairs(args)? {
@@ -196,7 +210,14 @@ impl Space for FarCloudSpace {
             (self.camera.fov_y * ((-scroll * 0.0018) as f32).exp()).clamp(10.0, 110.0);
     }
 
-    fn randomize(&mut self) -> bool {
+    fn extra_controls(&self) -> &'static str {
+        " | N random"
+    }
+
+    fn key_pressed(&mut self, key: winit::keyboard::KeyCode) -> bool {
+        if key != winit::keyboard::KeyCode::KeyN {
+            return false;
+        }
         self.seed_value = random_seed();
         self.seed = seed_uniforms(self.seed_value);
         true
@@ -304,5 +325,20 @@ mod tests {
         let first = random_seed();
         let second = random_seed();
         assert_ne!(first, second);
+    }
+
+    #[test]
+    fn cli_options() {
+        use crate::cli::{Command, parse};
+        use crate::experiments::ExperimentConfig;
+        let Command::Capture(invocation) = parse(["capture", "far-cloud", "--seed", "91"]).unwrap()
+        else {
+            panic!("expected capture");
+        };
+        let ExperimentConfig::FarCloud(config) = invocation.experiment else {
+            panic!("expected far-cloud");
+        };
+        assert_eq!(config.seed, 91);
+        assert!(parse(["capture", "far-cloud", "--time", "12"]).is_err());
     }
 }

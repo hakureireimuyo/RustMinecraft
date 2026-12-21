@@ -4,7 +4,7 @@ use glam::Vec3;
 use super::arguments;
 use crate::camera::OrbitCamera;
 use crate::gpu::Gpu;
-use crate::space::{Space, SpaceFrame};
+use crate::space::{CommonOptions, Space, SpaceFrame};
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -14,6 +14,11 @@ struct SkyUniform {
     up: [f32; 4],
     view: [f32; 4],
 }
+
+pub(super) const NAME: &str = "skybox";
+pub(super) const DESCRIPTION: &str = "程序化天空穹顶：只验证方向映射、太阳、昼夜与星空";
+pub(super) const HELP: &str = "  skybox --time --yaw --pitch --distance --fov --target
+    space-lab capture skybox --time 30600 --yaw 58 --pitch -20";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SkyboxConfig {
@@ -39,6 +44,15 @@ impl Default for SkyboxConfig {
 }
 
 impl SkyboxConfig {
+    pub(super) fn create(
+        &self,
+        gpu: &Gpu,
+        format: wgpu::TextureFormat,
+        _common: &CommonOptions,
+    ) -> Result<Box<dyn Space>, String> {
+        Ok(Box::new(SkyboxSpace::new(gpu, format, self)))
+    }
+
     pub fn parse(args: &[String]) -> Result<Self, String> {
         let mut config = Self::default();
         for (flag, value) in arguments::pairs(args)? {
@@ -67,6 +81,7 @@ pub struct SkyboxSpace {
     bind_group: wgpu::BindGroup,
     uniform: wgpu::Buffer,
     camera: OrbitCamera,
+    start_time: f32,
     last_time: f32,
 }
 
@@ -135,27 +150,20 @@ impl SkyboxSpace {
             cache: None,
         });
 
-        let mut camera = OrbitCamera::new(
+        let camera = OrbitCamera::new(
             Vec3::from_array(config.target),
             config.distance,
             config.yaw,
             config.pitch,
             config.fov,
         );
-        arguments::apply_camera(
-            &mut camera,
-            Some(config.yaw),
-            Some(config.pitch),
-            Some(config.distance),
-            Some(config.fov),
-            Some(config.target),
-        );
         Self {
             pipeline,
             bind_group,
             uniform,
             camera,
-            last_time: config.time_seconds,
+            start_time: config.time_seconds,
+            last_time: sky_time(config.time_seconds, 0.0),
         }
     }
 }
@@ -192,7 +200,7 @@ impl Space for SkyboxSpace {
             view: [
                 (frame.camera.fov_y.to_radians() * 0.5).tan(),
                 aspect,
-                frame.time_seconds.rem_euclid(86_400.0),
+                sky_time(self.start_time, frame.elapsed_seconds),
                 1.05,
             ],
         };
@@ -226,5 +234,37 @@ impl Space for SkyboxSpace {
             "space=skybox algorithm=ray_mapped_procedural_dome time={:.1}s yaw={:.1} pitch={:.1} fov={:.1}",
             self.last_time, self.camera.yaw, self.camera.pitch, self.camera.fov_y
         )
+    }
+}
+
+fn sky_time(start: f32, elapsed: f32) -> f32 {
+    (start + elapsed * 180.0).rem_euclid(86_400.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_options() {
+        use crate::cli::{Command, parse};
+        use crate::experiments::ExperimentConfig;
+        let command = parse(["view", "skybox", "--time", "64800", "--pitch", "-12"]).unwrap();
+        let Command::View(invocation) = command else {
+            panic!("expected view");
+        };
+        let ExperimentConfig::Skybox(config) = invocation.experiment else {
+            panic!("expected skybox config");
+        };
+        assert_eq!(config.time_seconds, 64_800.0);
+        assert_eq!(config.pitch, -12.0);
+        assert!(parse(["capture", "skybox", "--ridge", "0.5"]).is_err());
+        assert!(parse(["capture", "skybox", "--fov", "2"]).is_err());
+    }
+
+    #[test]
+    fn capture_uses_start_time_and_view_wraps_at_sunrise() {
+        assert_eq!(sky_time(64800.0, 0.0), 64800.0);
+        assert_eq!(sky_time(86300.0, 1.0), 80.0);
     }
 }

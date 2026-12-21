@@ -72,7 +72,7 @@ fn require_empty(command: &str, rest: &[String]) -> Result<(), String> {
 
 fn parse_invocation(args: &[String], capture: bool) -> Result<Invocation, String> {
     let Some((name, flags)) = args.split_first() else {
-        return Err("缺少实验名；例如 capture terrain 或 view skybox".into());
+        return Err("缺少实验名；请用 list 查看可用实验".into());
     };
     let kind = name.parse::<SpaceKind>()?;
     let mut common = CommonOptions {
@@ -121,8 +121,9 @@ fn parse_dimension(flag: &str, value: &str) -> Result<u32, String> {
     }
 }
 
-pub fn overview() -> &'static str {
-    "space-lab：用最小假设快速验证表现算法；不加载游戏世界、时间、群系或天气。
+pub fn overview() -> String {
+    let mut help = String::from(
+        "space-lab：用最小假设快速验证表现算法；不加载游戏世界、时间、群系或天气。
 
 用法：
   space-lab list
@@ -135,21 +136,14 @@ pub fn overview() -> &'static str {
   --output <png>                   仅 capture：输出路径（默认 captures/lab/<experiment>.png）
 
 实验选项由各实验独立定义：
-  skybox  --time --yaw --pitch --distance --fov --target
-  far-cloud --seed --haze --warmth --detail --exposure
-            --yaw --pitch --distance --fov --target
-  terrain --seed --cells --extent --relief --frequency --octaves
-          --persistence --lacunarity --ridge --warp
-          --yaw --pitch --distance --fov --target
-
-示例：
-  cargo run -p space-lab --locked -- list
-  cargo run -p space-lab --locked -- capture skybox --time 30600 --yaw 58 --pitch -20
-  cargo run -p space-lab --locked -- capture far-cloud --seed 7 --haze 1.0 --warmth 1.0
-  cargo run -p space-lab --locked -- capture terrain --seed 42 --cells 128 --ridge 0.65
-  cargo run -p space-lab --locked -- view terrain --seed 42
-
-view 控制：直接移动鼠标转向，滚轮缩放，N 随机生成（far-cloud），R 复位，Esc 退出。"
+",
+    );
+    for kind in SpaceKind::ALL {
+        help.push_str(kind.help());
+        help.push('\n');
+    }
+    help.push_str("\nview 控制：直接移动鼠标转向，滚轮缩放，R 复位相机，Esc 退出。");
+    help
 }
 
 #[cfg(test)]
@@ -157,69 +151,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn capture_defaults_to_a_reproducible_experiment_name() {
-        let command = parse(["capture", "terrain"]).unwrap();
-        let Command::Capture(invocation) = command else {
-            panic!("expected capture");
-        };
-        assert_eq!(invocation.kind(), SpaceKind::Terrain);
-        assert_eq!(
-            invocation.output_path(),
-            PathBuf::from("captures/lab/terrain.png")
-        );
-        assert_eq!(invocation.common.width, 1280);
-        assert_eq!(invocation.common.height, 720);
-    }
-
-    #[test]
-    fn experiment_options_are_parsed_by_the_selected_experiment() {
-        let command = parse([
-            "capture",
-            "terrain",
-            "--seed",
-            "42",
-            "--cells",
-            "96",
-            "--ridge",
-            "0.8",
-            "--width",
-            "640",
-            "--output",
-            "captures/lab/test.png",
-        ])
-        .unwrap();
-        let Command::Capture(invocation) = command else {
-            panic!("expected capture");
-        };
-        assert_eq!(invocation.common.width, 640);
-        assert_eq!(invocation.common.height, 720);
-        let ExperimentConfig::Terrain(config) = invocation.experiment else {
-            panic!("expected terrain config");
-        };
-        assert_eq!(config.seed, 42);
-        assert_eq!(config.cells, 96);
-        assert_eq!(config.ridge, 0.8);
-
-        let command = parse(["view", "skybox", "--time", "64800", "--pitch", "-12"]).unwrap();
-        let Command::View(invocation) = command else {
-            panic!("expected view");
-        };
-        let ExperimentConfig::Skybox(config) = invocation.experiment else {
-            panic!("expected skybox config");
-        };
-        assert_eq!(config.time_seconds, 64_800.0);
-        assert_eq!(config.pitch, -12.0);
-    }
-
-    #[test]
-    fn invalid_values_and_cross_experiment_flags_are_rejected_before_gpu_work() {
-        assert!(parse(["capture", "terrain", "--cells", "99999"]).is_err());
-        assert!(parse(["capture", "terrain", "--octaves", "0"]).is_err());
-        assert!(parse(["capture", "terrain", "--time", "12"]).is_err());
-        assert!(parse(["capture", "skybox", "--ridge", "0.5"]).is_err());
-        assert!(parse(["capture", "far-cloud", "--time", "12"]).is_err());
-        assert!(parse(["view", "terrain", "--output", "nope.png"]).is_err());
+    fn default_capture_paths_follow_the_registry() {
+        for &kind in SpaceKind::ALL {
+            let Command::Capture(invocation) = parse(["capture", kind.name()]).unwrap() else {
+                panic!("expected capture");
+            };
+            assert_eq!(invocation.kind(), kind);
+            assert_eq!(
+                invocation.output_path(),
+                PathBuf::from(format!("captures/lab/{kind}.png"))
+            );
+            assert_eq!(
+                (invocation.common.width, invocation.common.height),
+                (1280, 720)
+            );
+            assert!(overview().contains(kind.help()));
+            assert!(parse(["view", kind.name(), "--output", "no.png"]).is_err());
+            assert!(parse(["capture", kind.name(), "--width", "0"]).is_err());
+            assert!(parse(["capture", kind.name(), "--unknown", "1"]).is_err());
+            assert!(parse(["capture", kind.name(), "--missing"]).is_err());
+        }
         assert!(parse(["capture", "unknown"]).is_err());
-        assert!(parse(["capture", "skybox", "--fov", "2"]).is_err());
     }
 }

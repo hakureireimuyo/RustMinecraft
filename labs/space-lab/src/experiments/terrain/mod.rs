@@ -20,6 +20,11 @@ const CLEAR_COLOR: wgpu::Color = wgpu::Color {
 const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 2] =
     wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3];
 
+pub(super) const NAME: &str = "terrain";
+pub(super) const DESCRIPTION: &str = "独立高度场实验：固定光照，只让频率、脊线与域扭曲等假设变化";
+pub(super) const HELP: &str = "  terrain --seed --cells --extent --relief --frequency --octaves --persistence --lacunarity --ridge --warp --yaw --pitch --distance --fov --target
+    space-lab capture terrain --seed 42 --cells 128 --ridge 0.65";
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct TerrainConfig {
     pub seed: u32,
@@ -62,6 +67,15 @@ impl Default for TerrainConfig {
 }
 
 impl TerrainConfig {
+    pub(super) fn create(
+        &self,
+        gpu: &Gpu,
+        format: wgpu::TextureFormat,
+        common: &CommonOptions,
+    ) -> Result<Box<dyn Space>, String> {
+        Ok(Box::new(TerrainSpace::new(gpu, format, common, self)?))
+    }
+
     pub fn parse(args: &[String]) -> Result<Self, String> {
         let mut config = Self::default();
         for (flag, value) in arguments::pairs(args)? {
@@ -174,7 +188,7 @@ impl TerrainSpace {
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("space-lab-terrain-shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../terrain.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(include_str!("terrain.wgsl").into()),
         });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("space-lab-terrain-pipeline"),
@@ -329,13 +343,16 @@ impl Space for TerrainSpace {
 
     fn summary(&self) -> String {
         format!(
-            "{} target_format={:?} yaw={:.1} pitch={:.1} distance={:.1} fov={:.1}",
+            "{} target_format={:?} yaw={:.1} pitch={:.1} distance={:.1} fov={:.1} target={},{},{}",
             self.stats_summary,
             self.target_format,
             self.camera.yaw,
             self.camera.pitch,
             self.camera.distance,
-            self.camera.fov_y
+            self.camera.fov_y,
+            self.camera.target.x,
+            self.camera.target.y,
+            self.camera.target.z
         )
     }
 }
@@ -357,4 +374,43 @@ fn create_depth_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Te
             view_formats: &[],
         })
         .create_view(&wgpu::TextureViewDescriptor::default())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn cli_options() {
+        use crate::cli::{Command, parse};
+        use crate::experiments::ExperimentConfig;
+        let command = parse([
+            "capture",
+            "terrain",
+            "--seed",
+            "42",
+            "--cells",
+            "96",
+            "--ridge",
+            "0.8",
+            "--width",
+            "640",
+            "--output",
+            "captures/lab/test.png",
+        ])
+        .unwrap();
+        let Command::Capture(invocation) = command else {
+            panic!("expected capture");
+        };
+        assert_eq!(invocation.common.width, 640);
+        assert_eq!(invocation.common.height, 720);
+        let ExperimentConfig::Terrain(config) = invocation.experiment else {
+            panic!("expected terrain config");
+        };
+        assert_eq!(config.seed, 42);
+        assert_eq!(config.cells, 96);
+        assert_eq!(config.ridge, 0.8);
+
+        assert!(parse(["capture", "terrain", "--cells", "99999"]).is_err());
+        assert!(parse(["capture", "terrain", "--octaves", "0"]).is_err());
+        assert!(parse(["capture", "terrain", "--time", "12"]).is_err());
+    }
 }

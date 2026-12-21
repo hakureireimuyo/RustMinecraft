@@ -1,16 +1,17 @@
 pub fn pairs(args: &[String]) -> Result<Vec<(&str, &str)>, String> {
-    if !args.len().is_multiple_of(2) {
+    let (pairs, remainder) = args.as_chunks::<2>();
+    if let [missing] = remainder {
         return Err(format!(
-            "实验选项必须成对出现 `--选项 值`；剩余参数：{}",
-            args.last().map(String::as_str).unwrap_or("")
+            "实验选项必须成对出现 `--选项 值`；剩余参数：{missing}"
         ));
     }
-    args.chunks_exact(2)
-        .map(|pair| {
-            if pair[0].starts_with("--") {
-                Ok((pair[0].as_str(), pair[1].as_str()))
+    pairs
+        .iter()
+        .map(|[flag, value]| {
+            if flag.starts_with("--") {
+                Ok((flag.as_str(), value.as_str()))
             } else {
-                Err(format!("实验选项必须以 `--` 开头，收到 `{}`", pair[0]))
+                Err(format!("实验选项必须以 `--` 开头，收到 `{flag}`"))
             }
         })
         .collect()
