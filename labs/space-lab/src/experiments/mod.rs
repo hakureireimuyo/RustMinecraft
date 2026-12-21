@@ -1,4 +1,5 @@
 mod arguments;
+pub mod cloud_layer;
 pub mod far_cloud;
 pub mod skybox;
 pub mod terrain;
@@ -55,6 +56,7 @@ macro_rules! register {
 register! {
     skybox => Skybox(SkyboxConfig),
     far_cloud => FarCloud(FarCloudConfig),
+    cloud_layer => CloudLayer(CloudLayerConfig),
     terrain => Terrain(TerrainConfig),
 }
 

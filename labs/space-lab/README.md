@@ -7,6 +7,7 @@
 | 山脊混合怎样改变起伏 | [terrain](src/experiments/terrain/README.md) | 连续高度场、固定光源，省略区块与群系 |
 | 观察方向和太阳时刻怎样影响天空 | [skybox](src/experiments/skybox/README.md) | 简化太阳轨迹，省略天气与云 |
 | 地平线积云如何表现体积和边缘光 | [far-cloud](src/experiments/far_cloud/README.md) | 三处局部云团、固定光向与海天背景 |
+| 穿层积分能否形成连续的全景体积云层 | [cloud-layer](src/experiments/cloud_layer/README.md) | 固定层高、固定太阳、静态密度与海天背景 |
 
 要核对实际世界的生成结果，用 [mc-terrain](../../crates/mc-terrain/README.md) 的测试或[游戏预览与固定场景](../../README.md)。两个系统中的同名参数和种子各有定义，不能用实验截图作为游戏真值。
 
@@ -22,7 +23,7 @@ cargo run --locked -p space-lab -- capture terrain --width 640 --height 360 --ou
 - `view` 用鼠标移动转向，滚轮缩放，`R` 复位相机，`Esc` 退出。专属按键由实验声明。窗口适合寻找机位，正式对照用 `capture` 固定画面。
 - `capture` 使用 GPU 离屏绘制一帧，经过时间为零。默认写入 `captures/lab/<实验名>.png`，同名文件会被覆盖。A、B 两组请分别传 `--output`。路径相对当前工作目录。
 - `--width` 和 `--height` 默认 1280 × 720，各取 1 至 8192。截图单位为像素，窗口初始尺寸为逻辑单位。高 DPI 下应记录实际截图尺寸。
-- 当前三个实验都接受角度制的 `--yaw`、`--pitch`（−85 至 85）、`--fov`（垂直视场角 10 至 140）、`--distance`（0.1 至 10000）和 `--target x,y,z`。相机从目标外侧朝向目标，负 pitch 表示仰视。各实验的默认值和有效变量见各自说明。
+- 当前所有实验都接受角度制的 `--yaw`、`--pitch`（−85 至 85）、`--fov`（垂直视场角 10 至 140）、`--distance`（0.1 至 10000）和 `--target x,y,z`。相机从目标外侧朝向目标，负 pitch 表示仰视。各实验的默认值和有效变量见各自说明。
 
 ## 怎样做一次有结论的实验
 
