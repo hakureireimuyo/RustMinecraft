@@ -2,7 +2,6 @@
 //! 粗生成页与远景瓦片共享地面、洞穴减法和空岛包络。
 
 use std::collections::HashMap;
-use std::ops::Range;
 use std::sync::{Arc, Mutex};
 
 use crate::block::{self, BlockId};
@@ -16,20 +15,17 @@ pub use features::CavePolicy;
 use volume::Volume;
 
 mod biomes;
+mod cave;
 mod climate;
 mod density;
 pub mod features;
+mod island;
 mod volume;
 mod water;
 
-const GRID: usize = 4;
 pub const WORLD_SEED: u32 = 20261208;
 /// 地表连续岩层向三维密度扰动过渡的上下带宽（方块）。
 pub const DISTURBANCE_BAND: usize = volume::BAND;
-const GRID_X: usize = GENERATION_PAGE_X / GRID + 1;
-const GRID_Z: usize = GENERATION_PAGE_Z / GRID + 1;
-const ISLAND_GAP: usize = 14;
-const ISLAND_DETAIL: f32 = 8.0;
 pub const TREE_GRID: i32 = 9;
 pub const TREE_MARGIN: i32 = 6;
 
@@ -197,6 +193,7 @@ impl Terrain {
         surface
     }
 
+    /// 粗生成页与远景瓦片共用的简化列。调用方决定采样位置，步长 1 也不展开完整密度场。
     /// 返回竖井是否穿过地面及扰动岩层。空岛单独叠加。
     pub fn sample_far_column(
         &self,
@@ -209,122 +206,15 @@ impl Terrain {
         let height = info.height;
         spans.clear();
         push_span(spans, 0, height, info.surface);
-        let mut open = false;
-        if let Some(gap) =
-            features::cave_at_step(self.config.seed, wx, wz, height, info.cave_policy, step)
-        {
-            let shaft = gap.end == height;
-            carve(spans, gap);
-            if shaft && self.config.wobble {
-                self.append_shaft_roof(wx, wz, height, info.surface, spans);
-            }
-            open = shaft && spans.len() == 1;
-        }
+        let open = self.carve_sampled_cave(wx, wz, step, &info, spans);
         water::fill(spans, &info);
-        // 岛底间距以挖洞前的基准高度计算，避免岛体随洞底下沉。
-        if let Some((center, thickness, surface)) = self.island_envelope(wx, wz) {
-            let lo = ((center - thickness / 0.72).floor() as usize + 1)
-                .max(height + ISLAND_GAP)
-                .max(spans.last().unwrap().end as usize);
-            let hi = ((center + thickness / 1.5).ceil() as usize).min(self.config.height);
-            push_span(spans, lo, hi, surface);
-        }
+        self.append_sampled_island(wx, wz, height, spans);
         open
-    }
-
-    // 竖井只挖到基准高度。上方的扰动仍可能封住入口，按同一采样坐标检查。
-    fn append_shaft_roof(
-        &self,
-        wx: f32,
-        wz: f32,
-        height: usize,
-        surface: Surface,
-        spans: &mut Vec<SolidSpan>,
-    ) {
-        let (ox, oz) = ChunkPos::from_block(wx.floor() as i32, wz.floor() as i32).origin();
-        let mut volume = Volume::new(&self.noise, ox, oz, self.config.height);
-        let mut ranges = Vec::new();
-        volume.solid_ranges(
-            wx - ox as f32,
-            wz - oz as f32,
-            height as f32,
-            height,
-            (height + volume::BAND).min(self.config.height),
-            &mut ranges,
-        );
-        // 岩层只占一个摘要层，保留最低底面和最高顶面。
-        if let (Some(first), Some(last)) = (ranges.first(), ranges.last()) {
-            push_span(spans, first.start, last.end, surface);
-        }
-    }
-
-    fn island_envelope(&self, wx: f32, wz: f32) -> Option<(f32, f32, Surface)> {
-        let (cx, cz) = features::island_cell(wx, wz);
-        let surface = {
-            let cached = self
-                .island_cache
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner())
-                .get(&(cx, cz))
-                .copied();
-            match cached {
-                Some(value) => value,
-                None => {
-                    let value = self.compute_island_decision(cx, cz);
-                    self.island_cache
-                        .lock()
-                        .unwrap_or_else(|poison| poison.into_inner())
-                        .insert((cx, cz), value);
-                    value
-                }
-            }
-        }?;
-        let (center, thickness) = features::island(self.config.seed, wx, wz)?;
-        Some((center, thickness, surface))
-    }
-
-    fn compute_island_decision(&self, cx: i32, cz: i32) -> Option<Surface> {
-        let site = features::island_site(self.config.seed, cx, cz)?;
-        let surface = match climate::weights_with(
-            &self.noise,
-            site.center_x,
-            site.center_z,
-            self.config.biome,
-        )
-        .dominant()
-        .0
-        {
-            Biome::Alpine => Surface::Snow,
-            Biome::Steppe | Biome::Karst => Surface::DryGrass,
-            Biome::Plains | Biome::Forest | Biome::Marsh => Surface::Grass,
-            Biome::Desert | Biome::Volcanic | Biome::Badlands => return None,
-        };
-        let min_x = (site.center_x - site.radius_x).floor() as i32;
-        let max_x = (site.center_x + site.radius_x).ceil() as i32;
-        let min_z = (site.center_z - site.radius_z).floor() as i32;
-        let max_z = (site.center_z + site.radius_z).ceil() as i32;
-        for z in min_z..=max_z {
-            for x in min_x..=max_x {
-                let dx = (x as f32 - site.center_x) / site.radius_x;
-                let dz = (z as f32 - site.center_z) / site.radius_z;
-                if dx * dx + dz * dz >= 1.0 {
-                    continue;
-                }
-                let biome =
-                    climate::weights_with(&self.noise, x as f32, z as f32, self.config.biome)
-                        .dominant()
-                        .0;
-                if matches!(biome, Biome::Desert | Biome::Volcanic | Biome::Badlands) {
-                    return None;
-                }
-            }
-        }
-        Some(surface)
     }
 
     pub fn generate_surface(&self, pos: ChunkPos) -> SurfaceChunk {
         let (ox, oz) = pos.origin();
-        let mut field = DensityGrid::new(&self.noise, ox, oz, self.config.height);
+        let mut field = island::DensityGrid::new(&self.noise, ox, oz, self.config.height);
         let mut volume = self
             .config
             .wobble
@@ -340,53 +230,15 @@ impl Terrain {
                 let height = info.height;
                 spans.clear();
 
-                match volume.as_mut().filter(|_| info.water_level == 0) {
-                    // 高度场 ± BAND 之外必然实心/必然空气，只有这个带里按密度逐格判断。
-                    Some(volume) => {
-                        let lo = height.saturating_sub(volume::BAND);
-                        let hi = (height + volume::BAND).min(self.config.height);
-                        volume.solid_ranges(x as f32, z as f32, height as f32, lo, hi, &mut ranges);
-                        // Treat the continuous bedrock and its density band as one roof
-                        // before measuring how much cover remains above a cave.
-                        let top = ranges.len().saturating_sub(1);
-                        for (index, range) in ranges.iter().enumerate() {
-                            let surface = if index == top {
-                                info.surface
-                            } else {
-                                Surface::Bare
-                            };
-                            let start = if index == 0 { 0 } else { range.start };
-                            push_span(&mut spans, start, range.end, surface);
-                        }
-                    }
-                    None => push_span(&mut spans, 0, height, info.surface),
+                // 有水的列沿用水床高度，保证两条生成路径共用同一岸线。
+                if let Some(volume) = volume.as_mut().filter(|_| info.water_level == 0) {
+                    volume.append_ground([x, z], &info, self.config.height, &mut ranges, &mut spans);
+                } else {
+                    push_span(&mut spans, 0, height, info.surface);
                 }
-
-                let gap = features::cave(self.config.seed, wx, wz, height, info.cave_policy)
-                    .and_then(|gap| match info.cave_policy {
-                        CavePolicy::UndergroundOnly { min_cover } => {
-                            fit_underground_gap(&spans, gap, min_cover)
-                        }
-                        _ => Some(gap),
-                    });
-                if let Some(gap) = gap {
-                    carve(&mut spans, gap);
-                }
-
+                self.carve_exact_cave(wx, wz, &info, &mut spans);
                 water::fill(&mut spans, &info);
-                if let Some((center, thickness, island_surface)) = self.island_envelope(wx, wz) {
-                    island_spans(
-                        &mut field,
-                        x,
-                        z,
-                        height + ISLAND_GAP,
-                        center,
-                        thickness,
-                        island_surface,
-                        self.config.height,
-                        &mut spans,
-                    );
-                }
+                self.append_exact_island(&mut field, x, z, height, &mut spans);
                 self.append_tree_spans(&trees, ox + x as i32, oz + z as i32, &mut spans);
                 normalize_spans(&mut spans);
                 surface.push_column(&spans);
@@ -594,32 +446,6 @@ fn push_material_span(
     }
 }
 
-/// 从列区间里减掉一段（洞穴），上半段保留原来的材质与草地标记，下半段只是石头。
-fn carve(spans: &mut Vec<SolidSpan>, gap: std::ops::Range<usize>) {
-    let mut carved = Vec::with_capacity(spans.len() + 1);
-    for span in spans.iter().copied() {
-        let (start, end) = (span.start as usize, span.end as usize);
-        if end <= gap.start || start >= gap.end {
-            carved.push(span);
-            continue;
-        }
-        if start < gap.start {
-            carved.push(SolidSpan {
-                end: gap.start as u16,
-                surface: Surface::Bare,
-                ..span
-            });
-        }
-        if end > gap.end {
-            carved.push(SolidSpan {
-                start: gap.end as u16,
-                ..span
-            });
-        }
-    }
-    *spans = carved;
-}
-
 fn normalize_spans(spans: &mut Vec<SolidSpan>) {
     spans.sort_unstable_by_key(|span| (span.start, span.end, span.base, span.surface));
     let mut write = 0;
@@ -645,128 +471,6 @@ fn normalize_spans(spans: &mut Vec<SolidSpan>) {
         write += 1;
     }
     spans.truncate(write);
-}
-
-fn fit_underground_gap(
-    spans: &[SolidSpan],
-    mut gap: Range<usize>,
-    min_cover: usize,
-) -> Option<Range<usize>> {
-    let roof = spans
-        .iter()
-        .find(|span| span.start as usize <= gap.end && span.end as usize > gap.end)?;
-    let roof_end = roof.end as usize;
-    if roof_end.saturating_sub(gap.end) < min_cover {
-        gap.end = roof_end.saturating_sub(min_cover);
-    }
-    (gap.end > gap.start && gap.end >= roof.start as usize).then_some(gap)
-}
-
-fn island_spans(
-    field: &mut DensityGrid<'_>,
-    x: usize,
-    z: usize,
-    min_y: usize,
-    center: f32,
-    thickness: f32,
-    surface: Surface,
-    world_height: usize,
-    spans: &mut Vec<SolidSpan>,
-) {
-    // 上缘平缓、下缘向中心收拢；只采样密度可能为正的高度带。
-    let reach = thickness + ISLAND_DETAIL;
-    let lo = min_y.max((center - reach / 0.72).floor() as usize);
-    let hi = world_height.min((center + reach / 1.5).ceil() as usize + 1);
-    let mut start = None;
-    field.segments(x, z, lo, hi, |ys, a, b, y0| {
-        for y in ys {
-            let dy = y as f32 - center;
-            let taper = (dy * 1.5).max(-dy * 0.72);
-            let detail = mix(a[0], b[0], (y - y0) as f32 / GRID as f32);
-            if thickness + detail * ISLAND_DETAIL > taper {
-                start.get_or_insert(y);
-            } else if let Some(lo) = start.take() {
-                push_span(spans, lo, y, surface);
-            }
-        }
-    });
-    if let Some(lo) = start {
-        push_span(spans, lo, hi, surface);
-    }
-}
-
-type Layer = [[[f32; 2]; GRID_X]; GRID_Z];
-
-struct DensityGrid<'a> {
-    noise: &'a Perlin,
-    origin: (i32, i32),
-    layers: Vec<Option<Layer>>,
-}
-
-impl<'a> DensityGrid<'a> {
-    fn new(noise: &'a Perlin, ox: i32, oz: i32, height: usize) -> Self {
-        Self {
-            noise,
-            origin: (ox, oz),
-            layers: vec![None; height / GRID + 1],
-        }
-    }
-
-    fn sample(&mut self, x: usize, z: usize, level: usize) -> [f32; 2] {
-        // 网格对齐到世界坐标，相邻区块会独立算出相同的边缘网格点。
-        let layer = self.layers[level].get_or_insert_with(|| {
-            let y = (level * GRID) as f32;
-            std::array::from_fn(|z| {
-                std::array::from_fn(|x| {
-                    let wx = (self.origin.0 + (x * GRID) as i32) as f32;
-                    let wz = (self.origin.1 + (z * GRID) as i32) as f32;
-                    [
-                        self.noise
-                            .get3(wx * 0.025 + 11.3, y * 0.031 - 21.8, wz * 0.025 + 38.4),
-                        self.noise
-                            .get3(wx * 0.021 - 47.1, y * 0.037 + 63.7, wz * 0.021 - 14.2),
-                    ]
-                })
-            })
-        });
-        let (gx, gz) = (x / GRID, z / GRID);
-        let (tx, tz) = (
-            (x % GRID) as f32 / GRID as f32,
-            (z % GRID) as f32 / GRID as f32,
-        );
-        let (nx, nz) = ((gx + 1).min(GRID_X - 1), (gz + 1).min(GRID_Z - 1));
-        std::array::from_fn(|i| {
-            mix(
-                mix(layer[gz][gx][i], layer[gz][nx][i], tx),
-                mix(layer[nz][gx][i], layer[nz][nx][i], tx),
-                tz,
-            )
-        })
-    }
-
-    fn segments(
-        &mut self,
-        x: usize,
-        z: usize,
-        lo: usize,
-        hi: usize,
-        mut visit: impl FnMut(std::ops::Range<usize>, [f32; 2], [f32; 2], usize),
-    ) {
-        if lo >= hi {
-            return;
-        }
-        let mut a = self.sample(x, z, lo / GRID);
-        for y0 in (lo / GRID * GRID..hi).step_by(GRID) {
-            let b = self.sample(x, z, y0 / GRID + 1);
-            visit(lo.max(y0)..hi.min(y0 + GRID), a, b, y0);
-            a = b;
-        }
-    }
-}
-
-#[inline]
-fn mix(a: f32, b: f32, t: f32) -> f32 {
-    a + (b - a) * t
 }
 
 #[cfg(test)]

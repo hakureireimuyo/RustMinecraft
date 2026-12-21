@@ -90,6 +90,22 @@ fn far_caves_match_undisturbed_ground_and_preserve_island_layers() {
     assert!(island.len() >= 3 && island.last().unwrap().start > 300);
 }
 
+#[test]
+fn sampled_island_above_a_cave_survives_every_tile_step() {
+    let terrain = Terrain::new(TerrainConfig {
+        wobble: false,
+        ..TerrainConfig::from_seed(42)
+    });
+    // 固定世界采样点，只改变步长。实际粗网格可能错过该点。
+    let mut spans = Vec::new();
+    for level in 0..=crate::lod::TILE_MAX_LEVEL {
+        let step = crate::lod::tile_sample_step(level);
+        terrain.sample_far_column(23582.0, -21058.0, step, &mut spans);
+        let ranges: Vec<_> = spans.iter().map(|s| s.start..s.end).collect();
+        assert_eq!(ranges, [0..53, 57..99, 99..100, 374..401], "step={step}");
+    }
+}
+
 fn gap_at(terrain: &Terrain, x: i32, z: i32) -> Option<std::ops::Range<usize>> {
     let (height, policy) = terrain.relief(x as f32, z as f32);
     features::cave(terrain.config.seed, x as f32, z as f32, height, policy)

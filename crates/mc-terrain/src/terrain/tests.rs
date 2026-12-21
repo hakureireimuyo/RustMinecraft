@@ -59,6 +59,7 @@ fn biome_heights_and_transitions_are_continuous() {
 }
 
 use super::*;
+use super::island::ISLAND_GAP;
 use crate::block;
 #[test]
 fn mesa_has_two_cliffs_in_the_shared_ground_profile() {
@@ -506,21 +507,6 @@ fn lowlands_match_across_world_heights() {
                 );
             }
             assert_eq!(exact.get(0, height - 1, 0), block::AIR);
-        }
-    }
-}
-
-#[test]
-fn density_grid_agrees_at_negative_chunk_border() {
-    let noise = Perlin::new(19);
-    let mut left = DensityGrid::new(&noise, -16, -32, crate::units::DEFAULT_WORLD_HEIGHT);
-    let mut right = DensityGrid::new(&noise, 0, -32, crate::units::DEFAULT_WORLD_HEIGHT);
-    for level in [0, 7, 26, 45, 64] {
-        for z in 0..GENERATION_PAGE_Z {
-            assert_eq!(
-                left.sample(GENERATION_PAGE_X, z, level),
-                right.sample(0, z, level)
-            );
         }
     }
 }

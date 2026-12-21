@@ -76,6 +76,30 @@ impl<'a> Volume<'a> {
         self.origin
     }
 
+    /// 首段向下连接连续基岩，洞穴模块据此判断洞顶是否有足够覆土。
+    pub(super) fn append_ground(
+        &mut self,
+        [x, z]: [usize; 2],
+        info: &super::ReliefInfo,
+        world_height: usize,
+        ranges: &mut Vec<std::ops::Range<usize>>,
+        spans: &mut Vec<super::SolidSpan>,
+    ) {
+        let height = info.height;
+        let lo = height.saturating_sub(BAND);
+        let hi = (height + BAND).min(world_height);
+        self.solid_ranges(x as f32, z as f32, height as f32, lo, hi, ranges);
+        for (index, range) in ranges.iter().enumerate() {
+            let surface = if index + 1 == ranges.len() {
+                info.surface
+            } else {
+                super::Surface::Bare
+            };
+            let start = if index == 0 { 0 } else { range.start };
+            super::push_span(spans, start, range.end, surface);
+        }
+    }
+
     /// 扫描 `lo..hi`，把密度为正（实心）的连续区间追加到 `out`。
     ///
     /// 调用方给 `height ± BAND` 的范围即可：带底必然实心、带顶必然空气。

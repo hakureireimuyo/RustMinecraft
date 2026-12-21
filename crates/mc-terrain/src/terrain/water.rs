@@ -153,10 +153,14 @@ mod tests {
             assert_eq!(column[i - 1].end, water.start);
             assert!(water.start < water.end);
             assert!(terrain.plant_site(x as f32, z as f32).is_none());
-            for step in [1, 2, 4, 8] {
+            for step in [1, 2, 4, 8, 16, 32, 64, 128] {
                 let mut far = Vec::new();
                 terrain.sample_far_column(x as f32, z as f32, step, &mut far);
-                assert!(far.contains(&water));
+                let index = far.iter().position(|s| *s == water).unwrap();
+                let floor = far[index - 1];
+                assert_eq!(floor.surface, bed);
+                assert_eq!(floor.end, water.start);
+                assert!(floor.end - floor.start >= 12, "step={step} ({x},{z})");
             }
         }
     }
