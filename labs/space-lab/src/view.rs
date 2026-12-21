@@ -3,7 +3,7 @@ use std::time::Instant;
 
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
@@ -50,7 +50,7 @@ impl ViewApp {
         let kind = self.invocation.kind();
         let attributes = Window::default_attributes()
             .with_title(format!(
-                "space-lab | {} | drag orbit | wheel zoom | R reset | Esc quit",
+                "space-lab | {} | move mouse look | wheel zoom | N random | R reset | Esc quit",
                 kind.name()
             ))
             .with_inner_size(LogicalSize::new(
@@ -93,7 +93,7 @@ impl ViewApp {
             .create(&gpu, format, common)?;
         space.resize(&gpu, config.width, config.height);
         log::info!("{}", space.summary());
-        log::info!("view controls: drag=orbit wheel=zoom R=reset Esc=quit");
+        log::info!("view controls: move-mouse=look wheel=zoom N=random R=reset Esc=quit");
         let initial_camera = space.camera();
         self.state = Some(RunningView {
             window,
@@ -105,7 +105,6 @@ impl ViewApp {
             initial_camera,
             base_time,
             started: Instant::now(),
-            dragging: false,
             cursor: None,
         });
         Ok(())
@@ -146,20 +145,18 @@ impl ApplicationHandler for ViewApp {
                     match code {
                         KeyCode::Escape => event_loop.exit(),
                         KeyCode::KeyR => *state.space.camera_mut() = state.initial_camera,
+                        KeyCode::KeyN => {
+                            if state.space.randomize() {
+                                log::info!("randomized: {}", state.space.summary());
+                            }
+                        }
                         _ => {}
                     }
                 }
             }
-            WindowEvent::MouseInput {
-                state: button_state,
-                button: MouseButton::Left,
-                ..
-            } => state.dragging = button_state == ElementState::Pressed,
-            WindowEvent::Focused(false) => state.dragging = false,
+            WindowEvent::Focused(false) | WindowEvent::CursorLeft { .. } => state.cursor = None,
             WindowEvent::CursorMoved { position, .. } => {
-                if let Some(previous) = state.cursor
-                    && state.dragging
-                {
+                if let Some(previous) = state.cursor {
                     let delta_x = position.x - previous.x;
                     let delta_y = position.y - previous.y;
                     state.space.camera_mut().orbit(delta_x, delta_y);
@@ -171,7 +168,7 @@ impl ApplicationHandler for ViewApp {
                     MouseScrollDelta::LineDelta(_, y) => f64::from(y) * 120.0,
                     MouseScrollDelta::PixelDelta(position) => position.y,
                 };
-                state.space.camera_mut().zoom(scroll);
+                state.space.zoom(scroll);
             }
             WindowEvent::RedrawRequested => {
                 if let Err(error) = state.draw() {
@@ -200,7 +197,6 @@ struct RunningView {
     initial_camera: OrbitCamera,
     base_time: f32,
     started: Instant,
-    dragging: bool,
     cursor: Option<PhysicalPosition<f64>>,
 }
 

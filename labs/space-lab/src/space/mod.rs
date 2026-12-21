@@ -8,15 +8,17 @@ use crate::gpu::Gpu;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpaceKind {
     Skybox,
+    FarCloud,
     Terrain,
 }
 
 impl SpaceKind {
-    pub const ALL: [Self; 2] = [Self::Skybox, Self::Terrain];
+    pub const ALL: [Self; 3] = [Self::Skybox, Self::FarCloud, Self::Terrain];
 
     pub const fn name(self) -> &'static str {
         match self {
             Self::Skybox => "skybox",
+            Self::FarCloud => "far-cloud",
             Self::Terrain => "terrain",
         }
     }
@@ -24,6 +26,7 @@ impl SpaceKind {
     pub const fn description(self) -> &'static str {
         match self {
             Self::Skybox => "程序化天空穹顶：只验证方向映射、太阳、昼夜与星空",
+            Self::FarCloud => "极远地平线云系：暖亮云冠、冷色虚化暗部与大气融合",
             Self::Terrain => "独立高度场实验：固定光照，只让频率、脊线与域扭曲等假设变化",
         }
     }
@@ -71,6 +74,13 @@ pub trait Space {
     fn camera_mut(&mut self) -> &mut OrbitCamera;
     fn resize(&mut self, gpu: &Gpu, width: u32, height: u32);
     fn update(&mut self, _gpu: &Gpu, _frame: &SpaceFrame) {}
+    fn zoom(&mut self, scroll: f64) {
+        self.camera_mut().zoom(scroll);
+    }
+    /// Returns true when the visible experiment state changed.
+    fn randomize(&mut self) -> bool {
+        false
+    }
     fn render(
         &mut self,
         gpu: &Gpu,

@@ -171,6 +171,11 @@ impl Space for SkyboxSpace {
 
     fn resize(&mut self, _gpu: &Gpu, _width: u32, _height: u32) {}
 
+    fn zoom(&mut self, scroll: f64) {
+        self.camera.fov_y =
+            (self.camera.fov_y * ((-scroll * 0.0018) as f32).exp()).clamp(10.0, 110.0);
+    }
+
     fn render(
         &mut self,
         gpu: &Gpu,

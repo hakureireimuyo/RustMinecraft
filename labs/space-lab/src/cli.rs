@@ -136,6 +136,8 @@ pub fn overview() -> &'static str {
 
 实验选项由各实验独立定义：
   skybox  --time --yaw --pitch --distance --fov --target
+  far-cloud --seed --haze --warmth --detail --exposure
+            --yaw --pitch --distance --fov --target
   terrain --seed --cells --extent --relief --frequency --octaves
           --persistence --lacunarity --ridge --warp
           --yaw --pitch --distance --fov --target
@@ -143,10 +145,11 @@ pub fn overview() -> &'static str {
 示例：
   cargo run -p space-lab --locked -- list
   cargo run -p space-lab --locked -- capture skybox --time 30600 --yaw 58 --pitch -20
+  cargo run -p space-lab --locked -- capture far-cloud --seed 7 --haze 1.0 --warmth 1.0
   cargo run -p space-lab --locked -- capture terrain --seed 42 --cells 128 --ridge 0.65
   cargo run -p space-lab --locked -- view terrain --seed 42
 
-view 控制：左键拖动环绕，滚轮缩放，R 复位，Esc 退出。"
+view 控制：直接移动鼠标转向，滚轮缩放，N 随机生成（far-cloud），R 复位，Esc 退出。"
 }
 
 #[cfg(test)]
@@ -214,6 +217,7 @@ mod tests {
         assert!(parse(["capture", "terrain", "--octaves", "0"]).is_err());
         assert!(parse(["capture", "terrain", "--time", "12"]).is_err());
         assert!(parse(["capture", "skybox", "--ridge", "0.5"]).is_err());
+        assert!(parse(["capture", "far-cloud", "--time", "12"]).is_err());
         assert!(parse(["view", "terrain", "--output", "nope.png"]).is_err());
         assert!(parse(["capture", "unknown"]).is_err());
         assert!(parse(["capture", "skybox", "--fov", "2"]).is_err());
