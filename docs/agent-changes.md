@@ -6,6 +6,11 @@
 
 ## 2026-12-21
 
+### 调整远云环带的云冠轮廓与局部遮蔽
+
+- 仅改 `space-lab/far-cloud`，在原 48 格周期环带里平滑连接云底和云冠，以中心差分和两处邻域深度估算受光，透明度独立于太阳角。固定帧和限制见[实验记录](../labs/space-lab/src/experiments/far_cloud/README.md)。
+- `cargo test --locked --workspace --quiet` 通过 293 项、忽略 14 项，另行运行 `cargo test --locked -p space-lab --lib opposite_sun -- --ignored` 通过。实验包 fmt、Clippy 通过。RTX 5060 Vulkan 固定近景重复一致，宽幅与近景带外像素相较基线差值为零，视觉效果待判断。
+
 ### 将极远远云实验替换为低空周期环带与太阳方向受光 — `25fb45c`
 
 - 范围：仅 `labs/space-lab` 的 `far-cloud`（WGSL、配置与 uniform、CLI 说明、就近 README）及试验台索引；`far-cloud` 直接替换上一版三处局部云团与固定光向，生产云层、游戏运行时和 `cloud-layer` 均不涉及。

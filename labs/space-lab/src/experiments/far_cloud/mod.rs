@@ -352,6 +352,63 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires a headless GPU adapter"]
+    fn opposite_sun_azimuths_relight_both_sides_only_inside_the_band() {
+        use crate::cli::{Command, parse};
+
+        let render = |azimuth: &str| {
+            let path = std::env::temp_dir().join(format!("far-cloud-{}.png", std::process::id()));
+            let Command::Capture(invocation) = parse([
+                "capture",
+                "far-cloud",
+                "--seed",
+                "7",
+                "--width",
+                "320",
+                "--height",
+                "180",
+                "--pitch",
+                "-3",
+                "--fov",
+                "18",
+                "--sun-azimuth",
+                azimuth,
+                "--output",
+                path.to_str().unwrap(),
+            ])
+            .unwrap() else {
+                panic!("expected capture");
+            };
+            crate::capture::capture(&invocation).unwrap();
+            let frame = image::open(&path).unwrap().into_rgb8();
+            std::fs::remove_file(path).unwrap();
+            frame
+        };
+        let left = render("-146");
+        let right = render("146");
+        let mut brighter = 0;
+        let mut darker = 0;
+        let (sin_pitch, cos_pitch) = 3.0_f32.to_radians().sin_cos();
+        let scale = 9.0_f32.to_radians().tan() / 90.0;
+        for (x, y, pixel) in left.enumerate_pixels() {
+            let other = right.get_pixel(x, y);
+            let u = (x as f32 - 159.5) * scale;
+            let v = (89.5 - y as f32) * scale;
+            let ray_y = (sin_pitch + v * cos_pitch) / (1.0 + u * u + v * v).sqrt();
+            if !(0.25..=7.5).contains(&ray_y.asin().to_degrees()) {
+                assert_eq!(pixel, other, "background changed at ({x}, {y})");
+            }
+            let delta = i16::from(pixel[1]) - i16::from(other[1]);
+            brighter += usize::from(delta > 15);
+            darker += usize::from(delta < -15);
+        }
+        assert!(
+            brighter > 100 && darker > 100,
+            "{brighter} brighter, {darker} darker"
+        );
+    }
+
+    #[test]
     fn cli_options() {
         use crate::cli::{Command, parse};
         use crate::experiments::ExperimentConfig;

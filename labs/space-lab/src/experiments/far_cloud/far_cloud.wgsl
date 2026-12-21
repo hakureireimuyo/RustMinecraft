@@ -146,92 +146,86 @@ const BAND_BOTTOM_DEG: f32 = 0.25;
 const BAND_TOP_DEG: f32 = 7.50;
 const BAND_HEIGHT_DEG: f32 = 7.25;
 const RING_PERIOD: f32 = 48.0;
-const BAND_CELLS_Y: f32 = 1.0;
-const NORMAL_GAIN: f32 = 4.0;
+const CELL_DEG: f32 = 360.0 / RING_PERIOD;
 
-struct FieldSample {
-    potential: f32,
-    height: f32,
+// Positive inside. Blend the shoulders where two cloud domes overlap.
+fn join_dome(field: f32, point: vec2<f32>, radii: vec2<f32>) -> f32 {
+    let distance = (1.0 - length(point / radii)) * radii.y;
+    let overlap = max(0.32 - abs(field - distance), 0.0);
+    return max(field, distance) + overlap * overlap / (4.0 * 0.32);
 }
 
-fn seed_vector() -> vec2<f32> {
-    return cloud.seed.xy * vec2<f32>(137.1, 173.7)
+// Coordinates and relief depth are in degrees relative to the bottom of the band.
+fn relief(point: vec2<f32>) -> f32 {
+    let seed = cloud.seed.xy * vec2<f32>(137.1, 173.7)
         + cloud.seed.zw * vec2<f32>(43.9, 59.3);
+    let uv = point / CELL_DEG;
+    let warp = vec2<f32>(
+        periodic_fbm(uv * 3.0, RING_PERIOD * 3.0, 3, seed),
+        periodic_fbm(uv * 3.0, RING_PERIOD * 3.0, 3, seed.yx),
+    );
+    let p = point + warp * vec2<f32>(0.46, 0.32);
+    let cell = floor(p.x / CELL_DEG);
+    var field = -2.0;
+    for (var i = -1; i <= 1; i++) {
+        // Wrap only the identity. Positions must stay local across ?180?.
+        let index = cell + f32(i);
+        let key = seed + vec2<f32>(index - RING_PERIOD * floor(index / RING_PERIOD), 0.0);
+        let growth = hash21(key);
+        let shift = hash21(key + vec2<f32>(7.4, 2.1)) - 0.5;
+        let lean = hash21(key + vec2<f32>(3.7, 8.6)) - 0.5;
+        let x = p.x - (index + 0.5 + shift * 0.38) * CELL_DEG;
+        let base = 0.42 + 0.46 * hash21(key + vec2<f32>(13.1, 5.2));
+        let y = p.y - base;
+        let width = 1.15 + 3.65 * smoothstep(0.10, 0.68, growth);
+        let radius = 0.44 + 2.38 * growth * growth;
+        field = join_dome(field, vec2<f32>(x, y - 0.42), vec2<f32>(width, 0.68 + radius * 0.24));
+        field = join_dome(field, vec2<f32>(x - lean * width, y - radius * 0.94),
+            vec2<f32>(radius * 1.12, radius));
+        for (var j = 0; j < 4; j++) {
+            let random = hash21(key + vec2<f32>(21.3, f32(j) * 4.7));
+            let side = (f32(j) - 1.5) * 0.47;
+            let size = radius * (0.32 + random * 0.40);
+            let center = vec2<f32>(width * side, size * (0.65 + 0.65 * random));
+            field = join_dome(field, vec2<f32>(x, y) - center, vec2<f32>(1.24, 1.0) * size);
+        }
+    }
+    let erosion = periodic_fbm(uv * 12.0, RING_PERIOD * 12.0, 3, seed + vec2<f32>(5.2, 29.7));
+    return min(field + erosion * 0.16 * cloud.controls.z, min(p.y, BAND_HEIGHT_DEG - point.y));
 }
 
-fn field_at(azimuth_deg: f32, elevation_deg: f32) -> FieldSample {
-    let detail = clamp(cloud.controls.z, 0.0, 2.0);
-    let v = clamp((elevation_deg - BAND_BOTTOM_DEG) / BAND_HEIGHT_DEG, 0.0, 1.0);
-    let p = vec2<f32>(azimuth_deg / 360.0 * RING_PERIOD, v * BAND_CELLS_Y);
-    let offset = seed_vector();
-    let coarse = vec2<f32>(
-        periodic_fbm(p * 0.5, RING_PERIOD * 0.5, 3, offset + vec2<f32>(11.3, 7.7)),
-        periodic_fbm(p * 0.5, RING_PERIOD * 0.5, 3, offset + vec2<f32>(41.9, 23.1)),
-    );
-    let warped = p + vec2<f32>(coarse.x * 1.35, coarse.y * 0.42);
-
-    let broad = periodic_fbm(warped, RING_PERIOD, 2, offset + vec2<f32>(5.2, 29.7));
-    let medium = periodic_fbm(
-        warped * 2.0,
-        RING_PERIOD * 2.0,
-        3,
-        offset + vec2<f32>(57.1, 3.3),
-    );
-    let lobes = 1.0 - abs(periodic_fbm(
-        warped,
-        RING_PERIOD,
-        3,
-        offset + vec2<f32>(71.3, 17.9),
-    ));
-    let small = 1.0 - abs(periodic_fbm(
-        warped * 2.0,
-        RING_PERIOD * 2.0,
-        2,
-        offset + vec2<f32>(3.7, 61.1),
-    ));
-    let raw = broad * 0.64 + medium * 0.36 + (lobes - 0.62) * 0.44
-        + (small - 0.62) * 0.095 * detail;
-    // Lower slices carry more cloud mass; the upper part of the rectangle only
-    // receives occasional peaks and is faded out before the band boundary.
-    let vertical_bias = 0.16 - 0.34 * v - 0.05 * v * v;
-    let envelope = broad + vertical_bias;
-    let texture = raw * smoothstep(-0.06, 0.18, envelope);
-    let potential = texture + 0.98 * max(envelope, 0.0) - 0.08;
-    let height = raw + max(envelope, 0.0) * 0.34;
-    return FieldSample(potential, height);
+fn depth(field: f32) -> f32 {
+    return sqrt(2.0 * max(field, 0.0));
 }
 
-fn volume_normal(azimuth_deg: f32, elevation_deg: f32, height: f32) -> vec3<f32> {
-    // A finite difference of the band height gives the local relief. The
-    // basis below maps that relief onto the same distant sphere as the ray.
-    let epsilon = 0.10;
-    let dx = (field_at(azimuth_deg + epsilon, elevation_deg).height - height) / epsilon;
-    let dy = (field_at(azimuth_deg, elevation_deg + epsilon).height - height) / epsilon;
-    let azimuth = azimuth_deg * DEG_TO_RAD;
-    let elevation = elevation_deg * DEG_TO_RAD;
+fn cloud_light(point: vec2<f32>, direction: vec3<f32>, field: f32) -> f32 {
+    let azimuth = point.x * DEG_TO_RAD;
     let east = vec3<f32>(cos(azimuth), 0.0, sin(azimuth));
-    let north = vec3<f32>(
-        -sin(azimuth) * sin(elevation),
-        cos(elevation),
-        cos(azimuth) * sin(elevation),
-    );
-    let direction = vec3<f32>(
-        sin(azimuth) * cos(elevation),
-        sin(elevation),
-        -cos(azimuth) * cos(elevation),
-    );
-    return normalize(-direction - (east * dx + north * dy) * NORMAL_GAIN);
-}
-
-fn wrapped_light(normal: vec3<f32>) -> f32 {
-    let azimuth = cloud.light.x;
-    let elevation = cloud.light.y;
+    let north = cross(east, direction);
     let sun = vec3<f32>(
-        sin(azimuth) * cos(elevation),
-        sin(elevation),
-        -cos(azimuth) * cos(elevation),
+        sin(cloud.light.x) * cos(cloud.light.y),
+        sin(cloud.light.y),
+        -cos(cloud.light.x) * cos(cloud.light.y),
     );
-    return clamp((dot(normal, sun) + 0.16) / 1.22, 0.0, 1.0);
+    let local = vec3<f32>(dot(sun, east), dot(sun, north), -dot(sun, direction));
+    let dx = vec2<f32>(0.12, 0.0);
+    let dy = dx.yx;
+    let slope = vec2<f32>(
+        depth(relief(point + dx)) - depth(relief(point - dx)),
+        depth(relief(point + dy)) - depth(relief(point - dy)),
+    ) / (2.0 * dx.x);
+    let normal = normalize(vec3<f32>(-slope, 1.0));
+    let diffuse = clamp((dot(normal, local) + 0.28) / 1.28, 0.0, 1.0);
+
+    // Compare two nearby crests with the height of the light ray above the band.
+    var shadow = 0.0;
+    for (var t = 0.55; t < 2.0; t *= 3.0) {
+        let blocker = depth(relief(point + local.xy * t));
+        let clearance = blocker - depth(field) - local.z * t;
+        shadow = max(shadow, smoothstep(0.02, 0.52, min(blocker, clearance)));
+    }
+    let rim = (1.0 - smoothstep(0.0, 0.48, field)) * max(-local.z, 0.0);
+    return 0.10 + (0.90 * diffuse + 0.54 * rim) * (1.0 - 0.68 * shadow);
 }
 
 fn cloud_palette(light: f32, warmth: f32) -> vec3<f32> {
@@ -281,18 +275,17 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
     let elevation_deg = asin(clamp(direction.y, -1.0, 1.0)) * RAD_TO_DEG;
     // Everything outside the rectangle is sky: the band bounds the cloud height.
     if (elevation_deg > BAND_BOTTOM_DEG && elevation_deg < BAND_TOP_DEG) {
-        let sample = field_at(azimuth_deg, elevation_deg);
-        let normal = volume_normal(azimuth_deg, elevation_deg, sample.height);
-        let light = wrapped_light(normal);
-        let raw = cloud_palette(light, cloud.controls.y);
-        let cloud_color = atmospheric_blend(raw, sky, light, 0.42, 0.050);
-        let lit = smoothstep(0.24, 0.80, light);
-        let softness = mix(0.105, 0.031, lit);
-        let coverage_edge = smoothstep(-softness, softness, sample.potential);
-        let v = (elevation_deg - BAND_BOTTOM_DEG) / BAND_HEIGHT_DEG;
-        let band_window = smoothstep(0.0, 0.10, v) * (1.0 - smoothstep(0.66, 1.0, v));
-        let alpha = coverage_edge * band_window * mix(0.76, 1.0, lit);
-        color = mix(color, cloud_color, alpha);
+        let point = vec2<f32>(azimuth_deg, elevation_deg - BAND_BOTTOM_DEG);
+        let field = relief(point);
+        if (field > -0.08) {
+            let light = cloud_light(point, direction, field);
+            let raw = cloud_palette(light, cloud.controls.y);
+            let cloud_color = atmospheric_blend(raw, sky, light, 0.42, 0.050);
+            let v = point.y / BAND_HEIGHT_DEG;
+            let window = smoothstep(0.0, 0.10, v) * (1.0 - smoothstep(0.82, 1.0, v));
+            let alpha = smoothstep(-0.08, 0.32, field) * window;
+            color = mix(color, cloud_color, alpha);
+        }
     }
 
     color = clamp(color * cloud.controls.w, vec3<f32>(0.0), vec3<f32>(1.0));
