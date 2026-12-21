@@ -12,10 +12,9 @@ use crate::space::{CommonOptions, Space, SpaceFrame};
 static RANDOM_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 pub(super) const NAME: &str = "far-cloud";
-pub(super) const DESCRIPTION: &str = "三层远云：低空云系、半球卷积云与分层日照";
-pub(super) const HELP: &str = "  far-cloud --seed --layer all|1|2|3|low --sun-azimuth --sun-elevation --haze --warmth --detail --exposure --yaw --pitch --distance --fov --target（view 按 N 换种子）
-    从远到近依次为第一层高云、第二层远处低云、第三层较近低云。all 合成三层，low 合成第二、三层。
-    太阳仰角 −6° 至 85°，试用 --sun-elevation -2.5 观察第一层先受光。
+pub(super) const DESCRIPTION: &str = "极远低空体积云：同一片云的三层纵深与受光";
+pub(super) const HELP: &str = "  far-cloud --seed --layer all|1|2|3|1+3 --sun-azimuth --sun-elevation --haze --warmth --detail --exposure --yaw --pitch --distance --fov --target（view 按 N 换种子）
+    第一层最远，第二层为云体中段，第三层最近。用 1+3 和 all 对照第二层的作用。
     space-lab capture far-cloud --seed 7 --sun-azimuth -146 --sun-elevation 42";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -24,7 +23,7 @@ enum Layer {
     First,
     Second,
     Third,
-    Low,
+    WithoutMiddle,
 }
 
 impl Layer {
@@ -34,7 +33,7 @@ impl Layer {
             Self::First => "1",
             Self::Second => "2",
             Self::Third => "3",
-            Self::Low => "low",
+            Self::WithoutMiddle => "1+3",
         }
     }
 
@@ -44,7 +43,7 @@ impl Layer {
             Self::First => [1.0, 0.0, 0.0, 0.0],
             Self::Second => [0.0, 1.0, 0.0, 0.0],
             Self::Third => [0.0, 0.0, 1.0, 0.0],
-            Self::Low => [0.0, 1.0, 1.0, 0.0],
+            Self::WithoutMiddle => [1.0, 0.0, 1.0, 0.0],
         }
     }
 }
@@ -107,10 +106,10 @@ impl FarCloudConfig {
                         "1" => Layer::First,
                         "2" => Layer::Second,
                         "3" => Layer::Third,
-                        "low" => Layer::Low,
+                        "1+3" => Layer::WithoutMiddle,
                         _ => {
                             return Err(format!(
-                                "--layer 收到 {value}，请用 1、2、3（从远到近）、low（第二、三层）或 all（全部）"
+                                "--layer 收到 {value}，请用 1、2、3（从远到近）、1+3（去掉中层）或 all（全部）"
                             ));
                         }
                     }
@@ -119,7 +118,7 @@ impl FarCloudConfig {
                     config.sun_azimuth = arguments::ranged_f32(flag, value, -180.0, 180.0)?
                 }
                 "--sun-elevation" => {
-                    config.sun_elevation = arguments::ranged_f32(flag, value, -6.0, 85.0)?
+                    config.sun_elevation = arguments::ranged_f32(flag, value, 3.0, 85.0)?
                 }
                 "--haze" => config.haze = arguments::ranged_f32(flag, value, 0.0, 1.5)?,
                 "--warmth" => config.warmth = arguments::ranged_f32(flag, value, 0.0, 2.0)?,
@@ -340,7 +339,7 @@ impl Space for FarCloudSpace {
 
     fn summary(&self) -> String {
         format!(
-            "experiment=far-cloud hypothesis=distant_cloud_shells layer={} seed={} layer1=hemisphere low_elevation=0.25..7.50 layer2_cells=96 layer3_cells=48 sun_azimuth={:.1} sun_elevation={:.1} haze={:.3} warmth={:.3} detail={:.3} exposure={:.3} yaw={:.1} pitch={:.1} fov={:.1}",
+            "experiment=far-cloud hypothesis=distant_cloud_shells layer={} seed={} band_elevation=0.25..7.50 ring_cells=48 depth_slices=3 sun_azimuth={:.1} sun_elevation={:.1} haze={:.3} warmth={:.3} detail={:.3} exposure={:.3} yaw={:.1} pitch={:.1} fov={:.1}",
             self.layer.name(),
             self.seed_value,
             self.sun_azimuth,
@@ -398,17 +397,11 @@ mod tests {
         assert_ne!(first, second);
     }
 
-    fn render_frame(
-        yaw: &str,
-        fov: &str,
-        azimuth: &str,
-        elevation: &str,
-        layer: &str,
-    ) -> image::RgbImage {
+    fn render_frame(yaw: &str, fov: &str, azimuth: &str, layer: &str) -> image::RgbImage {
         use crate::cli::{Command, parse};
 
         let path = std::env::temp_dir().join(format!(
-            "far-cloud-{}-{yaw}-{fov}-{azimuth}-{elevation}-{layer}.png",
+            "far-cloud-{}-{yaw}-{fov}-{azimuth}-{layer}.png",
             std::process::id()
         ));
         let Command::Capture(invocation) = parse([
@@ -430,8 +423,6 @@ mod tests {
             fov,
             "--sun-azimuth",
             azimuth,
-            "--sun-elevation",
-            elevation,
             "--output",
             path.to_str().unwrap(),
         ])
@@ -446,25 +437,10 @@ mod tests {
 
     #[test]
     #[ignore = "requires a headless GPU adapter"]
-    fn sunrise_lights_the_first_layer_before_the_second_and_third() {
-        // At these angles the fixed diagnostic background stays below 110 red.
-        let lit = |layer, elevation| {
-            let frame = render_frame("0", "60", "-146", elevation, layer);
-            frame.pixels().filter(|p| p[0] > 110).count() > 20
-        };
-        assert!(lit("1", "-2.5"));
-        assert!(!lit("low", "-2.5"));
-        assert!(lit("2", "-1.15"));
-        assert!(!lit("3", "-1.15"));
-        assert!(lit("3", "0"));
-    }
-
-    #[test]
-    #[ignore = "requires a headless GPU adapter"]
     fn cloud_shells_leave_open_sky_around_the_horizon() {
         // Each frame covers slightly more than 90 degrees horizontally.
         for yaw in ["0", "90", "180", "270"] {
-            let frame = render_frame(yaw, "60", "-146", "42", "low");
+            let frame = render_frame(yaw, "60", "-146", "all");
             let visible = (0..frame.width())
                 .filter(|&x| (0..frame.height()).any(|y| frame.get_pixel(x, y)[0] > 110))
                 .count();
@@ -474,32 +450,48 @@ mod tests {
 
     #[test]
     #[ignore = "requires a headless GPU adapter"]
-    fn third_layer_occludes_part_of_the_second() {
-        let third = render_frame("0", "18", "-146", "42", "3");
-        let second = render_frame("0", "18", "-146", "42", "2");
-        let low = render_frame("0", "18", "-146", "42", "low");
-        let mut covered = 0;
-        let mut exposed = 0;
-        for (x, y, pixel) in low.enumerate_pixels() {
+    fn middle_slice_fills_the_bank_while_both_faces_remain_visible() {
+        let render = |layer| render_frame("0", "18", "-146", layer);
+        let first = render("1");
+        let second = render("2");
+        let third = render("3");
+        let faces = render("1+3");
+        let all = render("all");
+        let mut rear_visible = 0;
+        let mut middle_over_rear = 0;
+        let mut front_over_middle = 0;
+        for (x, y, pixel) in all.enumerate_pixels() {
+            let rear = first.get_pixel(x, y);
+            let middle = second.get_pixel(x, y);
             let front = third.get_pixel(x, y);
-            let back = second.get_pixel(x, y);
-            // The diagnostic sky in this view has red below 110.
-            if back[0] > 110 && front[0].abs_diff(back[0]) > 10 {
-                covered += usize::from(front[0] > 110 && pixel == front);
-                exposed += usize::from(front[0] < 100 && pixel == back);
+            let without_middle = faces.get_pixel(x, y);
+            // Red above 110 excludes the diagnostic background in this view.
+            if rear[0] > 110 {
+                rear_visible += usize::from(pixel == rear && pixel == without_middle);
+                if middle[0] > 110 && pixel[0].abs_diff(without_middle[0]) > 10 {
+                    middle_over_rear += 1;
+                }
+            }
+            if front[0] > 110 && middle[0] > 110 && front[0].abs_diff(middle[0]) > 10 {
+                front_over_middle += usize::from(pixel == front && pixel == without_middle);
             }
         }
+        assert!(rear_visible > 20, "rear visible: {rear_visible}");
         assert!(
-            covered > 20 && exposed > 20,
-            "{covered} covered, {exposed} exposed"
+            middle_over_rear > 20,
+            "middle over rear: {middle_over_rear}"
+        );
+        assert!(
+            front_over_middle > 20,
+            "front over middle: {front_over_middle}"
         );
     }
 
     #[test]
     #[ignore = "requires a headless GPU adapter"]
     fn opposite_sun_azimuths_relight_both_sides_only_inside_the_band() {
-        let left = render_frame("0", "18", "-146", "42", "low");
-        let right = render_frame("0", "18", "146", "42", "low");
+        let left = render_frame("0", "18", "-146", "all");
+        let right = render_frame("0", "18", "146", "all");
         let mut brighter = 0;
         let mut darker = 0;
         let (sin_pitch, cos_pitch) = 3.0_f32.to_radians().sin_cos();
@@ -544,13 +536,20 @@ mod tests {
         };
         assert_eq!(config.seed, 91);
         assert_eq!(config.layer, Layer::All);
+        assert_eq!(
+            FarCloudConfig::parse(&["--layer".into(), "1+3".into()])
+                .unwrap()
+                .layer,
+            Layer::WithoutMiddle
+        );
+        assert!(parse(["capture", "far-cloud", "--layer", "low"]).is_err());
         assert!(parse(["capture", "far-cloud", "--layer", "bad"]).is_err());
         assert_eq!(config.sun_azimuth, 35.0);
         assert_eq!(config.sun_elevation, 28.0);
         assert_eq!(config.haze, FarCloudConfig::default().haze);
         assert!(parse(["capture", "far-cloud", "--sun-azimuth", "181"]).is_err());
-        assert!(parse(["capture", "far-cloud", "--sun-elevation", "-6"]).is_ok());
-        assert!(parse(["capture", "far-cloud", "--sun-elevation", "-6.1"]).is_err());
+        assert!(parse(["capture", "far-cloud", "--sun-elevation", "3"]).is_ok());
+        assert!(parse(["capture", "far-cloud", "--sun-elevation", "2.9"]).is_err());
         assert!(parse(["capture", "far-cloud", "--time", "12"]).is_err());
     }
 }

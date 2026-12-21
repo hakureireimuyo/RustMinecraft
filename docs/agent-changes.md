@@ -6,6 +6,11 @@
 
 ## 2026-12-22
 
+### 用同一片极远体积云的三个截面表现纵深
+
+- 限于 `space-lab/far-cloud`，撤下半球高云和分层日照。三层共享低空云系、云冠与太阳方向，第二层采样云体中段。新增 `--layer 1+3` 对照，详见[实验记录](../labs/space-lab/src/experiments/far_cloud/README.md)。
+- `cargo test --locked --workspace --quiet` 通过 293 项、忽略 16 项，另跑 `cargo test --locked -p space-lab --lib far_cloud -- --ignored` 三项通过。实验包 fmt 和 Clippy 通过。种子 7 近景开关第二层时 13423 个像素变化超过 8/255。三组种子全周最长连续可见云段为 43°–62.25°。
+
 ### 按从远到近的顺序合成三层远云并模拟日出分层受光
 
 - `space-lab/far-cloud` 默认合成三层。第一层最远，覆盖上半球；第二、三层沿用双层版本的较远和较近低云。`--layer 1|2|3|low|all` 分层对照，太阳仰角下限扩至 −6°。详见[实验记录](../labs/space-lab/src/experiments/far_cloud/README.md)。
