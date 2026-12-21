@@ -67,7 +67,8 @@ pub struct Timers {
 
 impl Timers {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, enabled: bool) -> Option<Self> {
-        let needed = wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES;
+        let needed =
+            wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES;
         if !enabled || !device.features().contains(needed) {
             return None;
         }
@@ -117,6 +118,20 @@ impl Timers {
             beginning_of_pass_write_index: Some(beginning_of_pass_write_index),
             end_of_pass_write_index: Some(end_of_pass_write_index),
         }
+    }
+
+    /// 地形与天空共享深度附件。将计时边界放在天空绘制前，避免为测量另开 pass。
+    pub fn scene_writes(&self) -> wgpu::RenderPassTimestampWrites<'_> {
+        wgpu::RenderPassTimestampWrites {
+            query_set: &self.query_set,
+            beginning_of_pass_write_index: Some(Span::Main.queries().0),
+            end_of_pass_write_index: Some(Span::Sky.queries().1),
+        }
+    }
+
+    pub fn begin_sky(&self, pass: &mut wgpu::RenderPass<'_>) {
+        pass.write_timestamp(&self.query_set, Span::Main.queries().1);
+        pass.write_timestamp(&self.query_set, Span::Sky.queries().0);
     }
 
     pub fn compute_writes(&self, span: Span) -> wgpu::ComputePassTimestampWrites<'_> {

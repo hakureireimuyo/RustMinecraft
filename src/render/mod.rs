@@ -51,7 +51,6 @@ pub(crate) use clock::DAY_CYCLE_SECONDS;
 pub(crate) use shadow::time_at_elevation;
 
 pub(crate) mod clock;
-pub(crate) mod cloud;
 mod cluster;
 pub(crate) use cluster::FrameCoverage;
 mod frame;
@@ -102,8 +101,6 @@ pub struct RenderStats {
     pub vegetation_upload_bytes: usize,
     pub vegetation_coverage_tiles: usize,
     pub vegetation_macro_tiles: usize,
-    /// 天空盒二维远景、近景云团 LOD 与云影缓存的最近一帧统计。
-    pub clouds: cloud::CloudStats,
 }
 
 /// 已烘焙几何的统计。`faces` 是贪心合并前的单位面数，`quads` 是合并后的四边形数，
@@ -153,8 +150,8 @@ pub struct RendererOptions {
     pub post: bool,
     /// 地形种子，驱动与生成器一致的宏观材质相位。
     pub terrain_seed: u32,
-    /// 中层云调试过滤，由启动配置从 `MC_CLOUD_DEBUG` 解析。
-    pub cloud_debug: cloud::CloudDebug,
+    /// 只控制天空盒云层，保留天气对雾和光照的影响。
+    pub show_clouds: bool,
 }
 
 /// 离屏渲染目标：`minecraft capture` 不创建窗口，直接画到这里再读回。
@@ -237,7 +234,7 @@ pub struct MemoryUsage {
     pub gpu_tile_bytes: u64,
 }
 
-// F7 切回经典时释放云层目标与整组级联阴影资源。
+// F7 切回经典时释放整组级联阴影资源。
 struct EnhancedLighting {
     shadow_views: [wgpu::TextureView; shadow::CASCADES],
     shadow_bind_group: wgpu::BindGroup,
@@ -250,7 +247,6 @@ impl EnhancedLighting {
         gpu: &GpuContext,
         pipelines: &ChunkPipelines,
         settings: &Settings,
-        clouds: &cloud::CloudSystem,
     ) -> Option<Self> {
         if !settings.enhanced_lighting {
             return None;
@@ -299,14 +295,6 @@ impl EnhancedLighting {
                     binding: 1,
                     resource: wgpu::BindingResource::Sampler(&shadow_sampler),
                 },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::TextureView(clouds.shadow_view()),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: wgpu::BindingResource::Sampler(clouds.shadow_sampler()),
-                },
             ],
         });
         let cascade_buffers: [wgpu::Buffer; shadow::CASCADES] = std::array::from_fn(|_| {
@@ -343,8 +331,7 @@ pub struct Renderer {
     material_gpu_bytes: u64,
     clock: clock::DayClock,
     weather: sky::Weather,
-    clouds: cloud::CloudSystem,
-    cloud_debug: cloud::CloudDebug,
+    show_clouds: bool,
     pub(crate) environment: crate::world::terrain::Environment,
     held_time: Option<f32>,
     pipelines: ChunkPipelines,
@@ -487,8 +474,7 @@ impl Renderer {
         let hiz = settings
             .hiz
             .then(|| hiz::HiZ::new(&gpu.device, &depth_view, (width, height)));
-        let clouds = cloud::CloudSystem::new(&gpu.device, options.terrain_seed);
-        let enhanced = EnhancedLighting::new(gpu, &pipelines, settings, &clouds);
+        let enhanced = EnhancedLighting::new(gpu, &pipelines, settings);
 
         let post = post::Post::new(
             &gpu.device,
@@ -514,8 +500,7 @@ impl Renderer {
             },
             held_time: None,
             weather: sky::Weather::default(),
-            clouds,
-            cloud_debug: options.cloud_debug,
+            show_clouds: options.show_clouds,
             environment: Default::default(),
             enhanced,
             pipelines,
@@ -804,7 +789,7 @@ impl Renderer {
             }
         }
         if self.settings.enhanced_lighting != settings.enhanced_lighting {
-            self.enhanced = EnhancedLighting::new(gpu, &self.pipelines, settings, &self.clouds);
+            self.enhanced = EnhancedLighting::new(gpu, &self.pipelines, settings);
             self.invalidate_shadows();
             self.weather = sky::Weather::default();
         }
@@ -867,8 +852,7 @@ impl Renderer {
             + msaa_bytes
             + post_bytes
             + self.hud.byte_size() as u64
-            + self.globals_buffer.size()
-            + self.clouds.gpu_bytes();
+            + self.globals_buffer.size();
         MemoryUsage {
             partial_clusters,
             retired_clusters,
@@ -933,12 +917,7 @@ impl Renderer {
         self.clock.restore_elapsed(seconds);
     }
 
-    pub(crate) fn update_weather(
-        &mut self,
-        _queue: &wgpu::Queue,
-        world: &crate::world::World,
-        eye: glam::Vec3,
-    ) {
+    pub(crate) fn update_weather(&mut self, world: &crate::world::World, eye: glam::Vec3) {
         let elapsed = self.clock.visual_elapsed();
         self.environment = world.environment(eye.x, eye.z, elapsed);
         if self.enhanced.is_some() {

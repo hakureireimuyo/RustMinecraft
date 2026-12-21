@@ -83,7 +83,7 @@ const COMMON: &str = "\
   MC_RESOURCE_PACK / MC_LIGHTING (classic 或 enhanced)
   MC_AERIAL_PERSPECTIVE (on / off；关闭所有距离雾与地平线大气透视)
   MC_ATMOSPHERE (auto / clear / overcast / mist / ground / fog / storm / off)
-  MC_CLOUD_DEBUG (clusters / backdrop / shadow / off)
+  MC_CLOUD_DEBUG (off 默认显示 / none 仅隐藏天空盒云层，保留天气)
 
 示例：
   minecraft new hills --seed 999 --algorithm generation-lod

@@ -14,6 +14,8 @@
 //! 阶段边界只是一组关键帧的采样位置：颜色、光强都在相邻关键帧之间用 smoothstep
 //! 插值，所以不会出现硬切换。清晨和黄昏共用同一套色板，区别只在高度角增减方向。
 
+mod cloud;
+
 use glam::Vec3;
 
 use super::shadow;
@@ -51,133 +53,13 @@ pub(super) fn aerial_perspective(air: Air) -> Option<AerialPerspective> {
     }
 }
 
-/// 一层方块云：基准海拔、成片覆盖率与整层高度跨度（方块）；中层跨度内包含各云类的云底与云顶。
-/// 高度从低到高固定为层云、积云、卷云；覆盖率为 0 表示这一层不存在。
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) struct CloudDeck {
-    pub base: f32,
-    pub coverage: f32,
-    pub thickness: f32,
-}
-
-impl CloudDeck {
-    pub fn packed(self) -> [f32; 4] {
-        [self.base, self.coverage, self.thickness, 0.0]
-    }
-}
-
 #[derive(Default)]
 pub(super) struct Weather {
     pub ground: f32,
     pub fog: f32,
     pub overcast: f32,
     pub rain: f32,
-    /// 低、中、高三层。自然条件下最多两层同时存在，且各自有独立云底和厚度。
-    pub clouds: [CloudDeck; 3],
-    /// 局地中层云谱：水汽、对流潜势、碎云倾向、平缓层状云倾向，均归一化到 0..1。
-    pub cloud_environment: [f32; 4],
-}
-
-/// 三层方块云的基准高度和高度跨度（方块）。中层在 720～1080 米间按云类决定云底与云顶。
-const CLOUD_DECKS: [(f32, f32); 3] = [(540.0, 30.0), (720.0, 360.0), (1120.0, 10.0)];
-
-/// 中层云统一高度带，供着色器与 CPU 云场模型共用。
-pub(super) const MID_CLOUD_BASE: f32 = 720.0;
-pub(super) const MID_CLOUD_BAND_LAYERS: i32 = 30;
-
-fn deck(layer: usize, coverage: f32) -> CloudDeck {
-    let (base, thickness) = CLOUD_DECKS[layer];
-    CloudDeck {
-        base,
-        coverage: coverage.clamp(0.0, 1.0),
-        thickness,
-    }
-}
-
-/// 由地表水汽、温度、地形高度、季节与移动锋面决定各高度云量。
-///
-/// - 低层：湿冷空气、辐射雾或降水形成的层云；
-/// - 中层：日间受热与水汽对流形成的积云，锋前增厚；
-/// - 高层：锋面抬升形成的薄卷云，常在降水到来前出现，随后被厚低云遮蔽。
-fn cloud_layers(
-    air: Air,
-    site: Environment,
-    phase: f32,
-    rain: f32,
-    wet: f32,
-    cool: f32,
-    winter_mist: f32,
-) -> [CloudDeck; 3] {
-    let (low, mid, high) = match air {
-        Air::Auto => {
-            let calm = 1.0 - smoothstep((site.front.abs() - 0.05) / 0.42);
-            let low_source = rain * 0.95
-                + wet * cool * (0.52 + 0.22 * calm)
-                + winter_mist * 0.30;
-            let mut low_coverage = smoothstep((low_source - 0.20) / 0.52);
-
-            // 自由大气的水汽不只来自当地土壤：把长期降雨和锋前抬升也算进对流潜势。
-            // 否则干暖的晴天会被误判成永远无云，而实际常见的疏积云来自上方水汽输送。
-            let moist = smoothstep(
-                (site.humidity + 0.16 * site.rainfall + 0.10 - 0.15) / 0.45,
-            );
-            let warm = smoothstep((site.temperature_c - 1.0) / 22.0);
-            let heating = smoothstep((phase.sin() + 0.10) / 0.80);
-            let mid_raw = moist
-                * (0.20 + 0.36 * warm * (0.48 + 0.52 * heating)
-                    + 0.08 * heating
-                    + 0.26 * site.front.max(0.0));
-            let mut mid_coverage = smoothstep((mid_raw - 0.12) / 0.46).min(0.92);
-
-            // 锋前冰晶云带：锋面指数从负值上升时先出现高层卷云，进入雨带后消退。
-            let cirrus_band = smoothstep((site.front + 0.02) / 0.24)
-                * (1.0 - smoothstep((site.front - 0.24) / 0.38));
-            let mut high_coverage =
-                cirrus_band * (0.16 + 0.24 * (1.0 - 0.55 * wet));
-
-            // 厚低云遮蔽高空，降水区上空很少还能同时看到中、高两层。
-            mid_coverage *= 1.0 - 0.55 * low_coverage;
-            high_coverage *= (1.0 - 0.90 * low_coverage) * (1.0 - 0.65 * rain);
-
-            // 三种高度同时达到可见覆盖率时，让最弱的一层退出，避免三层常驻。
-            if low_coverage > 0.04 && mid_coverage > 0.04 && high_coverage > 0.04 {
-                if low_coverage <= mid_coverage && low_coverage <= high_coverage {
-                    low_coverage = 0.0;
-                } else if mid_coverage <= high_coverage {
-                    mid_coverage = 0.0;
-                } else {
-                    high_coverage = 0.0;
-                }
-            }
-            (low_coverage, mid_coverage, high_coverage)
-        }
-        Air::Ground => (0.64, 0.0, 0.0),
-        Air::Clear => (0.0, 0.22, 0.0),
-        Air::Overcast => (0.86, 0.16, 0.0),
-        Air::Mist => (0.32, 0.0, 0.0),
-        Air::Fog => (0.0, 0.0, 0.0),
-        Air::Storm => (0.95, 0.12, 0.0),
-        Air::Off => (0.0, 0.0, 0.0),
-    };
-    [deck(0, low), deck(1, mid), deck(2, high)]
-}
-
-/// 把局地气候折算成中层各形态的生成权重：干热空气只能形成零碎薄云或稀疏平云，
-/// 只有同时具备水汽、温暖空气和锋面抬升的环境才容易发展出高厚体积云。
-fn cloud_environment(site: Environment) -> [f32; 4] {
-    let moisture = smoothstep((site.humidity + 0.16 * site.rainfall + 0.10 - 0.15) / 0.45);
-    let warmth = smoothstep((site.temperature_c - 1.0) / 22.0);
-    let lift = smoothstep((site.front + 0.12) / 0.50);
-    let rain_feed = smoothstep(site.rainfall / 0.80);
-    let convection = moisture * warmth * (0.45 + 0.55 * lift) * (0.65 + 0.35 * rain_feed);
-    let fragments = (1.05 - 0.45 * moisture) * (0.75 + 0.25 * (1.0 - warmth));
-    let layers = 0.25 + 0.65 * moisture * (0.55 + 0.45 * (1.0 - convection));
-    [
-        moisture,
-        convection.clamp(0.0, 1.0),
-        fragments.clamp(0.0, 1.0),
-        layers.clamp(0.0, 1.0),
-    ]
+    pub cloud_cover: f32,
 }
 
 pub(super) fn weather(air: Air, elapsed: f32, site: Environment) -> Weather {
@@ -214,14 +96,13 @@ pub(super) fn weather(air: Air, elapsed: f32, site: Environment) -> Weather {
         Air::Storm => (1.0, wet * 0.65),
         Air::Off => (0.0, 0.0),
     };
-    let clouds = cloud_layers(air, site, phase, rain, wet, cool, winter_mist);
+    let cloud_cover = cloud::coverage(air, site, phase, rain, wet, cool, winter_mist);
     Weather {
         ground,
         fog,
         overcast: overcast.max(fog),
         rain,
-        clouds,
-        cloud_environment: cloud_environment(site),
+        cloud_cover,
     }
 }
 
@@ -269,7 +150,7 @@ impl Phase {
 pub struct Atmosphere {
     pub altitude_deg: f32,
     pub phase: Phase,
-    /// 综合日照强度 0..1（云层、太阳光晕和旧参数共用）。
+    /// 综合日照强度 0..1。
     pub daylight: f32,
     pub sun_color: Vec3,
     /// 直射光强度；太阳落到地平线下为 0。
@@ -444,78 +325,6 @@ mod tests {
         assert!(clear.visibility > ground.visibility);
         assert!(ground.visibility > mist.visibility);
         assert!(mist.visibility > fog.visibility);
-    }
-
-    #[test]
-    fn natural_cloud_samples_vary_by_climate_and_never_stack_three_layers() {
-        use crate::world::{MapKind, World, terrain::TerrainConfig};
-        let mut seen_low = false;
-        let mut seen_mid = false;
-        let mut seen_high = false;
-        let mut seen_pair = false;
-        for seed in [0u32, 7, 42, 99, 20261208] {
-            let world = World::with_map(TerrainConfig::from_seed(seed), MapKind::Natural);
-            for seconds in [0.0f32, 5_760.0, 21_600.0, 33_600.0] {
-                let site = world.environment(0.0, 210.0, seconds);
-                let w = weather(Air::Auto, seconds, site);
-                let active: Vec<bool> = w
-                    .clouds
-                    .iter()
-                    .map(|deck| deck.coverage > 0.02)
-                    .collect();
-                let count = active.iter().filter(|&&on| on).count();
-                assert!(count <= 2, "seed {seed} t {seconds}: {active:?}");
-                seen_low |= active[0];
-                seen_mid |= active[1];
-                seen_high |= active[2];
-                seen_pair |= count == 2;
-                if seed == 42 && seconds == 21_600.0 {
-                    assert!(active[1] && !active[0] && !active[2], "温带疏积云: {active:?}");
-                }
-                if seed == 0 && seconds == 0.0 {
-                    assert!(active[2] && !active[0] && !active[1], "干热锋前卷云: {active:?}");
-                }
-            }
-        }
-        assert!(seen_low && seen_mid && seen_high && seen_pair);
-    }
-
-    #[test]
-    fn local_climate_limits_towering_clouds_in_dry_air_but_not_in_moist_temperate_air() {
-        let desert = Environment {
-            temperature_c: 32.0,
-            humidity: 0.12,
-            rainfall: 0.10,
-            front: -0.25,
-            elevation: 420.0,
-        };
-        let temperate = Environment {
-            temperature_c: 18.0,
-            humidity: 0.90,
-            rainfall: 0.85,
-            front: 0.20,
-            elevation: 30.0,
-        };
-        let dry = cloud_environment(desert);
-        let moist = cloud_environment(temperate);
-        assert!(dry.iter().chain(&moist).all(|value| (0.0..=1.0).contains(value)));
-        assert!(dry[1] < 0.05, "dry convection: {dry:?}");
-        assert!(moist[1] > dry[1] * 12.0, "dry {dry:?}, moist {moist:?}");
-        assert!(dry[2] > moist[2], "dry air should favor fragments: {dry:?} vs {moist:?}");
-        assert!(dry[3] < moist[3], "moist air should favor even layers: {dry:?} vs {moist:?}");
-    }
-
-    #[test]
-    fn natural_map_desert_core_has_less_convection_than_temperate_spawn() {
-        use crate::world::{MapKind, World, terrain::TerrainConfig};
-        let world = World::with_map(TerrainConfig::from_seed(42), MapKind::Natural);
-        let desert_site = world.environment(-5760.0, -8192.0, 21_600.0);
-        let spawn_site = world.environment(0.0, 0.0, 21_600.0);
-        let desert = cloud_environment(desert_site);
-        let spawn = cloud_environment(spawn_site);
-        assert!(desert[1] < 0.15, "desert profile {desert:?}");
-        assert!(desert[1] < spawn[1] * 0.5, "desert {desert:?}, spawn {spawn:?}");
-        assert!(desert[2] > spawn[2], "desert {desert:?}, spawn {spawn:?}");
     }
 
     #[test]

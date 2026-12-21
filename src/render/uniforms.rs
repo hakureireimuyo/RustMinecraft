@@ -21,14 +21,8 @@ pub struct Globals {
     pub camera_anchor: [i32; 4],
     /// F4 快照源相机相对当前渲染锚点的位置；w=1 时固定该相机的背面判定，实时帧为 0。
     pub snapshot_face_camera: [f32; 4],
-    /// x = 谷雾强度，y = 远景地平线遮盖强度，z = 阴天程度，w 保留。
+    /// x = 谷雾强度，y = 远景地平线遮盖强度，z = 阴天程度，w = 天空盒云量。
     pub weather: [f32; 4],
-    /// 低、中、高方块云层：xyz = 基准海拔、覆盖率、高度跨度（方块），w 保留给各层风格。
-    pub cloud_layers: [[f32; 4]; 3],
-    /// xyz = 局地水汽、对流潜势、碎云倾向；w = 本帧天空盒是否绘制二维云层远景。
-    pub cloud_environment: [f32; 4],
-    /// 低分辨率世界空间云影：xy = 缓存中心（相对锚点），z = 1 / 直径，w = 是否有效。
-    pub cloud_shadow: [f32; 4],
     /// xyz = 天空环境光颜色，w = 地面反弹光强度 0..1。
     pub sky_light: [f32; 4],
     /// xyz = 直射光颜色，w = 直射光强度（太阳在地平线下为 0）。

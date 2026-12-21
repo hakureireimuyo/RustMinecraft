@@ -183,13 +183,6 @@ pub struct World {
 }
 
 impl World {
-    pub(crate) fn cloud_moisture(&self, x: f32, z: f32) -> f32 {
-        match self.terrain.as_ref() {
-            TerrainSource::Generated { terrain, .. } => terrain.cloud_moisture(x, z),
-            TerrainSource::Stored { .. } => 0.5,
-        }
-    }
-
     pub(crate) fn environment(&self, x: f32, z: f32, seconds: f32) -> terrain::Environment {
         match self.terrain.as_ref() {
             TerrainSource::Generated { terrain, .. } => terrain.environment(x, z, seconds),

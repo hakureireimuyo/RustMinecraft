@@ -266,22 +266,6 @@ impl Renderer {
         let fog_coverage = aerial.map_or(0.0, |value| value.coverage);
         let horizon_fade = aerial.map_or(0.0, |value| value.horizon_fade);
         let camera_local = camera.position - anchor_f;
-        let focal_px = height as f32 * 0.5 / (camera.fov_y * 0.5).tan().max(0.0001);
-        let cloud_shadow = self.clouds.prepare(
-            gpu,
-            &self.weather,
-            time_seconds,
-            anchor,
-            camera_local,
-            world_eye,
-            view_proj,
-            focal_px,
-            sun,
-            self.environment.elevation,
-            self.enhanced.is_some() && self.settings.mode == RenderMode::Textured,
-            self.settings.shadows,
-            self.cloud_debug,
-        );
         // 雾带随低地抬升，山峰上方仍保持开阔。
         let valley_level = self.environment.elevation.clamp(100.0, 280.0) as i32;
         let globals = Globals {
@@ -293,14 +277,16 @@ impl Renderer {
                     .extend(1.0)
                     .to_array()
             }),
-            cloud_layers: weather.clouds.map(sky::CloudDeck::packed),
-            cloud_environment: {
-                let mut environment = weather.cloud_environment;
-                environment[3] = f32::from(self.cloud_debug.renders_backdrop());
-                environment
-            },
-            cloud_shadow,
-            weather: [weather.ground, horizon_fade, weather.overcast, 0.0],
+            weather: [
+                weather.ground,
+                horizon_fade,
+                weather.overcast,
+                if self.show_clouds {
+                    weather.cloud_cover
+                } else {
+                    0.0
+                },
+            ],
             sky_light: atmosphere
                 .ambient
                 .extend(atmosphere.ambient_scale)
@@ -632,6 +618,10 @@ impl Renderer {
                 Some(view) => (view, Some(scene_view), wgpu::StoreOp::Discard),
                 None => (scene_view, None, wgpu::StoreOp::Store),
             };
+            let scene_timers = timers.filter(|_| record_gpu);
+            if scene_timers.is_some() {
+                stamp_mask |= timing::Span::Main.bit() | timing::Span::Sky.bit();
+            }
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("main-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -655,12 +645,7 @@ impl Renderer {
                     }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: render_stamp(
-                    timers,
-                    record_gpu,
-                    &mut stamp_mask,
-                    timing::Span::Main,
-                ),
+                timestamp_writes: scene_timers.map(timing::Timers::scene_writes),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -700,6 +685,9 @@ impl Renderer {
             }
 
             // 只在深度仍为远平面的像素合成天空，透明水面随后覆盖。
+            if let Some(timers) = scene_timers {
+                timers.begin_sky(&mut pass);
+            }
             pass.set_pipeline(&self.pipelines.sky_pipeline);
             pass.set_bind_group(0, &self.globals_bind_group, &[]);
             pass.draw(0..3, 0..1);
@@ -736,38 +724,6 @@ impl Renderer {
                 page_binds += self.draw_runs(&mut pass, &water_runs);
             }
             binds = page_binds;
-        }
-
-        let cloud_instances = self.clouds.instance_count();
-        if self.enhanced.is_some() && globals.fog[3] < 1.0 && cloud_instances > 0 {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("cloud-pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: scene_view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: render_stamp(
-                    timers,
-                    record_gpu,
-                    &mut stamp_mask,
-                    timing::Span::Sky,
-                ),
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&self.pipelines.cloud_cluster_pipeline);
-            pass.set_bind_group(0, &self.globals_bind_group, &[]);
-            pass.set_bind_group(3, &self.water_depth, &[]);
-            pass.set_vertex_buffer(0, self.clouds.instance_buffer().slice(..));
-            pass.draw(0..36, 0..cloud_instances);
-            triangles += cloud_instances as usize * 12;
-            draws += 1;
         }
 
         // 场景先写进 HDR，再统一曝光、泛光和色调映射；调试模式只做直通拷贝。
@@ -824,7 +780,6 @@ impl Renderer {
             vegetation_upload_bytes: self.vegetation_upload_bytes,
             vegetation_coverage_tiles: self.vegetation_coverage_tiles,
             vegetation_macro_tiles: self.vegetation_macro_tiles,
-            clouds: self.clouds.stats,
         };
 
         if capture {
@@ -986,7 +941,7 @@ fn lighting_toggle_restores_classic_sky_and_releases_shadow_maps() {
         greedy: true,
         post: false,
         terrain_seed: 42,
-        cloud_debug: Default::default(),
+        show_clouds: true,
     };
     let mut renderer = Renderer::new(&gpu, materials, &settings, options);
     renderer.enable_capture(&gpu, 320, 180);
@@ -996,7 +951,7 @@ fn lighting_toggle_restores_classic_sky_and_releases_shadow_maps() {
     let mut frame = |enhanced| {
         settings.enhanced_lighting = enhanced;
         renderer.apply_settings(&gpu, &settings);
-        renderer.update_weather(&gpu.queue, &world, camera.position);
+        renderer.update_weather(&world, camera.position);
         assert_eq!(
             renderer.aerial_perspective().is_some(),
             enhanced
@@ -1014,6 +969,22 @@ fn lighting_toggle_restores_classic_sky_and_releases_shadow_maps() {
     assert!(classic != fog);
     assert!(classic == frame(false));
     assert!(fog == frame(true));
+
+    // 同一场景仅切换云的合成，确保天空管线仍能读到云量，且不会改写天气。
+    settings.atmosphere = Air::Overcast;
+    renderer.apply_settings(&gpu, &settings);
+    renderer.set_time(21_600.0);
+    renderer.freeze_time(true);
+    let horizon = Camera::new(Vec3::new(0.0, 140.0, 0.0), 0.0, 4.0_f32.to_radians());
+    renderer.update_weather(&world, horizon.position);
+    let mut panorama = |show_clouds| {
+        renderer.show_clouds = show_clouds;
+        renderer.render(&mut gpu, &horizon, crate::ui::UiFrame::default());
+        renderer.read_capture(&gpu).unwrap().2
+    };
+    let cloudy = panorama(true);
+    assert!(cloudy != panorama(false));
+    assert!(cloudy == panorama(true));
 }
 
 #[cfg(test)]
@@ -1033,7 +1004,7 @@ fn snapshot_replays_frozen_submission_from_the_observer_camera() {
         greedy: true,
         post: false,
         terrain_seed: 42,
-        cloud_debug: Default::default(),
+        show_clouds: true,
     };
     let mut renderer = Renderer::new(&gpu, materials, &settings, options);
     renderer.enable_capture(&gpu, 320, 180);
@@ -1084,7 +1055,7 @@ fn snapshot_geometry_is_not_recullled_or_captured_for_the_observer() {
         greedy: true,
         post: false,
         terrain_seed: 0,
-        cloud_debug: Default::default(),
+        show_clouds: true,
     };
     let mut renderer = Renderer::new(&gpu, materials, &settings, options);
     let kind = MapKind::named("occlusion-test").unwrap();

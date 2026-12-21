@@ -95,7 +95,7 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
             greedy: config::greedy(),
             post: capture.post && config::post(),
             terrain_seed: seed,
-            cloud_debug: config::cloud_debug(),
+            show_clouds: config::show_clouds(),
         },
     );
     let (width, height) = gpu.size();
@@ -162,8 +162,6 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
     let capture_started = Instant::now();
     let mut gpu_totals = [0.0f64; crate::render::timing::SPANS];
     let mut gpu_counts = [0u32; crate::render::timing::SPANS];
-    let mut cloud_report = crate::render::cloud::CloudStats::default();
-    let mut cloud_shadow_rebuilds = 0u32;
     let mut frames = 0u32;
     let mut stability = FrameStability::default();
     let mut frame_complete = false;
@@ -178,7 +176,7 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
             let offset = flight_frame.min(2 * turn - flight_frame);
             camera.position.x = start_x + offset as f32 * 64.0 / FLIGHT_FPS as f32;
         }
-        renderer.update_weather(&gpu.queue, &world, camera.position);
+        renderer.update_weather(&world, camera.position);
         if preview.is_some() {
             renderer.update_preview(&gpu, &world, camera.position);
         } else {
@@ -236,25 +234,6 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
                 gpu_totals[index] += f64::from(*value);
                 gpu_counts[index] += 1;
             }
-        }
-        let clouds = renderer.stats.clouds;
-        cloud_report.clusters = clouds.clusters;
-        cloud_report.tower_clusters = clouds.tower_clusters;
-        cloud_report.bank_clusters = clouds.bank_clusters;
-        cloud_report.draw_clusters = clouds.draw_clusters;
-        cloud_report.draw_boxes = clouds.draw_boxes;
-        cloud_report.draw_detailed = clouds.draw_detailed;
-        cloud_report.draw_merged = clouds.draw_merged;
-        cloud_report.draw_coarse = clouds.draw_coarse;
-        cloud_report.backdrop_enabled = clouds.backdrop_enabled;
-        cloud_report.upload_bytes = clouds.upload_bytes;
-        cloud_report.field_rebuild_ms += clouds.field_rebuild_ms;
-        if clouds.shadow_rebuilds > 0 {
-            cloud_shadow_rebuilds += clouds.shadow_rebuilds;
-            cloud_report.shadow_boxes = clouds.shadow_boxes;
-            cloud_report.shadow_ray_tests = clouds.shadow_ray_tests;
-            cloud_report.shadow_ray_hits = clouds.shadow_ray_hits;
-            cloud_report.shadow_rebuild_ms += clouds.shadow_rebuild_ms;
         }
         frames += 1;
         if flight_frame == 0 && capture.converge_frame {
@@ -360,26 +339,6 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
         gpu_ms[2],
         gpu_ms[3],
         gpu_ms.iter().filter(|value| **value >= 0.0).sum::<f32>(),
-    );
-    cloud_report.shadow_rebuilds = cloud_shadow_rebuilds;
-    log::info!(
-        "capture clouds: clusters={} (tower={} bank={}) backdrop={} draw_clusters={} boxes={} lod=[detailed={} merged={} coarse={}] shadow_rebuilds={} last_shadow_boxes={} last_shadow_rays={} last_shadow_hits={} field_total_ms={:.3} shadow_total_ms={:.3} instance_bytes={}",
-        cloud_report.clusters,
-        cloud_report.tower_clusters,
-        cloud_report.bank_clusters,
-        cloud_report.backdrop_enabled,
-        cloud_report.draw_clusters,
-        cloud_report.draw_boxes,
-        cloud_report.draw_detailed,
-        cloud_report.draw_merged,
-        cloud_report.draw_coarse,
-        cloud_report.shadow_rebuilds,
-        cloud_report.shadow_boxes,
-        cloud_report.shadow_ray_tests,
-        cloud_report.shadow_ray_hits,
-        cloud_report.field_rebuild_ms,
-        cloud_report.shadow_rebuild_ms,
-        cloud_report.upload_bytes,
     );
     log::info!(
         "capture veg: instances={} draws={} upload_bytes={} coverage_tiles={} macro_tiles={} pending={} active={} summaries={} instance_tiles={}",

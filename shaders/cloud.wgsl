@@ -1,5 +1,5 @@
-// 两层云：最远层直接画在天空盒的地平线下缘，近景云团由实例化粗方盒组成。
-// 本文件由 lighting.wgsl、chunk.wgsl、material.wgsl 之后拼接进同一个场景着色器。
+// 天空盒远云在日月星空之后、地平线雾色之前合成。cover 为天气给出的单一覆盖率。
+// 编译顺序为 lighting.wgsl → cloud.wgsl → sky.wgsl。
 
 struct CloudLighting {
     sun_tint: vec3<f32>,
@@ -102,6 +102,11 @@ fn ring_noise(azimuth: f32, cells: i32, salt: f32) -> f32 {
     return mix(ring_hash(cell, cells, salt), ring_hash(cell + 1, cells, salt), local);
 }
 
+// 轮廓和迎光坡度必须采样同一个周期场，否则明暗边界会偏离云团。
+fn cloud_cluster_wave(azimuth: f32) -> f32 {
+    return ring_noise(azimuth, 5, 13.7);
+}
+
 /// 周期 Worley 场。特征点在完整格内随机移动，半径按 0.55～1.65 缩放，
 /// 并各自拥有不同的横纵比例；偏移、半径、比例和色调都由最近特征点独立决定。
 fn cloud_cellular(
@@ -165,36 +170,25 @@ fn cloud_vertical_density(h: f32) -> f32 {
     return base * top;
 }
 
-/// 天空盒远景：宏观云团先独立给出底部与顶部，再在该垂直轮廓内展开随机尺度云泡。
-fn skybox_far_clouds(base: vec3<f32>, ray: vec3<f32>) -> vec3<f32> {
-    if globals.cloud_environment.w < 0.5 {
-        return base;
-    }
-    let low = clamp(globals.cloud_layers[0].y, 0.0, 1.0);
-    let middle = clamp(globals.cloud_layers[1].y, 0.0, 1.0);
-    let high = clamp(globals.cloud_layers[2].y, 0.0, 1.0);
-    let cover = max(max(low, middle), high * 0.82);
-    if cover <= 0.02 {
-        return base;
-    }
+// 密度减去截断阈值后仍需保留窄过渡带，供受光面和背光面使用不同的边缘宽度。
+// 空样本的 density 为零，合成入口在计算受光前就能剔除。
+struct CloudSurface {
+    density: f32,
+    cluster_wave: f32,
+    cell: CloudCellular,
+    upper_weight: f32,
+    relief: f32,
+    fine: f32,
+    fine_resolved: f32,
+}
 
-    let turn = globals.sky_phase.z * CLOUD_TAU;
-    let wind_cos = cos(turn);
-    let wind_sin = sin(turn);
-    let rotated = vec2<f32>(
-        ray.x * wind_cos - ray.z * wind_sin,
-        ray.x * wind_sin + ray.z * wind_cos,
-    );
-    let azimuth = fract(atan2(rotated.x, rotated.y) / CLOUD_TAU + 1.0);
-    let elevation = asin(clamp(ray.y, -1.0, 1.0));
-    let elevation_pixels = fwidth(elevation);
-
-    // P0.1：三个独立低频场决定云团位置、底部高度和厚度，不再共享统一仰角包络。
-    let cluster_wave = ring_noise(azimuth, 5, 13.7);
+fn sample_cloud_surface(azimuth: f32, elevation: f32, elevation_pixels: f32, cover: f32) -> CloudSurface {
+    // 三个独立低频场决定云团位置、底部高度和厚度，不再共享统一仰角包络。
+    let cluster_wave = cloud_cluster_wave(azimuth);
     let macro_cut = mix(0.67, 0.47, cover);
     let cluster_margin = cluster_wave - macro_cut;
     if cluster_margin <= 0.0 {
-        return base;
+        return CloudSurface();
     }
     let macro_presence = smoothstep(0.0, 0.11, cluster_margin);
 
@@ -206,7 +200,7 @@ fn skybox_far_clouds(base: vec3<f32>, ray: vec3<f32>) -> vec3<f32> {
     let macro_top = cloud_base + cloud_thickness;
     let max_crown_lift = 0.05 * macro_presence;
     if elevation <= cloud_base || elevation >= macro_top + max_crown_lift {
-        return base;
+        return CloudSurface();
     }
 
     // 域扭曲只改变云泡坐标，宏观位置、底部和总体厚度保持独立。
@@ -215,7 +209,7 @@ fn skybox_far_clouds(base: vec3<f32>, ray: vec3<f32>) -> vec3<f32> {
     let warped_azimuth = fract(azimuth + (warp_x - 0.5) * 0.010);
     let warped_elevation = elevation + (warp_y - 0.5) * 0.012;
 
-    // P0.3：随机位置、随机半径、随机横纵比例的云泡。F1 形成圆顶，F2-F1 形成融合凹谷。
+    // 随机位置、随机半径、随机横纵比例的云泡。F1 形成圆顶，F2-F1 形成融合凹谷。
     let billow_cell = cloud_cellular(warped_azimuth, warped_elevation, 112, 71.9);
     let radial = billow_cell.first;
     let cap = 1.0 - smoothstep(0.12, 1.0, radial);
@@ -223,23 +217,23 @@ fn skybox_far_clouds(base: vec3<f32>, ray: vec3<f32>) -> vec3<f32> {
     let crease = smoothstep(0.015, 0.34, gap);
     let billow = cap * mix(0.30, 1.0, crease);
 
-    // 云泡泡峰抬升本团局部顶部，凹谷压低顶部；底部保持相对平整。
+    // 云泡峰抬升本团局部顶部，凹谷压低顶部；底部保持相对平整。
     let crown_lift = macro_presence * (billow - 0.35) * 0.075;
     let local_top = macro_top + crown_lift;
-    if elevation <= cloud_base || elevation >= local_top {
-        return base;
+    if elevation >= local_top {
+        return CloudSurface();
     }
     let h = clamp((elevation - cloud_base) / max(local_top - cloud_base, 0.001), 0.0, 1.0);
     let vertical = cloud_vertical_density(h);
 
-    // P0.2：相对高度 h 同时驱动非对称密度与内部细节强度。
+    // 相对高度 h 同时驱动非对称密度与内部细节强度。
     let upper_weight = smoothstep(0.08, 0.88, h);
     let detail_gain = mix(0.24, 1.0, upper_weight);
     let billow_height = mix(0.50, billow, detail_gain);
     let billow_density = 0.34 + 0.66 * billow_height;
     let coarse_density = macro_presence * vertical * billow_density;
     if coarse_density < 0.185 {
-        return base;
+        return CloudSurface();
     }
 
     // 中高频层只调制已有云体，不改变云团位置；屏幕不足以承载时衰减细结构。
@@ -256,19 +250,24 @@ fn skybox_far_clouds(base: vec3<f32>, ray: vec3<f32>) -> vec3<f32> {
     let relief_factor = 1.0 + (relief - 0.5) * 2.0 * relief_strength;
     let fine_factor = 1.0 + (fine_effective - 0.5) * 2.0 * fine_strength;
     let density = coarse_density * relief_factor * fine_factor;
-    let mass = density - CLOUD_DENSITY_CUTOFF;
-    if mass <= -0.05 {
-        return base;
-    }
+    return CloudSurface(density, cluster_wave, billow_cell, upper_weight, relief, fine_effective, fine_resolved);
+}
 
-    // 保留既有太阳方向、云泡伪法线与低角度遮挡/透射公式，只把梯度输入接到新云体。
-    let sun_world = normalize(globals.sun.xyz);
-    let ray_rotated = normalize(vec3<f32>(rotated.x, ray.y, rotated.y));
-    let sun_rotated = vec3<f32>(
-        sun_world.x * wind_cos - sun_world.z * wind_sin,
-        sun_world.y,
-        sun_world.x * wind_sin + sun_world.z * wind_cos,
-    );
+struct CloudIllumination {
+    lit_face: f32,
+    sun_view: f32,
+}
+
+fn cloud_illumination(
+    surface: CloudSurface,
+    azimuth: f32,
+    elevation: f32,
+    rotated: vec2<f32>,
+    ray_y: f32,
+    sun_rotated: vec3<f32>,
+) -> CloudIllumination {
+    // 把太阳和视线旋转到同一风移坐标系，在云泡的切平面上估计受光。
+    let ray_rotated = normalize(vec3<f32>(rotated.x, ray_y, rotated.y));
     let sun_view = dot(ray_rotated, sun_rotated);
     let toward_sun = sun_rotated - ray_rotated * sun_view;
     let tangent_length = length(toward_sun);
@@ -297,29 +296,61 @@ fn skybox_far_clouds(base: vec3<f32>, ray: vec3<f32>) -> vec3<f32> {
         anisotropic_length > 0.0001,
     );
     let front_light = -sun_view;
-    let radial_norm = clamp(radial, 0.0, 1.0);
-    let offset_direction = billow_cell.offset
-        / max(length(billow_cell.offset), 0.0001);
+    let radial_norm = clamp(surface.cell.first, 0.0, 1.0);
+    let offset_direction = surface.cell.offset
+        / max(length(surface.cell.offset), 0.0001);
     let normal_z = sqrt(max(1.0 - radial_norm * radial_norm, 0.0));
     let dome_ndotl = dot(offset_direction, billow_light) * radial_norm
         + normal_z * front_light;
 
     let relief_step = 0.012;
-    let cluster_toward_sun = ring_noise(
+    let cluster_toward_sun = cloud_cluster_wave(
         fract(azimuth + light_east * relief_step * CLOUD_CELL_ASPECT),
-        5,
-        13.7,
     );
-    let macro_slope = cluster_toward_sun - cluster_wave;
-    let relief_light = mix(0.16, 0.58, upper_weight) * (relief - 0.5);
-    let fine_light = 0.12 * fine_resolved * (fine_effective - 0.5);
-    let surface_ndotl = dome_ndotl * (0.82 + 0.36 * relief)
+    let macro_slope = cluster_toward_sun - surface.cluster_wave;
+    let relief_light = mix(0.16, 0.58, surface.upper_weight) * (surface.relief - 0.5);
+    let fine_light = 0.12 * surface.fine_resolved * (surface.fine - 0.5);
+    let surface_ndotl = dome_ndotl * (0.82 + 0.36 * surface.relief)
         - macro_slope * 24.0
         + relief_light
         + fine_light;
-    let sun_visibility = smoothstep(-0.04, 0.10, sun_world.y);
+    let sun_visibility = smoothstep(-0.04, 0.10, sun_rotated.y);
     let lit_face = smoothstep(-0.055, 0.33, surface_ndotl) * sun_visibility;
+    return CloudIllumination(lit_face, sun_view);
+}
 
+// 天空只调用此入口。未命中的方向直接返回日月星空的线性颜色。
+fn skybox_far_clouds(base: vec3<f32>, ray: vec3<f32>, cover: f32) -> vec3<f32> {
+    if cover <= 0.02 {
+        return base;
+    }
+
+    let turn = globals.sky_phase.z * CLOUD_TAU;
+    let wind_cos = cos(turn);
+    let wind_sin = sin(turn);
+    let rotated = vec2<f32>(
+        ray.x * wind_cos - ray.z * wind_sin,
+        ray.x * wind_sin + ray.z * wind_cos,
+    );
+    let azimuth = fract(atan2(rotated.x, rotated.y) / CLOUD_TAU + 1.0);
+    let elevation = asin(clamp(ray.y, -1.0, 1.0));
+    let elevation_pixels = fwidth(elevation);
+
+    let surface = sample_cloud_surface(azimuth, elevation, elevation_pixels, cover);
+    let mass = surface.density - CLOUD_DENSITY_CUTOFF;
+    if mass <= -0.05 {
+        return base;
+    }
+
+    let sun_world = normalize(globals.sun.xyz);
+    let sun_rotated = vec3<f32>(
+        sun_world.x * wind_cos - sun_world.z * wind_sin,
+        sun_world.y,
+        sun_world.x * wind_sin + sun_world.z * wind_cos,
+    );
+    let illumination = cloud_illumination(surface, azimuth, elevation, rotated, ray.y, sun_rotated);
+    let lit_face = illumination.lit_face;
+    let sun_view = illumination.sun_view;
     let hard_edge = smoothstep(-0.045, 0.030, mass);
     let soft_edge = smoothstep(-0.050, 0.190, mass);
     let edge_alpha = mix(soft_edge, hard_edge, lit_face);
@@ -340,7 +371,7 @@ fn skybox_far_clouds(base: vec3<f32>, ray: vec3<f32>) -> vec3<f32> {
     let light = mix(0.48, 1.0, upper_face);
     let altitude = mix(0.30, 0.68, upper_face);
     var painted = cloud_color(lighting, light, altitude);
-    painted *= 0.91 + 0.10 * relief + 0.05 * fine_effective + 0.04 * billow_cell.tone;
+    painted *= 0.91 + 0.10 * surface.relief + 0.05 * surface.fine + 0.04 * surface.cell.tone;
 
     painted *= 1.0 - 0.80 * occlusion;
     let ember = lighting.sun_tint * vec3<f32>(1.0, 0.58, 0.42);
@@ -360,94 +391,4 @@ fn skybox_far_clouds(base: vec3<f32>, ray: vec3<f32>) -> vec3<f32> {
     painted = mix(painted, distant_air, visible_air_mix);
     let opacity = edge_alpha * mix(0.58, 0.94, cover);
     return mix(base, painted, opacity);
-}
-// ---------------- 近景巨型云团：实例化粗方盒 ----------------
-
-struct CloudClusterInput {
-    @location(0) center_half_x: vec4<f32>,
-    @location(1) half_yz_kind: vec4<f32>,
-    @location(2) density_tone: vec4<f32>,
-};
-
-struct CloudClusterOutput {
-    @builtin(position) position: vec4<f32>,
-    @location(0) world_pos: vec3<f32>,
-    @location(1) normal: vec3<f32>,
-    @location(2) @interpolate(flat) kind: f32,
-    @location(3) @interpolate(flat) density: f32,
-    @location(4) @interpolate(flat) tone: f32,
-};
-
-const CLOUD_CUBE_SIGNS = array<vec3<f32>, 36>(
-    vec3<f32>(-1.0, 1.0, 1.0), vec3<f32>(1.0, 1.0, 1.0), vec3<f32>(1.0, 1.0, -1.0),
-    vec3<f32>(-1.0, 1.0, 1.0), vec3<f32>(1.0, 1.0, -1.0), vec3<f32>(-1.0, 1.0, -1.0),
-    vec3<f32>(-1.0, -1.0, -1.0), vec3<f32>(1.0, -1.0, -1.0), vec3<f32>(1.0, -1.0, 1.0),
-    vec3<f32>(-1.0, -1.0, -1.0), vec3<f32>(1.0, -1.0, 1.0), vec3<f32>(-1.0, -1.0, 1.0),
-    vec3<f32>(1.0, -1.0, -1.0), vec3<f32>(1.0, 1.0, -1.0), vec3<f32>(1.0, 1.0, 1.0),
-    vec3<f32>(1.0, -1.0, -1.0), vec3<f32>(1.0, 1.0, 1.0), vec3<f32>(1.0, -1.0, 1.0),
-    vec3<f32>(-1.0, -1.0, 1.0), vec3<f32>(-1.0, 1.0, 1.0), vec3<f32>(-1.0, 1.0, -1.0),
-    vec3<f32>(-1.0, -1.0, 1.0), vec3<f32>(-1.0, 1.0, -1.0), vec3<f32>(-1.0, -1.0, -1.0),
-    vec3<f32>(-1.0, -1.0, 1.0), vec3<f32>(1.0, -1.0, 1.0), vec3<f32>(1.0, 1.0, 1.0),
-    vec3<f32>(-1.0, -1.0, 1.0), vec3<f32>(1.0, 1.0, 1.0), vec3<f32>(-1.0, 1.0, 1.0),
-    vec3<f32>(1.0, -1.0, -1.0), vec3<f32>(-1.0, -1.0, -1.0), vec3<f32>(-1.0, 1.0, -1.0),
-    vec3<f32>(1.0, -1.0, -1.0), vec3<f32>(-1.0, 1.0, -1.0), vec3<f32>(1.0, 1.0, -1.0),
-);
-
-const CLOUD_CUBE_NORMALS = array<vec3<f32>, 6>(
-    vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, -1.0, 0.0),
-    vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(-1.0, 0.0, 0.0),
-    vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(0.0, 0.0, -1.0),
-);
-
-@vertex
-fn vs_cloud_cluster(@builtin(vertex_index) vertex: u32, instance: CloudClusterInput) -> CloudClusterOutput {
-    let face = vertex / 6u;
-    let center = vec3<f32>(instance.center_half_x.x, instance.center_half_x.y - f32(globals.camera_anchor.y),
-        instance.center_half_x.z);
-    let half = vec3<f32>(instance.center_half_x.w, instance.half_yz_kind.x, instance.half_yz_kind.y);
-    let local = CLOUD_CUBE_SIGNS[vertex] * half;
-    let world_pos = center + local;
-    var out: CloudClusterOutput;
-    out.position = globals.view_proj * vec4<f32>(world_pos, 1.0);
-    out.world_pos = world_pos;
-    out.normal = CLOUD_CUBE_NORMALS[face];
-    out.kind = instance.half_yz_kind.z;
-    out.density = instance.density_tone.x;
-    out.tone = instance.density_tone.y;
-    return out;
-}
-
-@fragment
-fn fs_cloud_cluster(in: CloudClusterOutput) -> @location(0) vec4<f32> {
-    // 云团不拥有另一个深度缓冲；地形遮挡由主场景已写好的不透明深度直接裁掉。
-    let terrain_depth = textureLoad(opaque_depth, vec2<i32>(in.position.xy), 0);
-    if in.position.z >= terrain_depth {
-        discard;
-    }
-    let delta = in.world_pos - globals.camera_pos_far.xyz;
-    let distance = length(delta);
-    let ray = delta / max(distance, 0.0001);
-    let fade = 1.0 - smoothstep(9000.0, 12000.0, distance);
-    if fade <= 0.0 {
-        return vec4<f32>(0.0);
-    }
-
-    let sun_flat = globals.sun.xz / max(length(globals.sun.xz), 0.0001);
-    let facing = max(dot(in.normal.xz, sun_flat), 0.0);
-    var face_light = mix(0.56, 0.88, facing);
-    if in.normal.y > 0.5 {
-        face_light = 1.0;
-    } else if in.normal.y < -0.5 {
-        face_light = 0.42;
-    }
-    let height = mix(0.25, 0.68, in.normal.y * 0.5 + 0.5);
-    var color = cloud_color(cloud_lighting(ray), face_light, height);
-    let grain = 0.92 + 0.14 * in.tone + select(0.0, 0.025, in.kind > 0.5);
-    color *= grain;
-
-    // 接近交接区时先向远景空气色靠拢再淡出，露出同一天气下已经画好的天空盒底层。
-    let distance_haze = smoothstep(5200.0, 11000.0, distance) * 0.32;
-    color = mix(color, haze_color(air_color(ray)), distance_haze);
-    let opacity = 0.90 * fade * (0.74 + 0.20 * in.density);
-    return vec4<f32>(color * opacity, opacity);
 }

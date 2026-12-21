@@ -125,12 +125,16 @@ pub fn post() -> bool {
     std::env::var_os("MC_NO_POST").is_none()
 }
 
-/// 云层调试：clusters 只看近景云团，backdrop 只看天空盒远景，shadow 只显示云影。
-pub fn cloud_debug() -> crate::render::cloud::CloudDebug {
-    std::env::var("MC_CLOUD_DEBUG")
-        .ok()
-        .and_then(|value| crate::render::cloud::CloudDebug::parse(&value))
-        .unwrap_or_default()
+/// 调试开关只过滤天空合成。旧的近景和云影专看模式在近景停用后也只会隐藏远云。
+pub fn show_clouds() -> bool {
+    show_backdrop(std::env::var("MC_CLOUD_DEBUG").ok().as_deref())
+}
+
+fn show_backdrop(filter: Option<&str>) -> bool {
+    !matches!(
+        filter.map(str::to_ascii_lowercase).as_deref(),
+        Some("none" | "clusters" | "near" | "shadow" | "shadows")
+    )
 }
 
 /// 额外的材质包目录（`MC_RESOURCE_PACK`）。
@@ -152,8 +156,7 @@ fn parse_anisotropy(value: Option<&str>) -> u16 {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_anisotropy;
-    use crate::render::cloud::CloudDebug;
+    use super::{parse_anisotropy, show_backdrop};
 
     #[test]
     fn anisotropy_accepts_comparison_presets_and_clamps() {
@@ -168,12 +171,13 @@ mod tests {
     }
 
     #[test]
-    fn cloud_debug_names_select_observation_layers_or_shadow_only() {
-        assert_eq!(CloudDebug::parse("clusters"), Some(CloudDebug::Clusters));
-        assert_eq!(CloudDebug::parse("backdrop"), Some(CloudDebug::Backdrop));
-        assert_eq!(CloudDebug::parse("shadows"), Some(CloudDebug::ShadowOnly));
-        assert_eq!(CloudDebug::parse("off"), Some(CloudDebug::Off));
-        assert_eq!(CloudDebug::parse("fragments"), None);
-        assert_eq!(CloudDebug::parse("unknown"), None);
+    fn cloud_debug_filters_only_the_panorama() {
+        assert!(show_backdrop(None));
+        for value in ["off", "all", "backdrop", "far", "unknown"] {
+            assert!(show_backdrop(Some(value)));
+        }
+        for value in ["NONE", "clusters", "near", "shadow", "shadows"] {
+            assert!(!show_backdrop(Some(value)));
+        }
     }
 }

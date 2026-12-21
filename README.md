@@ -221,7 +221,7 @@ Play 模式进入世界时会先显示加载界面：按 `detail` 半径和三�
 
 命名世界的累计游戏时间保存在 `worlds/<名字>/state.bin`：游玩时每 5 秒、执行 `/time` 指令、返回标题和正常退出时写入，再次载入同一存档会从上次时刻和季节进度继续。临时世界、预览和 `capture` 不写这份状态。
 
-增强模式的云层为低、中、高三档 MC 风格方块云，默认由所在地的温湿度、降水、地形高度、季节和移动锋面自然生成：低层湿冷层云、中层多形态积云、高层锋前薄卷云，自动天气最多同时保留两层。中层由统一的 CPU 三维云场生成：局地水汽、暖湿程度和锋面抬升区分碎云、带侧瓣的平缓层积云和三级高厚体积云；干燥环境不会生成巨大体积云。同一批三维云体既作为实例绘制底面、顶面和连续侧面，也投影到低分辨率世界空间缓存供地形采样，云影因此包含实际云底、云顶、厚度、密度与太阳方向。各云团在 720～1080 米高度带内独立决定云底和云顶，远景平滑淡出薄小云，只留下稀疏高厚云体。实现和调参见[中层程序云系统](docs/cloud-system.md)；F7 经典模式不显示这些增强效果。
+增强模式在天空盒内绘制[远景云](docs/cloud-system.md)。自动天气通过局地温湿度、降水、季节和锋面估算云量，太阳方向和昼夜相位驱动受光及周转。云层覆盖天空背景，地形与植被的投影由太阳级联阴影负责。
 
 太阳高度角决定光照阶段（见 [sky.rs](src/render/sky.rs)）：
 
@@ -260,7 +260,7 @@ F3 面板会同时显示生成页半径与方块半径（如 `DETAIL 16CH/256B  
 ## 调试与开发
 
 - **实时分析**：在游戏或预览窗口按 `F6`，显示最近 120 秒的四条曲线，再按一次返回。横轴从左（旧）到右（新）；每条曲线独立缩放，显示最新值和窗口峰值。FPS 为每秒采样窗口的平均帧率，GPU MS 为有效渲染阶段耗时之和（不支持时显示 `N/A`），CHUNKS 为已加载区块数，TERRAIN MIB 为地形数据估算内存，不是进程总内存。
-- **中层云诊断**：`MC_CLOUD_DEBUG=fragments|smooth|volumes` 可单独观察某一云类及其云影，`MC_CLOUD_DEBUG=shadow` 隐藏云体只观察地面投影。`capture perf` 输出 GPU 分 pass 耗时与固定时长帧率；`capture clouds` 输出规范云体、可见实例、阴影重建时间及射线测试/命中数。
+- **天空诊断** 设置 `MC_LIGHTING=enhanced` 和 `MC_ATMOSPHERE=overcast`，用 `MC_CLOUD_DEBUG=none` 隐藏云层，用 `off` 关闭调试过滤。两组保留相同天气和光照。截图日志中的 `gpu_sky_ms` 统计完整天空绘制，见[固定机位对照](docs/cloud-system.md)。
 - **地图**：`--algorithm natural` 使用自然地形；`--algorithm generation-lod` 用于对比远景稀疏生成与近景细化。`--map occlusion-test` 是固定的遮挡测试场，不用于浏览随机地貌。`maps` 命令列出所有可选项。
 - **记录**：默认只在内存中保留曲线。加 `--metrics` 会直接显示图表，并将同一批每秒样本写入 `metrics/`；隐藏图表不影响记录。可用 `MC_METRICS_DIR` 更改输出目录。CSV 表头前的 `# key=value` 行记录环境、分辨率、FOV、线程、画质和材质绑定摘要；每秒行同时给出逐帧样本算出的 P50/P95/P99，以及队列深度、最老任务等待、丢弃、缓存命中、上传字节和内存/显存估算；流式与建网预算另列在 `stream_in_flight`、`reserved_bytes`、`deferred_backpressure`、`mesh_in_flight`、`mesh_reserved_bytes`、`pending_uploads` 等列。GPU 时间戳不可用时写 `-1`，后处理耗时单独列在 `gpu_post_ms` 并计入 `gpu_total_ms`。游戏设置保存在启动目录的 `settings.json`。材质加载日志会列出有效资源包路径、绑定面数和回退原因。
 - **源码入口**：[气候场与群系权重](crates/mc-terrain/src/terrain/climate.rs)、[群系剖面与局部特征](crates/mc-terrain/src/terrain/biomes.rs)、[曲线原语](crates/mc-terrain/src/terrain/density.rs)、[三维密度场](crates/mc-terrain/src/terrain/volume.rs)、[洞穴、空岛与植被](crates/mc-terrain/src/terrain.rs)、[区块网格](src/world/mesher.rs)、[后处理与接触遮蔽](src/render/post.rs)、[预览渲染 LOD](src/render/cluster/preview.rs)。

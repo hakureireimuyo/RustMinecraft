@@ -474,7 +474,7 @@ impl App {
                 greedy: crate::config::greedy(),
                 post: crate::config::post(),
                 terrain_seed: self.terrain_config.seed,
-                cloud_debug: crate::config::cloud_debug(),
+                show_clouds: crate::config::show_clouds(),
             },
         );
         if let Some(profile) = preview {
@@ -946,7 +946,7 @@ impl App {
             if let Some(renderer) = graphics.renderer.as_mut() {
                 renderer.apply_settings(&graphics.gpu, s);
                 if self.free.active() && !old.enhanced_lighting && s.enhanced_lighting {
-                    renderer.update_weather(&graphics.gpu.queue, &self.world, self.camera.position);
+                    renderer.update_weather(&self.world, self.camera.position);
                 }
             }
         }
@@ -1506,7 +1506,7 @@ impl ApplicationHandler for App {
                     && let Some(graphics) = &mut self.graphics
                 {
                     if let Some(renderer) = graphics.renderer.as_mut() {
-                        renderer.update_weather(&graphics.gpu.queue, &self.world, camera.position);
+                        renderer.update_weather(&self.world, camera.position);
                     }
                 }
                 let cam_chunk = chunk_of(camera);
