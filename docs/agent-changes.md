@@ -6,6 +6,11 @@
 
 ## 2026-12-22
 
+### 为极远体积云的亮面与过渡面添加两种尺度的起伏
+
+- 仅改 `space-lab/far-cloud`。周期凸起扰动受光法线，按像素角宽过滤细节，`--bump` 独立控制强度。测试移至同模块 `tests.rs`。详见[固定机位对照](../labs/space-lab/src/experiments/far_cloud/README.md)。
+- `cargo test --locked -p space-lab --lib far_cloud -- --ignored` 四项通过。RTX 5060 Vulkan、种子 7、640×360 下，`--bump 0` 与 `73343a6` 的默认宽幅及近景逐像素一致。启用后亮面和过渡面的邻像素差均增加，低空范围外差值为零。
+
 ### 用同一片极远体积云的三个截面表现纵深
 
 - 限于 `space-lab/far-cloud`，撤下半球高云和分层日照。三层共享低空云系、云冠与太阳方向，第二层采样云体中段。新增 `--layer 1+3` 对照，详见[实验记录](../labs/space-lab/src/experiments/far_cloud/README.md)。

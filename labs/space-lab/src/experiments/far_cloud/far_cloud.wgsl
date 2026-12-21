@@ -10,8 +10,9 @@ struct FarCloudUniform {
     controls: vec4<f32>,
     // Four reproducible random controls derived from the seed.
     seed: vec4<f32>,
-    // First (farthest), second, third (nearest), padding.
-    layers: vec4<f32>,
+    // First (farthest), second, third (nearest).
+    layers: vec3<f32>,
+    bump: f32,
 }
 
 @group(0) @binding(0) var<uniform> cloud: FarCloudUniform;
@@ -261,7 +262,31 @@ fn depth(field: f32) -> f32 {
     return sqrt(2.0 * max(field, 0.0));
 }
 
-fn cloud_light(point: vec2<f32>, direction: vec3<f32>, field: f32, z: f32) -> f32 {
+// Analytic slope of rounded caps with profile (1 - r²)^3. Jitter plus
+// radius stays below one cell, so only the four surrounding nodes contribute.
+fn cap_slope(point: vec2<f32>, period: f32, pixel_deg: f32, seed: vec2<f32>) -> vec2<f32> {
+    let frequency = period / 360.0;
+    let fade = 1.0 - smoothstep(0.12, 0.38, pixel_deg * frequency);
+    if (fade == 0.0) {
+        return vec2<f32>(0.0);
+    }
+    let p = point * frequency;
+    let cell = floor(p);
+    var slope = vec2<f32>(0.0);
+    for (var i = 0; i < 4; i++) {
+        let corner = vec2<f32>(f32(i % 2), f32(i / 2));
+        let node = cell + corner;
+        let key = vec2<f32>(node.x - period * floor(node.x / period), node.y) + seed;
+        let jitter = vec2<f32>(hash21(key), hash21(key + vec2<f32>(9.3, 5.7))) - 0.5;
+        let radius = 0.44 + 0.28 * hash21(key + vec2<f32>(21.4, 3.6));
+        let radial = (fract(p) - corner - 0.54 * jitter) / radius;
+        let cap = max(1.0 - dot(radial, radial), 0.0);
+        slope -= 6.0 * radial * cap * cap;
+    }
+    return slope * fade;
+}
+
+fn cloud_light(point: vec2<f32>, direction: vec3<f32>, field: f32, z: f32, footprint: f32) -> f32 {
     let azimuth = atan2(direction.x, -direction.z);
     let east = vec3<f32>(cos(azimuth), 0.0, sin(azimuth));
     let north = cross(east, direction);
@@ -288,7 +313,21 @@ fn cloud_light(point: vec2<f32>, direction: vec3<f32>, field: f32, z: f32) -> f3
         shadow = max(shadow, smoothstep(0.08, 0.32, min(blocker, clearance)));
     }
     let rim = (1.0 - smoothstep(0.0, 0.48, field)) * max(-local.z, 0.0);
-    return 0.10 + (0.90 * diffuse + 0.54 * rim) * (1.0 - 0.68 * shadow);
+    let visibility = 1.0 - 0.68 * shadow;
+    let light = 0.10 + (0.90 * diffuse + 0.54 * rim) * visibility;
+    // Leave thin silhouettes and deep shade alone. The broad light controls
+    // the strength so fine normals cannot light themselves out of shadow.
+    let strength = cloud.bump * smoothstep(0.22, 0.62, light) * smoothstep(0.0, 0.25, field);
+    if (strength == 0.0) {
+        return light;
+    }
+    let seed = cloud.seed.zw * 53.0 + z * vec2<f32>(7.2, 3.8);
+    let broad = cap_slope(point, 624.0, footprint, seed);
+    let fine = cap_slope(point, 1536.0, footprint, seed.yx);
+    let bumps = 0.21 * broad + 0.12 * fine;
+    let perturbed = normalize(vec3<f32>(-slope - strength * bumps, 1.0));
+    let change = dot(perturbed - normal, local);
+    return clamp(light + visibility * change * 0.57, 0.0, 1.0);
 }
 
 fn cloud_palette(light: f32, warmth: f32) -> vec3<f32> {
@@ -327,13 +366,14 @@ fn sample_slice(
     direction: vec3<f32>,
     sky: vec3<f32>,
     pixel_deg: f32,
+    footprint: f32,
     z: f32,
 ) -> vec4<f32> {
     let field = relief(point, z);
     if (field <= -0.08) {
         return vec4<f32>(0.0);
     }
-    let light = cloud_light(point, direction, field, z);
+    let light = cloud_light(point, direction, field, z, footprint);
     let raw = cloud_palette(light, cloud.controls.y);
     let fringe = 1.0 - smoothstep(0.0, 0.38, field);
     let distance = 0.5 + 0.5 * z;
@@ -351,17 +391,19 @@ fn cloud_bank(angles: vec2<f32>, direction: vec3<f32>, sky: vec3<f32>, pixel_deg
     // Accumulate front-to-back. Only uncovered rays need the deeper cuts.
     var radiance = vec3<f32>(0.0);
     var transmission = 1.0;
+    let taper = mix(0.36, 1.0, bank.weight);
     for (var layer = 3; layer >= 1; layer--) {
         if (cloud.layers[layer - 1] == 0.0) {
             continue;
         }
         let z = 2.0 - f32(layer);
-        let height = (angles.y * projection_scale(z) - 0.86) / mix(0.36, 1.0, bank.weight);
+        let height = (angles.y * projection_scale(z) - 0.86) / taper;
         if (height <= 0.0 || height >= BAND_HEIGHT_DEG) {
             continue;
         }
         let point = vec2<f32>(angles.x + z * bank.shear, height);
-        let slice = sample_slice(point, direction, sky, pixel_deg, z);
+        let footprint = pixel_deg * projection_scale(z) / taper;
+        let slice = sample_slice(point, direction, sky, pixel_deg, footprint, z);
         radiance += transmission * slice.a * slice.rgb;
         transmission *= 1.0 - slice.a;
         if (transmission == 0.0) {
