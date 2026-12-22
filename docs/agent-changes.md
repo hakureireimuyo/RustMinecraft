@@ -6,13 +6,21 @@
 
 ## 2026-12-22
 
-### 记录 block-cloud 的多尺度、多视角与等距天空带设计方向
+### 实现 block-cloud 多云类体素生成器、多视角切空间图集与 64 片等距远景天空带
+
+- 范围：`labs/space-lab/src/experiments/block_cloud/{mod.rs,model.rs,tests.rs,block_cloud.wgsl,distant_sky.wgsl}`、[block-cloud 实验记录](labs/block-cloud.md) 与 [试验台索引](labs/README.md)；不改游戏本体代码与 `far-cloud`。
+- 行为：
+  - **多云类统一体素原型（`model.rs`）**：扩展至 `64×36×48` 统一 `1` 单位体素场，按二进对齐写入 `4 / 2 / 1` 三级结构，消除异尺度内部接触面并清理非连通浮空碎块；新增 `cumulus`（多峰积云）、`stratocumulus`（扁宽层积云簇）与 `tower`（带悬空砧顶的浓积云）三类原型（`--archetype`），每面烘焙 Minecraft 四态顶点 AO（含对角线翻转）、云内相对高度、天空开口度与四方位体素斜向自遮挡。
+  - **多视角切空间图集与等距远景带复用（`mod.rs`、`distant_sky.wgsl`）**：默认 `--mode sky` 将 6 个原型从 `16` 方位 × `2` 低仰角单 pass 正交预烘为 `2048×1152` 双 `Rgba8Unorm` 预乘切空间几何/遮挡图集；在 `360° × 0.25°..9.25°` 等距柱状带（`6144×256` `Rgba16Float`）内按 5 段区域云系与 3 层景深（`52 / 84 / 136` 槽位，`--layer` 可分层对照）执行多视角旋转、缩放与水平镜像复用（镜像时同步翻转切向法线 X 与左右自遮挡），按全局太阳实时重打光；支持 `--slices 1..64` 分片更新与三缓冲交叉淡化，天空像素在带内 `O(1)` 采样。保留 `--mode near` 三维近景与 `--mode atlas` 图集检视，`view` 支持 `M` 切模式、`N` 换种子、`[` / `]` 旋转太阳观察分帧过渡。
+- 验证：`cargo fmt -p space-lab -- --check`；`cargo clippy --locked -p space-lab --all-targets -- -D warnings`；`cargo test --locked --workspace --quiet`（303 通过、22 忽略）；GPU `cargo test --locked -p space-lab --lib block_cloud -- --ignored --test-threads=1`（4 项通过：带外不变与双向太阳重打光、四向晴空间隙与三层遮挡、64 片分帧与单次全带逐像素一致、`near`/`atlas` 重打光）；RTX 5060 / Vulkan 捕获 `sky`（宽幅、近景、`1+3`）、`near`（三朵三云类）与 `atlas` 固定帧；`python tools/check_docs.py`（61 页 0 错误）与 `git diff --cached --check` 通过。补记前两笔提交哈希 `2150a76` 与 `831afe3`。
+
+### 记录 block-cloud 的多尺度、多视角与等距天空带设计方向 — `2150a76`
 
 - 范围：[block-cloud 实验记录](labs/block-cloud.md) 增加“设计方向（2026-12-22 对齐，尚未实现）”一节；不改代码。
 - 内容：记下多尺度方块原型（4/2/1）、一个原型多视角观察与缩放/位置复用、低空等距投影带、保留多层嵌套、以及把缓慢变化摊到时间上的方向；同时列出尚未定的部分（层数、光照状态、更新频率、预烘或运行时分摊）与当前已实现边界。仅第 1 条原型近景观察已实现。
 - 验证：`python tools/check_docs.py`（61 页 0 错误）。
 
-### 新增 block-cloud：4 / 2 / 1 三级方块云原型与近景观察
+### 新增 block-cloud：4 / 2 / 1 三级方块云原型与近景观察 — `831afe3`
 
 - 范围：新增 `labs/space-lab/src/experiments/block_cloud/{mod.rs,model.rs,block_cloud.wgsl}`，在 `experiments/mod.rs` 注册；新增 [实验记录](labs/block-cloud.md) 并更新 [实验室索引](labs/README.md) 与 [文档导航](README.md)。`far-cloud` 未改。
 - 行为：`block-cloud` 在 `48×28×36` 包络内用三套网格生成一朵云：`4` 单位主穹顶/侧穹顶/高塔，`2` 单位表面团块，`1` 单位顶缘小团（同一云底、各层只出外露面、深度缓冲合成）。种子决定结构，`--erosion` 改变宏观顶部。观察世界含棋盘地面、固定光照顶点色和可绕行相机；默认单朵近景，`--count 1–5` 按 `seed, seed+1, …` 横排并按数量调整默认距离。
