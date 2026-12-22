@@ -61,6 +61,19 @@ fn distant_xz_field_spans_long_depth_sorted_back_to_front() {
             pair[1].distance_m
         );
     }
+    let mut yaw_counts = [0usize; 4];
+    for inst in &field {
+        let deg = inst.cardinal_yaw.degrees();
+        assert!(
+            matches!(deg, 0.0 | 90.0 | 180.0 | 270.0),
+            "non-orthogonal cloud world rotation: {deg}"
+        );
+        yaw_counts[inst.cardinal_yaw.quarter_turns() as usize] += 1;
+    }
+    assert!(
+        yaw_counts.into_iter().all(|c| c > 100),
+        "all 4 cardinal orientations should be represented: {yaw_counts:?}"
+    );
     assert!(field.first().unwrap().distance_m > 70_000.0);
     assert!(field.last().unwrap().distance_m < 10_000.0);
 
@@ -96,6 +109,24 @@ fn distant_xz_field_spans_long_depth_sorted_back_to_front() {
     );
     assert!(eye_win[0] < 0.0 && eye_win[1] > 0.0);
     assert!(high_win[1] < 0.5 && high_win[0] < -8.0);
+
+    // Verify cardinal +X wind translation preserves strict back-to-front quad depth ordering.
+    let (_, drifted_quads) = project_field_to_band_quads(
+        &field,
+        120.0,
+        4_500.0,
+        [true, true, true],
+        &ATLAS_SKY_ELEVATION_DEGS,
+        ATLAS_AZIMUTH_VIEWS,
+    );
+    for pair in drifted_quads.windows(2) {
+        assert!(
+            pair[0].atlas_and_dist[3] >= pair[1].atlas_and_dist[3],
+            "wind-drifted quads violated Painter's back-to-front order: {} < {}",
+            pair[0].atlas_and_dist[3],
+            pair[1].atlas_and_dist[3]
+        );
+    }
 }
 
 #[test]

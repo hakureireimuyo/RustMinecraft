@@ -25,7 +25,7 @@ const ATLAS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const CHORD_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
 const BAND_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
-const ATLAS_AZIMUTH_VIEWS: u32 = 16;
+const ATLAS_AZIMUTH_VIEWS: u32 = 32;
 const ATLAS_ELEVATION_VIEWS: u32 = 7;
 /// Pre-baked sky elevation angles (degrees) from above-cloud downward top-views (-14°)
 /// through eye-level (0°) to below-cloud upward underside-views (+13°).
@@ -33,7 +33,7 @@ const ATLAS_SKY_ELEVATION_DEGS: [f32; 7] = [-14.0, -8.5, -3.5, 0.0, 3.5, 7.5, 13
 
 const TILE_WIDTH: u32 = 128;
 const TILE_HEIGHT: u32 = 64;
-const ATLAS_WIDTH: u32 = ATLAS_AZIMUTH_VIEWS * TILE_WIDTH; // 2048
+const ATLAS_WIDTH: u32 = ATLAS_AZIMUTH_VIEWS * TILE_WIDTH; // 4096
 const ATLAS_HEIGHT: u32 = (PROTOTYPE_COUNT as u32) * ATLAS_ELEVATION_VIEWS * TILE_HEIGHT; // 2688
 
 const TARGET_BAND_WIDTH: u32 = 6144;
@@ -63,10 +63,10 @@ const QUAD_INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_a
 
 pub(super) const NAME: &str = "block-cloud";
 pub(super) const DESCRIPTION: &str =
-    "风格化方块云系：纯粹大块原型、4.8..90km 连续XZ云簇分布与画家算法由远及近贴片叠加";
+    "风格化方块云系：四向正交网格粗长方盒、32方位视线图集与4.8..90km画家算法子母簇叠绘";
 pub(super) const HELP: &str =
     "  block-cloud --seed --mode sky|near|atlas --player-y -500..4000 --archetype auto|cumulus|stratocumulus|tower --layer all|1|2|3|1+3 --slices 1..64 --count 1..5 --erosion 0..1 --sun-azimuth --sun-elevation --haze --warmth --exposure --yaw --pitch --distance --fov --target
-    --mode sky（默认）：在 4.8..90km 二维 XZ 水平面按子母簇生成约 2000+ 朵半重叠云块，按距离由远及近排序后直接贴片叠加（画家算法）到等距天空带，无渐变模糊插值。
+    --mode sky（默认）：所有云块在世界 XZ 平面严格锁死 0/90/180/270° 四个正交朝向对齐方块坐标轴，配合 32 档视线方位图集在 4.8..90km 按距离由远及近贴片叠绘（画家算法）。
     --player-y 设置玩家世界高度（默认 120m，云底在 1000m）；view 窗口支持 W/S 或 ↑/↓ 升降玩家高度、M 切模式、N 换种子、[ / ] 转太阳。
     space-lab capture block-cloud --seed 7 --mode sky --player-y 120 --width 640 --height 360";
 
@@ -324,7 +324,7 @@ struct PrototypeLibraryGpu {
 #[derive(Clone, Copy, Debug)]
 struct BandState {
     player_y: f32,
-    wind_deg: f32,
+    wind_x_m: f32,
     sun_az: f32,
     sun_el: f32,
     window_deg: [f32; 2],
@@ -738,7 +738,7 @@ impl BlockCloudSpace {
         let seed_vec = seed_uniforms(config.seed);
         let dummy_state = BandState {
             player_y: config.player_y,
-            wind_deg: 0.0,
+            wind_x_m: 0.0,
             sun_az: config.sun_azimuth,
             sun_el: config.sun_elevation,
             window_deg: [0.5, 14.0],
@@ -853,11 +853,11 @@ impl BlockCloudSpace {
         gpu.queue.write_buffer(&self.atlas_bake_uniforms, 0, &raw);
     }
 
-    fn prepare_band_quads(&mut self, gpu: &Gpu, wind_deg: f32) -> BandState {
+    fn prepare_band_quads(&mut self, gpu: &Gpu, wind_x_m: f32) -> BandState {
         let (window_deg, quads) = project_field_to_band_quads(
             &self.cloud_field,
             self.config.player_y,
-            wind_deg,
+            wind_x_m,
             self.config.layer.mask(),
             &ATLAS_SKY_ELEVATION_DEGS,
             ATLAS_AZIMUTH_VIEWS,
@@ -877,7 +877,7 @@ impl BlockCloudSpace {
         }
         BandState {
             player_y: self.config.player_y,
-            wind_deg,
+            wind_x_m,
             sun_az: self.config.sun_azimuth,
             sun_el: self.config.sun_elevation,
             window_deg,
@@ -901,7 +901,7 @@ impl BlockCloudSpace {
                 (camera.fov_y.to_radians() * 0.5).tan(),
                 aspect,
                 state.player_y,
-                state.wind_deg,
+                state.wind_x_m,
             ],
             light: [
                 state.sun_az.to_radians(),
@@ -1200,8 +1200,9 @@ impl Space for BlockCloudSpace {
 
         let slices = self.config.slices.max(1);
         if self.next_slice == 0 {
-            let wind_deg = wrap_deg_180(frame.elapsed_seconds * 0.16);
-            self.building_state = self.prepare_band_quads(gpu, wind_deg);
+            // Translate clusters along world +X (Eastward) so the world XZ block grid never rotates.
+            let wind_x_m = frame.elapsed_seconds * 28.0;
+            self.building_state = self.prepare_band_quads(gpu, wind_x_m);
         }
 
         let bake_uniform = self.distant_uniform(frame.camera, 16.0 / 9.0, self.building_state);

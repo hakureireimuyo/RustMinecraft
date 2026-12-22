@@ -833,17 +833,49 @@ fn append_ground(vertices: &mut Vec<CloudVertex>, indices: &mut Vec<u32>) {
 
 // ---------------- Continuous 2D XZ Cloud-System Field & Painter's Projection ----------------
 
+/// Four orthogonal block-world orientations in the `XZ` horizontal plane around `+Y`.
+/// Non-90° world rotations are unrepresentable so every cloud's block edges stay strictly
+/// parallel to the global Minecraft `X` and `Z` axes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CardinalYaw {
+    Deg0 = 0,
+    Deg90 = 1,
+    Deg180 = 2,
+    Deg270 = 3,
+}
+
+impl CardinalYaw {
+    pub const fn from_quarter(quarter: u32) -> Self {
+        match quarter & 3 {
+            0 => Self::Deg0,
+            1 => Self::Deg90,
+            2 => Self::Deg180,
+            _ => Self::Deg270,
+        }
+    }
+
+    pub const fn quarter_turns(self) -> u32 {
+        self as u32
+    }
+
+    pub const fn degrees(self) -> f32 {
+        (self as u32 as f32) * 90.0
+    }
+}
+
 /// One placed cloud instance in world `(X, Y, Z)` coordinates (`XZ` horizontal plane, `Y` altitude),
-/// sorted strictly back-to-front (largest `distance_m` first) for Painter's Algorithm splatting.
+/// aligned strictly to the 4 cardinal block-world axes and sorted back-to-front by `distance_m`.
 #[derive(Clone, Copy, Debug)]
 pub struct WorldCloudInstance {
     pub x_m: f32,
     pub base_y_m: f32,
     pub z_m: f32,
+    pub cluster_x_m: f32,
+    pub cluster_z_m: f32,
     pub distance_m: f32,
     pub scale: f32,
     pub proto_idx: u32,
-    pub yaw_deg: f32,
+    pub cardinal_yaw: CardinalYaw,
     /// `1` = ultra-far (> 34 km), `2` = mid (14..34 km), `3` = near (4.5..14 km).
     pub depth_band: u8,
 }
@@ -929,16 +961,22 @@ pub fn build_distant_cloud_field(seed: u32) -> Vec<WorldCloudInstance> {
             }
             let strength = ((env - 0.46) / 0.36).clamp(0.08, 1.0);
 
-            // Shared lifting condensation base altitude for this entire cluster (`~975..1030 m`).
+            // Shared lifting condensation base altitude for this entire cluster (`~972..1028 m`),
+            // quantized to half-block steps so overlapping basal decks form one flush flat bottom.
+            let block_grid_m = BLOCK_XZ * WORLD_METERS_PER_UNIT;
+            let snap_xz = |v: f32| (v / block_grid_m).round() * block_grid_m;
+            let cx = snap_xz(cx);
+            let cz = snap_xz(cz);
+
             let base_wave =
                 value_noise(cx * 0.00008 + 5.2, cz * 0.00008 - 3.4, seed ^ 0x1B87_3593) - 0.5;
-            let cluster_base_y = CLOUD_BASE_WORLD_Y + base_wave * 55.0;
+            let cluster_base_y = CLOUD_BASE_WORLD_Y + (base_wave * 2.0).round() * 28.0;
 
             // Distant clusters use slightly broader scale so 60..90 km cloud banks coalesce cleanly.
             let dist_scale_boost = 1.0 + 0.55 * dist_t;
             let cluster_radius_m = (1_150.0 + 1_350.0 * strength) * dist_scale_boost;
-            let spine_angle = wind_angle + local_rng.range(-0.45, 0.45);
-            let (sp_sin, sp_cos) = spine_angle.sin_cos();
+            // Orthogonal cluster spine aligned strictly with world X or world Z.
+            let spine_along_x = (local_rng.next_u32() & 1) == 0;
 
             let push_member = |list: &mut Vec<WorldCloudInstance>,
                                mx: f32,
@@ -946,32 +984,30 @@ pub fn build_distant_cloud_field(seed: u32) -> Vec<WorldCloudInstance> {
                                mz: f32,
                                scale: f32,
                                proto_idx: u32,
-                               yaw_deg: f32| {
+                               cardinal_yaw: CardinalYaw| {
+                let mx = snap_xz(mx);
+                let mz = snap_xz(mz);
                 let d = mx.hypot(mz);
                 if !(MIN_FIELD_DIST_M..=MAX_FIELD_DIST_M).contains(&d) {
                     return;
                 }
-                let depth_band = if d > 34_000.0 {
-                    1
-                } else if d > 14_000.0 {
-                    2
-                } else {
-                    3
-                };
+                let depth_band = depth_band_for_distance(d);
                 list.push(WorldCloudInstance {
                     x_m: mx,
                     base_y_m: my,
                     z_m: mz,
+                    cluster_x_m: cx,
+                    cluster_z_m: cz,
                     distance_m: d,
                     scale,
                     proto_idx,
-                    yaw_deg,
+                    cardinal_yaw,
                     depth_band,
                 });
             };
 
             // 1. Overlapping flat basal decks (`Stratocumulus`, prototype slots 1 or 4):
-            //    2..3 wide plates overlapping by ~50% to form one continuous flat cluster bottom.
+            //    2..3 wide plates on the exact same `cluster_base_y` and 4-cardinal axes.
             let deck_count = 2 + usize::from(strength > 0.55);
             for i in 0..deck_count {
                 let t = if deck_count > 1 {
@@ -979,57 +1015,61 @@ pub fn build_distant_cloud_field(seed: u32) -> Vec<WorldCloudInstance> {
                 } else {
                     0.0
                 };
-                let along_off = t * cluster_radius_m * 1.05;
-                let side_off = local_rng.range(-0.25, 0.25) * cluster_radius_m;
-                let mx = cx + sp_cos * along_off - sp_sin * side_off;
-                let mz = cz + sp_sin * along_off + sp_cos * side_off;
+                let along_off = t * cluster_radius_m * 1.02;
+                let side_off = local_rng.range(-0.24, 0.24) * cluster_radius_m;
+                let (dx, dz) = if spine_along_x {
+                    (along_off, side_off)
+                } else {
+                    (side_off, along_off)
+                };
                 let variant = if local_rng.unit() > 0.5 { 4 } else { 1 };
+                let yaw = CardinalYaw::from_quarter(local_rng.next_u32());
                 push_member(
                     &mut instances,
-                    mx,
-                    cluster_base_y + local_rng.range(-6.0, 6.0),
-                    mz,
+                    cx + dx,
+                    cluster_base_y,
+                    cz + dz,
                     local_rng.range(1.10, 1.50) * dist_scale_boost,
                     variant,
-                    local_rng.range(0.0, 360.0),
+                    yaw,
                 );
             }
 
             // 2. Overlapping flanking cumulus puffs (`Cumulus`, prototype slots 0 or 3):
             let puff_count = 2 + ((strength * 3.2) as usize);
             for _ in 0..puff_count {
-                let a = local_rng.range(0.0, std::f32::consts::TAU);
-                let rad = cluster_radius_m * local_rng.range(0.12, 0.78);
-                let mx = cx + a.cos() * rad;
-                let mz = cz + a.sin() * rad;
+                let dx = local_rng.range(-0.72, 0.72) * cluster_radius_m;
+                let dz = local_rng.range(-0.72, 0.72) * cluster_radius_m;
                 let variant = if local_rng.unit() > 0.5 { 3 } else { 0 };
+                let yaw = CardinalYaw::from_quarter(local_rng.next_u32());
                 push_member(
                     &mut instances,
-                    mx,
-                    cluster_base_y + local_rng.range(0.0, 22.0),
-                    mz,
-                    local_rng.range(0.82, 1.28) * dist_scale_boost,
+                    cx + dx,
+                    cluster_base_y,
+                    cz + dz,
+                    local_rng.range(0.84, 1.28) * dist_scale_boost,
                     variant,
-                    local_rng.range(0.0, 360.0),
+                    yaw,
                 );
             }
 
             // 3. Central convective massif peak(s) (`Tower/Massif`, prototype slots 2 or 5)
-            //    in stronger cloud systems, emerging out of the overlapping shoulders:
+            //    emerging out of the overlapping shoulders on the shared orthogonal block grid:
             if strength > 0.42 {
                 let peak_count = 1 + usize::from(strength > 0.78);
                 for _ in 0..peak_count {
-                    let mx = cx + local_rng.range(-0.28, 0.28) * cluster_radius_m;
-                    let mz = cz + local_rng.range(-0.28, 0.28) * cluster_radius_m;
+                    let dx = local_rng.range(-0.28, 0.28) * cluster_radius_m;
+                    let dz = local_rng.range(-0.28, 0.28) * cluster_radius_m;
                     let variant = if local_rng.unit() > 0.5 { 5 } else { 2 };
+                    let yaw = CardinalYaw::from_quarter(local_rng.next_u32());
                     push_member(
                         &mut instances,
-                        mx,
-                        cluster_base_y + local_rng.range(4.0, 28.0),
-                        mz,
-                        local_rng.range(0.95, 1.42) * dist_scale_boost,
+                        cx + dx,
+                        cluster_base_y,
+                        cz + dz,
+                        local_rng.range(0.96, 1.42) * dist_scale_boost,
                         variant,
-                        local_rng.range(0.0, 360.0),
+                        yaw,
                     );
                 }
             }
@@ -1039,6 +1079,21 @@ pub fn build_distant_cloud_field(seed: u32) -> Vec<WorldCloudInstance> {
     // Strict back-to-front Painter's sort: farthest distance drawn first, nearest drawn last!
     instances.sort_by(|a, b| b.distance_m.total_cmp(&a.distance_m));
     instances
+}
+
+fn depth_band_for_distance(distance_m: f32) -> u8 {
+    if distance_m > 34_000.0 {
+        1
+    } else if distance_m > 14_000.0 {
+        2
+    } else {
+        3
+    }
+}
+
+fn wrap_signed_coord(value: f32, half_extent: f32) -> f32 {
+    let span = 2.0 * half_extent;
+    (value + half_extent).rem_euclid(span) - half_extent
 }
 
 pub fn nearest_pitch_row_index(sky_el_deg: f32, pitch_degs: &[f32; 7]) -> u32 {
@@ -1055,18 +1110,25 @@ pub fn nearest_pitch_row_index(sky_el_deg: f32, pitch_degs: &[f32; 7]) -> u32 {
 }
 
 /// Projects the back-to-front sorted 2D `XZ` cloud field onto the equirectangular band for
-/// a given `player_y`, `wind_deg` azimuthal drift, and `layer_mask` (`[far, mid, near]`).
-/// Returns `([band_bottom_deg, band_top_deg], quads)`.
+/// a given `player_y`, world `+X` cardinal wind translation `wind_x_m`, and `layer_mask`
+/// (`[far, mid, near]`). `azimuth_views` must be a multiple of 4 so the 4 cardinal `90°`
+/// orientations map to exact integer turntable offsets without breaking cluster edge parallelism.
 pub fn project_field_to_band_quads(
     field: &[WorldCloudInstance],
     player_y: f32,
-    wind_deg: f32,
+    wind_x_m: f32,
     layer_mask: [bool; 3],
     pitch_row_degs: &[f32; 7],
     azimuth_views: u32,
 ) -> ([f32; 2], Vec<BandQuadInstance>) {
+    assert!(
+        azimuth_views >= 4 && azimuth_views.is_multiple_of(4),
+        "azimuth_views ({azimuth_views}) must be a positive multiple of 4 cardinal directions"
+    );
+    let quarter_step = azimuth_views / 4;
     let base_tile_w_m = 2.0 * ORTHO_HALF_W * WORLD_METERS_PER_UNIT;
     let capture_center_offset_m = PROTO_CAPTURE_CENTER_Y * WORLD_METERS_PER_UNIT;
+    let has_wind_shift = wind_x_m.abs() > 1e-3;
 
     let mut min_deg = f32::INFINITY;
     let mut max_deg = f32::NEG_INFINITY;
@@ -1085,7 +1147,29 @@ pub fn project_field_to_band_quads(
 
     let mut temp = Vec::with_capacity(field.len());
     for inst in field {
-        let mask_idx = (inst.depth_band.saturating_sub(1) as usize).min(2);
+        let (x_m, z_m, cl_x_m, cl_z_m, distance_m, depth_band) = if has_wind_shift {
+            // Translate whole clusters along world +X (Eastward) so the global XZ voxel grid
+            // never rotates and clusters never tear across the periodic wrap boundary.
+            let cl_x = wrap_signed_coord(inst.cluster_x_m + wind_x_m, MAX_FIELD_DIST_M);
+            let x = cl_x + (inst.x_m - inst.cluster_x_m);
+            let z = inst.z_m;
+            let d = x.hypot(z);
+            if !(MIN_FIELD_DIST_M..=MAX_FIELD_DIST_M).contains(&d) {
+                continue;
+            }
+            (x, z, cl_x, inst.cluster_z_m, d, depth_band_for_distance(d))
+        } else {
+            (
+                inst.x_m,
+                inst.z_m,
+                inst.cluster_x_m,
+                inst.cluster_z_m,
+                inst.distance_m,
+                inst.depth_band,
+            )
+        };
+
+        let mask_idx = (depth_band.saturating_sub(1) as usize).min(2);
         if !layer_mask[mask_idx] {
             continue;
         }
@@ -1093,23 +1177,27 @@ pub fn project_field_to_band_quads(
         // Orthographic tile center in world Y sits `scale * capture_center_offset_m` above `base_y_m`,
         // so flat cloud bottoms (`y = 0` in prototype space) align on the shared condensation base!
         let center_y_m = inst.base_y_m + inst.scale * capture_center_offset_m;
-        let el_rad = (center_y_m - player_y).atan2(inst.distance_m);
+        let el_rad = (center_y_m - player_y).atan2(distance_m);
         let el_deg = el_rad.to_degrees();
 
         // Constant orthographic angular size at distance `D` (no internal perspective foreshortening).
-        let ang_w_deg = ((base_tile_w_m * inst.scale) / inst.distance_m).to_degrees();
+        let ang_w_deg = ((base_tile_w_m * inst.scale) / distance_m).to_degrees();
         let ang_h_deg = ang_w_deg * 0.5;
 
         min_deg = min_deg.min(el_deg - ang_h_deg * 0.5 - 0.35);
         max_deg = max_deg.max(el_deg + ang_h_deg * 0.5 + 0.35);
 
-        let raw_az_deg = inst.x_m.atan2(-inst.z_m).to_degrees() + wind_deg;
-        let az_deg = (raw_az_deg + 180.0).rem_euclid(360.0) - 180.0;
+        let az_deg = x_m.atan2(-z_m).to_degrees();
 
-        // Pure XZ-plane turntable rotation around world +Y.
-        let turntable_deg = (-az_deg - inst.yaw_deg).rem_euclid(360.0);
-        let az_idx =
-            ((turntable_deg / 360.0 * (azimuth_views as f32)).round() as u32) % azimuth_views;
+        // Sightline observation angle of the world XZ grid is shared across each cluster so
+        // overlapping clouds in a massif have 100% parallel block edges, while each member's
+        // own world rotation only shifts by exact 90° quarter-turns `{0, 1, 2, 3} * quarter_step`.
+        let cluster_az_deg = cl_x_m.atan2(-cl_z_m).to_degrees();
+        let cluster_turntable_deg = (-cluster_az_deg).rem_euclid(360.0);
+        let base_az_idx = ((cluster_turntable_deg / 360.0 * (azimuth_views as f32)).round() as u32)
+            % azimuth_views;
+        let yaw_shift = inst.cardinal_yaw.quarter_turns() * quarter_step;
+        let az_idx = (base_az_idx + azimuth_views - yaw_shift) % azimuth_views;
         let el_idx = nearest_pitch_row_index(el_deg, pitch_row_degs);
 
         temp.push(Projected {
@@ -1120,9 +1208,13 @@ pub fn project_field_to_band_quads(
             proto_idx: inst.proto_idx,
             az_idx,
             el_idx,
-            dist_km: inst.distance_m * 0.001,
+            dist_km: distance_m * 0.001,
             scale_tint: inst.scale.clamp(0.6, 2.2),
         });
+    }
+
+    if has_wind_shift {
+        temp.sort_by(|a, b| b.dist_km.total_cmp(&a.dist_km));
     }
 
     let window = if min_deg.is_finite() && max_deg.is_finite() {

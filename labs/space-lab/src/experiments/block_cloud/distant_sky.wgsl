@@ -375,7 +375,9 @@ fn fs_atlas_inspect(input: FullscreenOut) -> @location(0) vec4<f32> {
 
     let proto_idx = clamp(cell.y, 0.0, rows - 1.0);
     let el_idx = clamp(cell.x, 0.0, cols - 1.0);
-    let az_idx = floor((proto_idx * 3.0 + el_idx * 2.0) % sky.metrics.w);
+    let quarter = max(floor(sky.metrics.w * 0.25), 1.0);
+    let half_quarter = floor(quarter * 0.5);
+    let az_idx = floor((proto_idx * quarter + half_quarter) % sky.metrics.w);
 
     let sun = vec3<f32>(
         sin(sky.light.x) * cos(sky.light.y),

@@ -6,7 +6,15 @@
 
 ## 2026-12-22
 
-### 重构 block-cloud 为纯粹粗长方盒原型、4.8..90 km 二维子母云簇场与画家算法由远及近叠绘
+### 锁死 block-cloud 云体世界 XZ 四向正交旋转并加密 32 档视线图集与正交风向平移
+
+- 范围：`labs/space-lab/src/experiments/block_cloud/{mod.rs,model.rs,tests.rs,distant_sky.wgsl}`、[block-cloud 实验记录](labs/block-cloud.md) 与 [试验台索引](labs/README.md)。
+- 行为：
+  - **四向正交世界摆放约束（`CardinalYaw`）**：移除云实例在世界 `XZ` 平面 `0°..360°` 连续随机旋转，以枚举 `CardinalYaw` 在类型层面严格限制为 `0° / 90° / 180° / 270°` 四个正交朝向；子母簇内部偏移按粗方块网格（`84 m`）沿世界 `X / Z` 轴正交对齐并共享共面凝结平底 `cluster_base_y`，消除不同云块互呈任意斜角打架的非方块感。
+  - **`32` 档视线图集与同簇平行块边对齐**：将正交图集水平视线方位从 `16` 档加密至 `32` 档（`4096×2688`，`4` 个正交向的精确 `8` 倍）；同一云簇内重叠成员共享簇中心视线方位档并按 `CardinalYaw` 偏移精确整数倍（`k × 8` 档），使同簇所有方块棱边在屏幕上严格平行，斜望方位统一呈现立体方块直角转角；动态风场由绕玩家圆周旋转改为沿世界 `+X` 正交轴整簇平移并实时重排由远及近画家深度序，保持世界方块坐标轴恒定不转。
+- 验证：`cargo fmt -p space-lab -- --check`；`cargo clippy --locked -p space-lab --all-targets -- -D warnings`；`cargo test --locked --workspace --quiet`（303 通过、23 忽略，新增四向正交角度与 `+X` 风向平移深度序断言）；GPU `cargo test --locked -p space-lab --lib block_cloud -- --ignored --test-threads=1`（5 项通过）；RTX 5060 / Vulkan 捕获正北正交、斜向与高空俯瞰固定帧；`python tools/check_docs.py`（61 页 0 错误）与 `git diff --cached --check` 通过。补记上一提交哈希 `b1a80ff`。
+
+### 重构 block-cloud 为纯粹粗长方盒原型、4.8..90 km 二维子母云簇场与画家算法由远及近叠绘 — `b1a80ff`
 
 - 范围：`labs/space-lab/src/experiments/block_cloud/{mod.rs,model.rs,tests.rs,distant_sky.wgsl}`、[block-cloud 实验记录](labs/block-cloud.md) 与 [试验台索引](labs/README.md)。
 - 行为：
