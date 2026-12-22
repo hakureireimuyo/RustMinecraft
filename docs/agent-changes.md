@@ -6,6 +6,12 @@
 
 ## 2026-12-22
 
+### 记录 block-cloud 的多尺度、多视角与等距天空带设计方向
+
+- 范围：[block-cloud 实验记录](labs/block-cloud.md) 增加“设计方向（2026-12-22 对齐，尚未实现）”一节；不改代码。
+- 内容：记下多尺度方块原型（4/2/1）、一个原型多视角观察与缩放/位置复用、低空等距投影带、保留多层嵌套、以及把缓慢变化摊到时间上的方向；同时列出尚未定的部分（层数、光照状态、更新频率、预烘或运行时分摊）与当前已实现边界。仅第 1 条原型近景观察已实现。
+- 验证：`python tools/check_docs.py`（61 页 0 错误）。
+
 ### 新增 block-cloud：4 / 2 / 1 三级方块云原型与近景观察
 
 - 范围：新增 `labs/space-lab/src/experiments/block_cloud/{mod.rs,model.rs,block_cloud.wgsl}`，在 `experiments/mod.rs` 注册；新增 [实验记录](labs/block-cloud.md) 并更新 [实验室索引](labs/README.md) 与 [文档导航](README.md)。`far-cloud` 未改。
