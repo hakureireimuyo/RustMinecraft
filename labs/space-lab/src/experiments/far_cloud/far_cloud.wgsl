@@ -13,6 +13,8 @@ struct FarCloudUniform {
     // First (farthest), second, third (nearest).
     layers: vec3<f32>,
     bump: f32,
+    // x selects the algorithm: 0 domes, 1 Quilez dynamic clouds.
+    model: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> cloud: FarCloudUniform;
@@ -361,6 +363,39 @@ fn atmospheric_blend(
     return mix(raw, sky, amount);
 }
 
+// Inigo Quilez, "Dynamic Clouds" (https://iquilezles.org/articles/dynclouds/):
+// a 2D fBm dome layer remapped by a coverage threshold, then shaded by four
+// samples along the sun direction compared with ray altitudes 0, 0.3, 0.6,
+// 0.9. Only the horizon band and the three depth slices are ours; no 3D ray march.
+const DYN_THRESHOLD: f32 = 0.50;
+const DYN_SHARPNESS: f32 = 0.22;
+const DYN_RAY_STEP_DEG: f32 = 0.65;
+
+fn dyn_density(point: vec2<f32>) -> f32 {
+    let seed = cloud.seed.xy * vec2<f32>(131.3, 97.1)
+        + cloud.seed.zw * vec2<f32>(17.9, 23.3);
+    let uv = vec2<f32>(point.x / CELL_DEG, point.y * (2.0 / CELL_DEG));
+    let raw = periodic_fbm(uv, 48.0, 4, seed) * 0.5 + 0.5;
+    return clamp((raw - DYN_THRESHOLD) / DYN_SHARPNESS, 0.0, 1.0);
+}
+
+fn dyn_sun_occlusion(point: vec2<f32>, direction: vec3<f32>, density: f32) -> f32 {
+    let azimuth = atan2(direction.x, -direction.z);
+    let east = vec3<f32>(cos(azimuth), 0.0, sin(azimuth));
+    let north = cross(east, direction);
+    let sun = vec3<f32>(
+        sin(cloud.light.x) * cos(cloud.light.y),
+        sin(cloud.light.y),
+        -cos(cloud.light.x) * cos(cloud.light.y),
+    );
+    let step = vec2<f32>(dot(sun, east), dot(sun, north)) * DYN_RAY_STEP_DEG;
+    let first = max(density, 0.0);
+    let second = max(dyn_density(point + step) - 0.3, 0.0);
+    let third = max(dyn_density(point + 2.0 * step) - 0.6, 0.0);
+    let fourth = max(dyn_density(point + 3.0 * step) - 0.9, 0.0);
+    return 0.25 * (first + second + third + fourth);
+}
+
 fn sample_slice(
     point: vec2<f32>,
     direction: vec3<f32>,
@@ -369,6 +404,21 @@ fn sample_slice(
     footprint: f32,
     z: f32,
 ) -> vec4<f32> {
+    if (cloud.model.x > 0.5) {
+        let density = dyn_density(point);
+        if (density <= 0.0) {
+            return vec4<f32>(0.0);
+        }
+        let occlusion = dyn_sun_occlusion(point, direction, density);
+        let light = clamp(1.0 - 1.7 * occlusion, 0.0, 1.0);
+        let raw = cloud_palette(light, cloud.controls.y);
+        let distance = 0.5 + 0.5 * z;
+        let fringe = 1.0 - smoothstep(0.0, 0.38, density);
+        let color = atmospheric_blend(raw, sky, light,
+            mix(0.42, 0.69, distance) + 0.38 * fringe, mix(0.05, 0.48, distance));
+        let edge = smoothstep(0.0, max(0.06, pixel_deg / (CELL_DEG * DYN_SHARPNESS)), density);
+        return vec4<f32>(color, edge * smoothstep(0.0, 0.72, point.y));
+    }
     let field = relief(point, z);
     if (field <= -0.08) {
         return vec4<f32>(0.0);

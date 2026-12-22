@@ -6,6 +6,11 @@
 
 ## 2026-12-22
 
+### 在 far-cloud 的低空三截面中试 Inigo Quilez 的 Dynamic Clouds
+
+- 范围：`labs/space-lab/src/experiments/far_cloud/` 与 [实验记录](labs/far-cloud.md)。新增 `--model domes|dynclouds`，默认 `domes` 不变；`dynclouds` 仍在原来的 360° × 0.25°–7.5° 低空带内，对三层嵌套的同一二维周期 fBm 场做阈值重映射，并用四个太阳方向样本和射线高度 `0 / 0.3 / 0.6 / 0.9` 估算受光遮挡；不计算整个天空盒，没有三维光线步进。算法与改变后的调色连接、固定常量见实验记录。
+- 验证：`cargo fmt -p space-lab -- --check`；`cargo test --locked -p space-lab --quiet`（12 通过、5 忽略）；GPU `cargo test --locked -p space-lab --lib far_cloud -- --ignored --test-threads=1`（5 通过，含新增的带外不变、带内变化断言）；RTX 3050 Laptop / Vulkan 下 640×360 宽幅与近景固定帧对照见实验记录。
+
 ### 将全项目文档统一收拢至 `docs/` 并按游戏本体、工厂、实验室与历史分层组织
 
 - 目录归拢：将原先分散在 `crates/*/`、`factory/`、`labs/space-lab/**/` 的说明文档及平铺在 `docs/` 与 `docs/refactor/` 下的现行/历史文档统一纳入 `docs/` 分层目录：`docs/game/`（游戏本体与 `mc-nature`、`mc-terrain` 现行设计及进度/验收/未来目标）、`docs/factory/`（高倍观测台说明）、`docs/labs/`（独立表现试验台及各实验说明）、`docs/knowledge/`（外部资料收集库）与 `docs/history/`（旧路线图、`stages/`、`results/` 及 4 篇旧云系历史记录）；通用外部知识入口上移至 [docs/references.md](references.md)。

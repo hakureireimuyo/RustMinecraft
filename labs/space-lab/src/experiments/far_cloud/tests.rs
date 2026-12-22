@@ -51,6 +51,40 @@ fn render_frame(yaw: &str, fov: &str, azimuth: &str, layer: &str, bump: &str) ->
     frame
 }
 
+fn render_model_frame(model: &str) -> image::RgbImage {
+    use crate::cli::{Command, parse};
+
+    let path = std::env::temp_dir().join(format!(
+        "far-cloud-model-{}-{model}.png",
+        std::process::id()
+    ));
+    let Command::Capture(invocation) = parse([
+        "capture",
+        "far-cloud",
+        "--seed",
+        "7",
+        "--model",
+        model,
+        "--width",
+        "320",
+        "--height",
+        "180",
+        "--pitch",
+        "-3",
+        "--fov",
+        "18",
+        "--output",
+        path.to_str().unwrap(),
+    ])
+    .unwrap() else {
+        panic!("expected capture");
+    };
+    crate::capture::capture(&invocation).unwrap();
+    let frame = image::open(&path).unwrap().into_rgb8();
+    std::fs::remove_file(path).unwrap();
+    frame
+}
+
 #[test]
 #[ignore = "requires a headless GPU adapter"]
 fn cloud_shells_leave_open_sky_around_the_horizon() {
@@ -160,6 +194,33 @@ fn bumps_affect_highlights_and_midtones_but_fade_at_coarse_resolution() {
 }
 
 #[test]
+#[ignore = "requires a headless GPU adapter"]
+fn dynamic_clouds_change_only_the_horizon_band() {
+    let domes = render_model_frame("domes");
+    let dynamic = render_model_frame("dynclouds");
+    let mut changed_inside = 0usize;
+    let (sin_pitch, cos_pitch) = 3.0_f32.to_radians().sin_cos();
+    let scale = 9.0_f32.to_radians().tan() / 90.0;
+    for (x, y, pixel) in domes.enumerate_pixels() {
+        let other = dynamic.get_pixel(x, y);
+        let u = (x as f32 - 159.5) * scale;
+        let v = (89.5 - y as f32) * scale;
+        let ray_y = (sin_pitch + v * cos_pitch) / (1.0 + u * u + v * v).sqrt();
+        let elevation = ray_y.asin().to_degrees();
+        if (0.25..=7.5).contains(&elevation) {
+            changed_inside +=
+                usize::from(pixel[0].abs_diff(other[0]) > 8 || pixel[1].abs_diff(other[1]) > 8);
+        } else {
+            assert_eq!(pixel, other, "background changed at ({x}, {y})");
+        }
+    }
+    assert!(
+        changed_inside > 200,
+        "only {changed_inside} pixels differ inside the band"
+    );
+}
+
+#[test]
 fn cli_options() {
     use crate::cli::{Command, parse};
     use crate::experiments::ExperimentConfig;
@@ -181,6 +242,20 @@ fn cli_options() {
     };
     assert_eq!(config.seed, 91);
     assert_eq!(config.bump, 1.0);
+    assert_eq!(config.model, Model::Domes);
+    for value in ["domes", "dynclouds"] {
+        assert!(parse(["capture", "far-cloud", "--model", value]).is_ok());
+    }
+    assert!(parse(["capture", "far-cloud", "--model", "horizon"]).is_err());
+    let Command::Capture(invocation) =
+        parse(["capture", "far-cloud", "--model", "dynclouds"]).unwrap()
+    else {
+        panic!("expected capture");
+    };
+    let ExperimentConfig::FarCloud(dynamic) = invocation.experiment else {
+        panic!("expected far-cloud");
+    };
+    assert_eq!(dynamic.model, Model::DynamicClouds);
     for value in ["0", "2"] {
         assert!(parse(["capture", "far-cloud", "--bump", value]).is_ok());
     }

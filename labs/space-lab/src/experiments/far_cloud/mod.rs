@@ -13,9 +13,10 @@ static RANDOM_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 pub(super) const NAME: &str = "far-cloud";
 pub(super) const DESCRIPTION: &str = "极远低空体积云：同一片云的三层纵深与受光";
-pub(super) const HELP: &str = "  far-cloud --seed --layer all|1|2|3|1+3 --sun-azimuth --sun-elevation --haze --warmth --detail --bump --exposure --yaw --pitch --distance --fov --target（view 按 N 换种子）
+pub(super) const HELP: &str = "  far-cloud --seed --layer all|1|2|3|1+3 --model domes|dynclouds --sun-azimuth --sun-elevation --haze --warmth --detail --bump --exposure --yaw --pitch --distance --fov --target（view 按 N 换种子）
     第一层最远，第二层为云体中段，第三层最近。用 1+3 和 all 对照第二层的作用。
     --bump 调整亮面和过渡面的细小起伏，范围 0 至 2，默认 1，设为 0 关闭。
+    --model dynclouds 在三层截面上试 Inigo Quilez 的 2D 动态云算法（默认 domes 为椭球云冠）。
     space-lab capture far-cloud --seed 7 --sun-azimuth -146 --sun-elevation 42";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -49,10 +50,33 @@ impl Layer {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Model {
+    Domes,
+    DynamicClouds,
+}
+
+impl Model {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Domes => "domes",
+            Self::DynamicClouds => "dynclouds",
+        }
+    }
+
+    fn flag(self) -> f32 {
+        match self {
+            Self::Domes => 0.0,
+            Self::DynamicClouds => 1.0,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct FarCloudConfig {
     pub seed: u32,
     layer: Layer,
+    model: Model,
     pub sun_azimuth: f32,
     pub sun_elevation: f32,
     pub haze: f32,
@@ -72,6 +96,7 @@ impl Default for FarCloudConfig {
         Self {
             seed: 7,
             layer: Layer::All,
+            model: Model::Domes,
             sun_azimuth: -146.0,
             sun_elevation: 42.0,
             haze: 1.0,
@@ -113,6 +138,17 @@ impl FarCloudConfig {
                         _ => {
                             return Err(format!(
                                 "--layer 收到 {value}，请用 1、2、3（从远到近）、1+3（去掉中层）或 all（全部）"
+                            ));
+                        }
+                    }
+                }
+                "--model" => {
+                    config.model = match value {
+                        "domes" => Model::Domes,
+                        "dynclouds" => Model::DynamicClouds,
+                        _ => {
+                            return Err(format!(
+                                "--model 收到 {value}，请用 domes（三截面椭球云冠）或 dynclouds（Quilez 的二维动态云算法）"
                             ));
                         }
                     }
@@ -163,6 +199,8 @@ struct FarCloudUniform {
     // Visibility in compositing order, farthest first.
     layers: [f32; 3],
     bump: f32,
+    // x selects the algorithm (0 domes, 1 Quilez dynamic clouds); yzw pad to 16 bytes.
+    model: [f32; 4],
 }
 
 pub struct FarCloudSpace {
@@ -173,6 +211,7 @@ pub struct FarCloudSpace {
     controls: [f32; 4],
     bump: f32,
     layer: Layer,
+    model: Model,
     seed_value: u32,
     seed: [f32; 4],
     sun_azimuth: f32,
@@ -261,6 +300,7 @@ impl FarCloudSpace {
             controls: [config.haze, config.warmth, config.detail, config.exposure],
             bump: config.bump,
             layer: config.layer,
+            model: config.model,
             seed_value: config.seed,
             seed: seed_uniforms(config.seed),
             sun_azimuth: config.sun_azimuth,
@@ -320,6 +360,7 @@ impl Space for FarCloudSpace {
             seed: self.seed,
             layers: self.layer.visibility(),
             bump: self.bump,
+            model: [self.model.flag(), 0.0, 0.0, 0.0],
         };
         gpu.queue
             .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
@@ -347,8 +388,9 @@ impl Space for FarCloudSpace {
 
     fn summary(&self) -> String {
         format!(
-            "experiment=far-cloud hypothesis=distant_cloud_shells layer={} seed={} band_elevation=0.25..7.50 ring_cells=48 depth_slices=3 sun_azimuth={:.1} sun_elevation={:.1} haze={:.3} warmth={:.3} detail={:.3} bump={:.3} exposure={:.3} yaw={:.1} pitch={:.1} fov={:.1}",
+            "experiment=far-cloud hypothesis=distant_cloud_shells layer={} model={} seed={} band_elevation=0.25..7.50 ring_cells=48 depth_slices=3 sun_azimuth={:.1} sun_elevation={:.1} haze={:.3} warmth={:.3} detail={:.3} bump={:.3} exposure={:.3} yaw={:.1} pitch={:.1} fov={:.1}",
             self.layer.name(),
+            self.model.name(),
             self.seed_value,
             self.sun_azimuth,
             self.sun_elevation,
