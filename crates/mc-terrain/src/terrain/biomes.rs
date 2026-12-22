@@ -5,7 +5,7 @@
 
 mod tuning;
 use super::cell_hash;
-use super::climate::{self, Biome, Climate};
+use super::climate::{self, Biome, Climate, FoundationParams};
 use super::density::smoothstep;
 use super::features::{self, CavePolicy};
 use crate::noise::Perlin;
@@ -31,6 +31,7 @@ pub struct BiomeSample {
     pub habitat: Habitat,
 }
 
+#[cfg(test)]
 pub fn sample(
     seed: u32,
     noise: &Perlin,
@@ -39,7 +40,27 @@ pub fn sample(
     x: f32,
     z: f32,
 ) -> BiomeSample {
-    let climate = climate::sample(noise, x, z, forced);
+    sample_with(
+        seed,
+        noise,
+        &FoundationParams::default(),
+        persistence,
+        forced,
+        x,
+        z,
+    )
+}
+
+pub fn sample_with(
+    seed: u32,
+    noise: &Perlin,
+    foundation: &FoundationParams,
+    persistence: f32,
+    forced: Option<Biome>,
+    x: f32,
+    z: f32,
+) -> BiomeSample {
+    let climate = climate::sample_with(noise, foundation, x, z, forced);
     let weights = climate.weights;
     let (biome, _) = weights.dominant();
     let mut base = 0.0;
@@ -56,7 +77,7 @@ pub fn sample(
     let runoff =
         smoothstep(climate.rainfall, 0.23, 0.57) * (1.0 - 0.92 * smoothstep(w_karst, 0.12, 0.58));
     let plateau = climate::plateau(weights);
-    let drainage = super::water::Drainage::sample(noise, x, z, runoff, plateau);
+    let drainage = super::water::Drainage::sample_with(noise, foundation, x, z, runoff, plateau);
     let mut channel = 0.0;
     if forest + marsh + badlands > 0.0 {
         let bend = noise.get(x / 115.0 + 28.3, z / 115.0 - 17.2);

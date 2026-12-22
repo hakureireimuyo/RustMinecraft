@@ -33,6 +33,7 @@ pub mod light;
 pub mod coords;
 pub mod mesher;
 mod occlusion;
+pub mod parts;
 pub mod scene;
 pub mod spec;
 pub mod state;
@@ -187,6 +188,13 @@ impl World {
         match self.terrain.as_ref() {
             TerrainSource::Generated { terrain, .. } => terrain.environment(x, z, seconds),
             TerrainSource::Stored { .. } => terrain::Environment::default(),
+        }
+    }
+
+    pub(crate) fn dynamic_params(&self) -> mc_nature::DynamicParams {
+        match self.terrain.as_ref() {
+            TerrainSource::Generated { terrain, .. } => terrain.config.dynamic,
+            TerrainSource::Stored { .. } => mc_nature::DynamicParams::default(),
         }
     }
 

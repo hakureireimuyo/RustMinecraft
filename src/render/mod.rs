@@ -921,7 +921,9 @@ impl Renderer {
         let elapsed = self.clock.visual_elapsed();
         self.environment = world.environment(eye.x, eye.z, elapsed);
         if self.enhanced.is_some() {
-            self.weather = sky::weather(self.settings.atmosphere, elapsed, self.environment);
+            let params = world.dynamic_params();
+            self.weather =
+                sky::weather_with(&params, self.settings.atmosphere, elapsed, self.environment);
         }
     }
 

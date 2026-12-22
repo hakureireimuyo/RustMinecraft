@@ -1,9 +1,9 @@
 //! 大尺度气候场与群系权重：由底层 [`mc_nature::foundation`] 统一提供，地形层只消费静态自然基底。
 
 #[cfg(test)]
-pub use mc_nature::foundation::{BIOME_COUNT, BiomeWeights, weights};
+pub use mc_nature::foundation::{BIOME_COUNT, BiomeWeights, weights, weights_with};
 pub use mc_nature::foundation::{
-    Biome, FoundationSample as Climate, ocean, plateau, sample, weights_with,
+    Biome, FoundationParams, FoundationSample as Climate, ocean_with, plateau, sample_with,
 };
 
 #[cfg(test)]

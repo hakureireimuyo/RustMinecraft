@@ -29,7 +29,7 @@ pub const DISTURBANCE_BAND: usize = volume::BAND;
 pub const TREE_GRID: i32 = 9;
 pub const TREE_MARGIN: i32 = 6;
 
-/// 决定自然地形的参数；相同参数生成相同地形。
+/// 决定自然地形与环境骨架的参数；相同参数生成相同地形。
 #[derive(Clone, Copy)]
 pub struct TerrainConfig {
     pub seed: u32,
@@ -38,6 +38,10 @@ pub struct TerrainConfig {
     pub height: usize,
     /// 强制单一群系地貌；`None` 按气候权重自然分布。
     pub biome: Option<Biome>,
+    /// 工厂定型的静态自然属性基础分布参数。
+    pub foundation: mc_nature::FoundationParams,
+    /// 工厂定型的动态环境演化参数。
+    pub dynamic: mc_nature::DynamicParams,
 }
 
 impl TerrainConfig {
@@ -48,7 +52,19 @@ impl TerrainConfig {
             wobble: true,
             height: DEFAULT_WORLD_HEIGHT,
             biome: None,
+            foundation: mc_nature::FoundationParams::default(),
+            dynamic: mc_nature::DynamicParams::default(),
         }
+    }
+
+    pub fn with_foundation(mut self, foundation: mc_nature::FoundationParams) -> Self {
+        self.foundation = foundation;
+        self
+    }
+
+    pub fn with_dynamic(mut self, dynamic: mc_nature::DynamicParams) -> Self {
+        self.dynamic = dynamic;
+        self
     }
 
     pub fn with_biome(mut self, biome: Option<Biome>) -> Self {
@@ -109,11 +125,13 @@ impl Terrain {
     }
 
     pub fn cloud_moisture(&self, x: f32, z: f32) -> f32 {
-        climate::sample(&self.noise, x, z, self.config.biome).cloud_moisture
+        climate::sample_with(&self.noise, &self.config.foundation, x, z, self.config.biome)
+            .cloud_moisture
     }
 
     pub fn environment(&self, x: f32, z: f32, seconds: f32) -> Environment {
-        let foundation = climate::sample(&self.noise, x, z, self.config.biome);
+        let foundation =
+            climate::sample_with(&self.noise, &self.config.foundation, x, z, self.config.biome);
         let site = self.relief_info(x, z);
         let elevation = site.height.max(site.water_level) as f32;
         let volcanic_heat = match site.surface {
@@ -123,7 +141,7 @@ impl Terrain {
         };
         mc_nature::dynamic::sample_site_with(
             &self.noise,
-            &mc_nature::DynamicParams::default(),
+            &self.config.dynamic,
             &mc_nature::DynamicOverride::default(),
             &foundation,
             elevation,
@@ -141,9 +159,10 @@ impl Terrain {
     }
 
     pub fn relief_info(&self, x: f32, z: f32) -> ReliefInfo {
-        let b = biomes::sample(
+        let b = biomes::sample_with(
             self.config.seed,
             &self.noise,
+            &self.config.foundation,
             self.config.persistence,
             self.config.biome,
             x,

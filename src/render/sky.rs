@@ -69,8 +69,19 @@ pub(super) struct Weather {
     pub high_cirrus: f32,
 }
 
-pub(super) fn weather(air: Air, elapsed: f32, site: Environment) -> Weather {
-    let sample = mc_nature::dynamic::evaluate(air.to_nature_mode(), elapsed, site);
+pub(super) fn weather_with(
+    params: &mc_nature::DynamicParams,
+    air: Air,
+    elapsed: f32,
+    site: Environment,
+) -> Weather {
+    let sample = mc_nature::dynamic::evaluate_with(
+        params,
+        &mc_nature::DynamicOverride::default(),
+        air.to_nature_mode(),
+        elapsed,
+        site,
+    );
     Weather {
         ground: sample.ground,
         fog: sample.fog,
@@ -81,6 +92,11 @@ pub(super) fn weather(air: Air, elapsed: f32, site: Environment) -> Weather {
         mid_cumulus: sample.mid_cumulus,
         high_cirrus: sample.high_cirrus,
     }
+}
+
+#[cfg(test)]
+pub(super) fn weather(air: Air, elapsed: f32, site: Environment) -> Weather {
+    weather_with(&mc_nature::DynamicParams::default(), air, elapsed, site)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

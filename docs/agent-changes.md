@@ -6,7 +6,14 @@
 
 ## 2026-12-22
 
-### 确立工厂与产品架构理论并抽离底层自然骨架 `mc-nature`
+### 建立标准部件二进制规格、插槽契约门禁与产品总装缓存隔离
+
+- 标准部件规格与契约（[crates/mc-nature/src/part.rs](../crates/mc-nature/src/part.rs)）：将共享二进制读写原语下沉至 `mc-nature::binary`，新增版本化小端二进制部件 `FoundationPart`（`MCFD v1`）与 `DynamicPart`（`MCDY v1`），提供插槽契约门禁 `validate_contract()`（检验参数定义域、干湿阈值不重叠、九群系权重归一化及各大气模式输出值域）、稳定指纹 `digest()`、同目录临时文件原子写入，以及截断/错版本/未知标志/多余字节/非法区间回归单测。
+- 产品总装插槽与缓存隔离（[src/world/parts.rs](../src/world/parts.rs)、[src/config.rs](../src/config.rs)、[src/world/store.rs](../src/world/store.rs)）：游戏启动时自动从 `assets/parts/` 装配工厂定型的自然基底与动态环境部件（缺省时回退第 1 代保底规格确保任意进度均可总装，文件损坏时显式报错）；`TerrainConfig` 与 `Renderer::update_weather` 贯通部件参数，`CacheKey`（`MCCH v4`）纳入 `FoundationParams::digest()` 使工厂更新自然基底后自动隔离地形缓存目录。
+- 更新 [docs/architecture.md](architecture.md) 与 [AGENT.md](../AGENT.md) 中的“工厂与产品理论”为统一多工位母机、标准插槽隔离进度与持续总装出厂模型，并补记上一提交哈希 `0e564ce`。
+- 验证：`cargo test --locked --workspace --quiet`（通过 299 项，忽略 17 项）、`python tools/check_docs.py`（58 页 0 错误）与 `git diff --cached --check` 均通过。
+
+### 确立工厂与产品架构理论并抽离底层自然骨架 `mc-nature` — `0e564ce`
 
 - 架构与文档：在 [docs/architecture.md](architecture.md) 与 [AGENT.md](../AGENT.md) 中写入“工厂与产品理论（母机精度高于产品、标准件分件制造与总装）”，并将世界分层起点明确为底层自然属性与动态环境骨架。
 - 新增零外部依赖的最底层核心库 [crates/mc-nature](../crates/mc-nature/README.md)：

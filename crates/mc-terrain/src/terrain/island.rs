@@ -77,12 +77,14 @@ impl Terrain {
 
     fn compute_island_decision(&self, cx: i32, cz: i32) -> Option<Surface> {
         let site = island_site(self.config.seed, cx, cz)?;
-        let surface = match climate::weights_with(
+        let surface = match climate::sample_with(
             &self.noise,
+            &self.config.foundation,
             site.center_x,
             site.center_z,
             self.config.biome,
         )
+        .weights
         .dominant()
         .0
         {
@@ -102,10 +104,16 @@ impl Terrain {
                 if dx * dx + dz * dz >= 1.0 {
                     continue;
                 }
-                let biome =
-                    climate::weights_with(&self.noise, x as f32, z as f32, self.config.biome)
-                        .dominant()
-                        .0;
+                let biome = climate::sample_with(
+                    &self.noise,
+                    &self.config.foundation,
+                    x as f32,
+                    z as f32,
+                    self.config.biome,
+                )
+                .weights
+                .dominant()
+                .0;
                 if matches!(biome, Biome::Desert | Biome::Volcanic | Biome::Badlands) {
                     return None;
                 }

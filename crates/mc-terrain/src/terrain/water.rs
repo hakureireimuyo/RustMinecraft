@@ -19,11 +19,30 @@ pub struct Drainage {
 }
 
 impl Drainage {
+    #[cfg(test)]
     pub fn sample(noise: &Perlin, x: f32, z: f32, runoff: f32, plateau: f32) -> Self {
+        Self::sample_with(
+            noise,
+            &super::climate::FoundationParams::default(),
+            x,
+            z,
+            runoff,
+            plateau,
+        )
+    }
+
+    pub fn sample_with(
+        noise: &Perlin,
+        foundation: &super::climate::FoundationParams,
+        x: f32,
+        z: f32,
+        runoff: f32,
+        plateau: f32,
+    ) -> Self {
         let bend = noise.get(x / 125.0 - 17.6, z / 125.0 + 6.3);
         let u = x + 38.0 * bend;
         let v = z + 26.0 * noise.get(x / 165.0 + 9.8, z / 165.0 - 13.2);
-        let ocean = super::climate::ocean(noise, u, v) * (1.0 - plateau);
+        let ocean = super::climate::ocean_with(noise, foundation, u, v) * (1.0 - plateau);
         let basin = noise.get(u / 290.0 + 23.5, v / 290.0 - 7.1);
         let lake = smoothstep(basin, 0.28, 0.48) * runoff;
         let course = noise.get(u / 420.0 - 46.3, v / 420.0 + 18.7).abs();
