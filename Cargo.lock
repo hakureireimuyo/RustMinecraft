@@ -2360,6 +2360,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "mc-factory"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "env_logger",
+ "image",
+ "log",
+ "mc-nature",
+ "mc-terrain",
+ "pollster",
+ "wgpu",
+ "winit",
+]
+
+[[package]]
 name = "mc-nature"
 version = "0.1.0"
 

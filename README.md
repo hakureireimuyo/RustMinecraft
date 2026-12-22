@@ -6,7 +6,7 @@
 
 两种模式都使用 CPU 线程池并行生成区块。游戏模式按由近到远的顺序分批加载，每批之间检查帧预算；线程数不改变同一种子的地形。需要限制线程数时，可在启动前设置 `RAYON_NUM_THREADS`。
 
-研究单个表现问题时，先看 [Space Lab 的对照方法与回归流程](labs/space-lab/README.md)。运行 `cargo run --locked -p space-lab -- list` 可列出独立的地形、天空和远云实验。要核对实际世界的生成规则，使用 [mc-terrain](crates/mc-terrain/README.md) 和游戏预览。验证远云回归时开启增强光照。
+研究单个表现问题时，先看 [Space Lab 的对照方法与回归流程](labs/space-lab/README.md)。运行 `cargo run --locked -p space-lab -- list` 可列出独立的地形、天空和远云实验。要独立观测、查看和打磨主导地形与天气背后的自然基底分布、限定空间动态环境场并定型出标准部件（`assets/parts/*.part`），使用 [mc-factory 统一母机](factory/README.md)（`cargo run --locked -p mc-factory -- stations`）。要核对实际世界的生成规则，使用 [mc-terrain](crates/mc-terrain/README.md) 和游戏预览。验证远云回归时开启增强光照。
 
 默认使用经典光照，按方块朝向和昼夜亮度显示材质原色，使用方形日月与透明水面。云层、雾、大气透视、实时阴影、视差、PBR 和泛光仅在增强模式下生效。按 **F7** 或在 Esc 暂停菜单的 **LIGHTING** 一行切换 `CLASSIC` / `ENHANCED`，选择会保存。截图对照可设置 `MC_LIGHTING=classic` 或 `MC_LIGHTING=enhanced`。
 

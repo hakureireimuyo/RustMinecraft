@@ -6,7 +6,15 @@
 
 ## 2026-12-22
 
-### 建立标准部件二进制规格、插槽契约门禁与产品总装缓存隔离
+### 搭建统一多工位部件母机 `mc-factory` 并冲压入库首批自然标准件
+
+- 新增统一部件母机与持续总装产线 [factory/README.md](../factory/README.md)（工作区包 `mc-factory`）：
+  - **多工位统一底座**：入驻 `foundation`（自然属性基础分布，30 通道 + 18 项参数旋钮）、`dynamic`（限定空间动态环境，20 通道 + 昼夜与 32 日季节推演 + 14 项演化与干预旋钮）和 `terrain`（下游地形物化实时耦合核验，6 通道）三大工位，支持 `Tab` 跨工位热切换、`D` 键 `Δ` 差值场对比、游标全因果链探针与东西向一维横截面剖面仪。
+  - **命令行观测与总装产线**：提供 `stations`、`view`（交互式 `winit + wgpu` 窗口）、`inspect`（单点因果拆解 + 限定空间全通道分位数报告）、`capture`（确定性仪表盘与差值图 PNG）、`stamp`（契约质检并原子冲压 `assets/parts/*.part`）、`check`（全厂部件与下游插槽耦合门禁）及 `assemble`（质检后联动 `tools/package_release.py` 产出携带 `assets/parts/*.part` 的独立游戏发行包）。
+- 首次运行 `mc-factory stamp all` 冲压入库 `assets/parts/foundation.part`（`MCFD v1`, rev 1）与 `assets/parts/dynamic.part`（`MCDY v1`, rev 1），并在 [boundaries.rs](../labs/space-lab/tests/boundaries.rs) 中守卫产品游戏对 `mc-factory` 保持零反向依赖。补记上一提交哈希 `4f42ff3`。
+- 验证：`cargo fmt -p mc-factory -- --check`、`cargo clippy --locked --no-deps -p mc-factory -p mc-nature --all-targets -- -D warnings`、`cargo run --locked -p mc-factory -- check`、`cargo test --locked --workspace --quiet`（通过 300 项，忽略 17 项）、`python tools/check_docs.py`（59 页 0 错误）与 `git diff --cached --check` 均通过。
+
+### 建立标准部件二进制规格、插槽契约门禁与产品总装缓存隔离 — `4f42ff3`
 
 - 标准部件规格与契约（[crates/mc-nature/src/part.rs](../crates/mc-nature/src/part.rs)）：将共享二进制读写原语下沉至 `mc-nature::binary`，新增版本化小端二进制部件 `FoundationPart`（`MCFD v1`）与 `DynamicPart`（`MCDY v1`），提供插槽契约门禁 `validate_contract()`（检验参数定义域、干湿阈值不重叠、九群系权重归一化及各大气模式输出值域）、稳定指纹 `digest()`、同目录临时文件原子写入，以及截断/错版本/未知标志/多余字节/非法区间回归单测。
 - 产品总装插槽与缓存隔离（[src/world/parts.rs](../src/world/parts.rs)、[src/config.rs](../src/config.rs)、[src/world/store.rs](../src/world/store.rs)）：游戏启动时自动从 `assets/parts/` 装配工厂定型的自然基底与动态环境部件（缺省时回退第 1 代保底规格确保任意进度均可总装，文件损坏时显式报错）；`TerrainConfig` 与 `Renderer::update_weather` 贯通部件参数，`CacheKey`（`MCCH v4`）纳入 `FoundationParams::digest()` 使工厂更新自然基底后自动隔离地形缓存目录。

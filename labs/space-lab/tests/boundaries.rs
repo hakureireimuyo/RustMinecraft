@@ -93,6 +93,7 @@ fn space_lab_has_no_repository_dependencies_and_the_game_cannot_see_it() {
 
     let game = dependencies(&metadata, "minecraft");
     assert!(!names(&game).contains("space-lab"));
+    assert!(!names(&game).contains("mc-factory"));
     for dependency in game {
         if let Some(path) = dependency["path"].as_str() {
             let name = dependency["name"].as_str().expect("dependency name");
@@ -102,4 +103,10 @@ fn space_lab_has_no_repository_dependencies_and_the_game_cannot_see_it() {
             );
         }
     }
+
+    let factory_deps = names(&dependencies(&metadata, "mc-factory"));
+    assert!(factory_deps.contains("mc-nature"));
+    assert!(factory_deps.contains("mc-terrain"));
+    assert!(!factory_deps.contains("minecraft"));
+    assert!(!factory_deps.contains("space-lab"));
 }
