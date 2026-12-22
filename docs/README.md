@@ -35,7 +35,7 @@
 
 | 要解决的问题 | 入口文档 | 适用范围 |
 | --- | --- | --- |
-| 如何脱离全部业务耦合，单独比较和复刻一种视觉表现机制 | [Space Lab 试验台](labs/README.md) | 实验隔离规则，以及 [terrain](labs/terrain.md)、[skybox](labs/skybox.md)、[far-cloud](labs/far-cloud.md) 独立实验 |
+| 如何脱离全部业务耦合，单独比较和复刻一种视觉表现机制 | [Space Lab 试验台](labs/README.md) | 实验隔离规则，以及 [terrain](labs/terrain.md)、[skybox](labs/skybox.md)、[far-cloud](labs/far-cloud.md)、[block-cloud](labs/block-cloud.md) 独立实验 |
 
 ## 三、历史与文档维护
 

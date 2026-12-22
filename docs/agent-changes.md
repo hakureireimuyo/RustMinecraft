@@ -6,6 +6,12 @@
 
 ## 2026-12-22
 
+### 新增 block-cloud：4 / 2 / 1 三级方块云原型与近景观察
+
+- 范围：新增 `labs/space-lab/src/experiments/block_cloud/{mod.rs,model.rs,block_cloud.wgsl}`，在 `experiments/mod.rs` 注册；新增 [实验记录](labs/block-cloud.md) 并更新 [实验室索引](labs/README.md) 与 [文档导航](README.md)。`far-cloud` 未改。
+- 行为：`block-cloud` 在 `48×28×36` 包络内用三套网格生成一朵云：`4` 单位主穹顶/侧穹顶/高塔，`2` 单位表面团块，`1` 单位顶缘小团（同一云底、各层只出外露面、深度缓冲合成）。种子决定结构，`--erosion` 改变宏观顶部。观察世界含棋盘地面、固定光照顶点色和可绕行相机；默认单朵近景，`--count 1–5` 按 `seed, seed+1, …` 横排并按数量调整默认距离。
+- 验证：`cargo fmt -p space-lab -- --check`；`cargo clippy --locked -p space-lab --all-targets -- -D warnings`；`cargo test --locked -p space-lab --quiet`（17 通过、5 忽略；边界测试 2 通过）；RTX 3050 Laptop / Vulkan 640×360 捕获种子 7 单朵（468 方块：粗 74、中 182、细 212）与三朵对照；`python tools/check_docs.py`（61 页 0 错误）。
+
 ### 补充体素方块云实现资料
 
 - 范围：[sky-dome-volumetric-clouds](knowledge/sky-dome-volumetric-clouds.md) 增加 Lithium-Voxel-Engine 的 voxel clouds 与 nonamecrackers2/simple-clouds 两条；不改代码，不选型。
