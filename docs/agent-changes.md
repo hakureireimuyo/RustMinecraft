@@ -6,6 +6,12 @@
 
 ## 2026-12-22
 
+### 整理按问题域索引的外部知识链路与先检索后复刻规范
+
+- 扩充[技术参考与外部知识链路](refactor/references.md)：在保留原有 S2–S10 参考条目的基础上，新增 T0–T3 资料优先级与《外部方案对齐卡》模板，按“云系与大气”、“程序化地形与水文”、“体素网格/超远 LOD/光场”、“材质/植被/阴影/时间后处理”四大问题域补充经核验的工业界课件、论文与开源实现（含 Guerrilla Nubis、IQ 解析导数/定向导数、de Carpentier 侵蚀湍流、LIRIS 水文/石拱/喀斯特、Photon Shaders、Distant Horizons、Voxy、DDGI、Radiance Cascades、Bend Studio 接触阴影、shaderLABS 与 Bevy WGSL 源码），并整理 9 个高信噪比外部检索阵地及英文检索词配方。
+- 同步从[开发原则](../AGENT.md)、[试验台说明](../labs/space-lab/README.md)、[文档导航](README.md)与[维护规则](maintenance.md)接入“先检索外部成熟方案对齐公式与常量，再复刻验证”的流程约定。本次仅更新文档。
+- 验证：`python tools/check_docs.py` 检查 56 页、local links 零错误，`git diff --cached --check` 无空白或格式错误。
+
 ### 为极远体积云的亮面与过渡面添加两种尺度的起伏
 
 - 仅改 `space-lab/far-cloud`。周期凸起扰动受光法线，按像素角宽过滤细节，`--bump` 独立控制强度。测试移至同模块 `tests.rs`。详见[固定机位对照](../labs/space-lab/src/experiments/far_cloud/README.md)。
