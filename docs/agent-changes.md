@@ -6,7 +6,15 @@
 
 ## 2026-12-22
 
-### 重构 block-cloud 为分层扁长方板穿透柔光模型、XZ 高度三角正交投影与无插值双缓冲
+### 重构 block-cloud 为纯粹粗长方盒原型、4.8..90 km 二维子母云簇场与画家算法由远及近叠绘
+
+- 范围：`labs/space-lab/src/experiments/block_cloud/{mod.rs,model.rs,tests.rs,distant_sky.wgsl}`、[block-cloud 实验记录](labs/block-cloud.md) 与 [试验台索引](labs/README.md)。
+- 行为：
+  - **纯粹单调下支撑的粗长方盒原型（`model.rs`）**：弃用 `3` 单位切椭圆与顶层悬挑砧板，改为 `16×8×12` 粗网格（`6×4×6` 块量子）下直接用轴对齐长方盒并集加自上而下 `enforce_vertical_support()` 单调下支撑约束生成 `stratocumulus`（`1–2` 层平底板）、`cumulus`（`4–5` 层阶梯云团）与 `tower`（`7–8` 层宽肩金字塔浓积云主峰），单朵云收敛为 `6–17` 个干净长方盒与 `238–404` 个外露面（面内 `2×2` 细分插值软光学属性），彻底消除竖向梳齿条纹与蘑菇悬挑印章。
+  - **`4.8..90 km` 连续二维 `XZ` 子母云簇分布与画家算法实例化叠绘（`model.rs`、`mod.rs`、`distant_sky.wgsl`）**：删除导致屏幕断成三横排孤立云带的三环片元网格反查，改为在 `4.8..90 km` 的 `28` 级对数径向环带内按区域气团（`~36 km`）、顺风云街（`~17 km`）与方位下沉晴空走廊生成子母重叠云簇（种子 7 共 `1801` 朵：底部半重叠 `stratocumulus` 锚定共享凝结底面 `Y≈1000m`，外围簇拥 `cumulus`，核心耸立 `tower`）；按水平距离 `sqrt(X^2 + Z^2)` 严格由远及近降序排序，结合单次高度三角投影 `atan2(Y_center - Y_player, D)` 与硬件预乘 Alpha 混合执行实例化四边形贴片叠绘（跨 `±180°` 接缝贴片在同深度序原位双发，配 `4.5..92 km` 连续指数距离雾与无插值双缓冲原子切换）。
+- 验证：`cargo fmt -p space-lab -- --check`；`cargo clippy --locked -p space-lab --all-targets -- -D warnings`；`cargo test --locked --workspace --quiet`；GPU `cargo test --locked -p space-lab --lib block_cloud -- --ignored --test-threads=1`（5 项通过：单调下支撑零悬挑、由远及近严格深度序、跨地平线高度升降跃迁、连续景深重叠与晴空走廊、64 分片与单次叠绘逐像素一致）；RTX 5060 / Vulkan 捕获 `sky`（宽幅、长焦近景、`player-y 2400` 高空俯瞰）、`near`（三云类粗长方盒）与 `atlas` 固定帧；`python tools/check_docs.py` 与 `git diff --cached --check` 通过。补记上一提交哈希 `62e95f5`。
+
+### 重构 block-cloud 为分层扁长方板穿透柔光模型、XZ 高度三角正交投影与无插值双缓冲 — `62e95f5`
 
 - 范围：`labs/space-lab/src/experiments/block_cloud/{mod.rs,model.rs,tests.rs,block_cloud.wgsl,distant_sky.wgsl}`、[block-cloud 实验记录](labs/block-cloud.md) 与 [试验台索引](labs/README.md)。
 - 行为：
