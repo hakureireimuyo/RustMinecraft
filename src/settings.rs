@@ -26,13 +26,32 @@ pub enum Air {
 
 impl Air {
     pub const ALL: [Self; 8] = [
-        Self::Auto, Self::Clear, Self::Overcast, Self::Mist,
-        Self::Ground, Self::Fog, Self::Storm, Self::Off,
+        Self::Auto,
+        Self::Clear,
+        Self::Overcast,
+        Self::Mist,
+        Self::Ground,
+        Self::Fog,
+        Self::Storm,
+        Self::Off,
     ];
 
     pub fn cycle(self, direction: i32) -> Self {
         let index = Self::ALL.iter().position(|&a| a == self).unwrap() as i32;
         Self::ALL[(index + direction).rem_euclid(Self::ALL.len() as i32) as usize]
+    }
+
+    pub fn to_nature_mode(self) -> mc_nature::AirMode {
+        match self {
+            Self::Auto => mc_nature::AirMode::Auto,
+            Self::Clear => mc_nature::AirMode::Clear,
+            Self::Overcast => mc_nature::AirMode::Overcast,
+            Self::Mist => mc_nature::AirMode::Mist,
+            Self::Ground => mc_nature::AirMode::Ground,
+            Self::Fog => mc_nature::AirMode::Fog,
+            Self::Storm => mc_nature::AirMode::Storm,
+            Self::Off => mc_nature::AirMode::Off,
+        }
     }
 }
 
@@ -115,7 +134,8 @@ mod tests {
 
     #[test]
     fn classic_lighting_keeps_saved_effect_preferences() {
-        let legacy: Settings = serde_json::from_str(r#"{"shadows":true,"parallax":false}"#).unwrap();
+        let legacy: Settings =
+            serde_json::from_str(r#"{"shadows":true,"parallax":false}"#).unwrap();
         assert!(!legacy.enhanced_lighting);
         assert!(legacy.shadows);
         assert!(!legacy.parallax);

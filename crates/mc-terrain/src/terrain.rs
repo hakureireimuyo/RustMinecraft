@@ -83,15 +83,8 @@ pub struct ReliefInfo {
     pub habitat: Habitat,
 }
 
-/// 地表局地气候，供天气和调试面板共用。雨量为长期值，雨带随时间移动。
-#[derive(Clone, Copy, Default)]
-pub struct Environment {
-    pub elevation: f32,
-    pub temperature_c: f32,
-    pub humidity: f32,
-    pub rainfall: f32,
-    pub front: f32,
-}
+/// 地表局地环境快照，统一复用底层 [`mc_nature::dynamic::EnvironmentSite`]。
+pub type Environment = mc_nature::dynamic::EnvironmentSite;
 
 impl Terrain {
     pub fn new(config: TerrainConfig) -> Self {
@@ -116,45 +109,30 @@ impl Terrain {
     }
 
     pub fn cloud_moisture(&self, x: f32, z: f32) -> f32 {
-        let climate = climate::sample(&self.noise, x, z, self.config.biome);
-        let weights = climate.weights;
-        let dry = weights.get(Biome::Desert)
-            + weights.get(Biome::Badlands)
-            + weights.get(Biome::Volcanic);
-        let marine = climate::marine_exposure(&self.noise, x, z, weights);
-        let inland = 0.20 + 0.50 * climate.rainfall + 0.20 * climate.soil;
-        let land_vapor = inland * (1.0 - 0.96 * dry);
-        land_vapor + (1.0 - land_vapor) * marine
+        climate::sample(&self.noise, x, z, self.config.biome).cloud_moisture
     }
 
     pub fn environment(&self, x: f32, z: f32, seconds: f32) -> Environment {
-        let climate = climate::sample(&self.noise, x, z, self.config.biome);
+        let foundation = climate::sample(&self.noise, x, z, self.config.biome);
         let site = self.relief_info(x, z);
         let elevation = site.height.max(site.water_level) as f32;
-        let mut temperature_c =
-            42.0 * climate.temperature - 6.0 - 0.018 * (elevation - 210.0).max(0.0);
-        let mut humidity = 0.65 * climate.soil + 0.35 * climate.rainfall;
-        if site.biome == Biome::Volcanic {
-            let heat = match site.surface {
-                Surface::SolidMagma => 28.0,
-                Surface::Obsidian => 12.0,
-                _ => 0.0,
-            };
-            temperature_c = 42.0 + 0.021 * elevation + heat;
-            humidity *= 0.18;
-        }
-        // 旧版 30 分钟一天时锋面每 240 秒漂移一格；24 小时一天保持相同昼夜比例，
-        // 因此改为每 11,520 秒漂移一格，避免天气系统仍按现实秒快速变化。
-        let front = self
-            .noise
-            .get(x / 2800.0 - seconds / 11_520.0, z / 3300.0 + 14.3);
-        Environment {
+        let volcanic_heat = match site.surface {
+            Surface::SolidMagma => mc_nature::VolcanicHeat::SolidMagma,
+            Surface::Obsidian => mc_nature::VolcanicHeat::Obsidian,
+            _ => mc_nature::VolcanicHeat::None,
+        };
+        mc_nature::dynamic::sample_site_with(
+            &self.noise,
+            &mc_nature::DynamicParams::default(),
+            &mc_nature::DynamicOverride::default(),
+            &foundation,
             elevation,
-            temperature_c,
-            humidity,
-            rainfall: climate.rainfall,
-            front,
-        }
+            site.biome,
+            volcanic_heat,
+            x,
+            z,
+            seconds,
+        )
     }
 
     pub fn relief(&self, x: f32, z: f32) -> (usize, CavePolicy) {
@@ -232,7 +210,13 @@ impl Terrain {
 
                 // 有水的列沿用水床高度，保证两条生成路径共用同一岸线。
                 if let Some(volume) = volume.as_mut().filter(|_| info.water_level == 0) {
-                    volume.append_ground([x, z], &info, self.config.height, &mut ranges, &mut spans);
+                    volume.append_ground(
+                        [x, z],
+                        &info,
+                        self.config.height,
+                        &mut ranges,
+                        &mut spans,
+                    );
                 } else {
                     push_span(&mut spans, 0, height, info.surface);
                 }

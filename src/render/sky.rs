@@ -1,5 +1,8 @@
 //! 太阳高度角驱动的天空与光照调色板。
 //!
+//! 季节、锋面、雾与分层云潜势等气象演化统一由底层 [`mc_nature::dynamic`] 负责；
+//! 本模块只负责把动态环境结果与太阳高度角映射为线性光学参数。
+//!
 //! 分档参照天文曙暮光（太阳中心高度角）：
 //!
 //! | 高度角 | 阶段 | 画面 |
@@ -13,8 +16,6 @@
 //!
 //! 阶段边界只是一组关键帧的采样位置：颜色、光强都在相邻关键帧之间用 smoothstep
 //! 插值，所以不会出现硬切换。清晨和黄昏共用同一套色板，区别只在高度角增减方向。
-
-mod cloud;
 
 use glam::Vec3;
 
@@ -53,56 +54,32 @@ pub(super) fn aerial_perspective(air: Air) -> Option<AerialPerspective> {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub(super) struct Weather {
     pub ground: f32,
     pub fog: f32,
     pub overcast: f32,
     pub rain: f32,
     pub cloud_cover: f32,
+    #[allow(dead_code)]
+    pub low_stratus: f32,
+    #[allow(dead_code)]
+    pub mid_cumulus: f32,
+    #[allow(dead_code)]
+    pub high_cirrus: f32,
 }
 
 pub(super) fn weather(air: Air, elapsed: f32, site: Environment) -> Weather {
-    let day = elapsed / super::DAY_CYCLE_SECONDS;
-    let seconds = elapsed.rem_euclid(super::DAY_CYCLE_SECONDS);
-    let phase = seconds * std::f32::consts::TAU / super::DAY_CYCLE_SECONDS;
-    // 一年 32 个游戏日，从春季开始。冬晨的辐射雾只持续到日出后约一分钟。
-    let winter = smoothstep((-(day * std::f32::consts::TAU / 32.0).sin() - 0.71) / 0.29);
-    let dawn = smoothstep(phase.cos()) * smoothstep((phase.sin() + 0.06) / 0.06)
-        * (1.0 - smoothstep(phase.sin() / 0.20));
-    let cool = smoothstep((17.0 - site.temperature_c) / 12.0);
-    let wet = smoothstep((site.humidity - 0.68) / 0.17);
-    // 长期降雨量仅影响移动雨带的成雨门槛。
-    let rain = match air {
-        Air::Auto | Air::Ground => smoothstep((site.front + 0.24 * site.rainfall - 0.48) / 0.23),
-        Air::Storm => 1.0,
-        _ => 0.0,
-    };
-    let winter_mist = winter * dawn * cool * smoothstep((site.humidity - 0.35) / 0.30);
-    let ground = match air {
-        Air::Auto | Air::Ground | Air::Storm => (wet * rain).max(winter_mist),
-        _ => 0.0,
-    };
-    // 可视距离控制空气消光。饱和雾另外要求湿冷和低风速，或显式预览浓雾。
-    let still = 1.0 - smoothstep(site.front.abs() / 0.15);
-    let saturation = wet * cool * still * smoothstep((site.humidity - 0.81) / 0.10);
-    let (overcast, fog) = match air {
-        Air::Auto => (0.93 * rain, saturation),
-        Air::Ground => (0.80, 0.0),
-        Air::Clear => (0.0, 0.0),
-        Air::Overcast => (0.85, 0.0),
-        Air::Mist => (0.35, 0.0),
-        Air::Fog => (1.0, 1.0),
-        Air::Storm => (1.0, wet * 0.65),
-        Air::Off => (0.0, 0.0),
-    };
-    let cloud_cover = cloud::coverage(air, site, phase, rain, wet, cool, winter_mist);
+    let sample = mc_nature::dynamic::evaluate(air.to_nature_mode(), elapsed, site);
     Weather {
-        ground,
-        fog,
-        overcast: overcast.max(fog),
-        rain,
-        cloud_cover,
+        ground: sample.ground,
+        fog: sample.fog,
+        overcast: sample.overcast,
+        rain: sample.rain,
+        cloud_cover: sample.cloud_cover,
+        low_stratus: sample.low_stratus,
+        mid_cumulus: sample.mid_cumulus,
+        high_cirrus: sample.high_cirrus,
     }
 }
 
@@ -302,7 +279,13 @@ mod tests {
 
     #[test]
     fn valley_fog_requires_wet_rain_or_a_cold_winter_dawn() {
-        let site = Environment { temperature_c: 3.0, humidity: 0.90, rainfall: 0.9, front: -0.2, elevation: 105.0 };
+        let site = Environment {
+            temperature_c: 3.0,
+            humidity: 0.90,
+            rainfall: 0.9,
+            front: -0.2,
+            elevation: 105.0,
+        };
         let winter = 24.0 * DAY_CYCLE_SECONDS;
         let midday = DAY_CYCLE_SECONDS * 0.25;
         assert_eq!(weather(Air::Auto, 0.0, site).ground, 0.0);
@@ -312,11 +295,18 @@ mod tests {
         assert_eq!(weather(Air::Auto, winter + 4_320.0, site).ground, 0.0);
         let rain = Environment { front: 0.6, ..site };
         assert!(weather(Air::Auto, midday, rain).ground > 0.99);
-        let dry = Environment { humidity: 0.2, ..rain };
+        let dry = Environment {
+            humidity: 0.2,
+            ..rain
+        };
         assert_eq!(weather(Air::Storm, midday, dry).ground, 0.0);
         assert_eq!(weather(Air::Storm, midday, dry).fog, 0.0);
         assert_eq!(weather(Air::Mist, midday, site).fog, 0.0);
-        let saturated = Environment { humidity: 0.95, front: 0.0, ..site };
+        let saturated = Environment {
+            humidity: 0.95,
+            front: 0.0,
+            ..site
+        };
         assert!(weather(Air::Auto, 0.0, saturated).fog > 0.99);
         let clear = aerial_perspective(Air::Clear).unwrap();
         let ground = aerial_perspective(Air::Ground).unwrap();
@@ -338,7 +328,10 @@ mod tests {
 
         assert_eq!(clear, auto);
         assert!(clear.visibility.is_finite());
-        assert_eq!(clear.horizon_fade, 0.0, "晴好天气只着色远处物体，不羽化轮廓");
+        assert_eq!(
+            clear.horizon_fade, 0.0,
+            "晴好天气只着色远处物体，不羽化轮廓"
+        );
         assert!(clear.visibility > overcast.visibility);
         assert!(overcast.visibility > mist.visibility);
         assert!(mist.visibility > fog.visibility);
@@ -363,14 +356,19 @@ mod tests {
 
     #[test]
     fn daylight_and_direct_sun_vanish_below_the_horizon() {
-        let noon = Atmosphere::from_sun(shadow::sun_direction(shadow::time_at_elevation(90.0, true)));
+        let noon =
+            Atmosphere::from_sun(shadow::sun_direction(shadow::time_at_elevation(90.0, true)));
         assert!(noon.daylight > 0.99 && noon.sun_intensity > 0.99);
-        let horizon = Atmosphere::from_sun(shadow::sun_direction(shadow::time_at_elevation(0.0, false)));
+        let horizon =
+            Atmosphere::from_sun(shadow::sun_direction(shadow::time_at_elevation(0.0, false)));
         assert!(horizon.sun_intensity > 0.0);
         assert!(horizon.twilight > 0.9);
-        let below = Atmosphere::from_sun(shadow::sun_direction(shadow::time_at_elevation(-1.0, true)));
+        let below =
+            Atmosphere::from_sun(shadow::sun_direction(shadow::time_at_elevation(-1.0, true)));
         assert!(below.sun_intensity < 0.01);
-        let midnight = Atmosphere::from_sun(shadow::sun_direction(shadow::time_at_elevation(-90.0, true)));
+        let midnight = Atmosphere::from_sun(shadow::sun_direction(shadow::time_at_elevation(
+            -90.0, true,
+        )));
         assert_eq!(midnight.daylight, 0.0);
         assert!(midnight.night > 0.99);
     }

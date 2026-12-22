@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [workspace]
-members = ["crates/mc-terrain", "labs/space-lab"]
+members = ["crates/mc-nature", "crates/mc-terrain", "labs/space-lab"]
 # 根包的 cargo run / cargo test 仍只针对游戏；实验包用 -p space-lab 显式运行。
 default-members = ["."]
 resolver = "3"
@@ -18,6 +18,7 @@ opt-level = 2
 rerun = ["dep:rerun"]
 
 [dependencies]
+mc-nature = { path = "crates/mc-nature" }
 mc-terrain = { path = "crates/mc-terrain" }
 getrandom = "0.4.3"
 bytemuck = { version = "1.25.2", features = ["derive"] }

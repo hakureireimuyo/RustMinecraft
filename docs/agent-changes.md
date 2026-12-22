@@ -6,7 +6,17 @@
 
 ## 2026-12-22
 
-### 重构协作原则为面向基本原理与架构透明度的时机驱动沟通
+### 确立工厂与产品架构理论并抽离底层自然骨架 `mc-nature`
+
+- 架构与文档：在 [docs/architecture.md](architecture.md) 与 [AGENT.md](../AGENT.md) 中写入“工厂与产品理论（母机精度高于产品、标准件分件制造与总装）”，并将世界分层起点明确为底层自然属性与动态环境骨架。
+- 新增零外部依赖的最底层核心库 [crates/mc-nature](../crates/mc-nature/README.md)：
+  - `foundation`（静态自然属性基础分布）：将写死的气候与构造常数结构化为 `FoundationParams`，通过 `FoundationSample` 与 `FoundationChannel` 完整暴露构造扭曲、大陆与褶皱隆起、盛行风偏转、地形抬升与雨影、海洋暴露、基底温度、水汽、长期降水、有效土壤湿度、岩性/火山省及九类群系权重等 21 个核心中间物理通道。
+  - `dynamic`（限定空间动态环境系统）：将原本分散在 `mc-terrain::environment` 与 `src/render/sky`（移除 `src/render/sky/cloud.rs`）中的气象动力学统一收拢至底层，结构化 `DynamicParams` 与 `DynamicOverride`，在 `DynamicSample` 与 `DynamicChannel` 中完整保留季节、日照加热、锋面、静风度、降雨、冬晨辐射雾、饱和浓雾以及分层保留的低层层云（`low_stratus`）、中层积云（`mid_cumulus`）与高层卷云（`high_cirrus`）潜势。
+  - `domain`（限定空间观测域与差值量具）：提供 `BoundedDomain`、`FieldGrid` 与 `NatureModel`，支持在任意有界空间窗口和时间切片上直接采样静态/动态通道、提取剖面、统计分位数并计算参数修改或时间演化的差值场 `Δ`。
+- 总装回接与边界测试：`mc-terrain` 与 `minecraft::render::sky` 改为单向消费 `mc-nature`（默认参数下世界地形真值与天气行为逐位不变），同步更新 `labs/space-lab/tests/boundaries.rs` 依赖拓扑测试。补记上一提交哈希 `2cf1ec1`。
+- 验证：`cargo fmt -p mc-nature -- --check`、`cargo clippy --locked -p mc-nature --all-targets -- -D warnings`、`cargo test --locked --workspace --quiet`（通过 296 项，忽略 17 项）、`python tools/check_docs.py`（58 页 0 错误）与 `git diff --cached --check` 均通过。
+
+### 重构协作原则为面向基本原理与架构透明度的时机驱动沟通 — `2cf1ec1`
 
 - 更新[开发原则](../AGENT.md)：移除模型无法感知的“10～15 分钟”定时汇报与易引发黑盒狂奔的“已授权后续步骤继续执行”表述，改为以**保持系统白盒可理解、避免长时间独自长考**为核心的时机判断规则。
 - 明确沟通抽象层级与提交准则：交流聚焦解决问题的基本原理、系统框架、模块边界与路线取舍，不汇报具体函数与变量细节；明确“实现前原理与结构对齐、思考分岔或实验受挫、跨越原理验证点或架构层次”三类主动沟通时机；Git 提交时机由模型按每次变更能否清晰描述并闭合一个独立问题自行判断。补记上一提交哈希 `bc5ca11`。

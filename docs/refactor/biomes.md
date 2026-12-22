@@ -113,7 +113,7 @@ H = B + T + Σ_i w_i * Σ_j S_ij(w_i) * F_ij
 
 ### 过渡地貌与调参
 
-[气候场](../../crates/mc-terrain/src/terrain/climate.rs)控制分区。[调参表](../../crates/mc-terrain/src/terrain/biomes/tuning.rs)集中定义各剖面的基准高程、波长、振幅、局部特征和林地尺度。参数在编译时生效。调整生成结果后同步更新缓存版本。
+[气候基底场](../../crates/mc-nature/src/foundation.rs)（经 [climate.rs](../../crates/mc-terrain/src/terrain/climate.rs) 接入地形层）控制分区。[调参表](../../crates/mc-terrain/src/terrain/biomes/tuning.rs)集中定义各剖面的基准高程、波长、振幅、局部特征和林地尺度。参数在编译时生效。调整生成结果后同步更新缓存版本。
 
 `T` 为过渡带附加高差。每类用三层分形噪声生成丘陵，乘以 `4 × 重叠权重 × 振幅`，在两侧均衡时最强，在纯群系内归零。
 

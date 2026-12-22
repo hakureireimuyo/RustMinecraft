@@ -1,0 +1,8 @@
+[package]
+name = "mc-nature"
+version = "0.1.0"
+edition = "2024"
+description = "Deterministic natural property distributions and bounded-space dynamic environment model"
+publish = false
+
+[dependencies]

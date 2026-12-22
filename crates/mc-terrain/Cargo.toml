@@ -6,3 +6,4 @@ description = "Deterministic, renderer-independent terrain generation"
 publish = false
 
 [dependencies]
+mc-nature = { path = "../mc-nature" }

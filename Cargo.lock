@@ -2360,8 +2360,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mc-nature"
+version = "0.1.0"
+
+[[package]]
 name = "mc-terrain"
 version = "0.1.0"
+dependencies = [
+ "mc-nature",
+]
 
 [[package]]
 name = "memchr"
@@ -2416,6 +2423,7 @@ dependencies = [
  "glam",
  "image",
  "log",
+ "mc-nature",
  "mc-terrain",
  "pollster",
  "rayon",
