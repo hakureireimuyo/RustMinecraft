@@ -1,20 +1,26 @@
 # Agent 改动与提交台账
 
-**历史记录** · [文档导航](README.md) · [历史索引](history.md)
+**历史记录** · [文档导航](README.md) · [历史索引](history/README.md)
 
 每次独立改动对应一个提交；本文件记录提交标题、范围、行为变化和验证结果。
 
 ## 2026-12-22
 
-### 移除二进制零件冲压与自动质检产线，将 `mc-factory` 收敛为纯高倍观测与试调台
+### 将全项目文档统一收拢至 `docs/` 并按游戏本体、工厂、实验室与历史分层组织
+
+- 目录归拢：将原先分散在 `crates/*/`、`factory/`、`labs/space-lab/**/` 的说明文档及平铺在 `docs/` 与 `docs/refactor/` 下的现行/历史文档统一纳入 `docs/` 分层目录：`docs/game/`（游戏本体与 `mc-nature`、`mc-terrain` 现行设计及进度/验收/未来目标）、`docs/factory/`（高倍观测台说明）、`docs/labs/`（独立表现试验台及各实验说明）、`docs/knowledge/`（外部资料收集库）与 `docs/history/`（旧路线图、`stages/`、`results/` 及 4 篇旧云系历史记录）；通用外部知识入口上移至 [docs/references.md](references.md)。
+- 导航与职责说明：重写 [docs/README.md](README.md)，并在 [docs/architecture.md](architecture.md) 与 [docs/maintenance.md](maintenance.md) 中明确“游戏本体 · 工厂 · 实验室”三大部分的代码边界与统一文档目录规范；全量更新 59 页中的相对链接与锚点，补记上一提交哈希 `79fd480`。
+- 验证：`python tools/check_docs.py`（59 页 0 错误）、`cargo test --locked -p space-lab --test boundaries` 与 `git diff --cached --check` 通过。
+
+### 移除二进制零件冲压与自动质检产线，将 `mc-factory` 收敛为纯高倍观测与试调台 — `79fd480`
 
 - 删除过度字面化的零件资产与质检产线机制：移除 `assets/parts/*.part`、`crates/mc-nature/src/part.rs`（`MCFD`/`MCDY` 二进制格式与 `validate_contract` 自动质检）、`crates/mc-nature/src/binary.rs`、`src/world/parts.rs` 运行时加载器、`src/world/store.rs` 中的零件指纹字段及 `tools/package_release.py` 的零件打包。
-- 将 `mc-factory` 收敛为纯代码协议驱动的高倍观测与内存试调工具（仅保留 `stations`、`view`、`inspect`、`capture`），保留 `crates/mc-nature` 的静态自然场与限定空间动态环境数据结构协议解耦；同步修正 [docs/architecture.md](architecture.md)、[AGENT.md](../AGENT.md)、[factory/README.md](../factory/README.md) 与 [crates/mc-nature/README.md](../crates/mc-nature/README.md)，明确不将概念比喻字面化为多余的资产格式或质检产线。补记上一提交哈希 `0c0967c`。
+- 将 `mc-factory` 收敛为纯代码协议驱动的高倍观测与内存试调工具（仅保留 `stations`、`view`、`inspect`、`capture`），保留 `crates/mc-nature` 的静态自然场与限定空间动态环境数据结构协议解耦；同步修正 [docs/architecture.md](architecture.md)、[AGENT.md](../AGENT.md)、[factory/README.md](factory/README.md) 与 [crates/mc-nature/README.md](game/mc-nature.md)，明确不将概念比喻字面化为多余的资产格式或质检产线。补记上一提交哈希 `0c0967c`。
 - 验证：`cargo fmt -p mc-factory -p mc-nature -- --check`、`cargo clippy --locked --no-deps -p mc-factory -p mc-nature --all-targets -- -D warnings`、`cargo test --locked --workspace --quiet`（通过 297 项，忽略 17 项）、`python tools/check_docs.py`（59 页 0 错误）与 `git diff --cached --check` 均通过。
 
 ### 搭建统一多工位部件母机 `mc-factory` 并冲压入库首批自然标准件 — `0c0967c`
 
-- 新增统一部件母机与持续总装产线 [factory/README.md](../factory/README.md)（工作区包 `mc-factory`）：
+- 新增统一部件母机与持续总装产线 [factory/README.md](factory/README.md)（工作区包 `mc-factory`）：
   - **多工位统一底座**：入驻 `foundation`（自然属性基础分布，30 通道 + 18 项参数旋钮）、`dynamic`（限定空间动态环境，20 通道 + 昼夜与 32 日季节推演 + 14 项演化与干预旋钮）和 `terrain`（下游地形物化实时耦合核验，6 通道）三大工位，支持 `Tab` 跨工位热切换、`D` 键 `Δ` 差值场对比、游标全因果链探针与东西向一维横截面剖面仪。
   - **命令行观测与总装产线**：提供 `stations`、`view`（交互式 `winit + wgpu` 窗口）、`inspect`（单点因果拆解 + 限定空间全通道分位数报告）、`capture`（确定性仪表盘与差值图 PNG）、`stamp`（契约质检并原子冲压 `assets/parts/*.part`）、`check`（全厂部件与下游插槽耦合门禁）及 `assemble`（质检后联动 `tools/package_release.py` 产出携带 `assets/parts/*.part` 的独立游戏发行包）。
 - 首次运行 `mc-factory stamp all` 冲压入库 `assets/parts/foundation.part`（`MCFD v1`, rev 1）与 `assets/parts/dynamic.part`（`MCDY v1`, rev 1），并在 [boundaries.rs](../labs/space-lab/tests/boundaries.rs) 中守卫产品游戏对 `mc-factory` 保持零反向依赖。补记上一提交哈希 `4f42ff3`。
@@ -30,7 +36,7 @@
 ### 确立工厂与产品架构理论并抽离底层自然骨架 `mc-nature` — `0e564ce`
 
 - 架构与文档：在 [docs/architecture.md](architecture.md) 与 [AGENT.md](../AGENT.md) 中写入“工厂与产品理论（母机精度高于产品、标准件分件制造与总装）”，并将世界分层起点明确为底层自然属性与动态环境骨架。
-- 新增零外部依赖的最底层核心库 [crates/mc-nature](../crates/mc-nature/README.md)：
+- 新增零外部依赖的最底层核心库 [crates/mc-nature](game/mc-nature.md)：
   - `foundation`（静态自然属性基础分布）：将写死的气候与构造常数结构化为 `FoundationParams`，通过 `FoundationSample` 与 `FoundationChannel` 完整暴露构造扭曲、大陆与褶皱隆起、盛行风偏转、地形抬升与雨影、海洋暴露、基底温度、水汽、长期降水、有效土壤湿度、岩性/火山省及九类群系权重等 21 个核心中间物理通道。
   - `dynamic`（限定空间动态环境系统）：将原本分散在 `mc-terrain::environment` 与 `src/render/sky`（移除 `src/render/sky/cloud.rs`）中的气象动力学统一收拢至底层，结构化 `DynamicParams` 与 `DynamicOverride`，在 `DynamicSample` 与 `DynamicChannel` 中完整保留季节、日照加热、锋面、静风度、降雨、冬晨辐射雾、饱和浓雾以及分层保留的低层层云（`low_stratus`）、中层积云（`mid_cumulus`）与高层卷云（`high_cirrus`）潜势。
   - `domain`（限定空间观测域与差值量具）：提供 `BoundedDomain`、`FieldGrid` 与 `NatureModel`，支持在任意有界空间窗口和时间切片上直接采样静态/动态通道、提取剖面、统计分位数并计算参数修改或时间演化的差值场 `Δ`。
@@ -47,50 +53,50 @@
 
 - 新增[外部资料与数据收集库](knowledge/README.md)：将探索期收集的原始外部数据（公式、量纲与经验常数表、实测区间、多方案对比、社区排障结论及否定原因）与正式设计承诺分离，允许在未立项或未写代码时按专题文件松散追加。
 - 约定不丢失结构的底线契约：禁止裸链接空壳（关键公式与常量需自包含入库）、明确开源代码许可证隔离（GPL 等仅提炼公开公式与机制，不复制代码）、每个专题页头部锁死“要回答的问题 / 明确排除的范围”，单条记录固定“来源与许可、原始前提、核心数据、项目映射状态”四要素，并由 `tools/check_docs.py` 强制校验所有新增专题页必须登记至收集库索引。
-- 同步从[外部知识入口](refactor/references.md)、[文档导航](README.md)、[维护规则](maintenance.md)与[开发原则](../AGENT.md)接入收集库与正式参考页的流转关系，并补记上一提交哈希 `318ee24`。
+- 同步从[外部知识入口](references.md)、[文档导航](README.md)、[维护规则](maintenance.md)与[开发原则](../AGENT.md)接入收集库与正式参考页的流转关系，并补记上一提交哈希 `318ee24`。
 - 验证：`python tools/check_docs.py` 与 `git diff --cached --check` 通过。
 
 ### 将外部知识文档收敛为面向未知问题的通用寻源入口与复刻链路 — `318ee24`
 
-- 重组[技术参考与外部知识入口](refactor/references.md)：移除预先针对单一具体地貌与云系铺开的静态资料表，改为面向任意未知复杂问题的**四步寻源与复刻链路**（术语化拆解 → 按离代码距离寻源 → 《外部方案对齐卡》 → 单变量复刻与按需沉淀）与**四大类通用外部知识入口地图**（学术论文与随刊代码入口、工业界实时课件入口、可直接移植源码与原型入口、原理推导与垂直社区入口），页末仅保留项目已实际采用的 S2–S10 参考表。同步微调 [AGENT.md](../AGENT.md)、[docs/README.md](README.md) 与 [labs/space-lab/README.md](../labs/space-lab/README.md) 入口措辞，并补记上一提交哈希 `20f07fc`。
+- 重组[技术参考与外部知识入口](references.md)：移除预先针对单一具体地貌与云系铺开的静态资料表，改为面向任意未知复杂问题的**四步寻源与复刻链路**（术语化拆解 → 按离代码距离寻源 → 《外部方案对齐卡》 → 单变量复刻与按需沉淀）与**四大类通用外部知识入口地图**（学术论文与随刊代码入口、工业界实时课件入口、可直接移植源码与原型入口、原理推导与垂直社区入口），页末仅保留项目已实际采用的 S2–S10 参考表。同步微调 [AGENT.md](../AGENT.md)、[docs/README.md](README.md) 与 [labs/space-lab/README.md](labs/README.md) 入口措辞，并补记上一提交哈希 `20f07fc`。
 - 验证：`python tools/check_docs.py` 与 `git diff --cached --check` 通过。
 
 ### 整理按问题域索引的外部知识链路与先检索后复刻规范 — `20f07fc`
 
-- 扩充[技术参考与外部知识链路](refactor/references.md)：在保留原有 S2–S10 参考条目的基础上，新增 T0–T3 资料优先级与《外部方案对齐卡》模板，按“云系与大气”、“程序化地形与水文”、“体素网格/超远 LOD/光场”、“材质/植被/阴影/时间后处理”四大问题域补充经核验的工业界课件、论文与开源实现（含 Guerrilla Nubis、IQ 解析导数/定向导数、de Carpentier 侵蚀湍流、LIRIS 水文/石拱/喀斯特、Photon Shaders、Distant Horizons、Voxy、DDGI、Radiance Cascades、Bend Studio 接触阴影、shaderLABS 与 Bevy WGSL 源码），并整理 9 个高信噪比外部检索阵地及英文检索词配方。
-- 同步从[开发原则](../AGENT.md)、[试验台说明](../labs/space-lab/README.md)、[文档导航](README.md)与[维护规则](maintenance.md)接入“先检索外部成熟方案对齐公式与常量，再复刻验证”的流程约定。本次仅更新文档。
+- 扩充[技术参考与外部知识链路](references.md)：在保留原有 S2–S10 参考条目的基础上，新增 T0–T3 资料优先级与《外部方案对齐卡》模板，按“云系与大气”、“程序化地形与水文”、“体素网格/超远 LOD/光场”、“材质/植被/阴影/时间后处理”四大问题域补充经核验的工业界课件、论文与开源实现（含 Guerrilla Nubis、IQ 解析导数/定向导数、de Carpentier 侵蚀湍流、LIRIS 水文/石拱/喀斯特、Photon Shaders、Distant Horizons、Voxy、DDGI、Radiance Cascades、Bend Studio 接触阴影、shaderLABS 与 Bevy WGSL 源码），并整理 9 个高信噪比外部检索阵地及英文检索词配方。
+- 同步从[开发原则](../AGENT.md)、[试验台说明](labs/README.md)、[文档导航](README.md)与[维护规则](maintenance.md)接入“先检索外部成熟方案对齐公式与常量，再复刻验证”的流程约定。本次仅更新文档。
 - 验证：`python tools/check_docs.py` 检查 56 页、local links 零错误，`git diff --cached --check` 无空白或格式错误。
 
 ### 为极远体积云的亮面与过渡面添加两种尺度的起伏
 
-- 仅改 `space-lab/far-cloud`。周期凸起扰动受光法线，按像素角宽过滤细节，`--bump` 独立控制强度。测试移至同模块 `tests.rs`。详见[固定机位对照](../labs/space-lab/src/experiments/far_cloud/README.md)。
+- 仅改 `space-lab/far-cloud`。周期凸起扰动受光法线，按像素角宽过滤细节，`--bump` 独立控制强度。测试移至同模块 `tests.rs`。详见[固定机位对照](labs/far-cloud.md)。
 - `cargo test --locked -p space-lab --lib far_cloud -- --ignored` 四项通过。RTX 5060 Vulkan、种子 7、640×360 下，`--bump 0` 与 `73343a6` 的默认宽幅及近景逐像素一致。启用后亮面和过渡面的邻像素差均增加，低空范围外差值为零。
 
 ### 用同一片极远体积云的三个截面表现纵深
 
-- 限于 `space-lab/far-cloud`，撤下半球高云和分层日照。三层共享低空云系、云冠与太阳方向，第二层采样云体中段。新增 `--layer 1+3` 对照，详见[实验记录](../labs/space-lab/src/experiments/far_cloud/README.md)。
+- 限于 `space-lab/far-cloud`，撤下半球高云和分层日照。三层共享低空云系、云冠与太阳方向，第二层采样云体中段。新增 `--layer 1+3` 对照，详见[实验记录](labs/far-cloud.md)。
 - `cargo test --locked --workspace --quiet` 通过 293 项、忽略 16 项，另跑 `cargo test --locked -p space-lab --lib far_cloud -- --ignored` 三项通过。实验包 fmt 和 Clippy 通过。种子 7 近景开关第二层时 13423 个像素变化超过 8/255。三组种子全周最长连续可见云段为 43°–62.25°。
 
 ### 按从远到近的顺序合成三层远云并模拟日出分层受光
 
-- `space-lab/far-cloud` 默认合成三层。第一层最远，覆盖上半球；第二、三层沿用双层版本的较远和较近低云。`--layer 1|2|3|low|all` 分层对照，太阳仰角下限扩至 −6°。详见[实验记录](../labs/space-lab/src/experiments/far_cloud/README.md)。
+- `space-lab/far-cloud` 默认合成三层。第一层最远，覆盖上半球；第二、三层沿用双层版本的较远和较近低云。`--layer 1|2|3|low|all` 分层对照，太阳仰角下限扩至 −6°。详见[实验记录](labs/far-cloud.md)。
 - `cargo test --locked -p space-lab --lib far_cloud -- --ignored` 四项通过。种子 7 白天近景的第二、三层及其合成与 `213effa` 对应帧一致。太阳仰角 −2.5°、−1.15°、0° 时亮区依次出现在第一、第二、第三层。
 
 ## 2026-12-21
 
 ### 用内外两层天空投影分隔低空云系
 
-- 范围为 `space-lab/far-cloud`。内外层以 1∶2 距离投影，错开云系并共享晴空间隙，保留原低空范围和世界太阳方向。`view` 与 `capture` 可用 `--layer both|inner|outer` 对照。详见[实验记录](../labs/space-lab/src/experiments/far_cloud/README.md)。
+- 范围为 `space-lab/far-cloud`。内外层以 1∶2 距离投影，错开云系并共享晴空间隙，保留原低空范围和世界太阳方向。`view` 与 `capture` 可用 `--layer both|inner|outer` 对照。详见[实验记录](labs/far-cloud.md)。
 - `cargo test --locked --workspace --quiet` 通过 293 项、忽略 16 项，`cargo test --locked -p space-lab --lib far_cloud -- --ignored` 通过三项。种子 7 四向捕获中，最长连续可见云段由 138° 降至 54.75°。种子 8 和 42 分别为 69.25° 和 39.25°。目前用角尺度和空气透视表现距离，未建模平移视差。
 
 ### 让多云区连成云层并收紧云冠亮面边界
 
-- 仅改 `space-lab/far-cloud`。跨格云底连接密集区域，部分厚云侧冠叠加小云团。收窄亮面与局部遮挡过渡，暗面薄边增加天空色。条件及对照见[实验记录](../labs/space-lab/src/experiments/far_cloud/README.md)。
+- 仅改 `space-lab/far-cloud`。跨格云底连接密集区域，部分厚云侧冠叠加小云团。收窄亮面与局部遮挡过渡，暗面薄边增加天空色。条件及对照见[实验记录](labs/far-cloud.md)。
 - `cargo test --locked --workspace --quiet` 通过 293 项、忽略 15 项，`cargo test --locked -p space-lab --lib far_cloud -- --ignored` 两项通过，实验包 fmt 和 Clippy 通过。种子 7 宽幅最长连续云段由 316 列增至 640 列，种子 8 为 373 列。固定云形的侧光亮部绿通道邻差 95 分位由 12 增至 26。
 
 ### 调整远云环带的云冠轮廓与局部遮蔽
 
-- 仅改 `space-lab/far-cloud`，在原 48 格周期环带里平滑连接云底和云冠，以中心差分和两处邻域深度估算受光，透明度独立于太阳角。固定帧和限制见[实验记录](../labs/space-lab/src/experiments/far_cloud/README.md)。
+- 仅改 `space-lab/far-cloud`，在原 48 格周期环带里平滑连接云底和云冠，以中心差分和两处邻域深度估算受光，透明度独立于太阳角。固定帧和限制见[实验记录](labs/far-cloud.md)。
 - `cargo test --locked --workspace --quiet` 通过 293 项、忽略 14 项，另行运行 `cargo test --locked -p space-lab --lib opposite_sun -- --ignored` 通过。实验包 fmt、Clippy 通过。RTX 5060 Vulkan 固定近景重复一致，宽幅与近景带外像素相较基线差值为零，视觉效果待判断。
 
 ### 将极远远云实验替换为低空周期环带与太阳方向受光 — `25fb45c`
@@ -101,7 +107,7 @@
 
 ### 按阅读目的组织项目文档并建立同步维护规则
 
-- 新增[文档导航](README.md)、[项目架构](architecture.md)、[维护规则](maintenance.md)与[历史索引](history.md)。分开当前进度、局部设计、候选方向和历史证据，修正地形链接、版本归属与云影状态。
+- 新增[文档导航](README.md)、[项目架构](architecture.md)、[维护规则](maintenance.md)与[历史索引](history/README.md)。分开当前进度、局部设计、候选方向和历史证据，修正地形链接、版本归属与云影状态。
 - 新增 `python tools/check_docs.py` 检查项目文档可达性、行内相对链接及标题锚点。检查通过，`cargo test --locked --quiet` 通过 237 项，忽略 11 项。
 
 ### 记录程序化世界的演化架构与生成 LOD 约定
@@ -119,7 +125,7 @@
 ### 清理停用的近景云与云影，独立编译天空并分离远云采样和受光
 
 - 游戏运行时移除被常量关闭的 CPU 云团、实例 LOD、多余绘制、云影缓存与绑定、空统计和专属测试。天气只向全景提供单一云量，复用 weather.w，Globals 缩减 80 字节。地形级联阴影与谷雾保留。历史实现可以从 `cddbf00` 查阅。
-- 天空着色器独立编译，沿用主场景深度和采样数。全景入口分别调用轮廓采样与受光计算。新增 `MC_CLOUD_DEBUG=none` 可保留天气并隐藏云，`off` 关闭过滤。移除无效的 capture clouds 统计，gpu_sky_ms 改为实测主 pass 内的天空区间。扩展入口和复现步骤见[游戏天空与云层](cloud-system.md)。
+- 天空着色器独立编译，沿用主场景深度和采样数。全景入口分别调用轮廓采样与受光计算。新增 `MC_CLOUD_DEBUG=none` 可保留天气并隐藏云，`off` 关闭过滤。移除无效的 capture clouds 统计，gpu_sky_ms 改为实测主 pass 内的天空区间。扩展入口和复现步骤见[游戏天空与云层](game/cloud-system.md)。
 - `cargo test --locked -p minecraft` 236 通过、11 忽略。另跑 `cargo test --locked -p minecraft render::frame:: -- --ignored --test-threads=1` 3 通过，覆盖增强开关、远云隐藏与恢复、相机快照。
 - RTX 5060 / Vulkan，grass-parallax，种子 42，640×360，等待 0.3 秒。经典、增强阴天、隐藏云、浓雾使用正午相机 `0,140,0,0,4`，自动天气日落用 `0,10,0,35,-15 --no-post`，ground 正午用 `0,10,0,10,-25`。六组与清理前 PNG 逐字节一致。隐藏云的旧对照为 `clusters`，新对照为 `none`。
 

@@ -1,0 +1,27 @@
+# 历史索引
+
+**引导目录** · [文档导航](../README.md) · [当前进度](../game/progress.md)
+
+按要追溯的决策查阅。记录中的“当前”、数值、命令和验收结论对应当时的版本。逐次改动范围和验证命令见[提交台账](../agent-changes.md)。
+
+## 世界与渲染重构
+
+[原始路线图](refactor/world-render-refactor.md)保存 S0 至 S10 的阶段依赖和候选参数。下表将当时的设计和证据配对。一个阶段可能有多轮复测，后续修正见 [R1 审查](refactor/results/r1-review.md)与[修复和复测](refactor/results/r1-repair-plan.md)。
+
+| 原始设计 | 实施记录或相关证据 |
+| --- | --- |
+| [S0 基准](refactor/stages/s0-baseline.md) | [源码快照](refactor/results/baseline-notes.md) · [基线测量](refactor/results/s0-results.md) |
+| [S1 坐标](refactor/stages/s1-coordinates.md) | [尺度与缓存锚点](refactor/results/s1-results.md) |
+| [S2 稀疏存储](refactor/stages/s2-sections.md) | [尺寸实验](refactor/results/s2-results.md) |
+| [S3 高度与存档](refactor/stages/s3-height-storage.md) | [高度、生成与缓存](refactor/results/s3-results.md) |
+| [S3.5 生态](refactor/stages/s3-5-vegetation.md) | [植被 LOD](refactor/results/s3-5-results.md) |
+| [S4 流式加载](refactor/stages/s4-streaming.md) | [异步建网与背压](refactor/results/s4-results.md) |
+| [S5 远景](refactor/stages/s5-terrain-lod.md) | [四叉树与连续 LOD](refactor/results/s5-results.md) |
+| [S6 GPU](refactor/stages/s6-gpu.md) | [共享缓冲与可见性](refactor/results/s6-results.md) |
+| [S7 材质](refactor/stages/s7-materials.md) · [S8 阴影](refactor/stages/s8-shadows-atmosphere.md) · [S9 光场](refactor/stages/s9-lighting.md) · [S10 时间稳定性](refactor/stages/s10-temporal.md) | [渲染记录](refactor/results/render-history.md)仅覆盖部分试验。各项完成度见[阶段进度](../game/progress.md#阶段进度) |
+
+## 专题演变
+
+- **地形**　[区域地貌](refactor/results/terrain-history.md) → [群系实测](refactor/results/biome-results.md) → [现行生成规则](../game/mc-terrain.md)。
+- **跨尺度与性能**　[按生成过程拆分 LOD](refactor/results/process-lod.md)记录 P1 至 P6 的取舍。[性能优化记录](refactor/results/performance-optimization.md)保存测量条件、成本与回退方法。
+- **云系**　[方块云调整](clouds/cloud-adjustments.md)、[风格化设计](clouds/stylized-cloud-engine.md)、[柱壳原型](clouds/far-cloud-prototype.md)与[全景重构](clouds/cloud-rework-progress.md)分别记录不同尝试。实际生效路径见[游戏天空与云层](../game/cloud-system.md)。

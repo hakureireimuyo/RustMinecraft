@@ -1,16 +1,16 @@
 # Minecraft：Rust 体素地形实验
 
-**运行手册** · [项目文档导航](docs/README.md) · [必读框架](docs/architecture.md) · [当前进度](docs/refactor/progress.md) · [未来目标](docs/refactor/future.md) · [历史索引](docs/history.md)
+**运行手册** · [项目文档导航](docs/README.md) · [必读框架](docs/architecture.md) · [当前进度](docs/game/progress.md) · [未来目标](docs/game/future.md) · [历史索引](docs/history/README.md)
 
 一个用 Rust、wgpu 和 winit 构建的桌面体素世界。**游戏模式**随玩家移动加载区块；**地形预览**一次性生成有边界的世界，适合从高处比较地貌、种子和采样精度。
 
 两种模式都使用 CPU 线程池并行生成区块。游戏模式按由近到远的顺序分批加载，每批之间检查帧预算；线程数不改变同一种子的地形。需要限制线程数时，可在启动前设置 `RAYON_NUM_THREADS`。
 
-研究单个表现问题时，先看 [Space Lab 的对照方法与回归流程](labs/space-lab/README.md)。运行 `cargo run --locked -p space-lab -- list` 可列出独立的地形、天空和远云实验。要在不进入 3D 游戏的情况下直接观测、查看和试调主导地形与天气的自然基底分布及限定空间动态环境场，使用 [mc-factory 高倍观测台](factory/README.md)（`cargo run --locked -p mc-factory -- stations`）。要核对实际世界的生成规则，使用 [mc-terrain](crates/mc-terrain/README.md) 和游戏预览。验证远云回归时开启增强光照。
+研究单个表现问题时，先看 [Space Lab 的对照方法与回归流程](docs/labs/README.md)。运行 `cargo run --locked -p space-lab -- list` 可列出独立的地形、天空和远云实验。要在不进入 3D 游戏的情况下直接观测、查看和试调主导地形与天气的自然基底分布及限定空间动态环境场，使用 [mc-factory 高倍观测台](docs/factory/README.md)（`cargo run --locked -p mc-factory -- stations`）。要核对实际世界的生成规则，使用 [mc-terrain](docs/game/mc-terrain.md) 和游戏预览。验证远云回归时开启增强光照。
 
 默认使用经典光照，按方块朝向和昼夜亮度显示材质原色，使用方形日月与透明水面。云层、雾、大气透视、实时阴影、视差、PBR 和泛光仅在增强模式下生效。按 **F7** 或在 Esc 暂停菜单的 **LIGHTING** 一行切换 `CLASSIC` / `ENHANCED`，选择会保存。截图对照可设置 `MC_LIGHTING=classic` 或 `MC_LIGHTING=enhanced`。
 
-所有地图共用 [MC PBR v2 材质](docs/materials.md)。草块使用 Blender 导出的颜色与高度，无绑定或缺失贴图的方块按方块 ID 显示纯色回退（石头、泥土、草、沙、玄武岩、雪、冰等），不依赖材质包。增强光影开启时，**P** 切换像素高度视差，**O** 切换表面光照（法线、材质 AO、反射、发光），菜单中可单独切换太阳阴影；后处理会叠加基于场景深度的接触遮蔽。
+所有地图共用 [MC PBR v2 材质](docs/game/materials.md)。草块使用 Blender 导出的颜色与高度，无绑定或缺失贴图的方块按方块 ID 显示纯色回退（石头、泥土、草、沙、玄武岩、雪、冰等），不依赖材质包。增强光影开启时，**P** 切换像素高度视差，**O** 切换表面光照（法线、材质 AO、反射、发光），菜单中可单独切换太阳阴影；后处理会叠加基于场景深度的接触遮蔽。
 
 ## 快速开始
 
@@ -221,7 +221,7 @@ Play 模式进入世界时会先显示加载界面：按 `detail` 半径和三�
 
 命名世界的累计游戏时间保存在 `worlds/<名字>/state.bin`：游玩时每 5 秒、执行 `/time` 指令、返回标题和正常退出时写入，再次载入同一存档会从上次时刻和季节进度继续。临时世界、预览和 `capture` 不写这份状态。
 
-增强模式在天空盒内绘制[远景云](docs/cloud-system.md)。自动天气通过局地温湿度、降水、季节和锋面估算云量，太阳方向和昼夜相位驱动受光及周转。云层覆盖天空背景，地形与植被的投影由太阳级联阴影负责。
+增强模式在天空盒内绘制[远景云](docs/game/cloud-system.md)。自动天气通过局地温湿度、降水、季节和锋面估算云量，太阳方向和昼夜相位驱动受光及周转。云层覆盖天空背景，地形与植被的投影由太阳级联阴影负责。
 
 太阳高度角决定光照阶段（见 [sky.rs](src/render/sky.rs)）：
 
@@ -260,11 +260,11 @@ F3 面板会同时显示生成页半径与方块半径（如 `DETAIL 16CH/256B  
 ## 调试与开发
 
 - **实时分析**：在游戏或预览窗口按 `F6`，显示最近 120 秒的四条曲线，再按一次返回。横轴从左（旧）到右（新）；每条曲线独立缩放，显示最新值和窗口峰值。FPS 为每秒采样窗口的平均帧率，GPU MS 为有效渲染阶段耗时之和（不支持时显示 `N/A`），CHUNKS 为已加载区块数，TERRAIN MIB 为地形数据估算内存，不是进程总内存。
-- **天空诊断** 设置 `MC_LIGHTING=enhanced` 和 `MC_ATMOSPHERE=overcast`，用 `MC_CLOUD_DEBUG=none` 隐藏云层，用 `off` 关闭调试过滤。两组保留相同天气和光照。截图日志中的 `gpu_sky_ms` 统计完整天空绘制，见[固定机位对照](docs/cloud-system.md)。
+- **天空诊断** 设置 `MC_LIGHTING=enhanced` 和 `MC_ATMOSPHERE=overcast`，用 `MC_CLOUD_DEBUG=none` 隐藏云层，用 `off` 关闭调试过滤。两组保留相同天气和光照。截图日志中的 `gpu_sky_ms` 统计完整天空绘制，见[固定机位对照](docs/game/cloud-system.md)。
 - **地图**：`--algorithm natural` 使用自然地形；`--algorithm generation-lod` 用于对比远景稀疏生成与近景细化。`--map occlusion-test` 是固定的遮挡测试场，不用于浏览随机地貌。`maps` 命令列出所有可选项。
 - **记录**：默认只在内存中保留曲线。加 `--metrics` 会直接显示图表，并将同一批每秒样本写入 `metrics/`；隐藏图表不影响记录。可用 `MC_METRICS_DIR` 更改输出目录。CSV 表头前的 `# key=value` 行记录环境、分辨率、FOV、线程、画质和材质绑定摘要；每秒行同时给出逐帧样本算出的 P50/P95/P99，以及队列深度、最老任务等待、丢弃、缓存命中、上传字节和内存/显存估算；流式与建网预算另列在 `stream_in_flight`、`reserved_bytes`、`deferred_backpressure`、`mesh_in_flight`、`mesh_reserved_bytes`、`pending_uploads` 等列。GPU 时间戳不可用时写 `-1`，后处理耗时单独列在 `gpu_post_ms` 并计入 `gpu_total_ms`。游戏设置保存在启动目录的 `settings.json`。材质加载日志会列出有效资源包路径、绑定面数和回退原因。
 - **源码入口**：[气候场与群系权重](crates/mc-terrain/src/terrain/climate.rs)、[群系剖面与局部特征](crates/mc-terrain/src/terrain/biomes.rs)、[曲线原语](crates/mc-terrain/src/terrain/density.rs)、[三维密度场](crates/mc-terrain/src/terrain/volume.rs)、[洞穴、空岛与植被](crates/mc-terrain/src/terrain.rs)、[区块网格](src/world/mesher.rs)、[后处理与接触遮蔽](src/render/post.rs)、[预览渲染 LOD](src/render/cluster/preview.rs)。
-- **地形调参**见[地貌与植被参数](crates/mc-terrain/src/terrain/biomes/tuning.rs)。气候阈值在 `climate.rs`，三维扰动在 `volume.rs`。各参数的作用和缓存版本见[群系设计](docs/refactor/biomes.md)。
+- **地形调参**见[地貌与植被参数](crates/mc-terrain/src/terrain/biomes/tuning.rs)。气候阈值在 `climate.rs`，三维扰动在 `volume.rs`。各参数的作用和缓存版本见[群系设计](docs/game/biomes.md)。
 
 ## 用 Rerun 快速验证地形生成
 
