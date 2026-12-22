@@ -6,7 +6,12 @@
 
 ## 2026-12-22
 
-### 整理按问题域索引的外部知识链路与先检索后复刻规范
+### 将外部知识文档收敛为面向未知问题的通用寻源入口与复刻链路
+
+- 重组[技术参考与外部知识入口](refactor/references.md)：移除预先针对单一具体地貌与云系铺开的静态资料表，改为面向任意未知复杂问题的**四步寻源与复刻链路**（术语化拆解 → 按离代码距离寻源 → 《外部方案对齐卡》 → 单变量复刻与按需沉淀）与**四大类通用外部知识入口地图**（学术论文与随刊代码入口、工业界实时课件入口、可直接移植源码与原型入口、原理推导与垂直社区入口），页末仅保留项目已实际采用的 S2–S10 参考表。同步微调 [AGENT.md](../AGENT.md)、[docs/README.md](README.md) 与 [labs/space-lab/README.md](../labs/space-lab/README.md) 入口措辞，并补记上一提交哈希 `20f07fc`。
+- 验证：`python tools/check_docs.py` 与 `git diff --cached --check` 通过。
+
+### 整理按问题域索引的外部知识链路与先检索后复刻规范 — `20f07fc`
 
 - 扩充[技术参考与外部知识链路](refactor/references.md)：在保留原有 S2–S10 参考条目的基础上，新增 T0–T3 资料优先级与《外部方案对齐卡》模板，按“云系与大气”、“程序化地形与水文”、“体素网格/超远 LOD/光场”、“材质/植被/阴影/时间后处理”四大问题域补充经核验的工业界课件、论文与开源实现（含 Guerrilla Nubis、IQ 解析导数/定向导数、de Carpentier 侵蚀湍流、LIRIS 水文/石拱/喀斯特、Photon Shaders、Distant Horizons、Voxy、DDGI、Radiance Cascades、Bend Studio 接触阴影、shaderLABS 与 Bevy WGSL 源码），并整理 9 个高信噪比外部检索阵地及英文检索词配方。
 - 同步从[开发原则](../AGENT.md)、[试验台说明](../labs/space-lab/README.md)、[文档导航](README.md)与[维护规则](maintenance.md)接入“先检索外部成熟方案对齐公式与常量，再复刻验证”的流程约定。本次仅更新文档。
