@@ -6,6 +6,12 @@
 
 ## 2026-12-22
 
+### 补充体素方块云实现资料
+
+- 范围：[sky-dome-volumetric-clouds](knowledge/sky-dome-volumetric-clouds.md) 增加 Lithium-Voxel-Engine 的 voxel clouds 与 nonamecrackers2/simple-clouds 两条；不改代码，不选型。
+- 内容：方块云的列掩码、穹顶与三维侵蚀、clipmap LOD、DDA 绘制、1/8 像素重投影时间累积、进入点短光步进；simple-clouds 的 GPU 体素占据加网格生成。两条均标为 `备选收集`。
+- 验证：`python tools/check_docs.py`。
+
 ### 收集天空域体积云的外部算法资料
 
 - 范围：新增 [sky-dome-volumetric-clouds](knowledge/sky-dome-volumetric-clouds.md)，并在[资料收集库索引](knowledge/README.md)登记；不改实验或生产代码，不选型。
