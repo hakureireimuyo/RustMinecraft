@@ -11,23 +11,39 @@ use crate::camera::OrbitCamera;
 use crate::gpu::Gpu;
 use crate::space::{CommonOptions, Space, SpaceFrame};
 use model::{
-    ArchetypeChoice, BASE_HEIGHT, CloudArchetype, CloudStats, CloudVertex, GRID_X, GRID_Y, GRID_Z,
-    PROTOTYPE_COUNT, PrototypeMesh, build_near_scene, build_prototype_library,
+    ArchetypeChoice, BASE_HEIGHT, CloudArchetype, CloudStats, CloudVertex, ENV_DEPTH, ENV_HEIGHT,
+    ENV_WIDTH, PROTOTYPE_COUNT, PrototypeMesh, TIERS, WORLD_METERS_PER_UNIT, build_near_scene,
+    build_prototype_library,
 };
 
 static RANDOM_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const ATLAS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+const CHORD_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
 const BAND_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 const ATLAS_AZIMUTH_VIEWS: u32 = 16;
-const ATLAS_ELEVATION_VIEWS: u32 = 2;
-const ATLAS_ELEVATION_DEGS: [f32; 2] = [1.5, 6.0];
+const ATLAS_ELEVATION_VIEWS: u32 = 7;
+/// Pre-baked sky elevation angles (degrees) from above-cloud downward top-views (-14°)
+/// through eye-level (0°) to below-cloud upward underside-views (+13°).
+const ATLAS_SKY_ELEVATION_DEGS: [f32; 7] = [-14.0, -8.5, -3.5, 0.0, 3.5, 7.5, 13.0];
+
 const TILE_WIDTH: u32 = 128;
-const TILE_HEIGHT: u32 = 96;
-const ATLAS_WIDTH: u32 = ATLAS_AZIMUTH_VIEWS * TILE_WIDTH;
-const ATLAS_HEIGHT: u32 = (PROTOTYPE_COUNT as u32) * ATLAS_ELEVATION_VIEWS * TILE_HEIGHT;
+const TILE_HEIGHT: u32 = 64;
+const ATLAS_WIDTH: u32 = ATLAS_AZIMUTH_VIEWS * TILE_WIDTH; // 2048
+const ATLAS_HEIGHT: u32 = (PROTOTYPE_COUNT as u32) * ATLAS_ELEVATION_VIEWS * TILE_HEIGHT; // 2688
+
+const ORTHO_HALF_W: f32 = 56.0;
+const ORTHO_HALF_H: f32 = 28.0;
+const ORTHO_HALF_D: f32 = 68.0;
+const PROTO_CENTER_Y: f32 = 16.0;
+
+/// Simulated cloud layer base altitude in world meters (`Y` up, `XZ` horizontal).
+pub const CLOUD_BASE_WORLD_Y: f32 = 1000.0;
+pub const CLOUD_CENTER_WORLD_Y: f32 = CLOUD_BASE_WORLD_Y + PROTO_CENTER_Y * WORLD_METERS_PER_UNIT; // 1192 m
+pub const TILE_WORLD_WIDTH_M: f32 = 2.0 * ORTHO_HALF_W * WORLD_METERS_PER_UNIT; // 1344 m
+const RING_DISTANCES_M: [f32; 3] = [25_000.0, 13_500.0, 7_200.0];
 
 const TARGET_BAND_WIDTH: u32 = 6144;
 const BAND_HEIGHT: u32 = 256;
@@ -49,13 +65,12 @@ const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
 
 pub(super) const NAME: &str = "block-cloud";
 pub(super) const DESCRIPTION: &str =
-    "风格化方块云：多尺度体素云原型、多视角切空间图集与等距远景天空带复用";
+    "风格化分层扁板方块云：XZ转盘×高度俯仰正交体积图集与三角投影等距天空带";
 pub(super) const HELP: &str =
-    "  block-cloud --seed --mode sky|near|atlas --archetype auto|cumulus|stratocumulus|tower --layer all|1|2|3|1+3 --slices 1..64 --count 1..5 --erosion 0..1 --sun-azimuth --sun-elevation --haze --warmth --exposure --yaw --pitch --distance --fov --target
-    --mode sky（默认）将 6 个 4/2/1 体素云原型预烘为 16×2 多视角切空间几何图集，再按 3 层景深与 64 片分帧缓存合成 360° 等距低空带；
-    --mode near 近距离观察三维体素云原型与体素 AO/自遮挡；--mode atlas 检视预生成多视角重打光图集。
-    view 窗口支持 M 切换模式、N 随机种子、[ / ] 旋转太阳方位角观察分帧重烘交叉淡化。
-    space-lab capture block-cloud --seed 7 --mode sky --pitch -3 --fov 18 --width 640 --height 360";
+    "  block-cloud --seed --mode sky|near|atlas --player-y -500..4000 --archetype auto|cumulus|stratocumulus|tower --layer all|1|2|3|1+3 --slices 1..64 --count 1..5 --erosion 0..1 --sun-azimuth --sun-elevation --haze --warmth --exposure --yaw --pitch --distance --fov --target
+    --mode sky（默认）：云层模拟高度固定在 Y=1000m，仅绕 XZ 水平面旋转；由 (Y_cloud - Y_player) 与环距 D_L 做单次三角变换决定天空仰角与图集俯仰档位，双缓冲分片完成后直接切换无模糊插值。
+    --player-y 设置玩家世界高度（默认 120m，升至 >1200m 可俯瞰远方云海顶面）；view 窗口支持 W/S 或 ↑/↓ 升降玩家世界高度、M 切模式、N 换种子、[ / ] 转太阳。
+    space-lab capture block-cloud --seed 7 --mode sky --player-y 120 --width 640 --height 360";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ViewMode {
@@ -119,6 +134,7 @@ impl Layer {
 pub struct BlockCloudConfig {
     pub seed: u32,
     pub mode: ViewMode,
+    pub player_y: f32,
     pub archetype: ArchetypeChoice,
     pub layer: Layer,
     pub slices: u32,
@@ -141,6 +157,7 @@ impl Default for BlockCloudConfig {
         Self {
             seed: 7,
             mode: ViewMode::Sky,
+            player_y: 120.0,
             archetype: ArchetypeChoice::Auto,
             layer: Layer::All,
             slices: 64,
@@ -186,6 +203,9 @@ impl BlockCloudConfig {
                             ));
                         }
                     }
+                }
+                "--player-y" => {
+                    config.player_y = arguments::ranged_f32(flag, value, -500.0, 4_000.0)?
                 }
                 "--archetype" => {
                     config.archetype = match value {
@@ -245,7 +265,7 @@ impl BlockCloudConfig {
                 "--target" => config.target = Some(arguments::target(value)?),
                 other => {
                     return Err(format!(
-                        "block-cloud 不接受选项 `{other}`；可用 --mode sky|near|atlas 切换观察层级"
+                        "block-cloud 不接受选项 `{other}`；可用 --mode sky|near|atlas 切换观察模式，用 --player-y 调整玩家世界高度"
                     ));
                 }
             }
@@ -276,6 +296,7 @@ struct DistantSkyUniform {
     layers: [f32; 4],
     seed: [f32; 4],
     metrics: [f32; 4],
+    projection: [f32; 4],
 }
 
 struct NearMeshGpu {
@@ -297,6 +318,27 @@ struct PrototypeLibraryGpu {
     stats: Vec<CloudStats>,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct BandState {
+    player_y: f32,
+    wind_deg: f32,
+    sun_az: f32,
+    sun_el: f32,
+    window_deg: [f32; 2],
+}
+
+impl BandState {
+    fn for_config(config: &BlockCloudConfig, wind_deg: f32) -> Self {
+        Self {
+            player_y: config.player_y,
+            wind_deg,
+            sun_az: config.sun_azimuth,
+            sun_el: config.sun_elevation,
+            window_deg: compute_band_window_deg(config.player_y),
+        }
+    }
+}
+
 pub struct BlockCloudSpace {
     config: BlockCloudConfig,
     target_format: wgpu::TextureFormat,
@@ -309,11 +351,13 @@ pub struct BlockCloudSpace {
     near_mesh: NearMeshGpu,
 
     atlas_bake_pipeline: wgpu::RenderPipeline,
+    chord_bake_pipeline: wgpu::RenderPipeline,
     atlas_bake_bind_group: wgpu::BindGroup,
     atlas_bake_uniforms: wgpu::Buffer,
     atlas_depth_view: wgpu::TextureView,
     atlas_geo_view: wgpu::TextureView,
     atlas_occ_view: wgpu::TextureView,
+    atlas_chord_view: wgpu::TextureView,
     atlas_sampler: wgpu::Sampler,
     prototypes_gpu: PrototypeLibraryGpu,
 
@@ -321,18 +365,16 @@ pub struct BlockCloudSpace {
     band_bake_pipeline: wgpu::RenderPipeline,
     band_bake_bind_group: wgpu::BindGroup,
     band_bake_uniform: wgpu::Buffer,
-    // Triple-buffered equirectangular band ring: [0 = prev_complete, 1 = curr_complete, 2 = building]
-    band_textures: [wgpu::Texture; 3],
-    band_views: [wgpu::TextureView; 3],
+    // Double-buffered equirectangular band (no crossfade interpolation):
+    // `display_idx` is sampled crisp by `fs_sky`, `build_idx` accumulates slices in background.
+    band_views: [wgpu::TextureView; 2],
     band_sampler: wgpu::Sampler,
-    band_prev_idx: usize,
-    band_curr_idx: usize,
+    band_display_idx: usize,
     band_build_idx: usize,
+    display_state: BandState,
+    building_state: BandState,
     next_slice: u32,
-    completed_cycles: u64,
-    building_wind_deg: f32,
-    building_sun_az: f32,
-    building_sun_el: f32,
+    needs_seed_rebuild: bool,
 
     sky_layout: wgpu::BindGroupLayout,
     sky_pipeline: wgpu::RenderPipeline,
@@ -362,16 +404,7 @@ impl BlockCloudSpace {
 
         let near_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("space-lab-block-cloud-near-layout"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            }],
+            entries: &[uniform_entry(0)],
         });
         let near_uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("space-lab-block-cloud-near-uniform"),
@@ -403,6 +436,7 @@ impl BlockCloudSpace {
                 write_mask: wgpu::ColorWrites::ALL,
             })],
             Some(wgpu::Face::Back),
+            true,
         );
 
         let atlas_bake_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -464,15 +498,39 @@ impl BlockCloudSpace {
                 }),
             ],
             Some(wgpu::Face::Back),
+            true,
+        );
+        let additive_blend = wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent::OVER,
+        };
+        let chord_bake_pipeline = create_voxel_pipeline(
+            device,
+            &atlas_bake_pipeline_layout,
+            &voxel_shader,
+            "fs_chord_bake",
+            &[Some(wgpu::ColorTargetState {
+                format: CHORD_FORMAT,
+                blend: Some(additive_blend),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            None,
+            false,
         );
 
+        let atlas_usages =
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
         let atlas_geo_view = create_color_texture(
             device,
             "space-lab-block-cloud-atlas-geo",
             ATLAS_WIDTH,
             ATLAS_HEIGHT,
             ATLAS_FORMAT,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            atlas_usages,
         )
         .1;
         let atlas_occ_view = create_color_texture(
@@ -481,7 +539,16 @@ impl BlockCloudSpace {
             ATLAS_WIDTH,
             ATLAS_HEIGHT,
             ATLAS_FORMAT,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            atlas_usages,
+        )
+        .1;
+        let atlas_chord_view = create_color_texture(
+            device,
+            "space-lab-block-cloud-atlas-chord",
+            ATLAS_WIDTH,
+            ATLAS_HEIGHT,
+            CHORD_FORMAT,
+            atlas_usages,
         )
         .1;
         let atlas_depth_view = create_depth_view(device, ATLAS_WIDTH, ATLAS_HEIGHT);
@@ -496,34 +563,26 @@ impl BlockCloudSpace {
 
         let max_dim = device.limits().max_texture_dimension_2d;
         let band_width = (max_dim.min(TARGET_BAND_WIDTH) / 64).max(1) * 64;
-        let band_usages = wgpu::TextureUsages::RENDER_ATTACHMENT
-            | wgpu::TextureUsages::TEXTURE_BINDING
-            | wgpu::TextureUsages::COPY_SRC
-            | wgpu::TextureUsages::COPY_DST;
-        let (band0_tex, band0_view) = create_color_texture(
+        let band_usages =
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+        let band0_view = create_color_texture(
             device,
             "space-lab-block-cloud-band-0",
             band_width,
             BAND_HEIGHT,
             BAND_FORMAT,
             band_usages,
-        );
-        let (band1_tex, band1_view) = create_color_texture(
+        )
+        .1;
+        let band1_view = create_color_texture(
             device,
             "space-lab-block-cloud-band-1",
             band_width,
             BAND_HEIGHT,
             BAND_FORMAT,
             band_usages,
-        );
-        let (band2_tex, band2_view) = create_color_texture(
-            device,
-            "space-lab-block-cloud-band-2",
-            band_width,
-            BAND_HEIGHT,
-            BAND_FORMAT,
-            band_usages,
-        );
+        )
+        .1;
         let band_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("space-lab-block-cloud-band-sampler"),
             address_mode_u: wgpu::AddressMode::Repeat,
@@ -539,7 +598,8 @@ impl BlockCloudSpace {
                 uniform_entry(0),
                 texture_entry(1),
                 texture_entry(2),
-                sampler_entry(3),
+                texture_entry(3),
+                sampler_entry(4),
             ],
         });
         let band_bake_uniform = device.create_buffer(&wgpu::BufferDescriptor {
@@ -566,6 +626,10 @@ impl BlockCloudSpace {
                 },
                 wgpu::BindGroupEntry {
                     binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&atlas_chord_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
                     resource: wgpu::BindingResource::Sampler(&atlas_sampler),
                 },
             ],
@@ -590,8 +654,8 @@ impl BlockCloudSpace {
                 uniform_entry(0),
                 texture_entry(1),
                 texture_entry(2),
-                sampler_entry(3),
-                texture_entry(4),
+                texture_entry(3),
+                sampler_entry(4),
                 texture_entry(5),
                 sampler_entry(6),
             ],
@@ -633,21 +697,22 @@ impl BlockCloudSpace {
         let prototypes_gpu = upload_prototype_library(device, &prototypes)?;
         let near_depth_view = create_depth_view(device, common.width, common.height);
 
-        let band_views = [band0_view, band1_view, band2_view];
+        let band_views = [band0_view, band1_view];
         let sky_bind_group = create_sky_bind_group(
             device,
             &sky_layout,
             &sky_uniform,
             &atlas_geo_view,
             &atlas_occ_view,
+            &atlas_chord_view,
             &atlas_sampler,
             &band_views[0],
-            &band_views[1],
             &band_sampler,
         );
 
         let camera = default_camera_for(config);
         let seed_vec = seed_uniforms(config.seed);
+        let initial_state = BandState::for_config(config, 0.0);
 
         let mut space = Self {
             config: config.clone(),
@@ -659,28 +724,27 @@ impl BlockCloudSpace {
             near_depth_view,
             near_mesh,
             atlas_bake_pipeline,
+            chord_bake_pipeline,
             atlas_bake_bind_group,
             atlas_bake_uniforms,
             atlas_depth_view,
             atlas_geo_view,
             atlas_occ_view,
+            atlas_chord_view,
             atlas_sampler,
             prototypes_gpu,
             band_width,
             band_bake_pipeline,
             band_bake_bind_group,
             band_bake_uniform,
-            band_textures: [band0_tex, band1_tex, band2_tex],
             band_views,
             band_sampler,
-            band_prev_idx: 0,
-            band_curr_idx: 1,
-            band_build_idx: 2,
+            band_display_idx: 0,
+            band_build_idx: 1,
+            display_state: initial_state,
+            building_state: initial_state,
             next_slice: 0,
-            completed_cycles: 0,
-            building_wind_deg: 0.0,
-            building_sun_az: config.sun_azimuth,
-            building_sun_el: config.sun_elevation,
+            needs_seed_rebuild: false,
             sky_layout,
             sky_pipeline,
             atlas_inspect_pipeline,
@@ -700,9 +764,9 @@ impl BlockCloudSpace {
             &self.sky_uniform,
             &self.atlas_geo_view,
             &self.atlas_occ_view,
+            &self.atlas_chord_view,
             &self.atlas_sampler,
-            &self.band_views[self.band_prev_idx],
-            &self.band_views[self.band_curr_idx],
+            &self.band_views[self.band_display_idx],
             &self.band_sampler,
         );
     }
@@ -711,26 +775,31 @@ impl BlockCloudSpace {
         let total_tiles =
             PROTOTYPE_COUNT * (ATLAS_AZIMUTH_VIEWS as usize) * (ATLAS_ELEVATION_VIEWS as usize);
         let mut raw = vec![0u8; total_tiles * (UNIFORM_DYNAMIC_STRIDE as usize)];
-        let center = Vec3::new(0.0, 17.5, 0.0);
+        let center = Vec3::new(0.0, PROTO_CENTER_Y, 0.0);
         let mut tile_index = 0usize;
 
         for _proto in 0..PROTOTYPE_COUNT {
-            for (el_idx, &el_deg) in ATLAS_ELEVATION_DEGS.iter().enumerate() {
-                let _ = el_idx;
-                let theta = el_deg.to_radians();
+            for &sky_el_deg in &ATLAS_SKY_ELEVATION_DEGS {
+                // Positive sky elevation means cloud sits ABOVE observer -> observer looks UP
+                // (`forward.y = +sin(sky_el)`), so `to_eye = -forward` has `to_eye.y = -sin(sky_el)`.
+                let (sin_el, cos_el) = sky_el_deg.to_radians().sin_cos();
                 for az_idx in 0..ATLAS_AZIMUTH_VIEWS {
                     let phi =
                         (az_idx as f32) * std::f32::consts::TAU / (ATLAS_AZIMUTH_VIEWS as f32);
-                    let to_eye = Vec3::new(
-                        phi.sin() * theta.cos(),
-                        theta.sin(),
-                        phi.cos() * theta.cos(),
-                    )
-                    .normalize();
+                    let to_eye =
+                        Vec3::new(phi.sin() * cos_el, -sin_el, phi.cos() * cos_el).normalize();
                     let forward = -to_eye;
                     let right = forward.cross(Vec3::Y).normalize();
                     let up = right.cross(forward).normalize();
-                    let vp = ortho_view_projection(center, right, up, forward, 35.5, 22.0, 48.0);
+                    let vp = ortho_view_projection(
+                        center,
+                        right,
+                        up,
+                        forward,
+                        ORTHO_HALF_W,
+                        ORTHO_HALF_H,
+                        ORTHO_HALF_D,
+                    );
 
                     let uniform = VoxelUniform {
                         view_projection: vp.to_cols_array_2d(),
@@ -754,10 +823,7 @@ impl BlockCloudSpace {
         &self,
         camera: OrbitCamera,
         aspect: f32,
-        crossfade: f32,
-        wind_deg: f32,
-        sun_az_deg: f32,
-        sun_el_deg: f32,
+        state: BandState,
     ) -> DistantSkyUniform {
         let (forward, right, up) = camera.basis();
         let vis = self.config.layer.visibility();
@@ -768,12 +834,12 @@ impl BlockCloudSpace {
             view: [
                 (camera.fov_y.to_radians() * 0.5).tan(),
                 aspect,
-                crossfade,
-                wind_deg,
+                state.player_y,
+                state.wind_deg,
             ],
             light: [
-                sun_az_deg.to_radians(),
-                sun_el_deg.to_radians(),
+                state.sun_az.to_radians(),
+                state.sun_el.to_radians(),
                 self.config.warmth,
                 self.config.exposure,
             ],
@@ -784,6 +850,12 @@ impl BlockCloudSpace {
                 BAND_HEIGHT as f32,
                 PROTOTYPE_COUNT as f32,
                 ATLAS_AZIMUTH_VIEWS as f32,
+            ],
+            projection: [
+                state.window_deg[0],
+                state.window_deg[1],
+                CLOUD_CENTER_WORLD_Y,
+                TILE_WORLD_WIDTH_M,
             ],
         }
     }
@@ -837,18 +909,47 @@ impl BlockCloudSpace {
         pass.draw(0..3, 0..1);
     }
 
-    /// Bakes all 192 multi-view G-buffer tiles in one pass, then populates the equirectangular
-    /// horizon band through the configured `0..slices` scissored partition.
+    fn draw_all_atlas_tiles<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
+        pass.set_vertex_buffer(0, self.prototypes_gpu.vertices.slice(..));
+        pass.set_index_buffer(
+            self.prototypes_gpu.indices.slice(..),
+            wgpu::IndexFormat::Uint32,
+        );
+        let mut tile_index = 0u32;
+        for (proto_idx, proto_slice) in self.prototypes_gpu.slices.iter().enumerate() {
+            for el_idx in 0..ATLAS_ELEVATION_VIEWS {
+                let row = (proto_idx as u32) * ATLAS_ELEVATION_VIEWS + el_idx;
+                for az_idx in 0..ATLAS_AZIMUTH_VIEWS {
+                    pass.set_viewport(
+                        (az_idx * TILE_WIDTH) as f32,
+                        (row * TILE_HEIGHT) as f32,
+                        TILE_WIDTH as f32,
+                        TILE_HEIGHT as f32,
+                        0.0,
+                        1.0,
+                    );
+                    let dyn_offset = tile_index * (UNIFORM_DYNAMIC_STRIDE as u32);
+                    pass.set_bind_group(0, &self.atlas_bake_bind_group, &[dyn_offset]);
+                    pass.draw_indexed(
+                        proto_slice.first_index..proto_slice.first_index + proto_slice.index_count,
+                        0,
+                        0..1,
+                    );
+                    tile_index += 1;
+                }
+            }
+        }
+    }
+
+    /// Bakes all `6 x 7 x 16 = 672` orthographic views into both front-surface G-buffers and
+    /// additive ray-chord thickness buffer, then populates the active display horizon band.
     fn bake_atlas_and_initial_band(&mut self, gpu: &Gpu) {
         self.write_atlas_tile_uniforms(gpu);
-        let bake_uniform = self.distant_uniform(
-            self.camera,
-            16.0 / 9.0,
-            1.0,
-            0.0,
-            self.config.sun_azimuth,
-            self.config.sun_elevation,
-        );
+        let initial_state = BandState::for_config(&self.config, 0.0);
+        self.display_state = initial_state;
+        self.building_state = initial_state;
+
+        let bake_uniform = self.distant_uniform(self.camera, 16.0 / 9.0, initial_state);
         gpu.queue.write_buffer(
             &self.band_bake_uniform,
             0,
@@ -863,7 +964,7 @@ impl BlockCloudSpace {
 
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("space-lab-block-cloud-atlas-bake-pass"),
+                label: Some("space-lab-block-cloud-atlas-geo-pass"),
                 color_attachments: &[
                     Some(wgpu::RenderPassColorAttachment {
                         view: &self.atlas_geo_view,
@@ -897,75 +998,44 @@ impl BlockCloudSpace {
                 multiview_mask: None,
             });
             pass.set_pipeline(&self.atlas_bake_pipeline);
-            pass.set_vertex_buffer(0, self.prototypes_gpu.vertices.slice(..));
-            pass.set_index_buffer(
-                self.prototypes_gpu.indices.slice(..),
-                wgpu::IndexFormat::Uint32,
-            );
+            self.draw_all_atlas_tiles(&mut pass);
+        }
 
-            let mut tile_index = 0u32;
-            for (proto_idx, proto_slice) in self.prototypes_gpu.slices.iter().enumerate() {
-                for el_idx in 0..ATLAS_ELEVATION_VIEWS {
-                    let row = (proto_idx as u32) * ATLAS_ELEVATION_VIEWS + el_idx;
-                    for az_idx in 0..ATLAS_AZIMUTH_VIEWS {
-                        pass.set_viewport(
-                            (az_idx * TILE_WIDTH) as f32,
-                            (row * TILE_HEIGHT) as f32,
-                            TILE_WIDTH as f32,
-                            TILE_HEIGHT as f32,
-                            0.0,
-                            1.0,
-                        );
-                        let dyn_offset = tile_index * (UNIFORM_DYNAMIC_STRIDE as u32);
-                        pass.set_bind_group(0, &self.atlas_bake_bind_group, &[dyn_offset]);
-                        pass.draw_indexed(
-                            proto_slice.first_index
-                                ..proto_slice.first_index + proto_slice.index_count,
-                            0,
-                            0..1,
-                        );
-                        tile_index += 1;
-                    }
-                }
-            }
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("space-lab-block-cloud-atlas-chord-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.atlas_chord_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.chord_bake_pipeline);
+            self.draw_all_atlas_tiles(&mut pass);
         }
 
         let slices = self.config.slices.max(1);
         for slice in 0..slices {
             self.encode_band_slice(
                 &mut encoder,
-                &self.band_views[self.band_curr_idx],
+                &self.band_views[self.band_display_idx],
                 slice,
                 slices,
                 slice == 0,
             );
         }
-        encoder.copy_texture_to_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &self.band_textures[self.band_curr_idx],
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyTextureInfo {
-                texture: &self.band_textures[self.band_prev_idx],
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::Extent3d {
-                width: self.band_width,
-                height: BAND_HEIGHT,
-                depth_or_array_layers: 1,
-            },
-        );
 
         gpu.queue.submit(std::iter::once(encoder.finish()));
         self.next_slice = 0;
-        self.completed_cycles = 1;
-        self.building_wind_deg = 0.0;
-        self.building_sun_az = self.config.sun_azimuth;
-        self.building_sun_el = self.config.sun_elevation;
+        self.needs_seed_rebuild = false;
         self.rebuild_sky_bind_group(&gpu.device);
     }
 
@@ -1011,7 +1081,7 @@ impl Space for BlockCloudSpace {
     }
 
     fn extra_controls(&self) -> &'static str {
-        " | M mode | N seed | [ ] sun"
+        " | W/S or Up/Down player-y | M mode | N seed | [ ] sun"
     }
 
     fn key_pressed(&mut self, key: winit::keyboard::KeyCode) -> bool {
@@ -1021,19 +1091,30 @@ impl Space for BlockCloudSpace {
                 self.camera = default_camera_for(&self.config);
                 true
             }
+            winit::keyboard::KeyCode::KeyW | winit::keyboard::KeyCode::ArrowUp => {
+                self.config.player_y = (self.config.player_y + 180.0).clamp(-500.0, 4_000.0);
+                self.next_slice = 0;
+                true
+            }
+            winit::keyboard::KeyCode::KeyS | winit::keyboard::KeyCode::ArrowDown => {
+                self.config.player_y = (self.config.player_y - 180.0).clamp(-500.0, 4_000.0);
+                self.next_slice = 0;
+                true
+            }
             winit::keyboard::KeyCode::BracketLeft => {
                 self.config.sun_azimuth = wrap_deg_180(self.config.sun_azimuth - 15.0);
+                self.next_slice = 0;
                 true
             }
             winit::keyboard::KeyCode::BracketRight => {
                 self.config.sun_azimuth = wrap_deg_180(self.config.sun_azimuth + 15.0);
+                self.next_slice = 0;
                 true
             }
             winit::keyboard::KeyCode::KeyN => {
                 self.config.seed = random_seed();
                 self.seed_vec = seed_uniforms(self.config.seed);
-                // Defer GPU prototype rebuild to next update() where &Gpu is available.
-                self.completed_cycles = 0;
+                self.needs_seed_rebuild = true;
                 true
             }
             _ => false,
@@ -1041,29 +1122,20 @@ impl Space for BlockCloudSpace {
     }
 
     fn update(&mut self, gpu: &Gpu, frame: &SpaceFrame) {
-        if self.completed_cycles == 0 {
+        if self.needs_seed_rebuild {
             let _ = self.regenerate_seed(gpu, self.config.seed);
         }
-        // Single-shot headless capture has elapsed_seconds == 0.0 and uses the pre-baked band.
         if self.config.mode != ViewMode::Sky || frame.elapsed_seconds <= 0.0 {
             return;
         }
 
         let slices = self.config.slices.max(1);
         if self.next_slice == 0 {
-            self.building_wind_deg = wrap_deg_180(frame.elapsed_seconds * 0.22);
-            self.building_sun_az = self.config.sun_azimuth;
-            self.building_sun_el = self.config.sun_elevation;
+            let wind_deg = wrap_deg_180(frame.elapsed_seconds * 0.20);
+            self.building_state = BandState::for_config(&self.config, wind_deg);
         }
 
-        let bake_uniform = self.distant_uniform(
-            frame.camera,
-            16.0 / 9.0,
-            1.0,
-            self.building_wind_deg,
-            self.building_sun_az,
-            self.building_sun_el,
-        );
+        let bake_uniform = self.distant_uniform(frame.camera, 16.0 / 9.0, self.building_state);
         gpu.queue.write_buffer(
             &self.band_bake_uniform,
             0,
@@ -1086,13 +1158,10 @@ impl Space for BlockCloudSpace {
 
         self.next_slice += 1;
         if self.next_slice >= slices {
-            let finished = self.band_build_idx;
-            let recycled = self.band_prev_idx;
-            self.band_prev_idx = self.band_curr_idx;
-            self.band_curr_idx = finished;
-            self.band_build_idx = recycled;
+            // Atomic snap swap: zero blurry crossfade between old and new buffers!
+            std::mem::swap(&mut self.band_display_idx, &mut self.band_build_idx);
+            self.display_state = self.building_state;
             self.next_slice = 0;
-            self.completed_cycles += 1;
             self.rebuild_sky_bind_group(&gpu.device);
         }
     }
@@ -1148,27 +1217,10 @@ impl Space for BlockCloudSpace {
                 pass.set_index_buffer(self.near_mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..self.near_mesh.index_count, 0, 0..1);
             }
-            ViewMode::Sky | ViewMode::Atlas => {
-                let crossfade = if frame.elapsed_seconds <= 0.0 {
-                    1.0
-                } else {
-                    (self.next_slice as f32) / (self.config.slices.max(1) as f32)
-                };
-                let uniform = self.distant_uniform(
-                    frame.camera,
-                    aspect,
-                    crossfade,
-                    0.0,
-                    self.config.sun_azimuth,
-                    self.config.sun_elevation,
-                );
+            ViewMode::Sky => {
+                let uniform = self.distant_uniform(frame.camera, aspect, self.display_state);
                 gpu.queue
                     .write_buffer(&self.sky_uniform, 0, bytemuck::bytes_of(&uniform));
-                let pipeline = if self.config.mode == ViewMode::Sky {
-                    &self.sky_pipeline
-                } else {
-                    &self.atlas_inspect_pipeline
-                };
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("space-lab-block-cloud-sky-pass"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1185,7 +1237,32 @@ impl Space for BlockCloudSpace {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
-                pass.set_pipeline(pipeline);
+                pass.set_pipeline(&self.sky_pipeline);
+                pass.set_bind_group(0, &self.sky_bind_group, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            ViewMode::Atlas => {
+                let live_state = BandState::for_config(&self.config, 0.0);
+                let uniform = self.distant_uniform(frame.camera, aspect, live_state);
+                gpu.queue
+                    .write_buffer(&self.sky_uniform, 0, bytemuck::bytes_of(&uniform));
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("space-lab-block-cloud-atlas-inspect-pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: target,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(&self.atlas_inspect_pipeline);
                 pass.set_bind_group(0, &self.sky_bind_group, &[]);
                 pass.draw(0..3, 0..1);
             }
@@ -1204,13 +1281,12 @@ impl Space for BlockCloudSpace {
             .enumerate()
             .map(|(index, stats)| {
                 format!(
-                    "{}({}):blocks={}(4u={},2u={},1u={}),faces={},culled={},top={:.0}",
+                    "{}({}):slabs={},boxes={},tiers={},faces={},culled={},top={:.1}",
                     index,
                     stats.archetype.name(),
-                    stats.blocks,
-                    stats.coarse_blocks,
-                    stats.medium_blocks,
-                    stats.fine_blocks,
+                    stats.slab_cells,
+                    stats.merged_boxes,
+                    stats.active_tiers,
                     stats.faces,
                     stats.culled_interior_faces,
                     stats.top_height
@@ -1218,16 +1294,19 @@ impl Space for BlockCloudSpace {
             })
             .collect();
         format!(
-            "experiment=block-cloud hypothesis=multiview_equirect_block_clouds mode={} archetype={} layer={} slices={} seed={} erosion={:.3} grid={}x{}x{} atlas={}x{}({}x{}x{}views) band={}x{}(0.25..9.25deg) sun_azimuth={:.1} sun_elevation={:.1} haze={:.3} warmth={:.3} exposure={:.3} prototypes=[{}] target_format={:?} yaw={:.1} pitch={:.1} distance={:.1} fov={:.1}",
+            "experiment=block-cloud hypothesis=anisotropic_slab_xz_height_projection mode={} player_y={:.1} cloud_y={:.1} archetype={} layer={} slices={} crossfade=off seed={} erosion={:.3} envelope={:.0}x{:.0}x{:.0}(tiers={}) atlas={}x{}({}x{}xz_x{}el) band={}x{}({:.2}..{:.2}deg) sun_azimuth={:.1} sun_elevation={:.1} haze={:.3} warmth={:.3} exposure={:.3} prototypes=[{}] target_format={:?} yaw={:.1} pitch={:.1} distance={:.1} fov={:.1}",
             self.config.mode.name(),
+            self.config.player_y,
+            CLOUD_BASE_WORLD_Y,
             self.config.archetype.name(),
             self.config.layer.name(),
             self.config.slices,
             self.config.seed,
             self.config.erosion,
-            GRID_X,
-            GRID_Y,
-            GRID_Z,
+            ENV_WIDTH,
+            ENV_HEIGHT,
+            ENV_DEPTH,
+            TIERS,
             ATLAS_WIDTH,
             ATLAS_HEIGHT,
             PROTOTYPE_COUNT,
@@ -1235,6 +1314,8 @@ impl Space for BlockCloudSpace {
             ATLAS_ELEVATION_VIEWS,
             self.band_width,
             BAND_HEIGHT,
+            self.display_state.window_deg[0],
+            self.display_state.window_deg[1],
             self.config.sun_azimuth,
             self.config.sun_elevation,
             self.config.haze,
@@ -1250,17 +1331,42 @@ impl Space for BlockCloudSpace {
     }
 }
 
+/// Computes the exact equirectangular elevation window `[bottom_deg, top_deg]` enclosing
+/// all 3 distant cloud rings at `player_y` via `atan2(Y_cloud - Y_player, D_L)`.
+pub(crate) fn compute_band_window_deg(player_y: f32) -> [f32; 2] {
+    let mut min_deg = f32::INFINITY;
+    let mut max_deg = f32::NEG_INFINITY;
+    for &dist in &RING_DISTANCES_M {
+        let max_angular_w = (TILE_WORLD_WIDTH_M * 1.15 / dist).to_degrees();
+        let half_angular_h = max_angular_w * 0.25;
+        let low_center = ((CLOUD_CENTER_WORLD_Y - 70.0 - player_y).atan2(dist)).to_degrees();
+        let high_center = ((CLOUD_CENTER_WORLD_Y + 85.0 - player_y).atan2(dist)).to_degrees();
+        min_deg = min_deg.min(low_center - half_angular_h - 0.55);
+        max_deg = max_deg.max(high_center + half_angular_h + 0.55);
+    }
+    let bottom = min_deg.clamp(-45.0, 43.0);
+    let top = max_deg.clamp(bottom + 2.0, 45.0);
+    [bottom, top]
+}
+
 fn default_camera_for(config: &BlockCloudConfig) -> OrbitCamera {
     let mut camera = match config.mode {
-        ViewMode::Sky | ViewMode::Atlas => OrbitCamera::new(Vec3::ZERO, 8.0, 0.0, -17.6, 55.0),
+        ViewMode::Sky => {
+            // Point default view comfortably toward the projected cloud horizon for any `player_y`.
+            let near_el =
+                ((CLOUD_CENTER_WORLD_Y - config.player_y).atan2(RING_DISTANCES_M[2])).to_degrees();
+            let default_pitch = (-near_el - 8.5).clamp(-35.0, 35.0);
+            OrbitCamera::new(Vec3::ZERO, 8.0, 0.0, default_pitch, 55.0)
+        }
+        ViewMode::Atlas => OrbitCamera::new(Vec3::ZERO, 8.0, 0.0, -17.6, 55.0),
         ViewMode::Near => {
             let target = config.target.map(Vec3::from_array).unwrap_or(Vec3::new(
                 0.0,
-                BASE_HEIGHT + 11.0,
+                BASE_HEIGHT + 12.0,
                 0.0,
             ));
-            let distance = 76.0 + 50.0 * (config.count.saturating_sub(1)) as f32;
-            OrbitCamera::new(target, distance, 28.0, -10.0, 45.0)
+            let distance = 112.0 + 74.0 * (config.count.saturating_sub(1)) as f32;
+            OrbitCamera::new(target, distance, 28.0, -8.0, 45.0)
         }
     };
     arguments::apply_camera(
@@ -1431,9 +1537,9 @@ fn create_sky_bind_group(
     uniform: &wgpu::Buffer,
     atlas_geo: &wgpu::TextureView,
     atlas_occ: &wgpu::TextureView,
+    atlas_chord: &wgpu::TextureView,
     atlas_sampler: &wgpu::Sampler,
-    band_prev: &wgpu::TextureView,
-    band_curr: &wgpu::TextureView,
+    band_display: &wgpu::TextureView,
     band_sampler: &wgpu::Sampler,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1454,15 +1560,15 @@ fn create_sky_bind_group(
             },
             wgpu::BindGroupEntry {
                 binding: 3,
-                resource: wgpu::BindingResource::Sampler(atlas_sampler),
+                resource: wgpu::BindingResource::TextureView(atlas_chord),
             },
             wgpu::BindGroupEntry {
                 binding: 4,
-                resource: wgpu::BindingResource::TextureView(band_prev),
+                resource: wgpu::BindingResource::Sampler(atlas_sampler),
             },
             wgpu::BindGroupEntry {
                 binding: 5,
-                resource: wgpu::BindingResource::TextureView(band_curr),
+                resource: wgpu::BindingResource::TextureView(band_display),
             },
             wgpu::BindGroupEntry {
                 binding: 6,
@@ -1479,7 +1585,15 @@ fn create_voxel_pipeline(
     fs_entry: &str,
     targets: &[Option<wgpu::ColorTargetState>],
     cull_mode: Option<wgpu::Face>,
+    use_depth: bool,
 ) -> wgpu::RenderPipeline {
+    let depth_stencil = use_depth.then_some(wgpu::DepthStencilState {
+        format: DEPTH_FORMAT,
+        depth_write_enabled: Some(true),
+        depth_compare: Some(wgpu::CompareFunction::Less),
+        stencil: Default::default(),
+        bias: Default::default(),
+    });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(fs_entry),
         layout: Some(layout),
@@ -1499,13 +1613,7 @@ fn create_voxel_pipeline(
             cull_mode,
             ..Default::default()
         },
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: DEPTH_FORMAT,
-            depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::Less),
-            stencil: Default::default(),
-            bias: Default::default(),
-        }),
+        depth_stencil,
         multisample: Default::default(),
         fragment: Some(wgpu::FragmentState {
             module: shader,

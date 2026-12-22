@@ -3,18 +3,40 @@ use std::collections::VecDeque;
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
 
-/// Unified 1-unit voxel envelope of one stylized Minecraft cloud prototype.
-/// Coarse (4), medium (2) and fine (1) blocks are dyadically aligned inside this volume
-/// so touching faces across scales cancel cleanly with zero interior geometry.
-pub const GRID_X: usize = 64;
-pub const GRID_Y: usize = 36;
-pub const GRID_Z: usize = 48;
+/// Prototype envelope in local units (`XZ` horizontal plane, `Y` vertical height axis).
+/// Each grid cell in `XZ` is `CELL_XZ = 3.0` units wide (`32 x 24` horizontal cells = `96 x 72` units),
+/// while vertical structure is organized into 8 discrete flat horizontal slab tiers (`Y = 0..32`).
+pub const NX: usize = 32;
+pub const NZ: usize = 24;
+pub const TIERS: usize = 8;
+pub const CELL_XZ: f32 = 3.0;
+
+pub const ENV_WIDTH: f32 = (NX as f32) * CELL_XZ; // 96.0
+pub const ENV_HEIGHT: f32 = 32.0;
+pub const ENV_DEPTH: f32 = (NZ as f32) * CELL_XZ; // 72.0
+
+/// One prototype unit maps to `WORLD_METERS_PER_UNIT` meters in the simulated distant sky.
+pub const WORLD_METERS_PER_UNIT: f32 = 12.0;
+pub const CLOUD_WORLD_SPAN_XZ: f32 = ENV_WIDTH * WORLD_METERS_PER_UNIT; // 1152 m
+pub const CLOUD_WORLD_SPAN_Y: f32 = ENV_HEIGHT * WORLD_METERS_PER_UNIT; // 384 m
+
 pub const BASE_HEIGHT: f32 = 22.0;
-pub const SPACING: f32 = 76.0;
+pub const SPACING: f32 = 108.0;
 pub const PROTOTYPE_COUNT: usize = 6;
 
-const WIDTH: f32 = GRID_X as f32;
-const DEPTH: f32 = GRID_Z as f32;
+/// Vertical `[y_bottom, y_top]` bounds of the 8 anisotropic horizontal cloud slab tiers.
+/// Every tier is much wider horizontally (`6..90` units) than its thickness (`2.5..4.5` units),
+/// producing clean rectangular Minecraft cloud slabs instead of rocky `1:1:1` voxel pyramids.
+pub const TIER_BOUNDS: [[f32; 2]; TIERS] = [
+    [0.0, 2.5],   // Tier 0: recessed flat under-base pad
+    [2.5, 6.0],   // Tier 1: main expansive horizontal cloud deck & companion cloudlets
+    [6.0, 10.0],  // Tier 2: broad lower shoulder terrace
+    [10.0, 14.5], // Tier 3: mid massif lobes
+    [14.5, 19.0], // Tier 4: upper cumulus billow
+    [19.0, 23.5], // Tier 5: cumulus flat crown / convective tower waist
+    [23.5, 27.8], // Tier 6: high convective shoulder / lower anvil expansion
+    [27.8, 31.2], // Tier 7: downwind cantilevered flat anvil canopy
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CloudArchetype {
@@ -64,32 +86,33 @@ impl ArchetypeChoice {
     }
 }
 
-/// Sun-independent geometric and occlusion attributes per vertex.
-/// When `intrinsic[3] == 0.0`, the vertex belongs to the diagnostic ground plane and
-/// `occ_cardinal` stores its linear RGB base color.
+/// Sun-independent geometric and volumetric-scattering attributes per vertex.
+/// When `intrinsic[3] == 0.0`, the vertex belongs to the diagnostic ground plane in `near` mode
+/// and `occ_cardinal` stores its linear RGB base color.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub struct CloudVertex {
     pub position: [f32; 3],
     pub normal: [f32; 3],
-    /// [voxel_ao, height_norm, sky_openness, scale_tag (4, 2, 1, or 0 for ground)]
+    /// [local_thickness (0..1), height_norm (0..1), sky_openness (0..1), tier_tag (1..8, or 0 ground)]
     pub intrinsic: [f32; 4],
-    /// Slanted voxel ray self-occlusion along [+X, -X, +Z, -Z] in prototype space.
+    /// Soft macro optical shadow along [+X, -X, +Z, -Z] in prototype space.
     pub occ_cardinal: [f32; 4],
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct VoxelCloud {
+pub struct SlabCloud {
     pub archetype: CloudArchetype,
-    cells: Vec<u8>,
+    /// Occupancy per `(tier, iz, ix)`.
+    occupied: Vec<bool>,
     pub stats: CloudStats,
 }
 
-impl VoxelCloud {
+impl SlabCloud {
     fn new(archetype: CloudArchetype) -> Self {
         Self {
             archetype,
-            cells: vec![0; GRID_X * GRID_Y * GRID_Z],
+            occupied: vec![false; TIERS * NZ * NX],
             stats: CloudStats {
                 archetype,
                 ..CloudStats::default()
@@ -98,65 +121,39 @@ impl VoxelCloud {
     }
 
     #[inline]
-    fn index(ix: usize, iy: usize, iz: usize) -> usize {
-        (iy * GRID_Z + iz) * GRID_X + ix
+    fn index(tier: usize, ix: usize, iz: usize) -> usize {
+        (tier * NZ + iz) * NX + ix
     }
 
     #[inline]
-    pub fn cell(&self, ix: isize, iy: isize, iz: isize) -> u8 {
-        if ix < 0
-            || iy < 0
+    pub fn is_solid(&self, tier: isize, ix: isize, iz: isize) -> bool {
+        if tier < 0
+            || ix < 0
             || iz < 0
-            || ix >= GRID_X as isize
-            || iy >= GRID_Y as isize
-            || iz >= GRID_Z as isize
+            || tier >= TIERS as isize
+            || ix >= NX as isize
+            || iz >= NZ as isize
         {
-            return 0;
+            return false;
         }
-        self.cells[Self::index(ix as usize, iy as usize, iz as usize)]
+        self.occupied[Self::index(tier as usize, ix as usize, iz as usize)]
     }
 
-    #[inline]
-    pub fn is_solid(&self, ix: isize, iy: isize, iz: isize) -> bool {
-        self.cell(ix, iy, iz) != 0
-    }
-
-    /// Stamps an aligned `step x step x step` cube (`step` in {4, 2, 1}) without overwriting
-    /// coarser structural cells already occupying that location.
-    fn stamp_cube(&mut self, x0: usize, y0: usize, z0: usize, step: usize, scale_tag: u8) {
-        let x_end = (x0 + step).min(GRID_X);
-        let y_end = (y0 + step).min(GRID_Y);
-        let z_end = (z0 + step).min(GRID_Z);
-        for iy in y0..y_end {
-            for iz in z0..z_end {
-                for ix in x0..x_end {
-                    let idx = Self::index(ix, iy, iz);
-                    if self.cells[idx] == 0 {
-                        self.cells[idx] = scale_tag;
-                    }
-                }
-            }
-        }
-    }
-
-    pub fn cells(&self) -> &[u8] {
-        &self.cells
+    pub fn occupied(&self) -> &[bool] {
+        &self.occupied
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CloudStats {
     pub archetype: CloudArchetype,
-    /// Occupied 1-unit cells across the unified grid.
-    pub voxels: usize,
-    /// Equivalent block counts at each structural scale (4^3, 2^3, 1^3).
-    pub blocks: usize,
-    pub coarse_blocks: usize,
-    pub medium_blocks: usize,
-    pub fine_blocks: usize,
-    /// Outer hull faces after cross-scale interior culling.
+    /// Occupied anisotropic slab cells across all 8 horizontal tiers.
+    pub slab_cells: usize,
+    /// Merged horizontal rectangular slabs across all active tiers.
+    pub merged_boxes: usize,
+    pub active_tiers: usize,
+    /// Outer hull quads after cross-tier interior face elimination.
     pub faces: usize,
-    /// Faces eliminated by unifying 4/2/1 scales vs separate per-layer meshes.
     pub culled_interior_faces: usize,
     pub top_height: f32,
 }
@@ -165,11 +162,9 @@ impl Default for CloudStats {
     fn default() -> Self {
         Self {
             archetype: CloudArchetype::Cumulus,
-            voxels: 0,
-            blocks: 0,
-            coarse_blocks: 0,
-            medium_blocks: 0,
-            fine_blocks: 0,
+            slab_cells: 0,
+            merged_boxes: 0,
+            active_tiers: 0,
             faces: 0,
             culled_interior_faces: 0,
             top_height: 0.0,
@@ -191,23 +186,42 @@ pub struct SceneMesh {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Dome {
+struct Lobe2D {
     cx: f32,
     cz: f32,
     rx: f32,
     rz: f32,
-    base_y: f32,
-    ry: f32,
+    cos_a: f32,
+    sin_a: f32,
+    weight: f32,
 }
 
-#[derive(Clone, Copy, Debug)]
-struct Blob {
-    x: f32,
-    y: f32,
-    z: f32,
-    rx: f32,
-    ry: f32,
-    rz: f32,
+impl Lobe2D {
+    fn new(cx: f32, cz: f32, rx: f32, rz: f32, angle: f32, weight: f32) -> Self {
+        let (sin_a, cos_a) = angle.sin_cos();
+        Self {
+            cx,
+            cz,
+            rx: rx.max(1.0),
+            rz: rz.max(1.0),
+            cos_a,
+            sin_a,
+            weight,
+        }
+    }
+
+    fn eval(&self, x: f32, z: f32) -> f32 {
+        let dx = x - self.cx;
+        let dz = z - self.cz;
+        let lx = (dx * self.cos_a + dz * self.sin_a) / self.rx;
+        let lz = (-dx * self.sin_a + dz * self.cos_a) / self.rz;
+        let q = lx * lx + lz * lz;
+        if q >= 1.0 {
+            0.0
+        } else {
+            self.weight * (1.0 - q)
+        }
+    }
 }
 
 struct Rng(u64);
@@ -259,831 +273,701 @@ fn value_noise(x: f32, z: f32, seed: u32) -> f32 {
     top + (bottom - top) * uz
 }
 
-fn erosion_offset(x: f32, z: f32, seed: u32, erosion: f32, scale: f32) -> f32 {
-    if erosion <= 0.0 {
-        return 0.0;
-    }
-    let rough = 0.65 * value_noise(x * 0.10 + 11.3, z * 0.10 - 4.7, seed)
-        + 0.35 * value_noise(x * 0.24 - 2.1, z * 0.24 + 8.9, seed ^ 0x9E37_79B9);
-    erosion * (0.18 + 0.82 * rough) * scale
+fn smooth_max(a: f32, b: f32, k: f32) -> f32 {
+    let h = (k - (a - b).abs()).max(0.0) / k;
+    a.max(b) + h * h * k * 0.25
 }
 
-/// Evaluates `[bottom, top]` interval of a dome deck at `(x, z)`, lifting thin outer
-/// margins slightly so cloud undersides keep a broad flat core with stepped lensed rims.
-fn dome_column(
-    domes: &[Dome],
-    x: f32,
-    z: f32,
-    seed: u32,
-    erosion: f32,
-    lens_rim: f32,
-) -> (f32, f32) {
-    let mut top = 0.0f32;
-    let mut bottom = f32::INFINITY;
-    let mut max_profile = 0.0f32;
-    for dome in domes {
-        let dx = (x - dome.cx) / dome.rx;
-        let dz = (z - dome.cz) / dome.rz;
-        let q = dx * dx + dz * dz;
-        if q < 1.0 {
-            let profile = (1.0 - q).sqrt();
-            max_profile = max_profile.max(profile);
-            top = top.max(dome.base_y + dome.ry * profile);
-            bottom = bottom.min(dome.base_y);
+fn eval_lobes(lobes: &[Lobe2D], x: f32, z: f32, seed: u32, erosion: f32) -> f32 {
+    let wx = x + (value_noise(x * 0.055 + 4.1, z * 0.055 - 7.3, seed) - 0.5) * 7.5;
+    let wz = z + (value_noise(x * 0.055 - 9.4, z * 0.055 + 3.8, seed ^ 0x517C_C1B7) - 0.5) * 6.5;
+    let mut field = 0.0f32;
+    for lobe in lobes {
+        field = smooth_max(field, lobe.eval(wx, wz), 0.16);
+    }
+    if field <= 0.0 || erosion <= 0.0 {
+        return field;
+    }
+    let bay_carve = value_noise(wx * 0.095 + 13.7, wz * 0.095 - 5.9, seed ^ 0x9E37_79B9);
+    (field - erosion * 0.26 * bay_carve).max(0.0)
+}
+
+fn cell_center_xz(ix: usize, nz_or_nx: usize) -> f32 {
+    (ix as f32 + 0.5) * CELL_XZ - (nz_or_nx as f32) * CELL_XZ * 0.5
+}
+
+/// 2D morphological smoothing on a horizontal slab slice:
+/// fills 1-cell pinholes and strips 1-cell jagged pimples so every tier forms
+/// broad, architectural Minecraft rectangular terraces (`>= 6` units across).
+fn clean_horizontal_slice(slice: &mut [bool; NX * NZ]) {
+    let get = |grid: &[bool; NX * NZ], x: isize, z: isize| -> bool {
+        if x < 0 || z < 0 || x >= NX as isize || z >= NZ as isize {
+            false
+        } else {
+            grid[(z as usize) * NX + (x as usize)]
         }
-    }
-    if top <= bottom {
-        return (0.0, 0.0);
-    }
-    let cut = erosion_offset(x, z, seed, erosion, 5.2);
-    let rim_lift = if max_profile < 0.42 {
-        (1.0 - max_profile / 0.42) * lens_rim
-    } else {
-        0.0
     };
-    let final_bottom = bottom + rim_lift;
-    let final_top = (top - cut).max(0.0);
-    if final_top <= final_bottom + 1.5 {
-        (0.0, 0.0)
-    } else {
-        (final_bottom, final_top)
+    let cardinal_neighbors = |grid: &[bool; NX * NZ], x: isize, z: isize| -> usize {
+        usize::from(get(grid, x + 1, z))
+            + usize::from(get(grid, x - 1, z))
+            + usize::from(get(grid, x, z + 1))
+            + usize::from(get(grid, x, z - 1))
+    };
+
+    // Pass 1: fill narrow 1-cell interior notches/holes surrounded by >= 3 solid neighbors.
+    let prev = *slice;
+    for z in 0..NZ as isize {
+        for x in 0..NX as isize {
+            let idx = (z as usize) * NX + (x as usize);
+            if !prev[idx] && cardinal_neighbors(&prev, x, z) >= 3 {
+                slice[idx] = true;
+            }
+        }
+    }
+
+    // Pass 2 & 3: strip single-cell teeth/spikes protruding with <= 1 cardinal neighbor.
+    for _ in 0..2 {
+        let snap = *slice;
+        for z in 0..NZ as isize {
+            for x in 0..NX as isize {
+                let idx = (z as usize) * NX + (x as usize);
+                if snap[idx] && cardinal_neighbors(&snap, x, z) <= 1 {
+                    slice[idx] = false;
+                }
+            }
+        }
     }
 }
 
-fn cell_center(origin: usize, step: usize, total: usize) -> f32 {
-    origin as f32 + step as f32 * 0.5 - total as f32 * 0.5
-}
-
-fn stamp_domes_and_blobs_coarse(
-    cloud: &mut VoxelCloud,
-    domes: &[Dome],
-    overhangs: &[Blob],
+fn rasterize_tier_slice(
+    cloud: &mut SlabCloud,
+    tier: usize,
+    lobes: &[Lobe2D],
+    threshold: f32,
     seed: u32,
     erosion: f32,
-    lens_rim: f32,
-) -> usize {
-    let step = 4usize;
-    let mut stamped = 0usize;
-    for z0 in (0..GRID_Z).step_by(step) {
-        let z = cell_center(z0, step, GRID_Z);
-        for x0 in (0..GRID_X).step_by(step) {
-            let x = cell_center(x0, step, GRID_X);
-            let (bottom, top) = dome_column(domes, x, z, seed, erosion, lens_rim);
-            let erode_3d = erosion_offset(x + 19.7, z - 13.1, seed ^ 0x517C_C1B7, erosion, 0.22);
-            for y0 in (0..GRID_Y).step_by(step) {
-                let y = y0 as f32 + 2.0;
-                let in_dome = top > bottom && y >= bottom && y < top;
-                let in_overhang = overhangs.iter().any(|blob| {
-                    let dx = (x - blob.x) / blob.rx;
-                    let dy = (y - blob.y) / blob.ry;
-                    let dz = (z - blob.z) / blob.rz;
-                    dx * dx + dy * dy + dz * dz < (1.0 - erode_3d).max(0.55)
-                });
-                if in_dome || in_overhang {
-                    cloud.stamp_cube(x0, y0, z0, step, 4);
-                    stamped += 1;
-                }
+) {
+    let mut slice = [false; NX * NZ];
+    for iz in 0..NZ {
+        let z = cell_center_xz(iz, NZ);
+        for ix in 0..NX {
+            let x = cell_center_xz(ix, NX);
+            let value = eval_lobes(lobes, x, z, seed.wrapping_add(tier as u32 * 31), erosion);
+            if value > threshold {
+                slice[iz * NX + ix] = true;
             }
         }
     }
-    stamped
-}
-
-fn stamp_blobs(cloud: &mut VoxelCloud, blobs: &[Blob], step: usize, scale_tag: u8) {
-    let half = step as f32 * 0.5;
-    for y0 in (0..GRID_Y).step_by(step) {
-        let y = y0 as f32 + half;
-        for z0 in (0..GRID_Z).step_by(step) {
-            let z = cell_center(z0, step, GRID_Z);
-            for x0 in (0..GRID_X).step_by(step) {
-                let x = cell_center(x0, step, GRID_X);
-                if blobs.iter().any(|blob| {
-                    let dx = (x - blob.x) / blob.rx;
-                    let dy = (y - blob.y) / blob.ry;
-                    let dz = (z - blob.z) / blob.rz;
-                    dx * dx + dy * dy + dz * dz < 1.0
-                }) {
-                    cloud.stamp_cube(x0, y0, z0, step, scale_tag);
-                }
-            }
+    clean_horizontal_slice(&mut slice);
+    for iz in 0..NZ {
+        for ix in 0..NX {
+            cloud.occupied[SlabCloud::index(tier, ix, iz)] = slice[iz * NX + ix];
         }
     }
 }
 
-/// Retains only the primary 6-connected voxel body so erosion or peripheral blobs never
-/// leave detached single-voxel debris floating beside a cloud.
-fn prune_disconnected_debris(cloud: &mut VoxelCloud) {
-    let total = GRID_X * GRID_Y * GRID_Z;
-    let mut visited = vec![false; total];
-    let mut best_component = Vec::new();
-    let mut queue = VecDeque::new();
-    let neighbors = [
-        [1isize, 0, 0],
-        [-1, 0, 0],
-        [0, 1, 0],
-        [0, -1, 0],
-        [0, 0, 1],
-        [0, 0, -1],
-    ];
-
-    for iy in 0..GRID_Y {
-        for iz in 0..GRID_Z {
-            for ix in 0..GRID_X {
-                let start = VoxelCloud::index(ix, iy, iz);
-                if cloud.cells[start] == 0 || visited[start] {
+/// Counts how many 2D greedy merged rectangles describe all horizontal tiers (diagnostic metric
+/// confirming the cloud decomposes into a small number of broad rectangular slabs).
+fn count_greedy_merged_rectangles(cloud: &SlabCloud) -> usize {
+    let mut boxes = 0usize;
+    for tier in 0..TIERS {
+        let mut used = [false; NX * NZ];
+        for z0 in 0..NZ {
+            for x0 in 0..NX {
+                if !cloud.is_solid(tier as isize, x0 as isize, z0 as isize) || used[z0 * NX + x0] {
                     continue;
                 }
-                let mut component = Vec::new();
-                visited[start] = true;
-                queue.push_back((ix, iy, iz));
-                while let Some((cx, cy, cz)) = queue.pop_front() {
-                    let idx = VoxelCloud::index(cx, cy, cz);
-                    component.push(idx);
-                    for [dx, dy, dz] in neighbors {
-                        let nx = cx as isize + dx;
-                        let ny = cy as isize + dy;
-                        let nz = cz as isize + dz;
-                        if nx < 0
-                            || ny < 0
-                            || nz < 0
-                            || nx >= GRID_X as isize
-                            || ny >= GRID_Y as isize
-                            || nz >= GRID_Z as isize
+                let mut w = 1usize;
+                while x0 + w < NX
+                    && cloud.is_solid(tier as isize, (x0 + w) as isize, z0 as isize)
+                    && !used[z0 * NX + x0 + w]
+                {
+                    w += 1;
+                }
+                let mut d = 1usize;
+                'extend_z: while z0 + d < NZ {
+                    for dx in 0..w {
+                        if !cloud.is_solid(tier as isize, (x0 + dx) as isize, (z0 + d) as isize)
+                            || used[(z0 + d) * NX + x0 + dx]
                         {
-                            continue;
-                        }
-                        let n_idx = VoxelCloud::index(nx as usize, ny as usize, nz as usize);
-                        if cloud.cells[n_idx] != 0 && !visited[n_idx] {
-                            visited[n_idx] = true;
-                            queue.push_back((nx as usize, ny as usize, nz as usize));
+                            break 'extend_z;
                         }
                     }
+                    d += 1;
                 }
-                if component.len() > best_component.len() {
-                    best_component = component;
+                for dz in 0..d {
+                    for dx in 0..w {
+                        used[(z0 + dz) * NX + x0 + dx] = true;
+                    }
                 }
+                boxes += 1;
+            }
+        }
+    }
+    boxes
+}
+
+/// Prunes any upper floating fragments not supported by (or connected to) the Tier 1 main deck,
+/// while preserving intentional Tier 1 flat companion cloudlets beside the main skirt.
+fn prune_unsupported_upper_fragments(cloud: &mut SlabCloud) {
+    let total = TIERS * NZ * NX;
+    let mut supported = vec![false; total];
+    let mut queue = VecDeque::new();
+
+    // Seed flood-fill from every occupied cell in Tier 1 (the main cloud deck & companion cloudlets).
+    for iz in 0..NZ {
+        for ix in 0..NX {
+            let idx = SlabCloud::index(1, ix, iz);
+            if cloud.occupied[idx] {
+                supported[idx] = true;
+                queue.push_back((1isize, ix as isize, iz as isize));
             }
         }
     }
 
-    let mut keep = vec![false; total];
-    for idx in best_component {
-        keep[idx] = true;
+    while let Some((t, x, z)) = queue.pop_front() {
+        for [dt, dx, dz] in [
+            [1, 0, 0],
+            [-1, 0, 0],
+            [0, 1, 0],
+            [0, -1, 0],
+            [0, 0, 1],
+            [0, 0, -1],
+        ] {
+            let (nt, nx, nz) = (t + dt, x + dx, z + dz);
+            if !cloud.is_solid(nt, nx, nz) {
+                continue;
+            }
+            let n_idx = SlabCloud::index(nt as usize, nx as usize, nz as usize);
+            if !supported[n_idx] {
+                supported[n_idx] = true;
+                queue.push_back((nt, nx, nz));
+            }
+        }
     }
-    for (idx, cell) in cloud.cells.iter_mut().enumerate() {
-        if !keep[idx] {
-            *cell = 0;
+
+    for (idx, cell) in cloud.occupied.iter_mut().enumerate() {
+        if !supported[idx] {
+            *cell = false;
         }
     }
 }
 
-struct DetailSpec {
-    seed: u32,
-    erosion: f32,
-    medium_count: usize,
-    fine_count: usize,
-    span_x: f32,
-    span_z: f32,
+fn generate_cumulus_slabs(cloud: &mut SlabCloud, rng: &mut Rng, seed: u32, erosion: f32) {
+    let drift_angle = rng.range(-0.45, 0.45);
+    // Broad multi-lobe base deck + 1..2 detached companion cloudlets on Tier 1.
+    let mut base_lobes = vec![Lobe2D::new(
+        rng.range(-3.0, 3.0),
+        rng.range(-2.0, 2.0),
+        rng.range(25.0, 31.0),
+        rng.range(17.5, 22.5),
+        drift_angle,
+        1.0,
+    )];
+    for i in 0..4 {
+        let a = (i as f32) * std::f32::consts::TAU / 4.0 + rng.range(-0.4, 0.4);
+        base_lobes.push(Lobe2D::new(
+            a.cos() * rng.range(14.0, 22.0),
+            a.sin() * rng.range(10.0, 15.5),
+            rng.range(14.0, 21.0),
+            rng.range(11.0, 16.0),
+            drift_angle + rng.range(-0.3, 0.3),
+            rng.range(0.76, 0.95),
+        ));
+    }
+    // Companion flat drift slab near one flank of Tier 1.
+    let comp_side = if rng.unit() > 0.5 { 1.0 } else { -1.0 };
+    let mut tier1_lobes = base_lobes.clone();
+    tier1_lobes.push(Lobe2D::new(
+        comp_side * rng.range(31.0, 37.5),
+        rng.range(-12.0, 12.0),
+        rng.range(8.5, 11.5),
+        rng.range(6.5, 8.8),
+        drift_angle,
+        0.72,
+    ));
+
+    // Asymmetric primary & secondary cumulus peaks seated on the wide deck.
+    let peak_main = Lobe2D::new(
+        rng.range(-6.0, 7.0),
+        rng.range(-3.5, 3.5),
+        rng.range(17.5, 22.0),
+        rng.range(13.5, 17.0),
+        drift_angle,
+        1.05,
+    );
+    let peak_sec = Lobe2D::new(
+        peak_main.cx + if peak_main.cx > 0.0 { -16.5 } else { 16.5 },
+        rng.range(-6.0, 6.0),
+        rng.range(13.0, 16.5),
+        rng.range(10.5, 13.5),
+        drift_angle - 0.2,
+        0.86,
+    );
+    let peak_third = Lobe2D::new(
+        rng.range(-10.0, 10.0),
+        if peak_main.cz > 0.0 { -9.5 } else { 9.5 },
+        rng.range(11.0, 14.5),
+        rng.range(9.5, 12.5),
+        drift_angle + 0.25,
+        0.76,
+    );
+    let body_lobes = vec![peak_main, peak_sec, peak_third];
+    let crown_lobes = vec![peak_main, peak_sec];
+
+    rasterize_tier_slice(cloud, 0, &base_lobes, 0.44, seed, erosion * 0.7);
+    rasterize_tier_slice(cloud, 1, &tier1_lobes, 0.18, seed, erosion);
+    rasterize_tier_slice(cloud, 2, &base_lobes, 0.34, seed, erosion);
+    rasterize_tier_slice(cloud, 3, &body_lobes, 0.28, seed, erosion);
+    rasterize_tier_slice(cloud, 4, &crown_lobes, 0.45, seed, erosion * 0.8);
+    rasterize_tier_slice(cloud, 5, &[peak_main], 0.64, seed, erosion * 0.6);
 }
 
-fn spawn_surface_details(
-    rng: &mut Rng,
-    domes: &[Dome],
-    overhangs: &[Blob],
-    spec: DetailSpec,
-) -> (Vec<Blob>, Vec<Blob>) {
-    let DetailSpec {
-        seed,
-        erosion,
-        medium_count,
-        fine_count,
-        span_x,
-        span_z,
-    } = spec;
-    let mut medium_blobs = Vec::new();
-    for _ in 0..medium_count {
-        let pick_overhang = !overhangs.is_empty() && rng.unit() < 0.42;
-        if pick_overhang {
-            let parent = overhangs[rng.next_u32() as usize % overhangs.len()];
-            let angle = rng.range(0.0, std::f32::consts::TAU);
-            let radial = rng.range(0.45, 0.98);
-            let rx = rng.range(2.6, 4.6);
-            let rz = rng.range(2.4, 4.0);
-            let ry = rng.range(2.0, 3.6);
-            let x = (parent.x + angle.cos() * parent.rx * radial)
-                .clamp(-(WIDTH * 0.5 - rx), WIDTH * 0.5 - rx);
-            let z = (parent.z + angle.sin() * parent.rz * radial)
-                .clamp(-(DEPTH * 0.5 - rz), DEPTH * 0.5 - rz);
-            let y = (parent.y + rng.range(-0.35, 0.55) * parent.ry).clamp(2.0, GRID_Y as f32 - ry);
-            medium_blobs.push(Blob {
-                x,
-                y,
-                z,
-                rx,
-                ry,
-                rz,
-            });
-            continue;
-        }
-
-        let parent = domes[rng.next_u32() as usize % domes.len()];
-        let angle = rng.range(0.0, std::f32::consts::TAU);
-        let radial = rng.range(0.35, 0.96);
-        let x = (parent.cx + angle.cos() * parent.rx * radial).clamp(-span_x, span_x);
-        let z = (parent.cz + angle.sin() * parent.rz * radial).clamp(-span_z, span_z);
-        let (_, top) = dome_column(domes, x, z, seed, erosion, 2.5);
-        if top < 3.5 {
-            continue;
-        }
-        let rx = rng.range(2.8, 5.2);
-        let rz = rng.range(2.4, 4.4);
-        let ry = rng.range(2.2, 4.0);
-        let lift = rng.range(0.5, ry * 0.72 + 0.4);
-        medium_blobs.push(Blob {
-            x,
-            y: (top - ry + lift).clamp(2.0, GRID_Y as f32 - ry),
-            z,
-            rx,
-            ry,
-            rz,
-        });
-    }
-
-    // Add 2..3 low basal skirt extensions in 2-unit blocks so the flat base steps outward cleanly.
-    for _ in 0..(2 + rng.next_u32() % 2) {
-        let parent = domes[rng.next_u32() as usize % domes.len()];
-        let angle = rng.range(0.0, std::f32::consts::TAU);
-        let rx = rng.range(3.0, 5.4);
-        let rz = rng.range(2.6, 4.6);
-        let ry = rng.range(2.0, 3.2);
-        let x = (parent.cx + angle.cos() * parent.rx * rng.range(0.75, 0.98))
-            .clamp(-(WIDTH * 0.5 - rx), WIDTH * 0.5 - rx);
-        let z = (parent.cz + angle.sin() * parent.rz * rng.range(0.75, 0.98))
-            .clamp(-(DEPTH * 0.5 - rz), DEPTH * 0.5 - rz);
-        medium_blobs.push(Blob {
-            x,
-            y: parent.base_y + ry * 0.75,
-            z,
-            rx,
-            ry,
-            rz,
-        });
-    }
-
-    let mut fine_blobs = Vec::new();
-    for _ in 0..fine_count {
-        if !medium_blobs.is_empty() && rng.unit() < 0.55 {
-            let source = medium_blobs[rng.next_u32() as usize % medium_blobs.len()];
-            let angle = rng.range(0.0, std::f32::consts::TAU);
-            let radial = rng.range(0.15, 0.82);
-            let sx = (source.x + angle.cos() * source.rx * radial)
-                .clamp(-(WIDTH * 0.5 - 2.0), WIDTH * 0.5 - 2.0);
-            let sz = (source.z + angle.sin() * source.rz * radial)
-                .clamp(-(DEPTH * 0.5 - 2.0), DEPTH * 0.5 - 2.0);
-            let q = ((sx - source.x) / source.rx).powi(2) + ((sz - source.z) / source.rz).powi(2);
-            let surface = source.y + source.ry * (1.0 - q).max(0.0).sqrt();
-            let rx = rng.range(1.4, 2.7);
-            let rz = rng.range(1.3, 2.4);
-            let ry = rng.range(1.2, 2.3);
-            fine_blobs.push(Blob {
-                x: sx,
-                y: (surface - ry * 0.45).clamp(2.0, GRID_Y as f32 - 1.5),
-                z: sz,
-                rx,
-                ry,
-                rz,
-            });
-            continue;
-        }
-
-        let parent = domes[rng.next_u32() as usize % domes.len()];
-        let angle = rng.range(0.0, std::f32::consts::TAU);
-        let radial = rng.range(0.25, 0.94);
-        let x = (parent.cx + angle.cos() * parent.rx * radial).clamp(-span_x, span_x);
-        let z = (parent.cz + angle.sin() * parent.rz * radial).clamp(-span_z, span_z);
-        let (_, top) = dome_column(domes, x, z, seed, erosion, 2.0);
-        if top < 4.5 {
-            continue;
-        }
-        let rx = rng.range(1.4, 2.6);
-        let rz = rng.range(1.2, 2.4);
-        let ry = rng.range(1.2, 2.4);
-        fine_blobs.push(Blob {
-            x,
-            y: (top - ry * 0.45).clamp(3.0, GRID_Y as f32 - 1.5),
-            z,
-            rx,
-            ry,
-            rz,
-        });
-    }
-
-    (medium_blobs, fine_blobs)
-}
-
-fn build_cumulus(
-    rng: &mut Rng,
-    seed: u32,
-    erosion: f32,
-) -> (Vec<Dome>, Vec<Blob>, Vec<Blob>, Vec<Blob>, f32) {
-    let main = Dome {
-        cx: rng.range(-2.0, 2.0),
-        cz: rng.range(-1.5, 1.5),
-        rx: rng.range(13.5, 16.5),
-        rz: rng.range(10.0, 13.0),
-        base_y: 0.0,
-        ry: rng.range(15.0, 18.5),
-    };
-    let mut domes = vec![main];
-    let side_count = 4 + rng.next_u32() % 3;
-    for index in 0..side_count {
-        let angle =
-            (index as f32 + rng.range(-0.32, 0.32)) * std::f32::consts::TAU / side_count as f32;
-        let reach = rng.range(0.56, 0.92);
-        let rx = rng.range(6.2, 9.6);
-        let rz = rng.range(5.2, 7.8);
-        let ry = main.ry * rng.range(0.58, 0.88);
-        let cx = (main.cx + angle.cos() * main.rx * reach)
-            .clamp(-(WIDTH * 0.5 - rx - 2.0), WIDTH * 0.5 - rx - 2.0);
-        let cz = (main.cz + angle.sin() * main.rz * reach)
-            .clamp(-(DEPTH * 0.5 - rz - 2.0), DEPTH * 0.5 - rz - 2.0);
-        domes.push(Dome {
+fn generate_stratocumulus_slabs(cloud: &mut SlabCloud, rng: &mut Rng, seed: u32, erosion: f32) {
+    let axis_tilt = rng.range(-0.28, 0.28);
+    let mut deck_lobes = Vec::new();
+    for i in 0..5 {
+        let t = (i as f32 / 4.0) * 2.0 - 1.0;
+        let cx = t * rng.range(24.0, 29.0) + rng.range(-3.0, 3.0);
+        let cz = t * 14.0 * axis_tilt + rng.range(-6.5, 6.5);
+        deck_lobes.push(Lobe2D::new(
             cx,
             cz,
-            rx,
-            rz,
-            base_y: 0.0,
-            ry,
-        });
+            rng.range(15.5, 22.0),
+            rng.range(12.5, 18.0),
+            axis_tilt + rng.range(-0.2, 0.2),
+            rng.range(0.82, 1.02),
+        ));
     }
-    for _ in 0..(2 + rng.next_u32() % 2) {
-        let angle = rng.range(0.0, std::f32::consts::TAU);
-        let reach = rng.range(0.12, 0.55);
-        domes.push(Dome {
-            cx: main.cx + angle.cos() * main.rx * reach,
-            cz: main.cz + angle.sin() * main.rz * reach,
-            rx: rng.range(5.0, 7.5),
-            rz: rng.range(4.2, 6.4),
-            base_y: 0.0,
-            ry: rng.range(17.5, 23.5),
-        });
+    let mut tier1_lobes = deck_lobes.clone();
+    // Thin outlying shelf pads on both ends so stratocumulus banks link across the horizon.
+    for sign in [-1.0f32, 1.0] {
+        tier1_lobes.push(Lobe2D::new(
+            sign * rng.range(33.0, 39.0),
+            rng.range(-9.0, 9.0),
+            rng.range(8.0, 11.0),
+            rng.range(6.5, 9.0),
+            axis_tilt,
+            0.68,
+        ));
     }
-    let overhangs = Vec::new();
-    let medium_count = 10 + (rng.next_u32() % 4) as usize;
-    let fine_count = 18 + (rng.next_u32() % 6) as usize;
-    let (medium, fine) = spawn_surface_details(
-        rng,
-        &domes,
-        &overhangs,
-        DetailSpec {
-            seed,
-            erosion,
-            medium_count,
-            fine_count,
-            span_x: WIDTH * 0.5 - 3.0,
-            span_z: DEPTH * 0.5 - 3.0,
-        },
-    );
-    (domes, overhangs, medium, fine, 3.2)
+
+    let ridge_a = deck_lobes[1];
+    let ridge_b = deck_lobes[3];
+
+    rasterize_tier_slice(cloud, 0, &deck_lobes, 0.48, seed, erosion * 0.6);
+    rasterize_tier_slice(cloud, 1, &tier1_lobes, 0.17, seed, erosion);
+    rasterize_tier_slice(cloud, 2, &deck_lobes, 0.36, seed, erosion);
+    rasterize_tier_slice(cloud, 3, &[ridge_a, ridge_b], 0.56, seed, erosion * 0.8);
 }
 
-fn build_stratocumulus(
-    rng: &mut Rng,
-    seed: u32,
-    erosion: f32,
-) -> (Vec<Dome>, Vec<Blob>, Vec<Blob>, Vec<Blob>, f32) {
-    let mut domes = Vec::new();
-    let lobe_count = 5 + (rng.next_u32() % 3) as usize;
-    let tilt = rng.range(-0.32, 0.32);
-    let span = rng.range(17.0, 21.0);
-    for i in 0..lobe_count {
-        let t = if lobe_count > 1 {
-            i as f32 / (lobe_count - 1) as f32 * 2.0 - 1.0
-        } else {
-            0.0
-        };
-        let envelope = (1.0 - 0.35 * t * t).sqrt();
-        let rx = rng.range(8.5, 12.5) * envelope;
-        let rz = rng.range(6.8, 10.5) * envelope;
-        let cx = (t * span + rng.range(-2.2, 2.2))
-            .clamp(-(WIDTH * 0.5 - rx - 1.5), WIDTH * 0.5 - rx - 1.5);
-        let cz = (t * span * tilt + rng.range(-4.2, 4.2))
-            .clamp(-(DEPTH * 0.5 - rz - 1.5), DEPTH * 0.5 - rz - 1.5);
-        domes.push(Dome {
-            cx,
-            cz,
-            rx,
-            rz,
-            base_y: 0.0,
-            ry: rng.range(7.8, 12.2) * envelope + 1.5,
-        });
-    }
-    let overhangs = Vec::new();
-    let medium_count = 13 + (rng.next_u32() % 4) as usize;
-    let fine_count = 18 + (rng.next_u32() % 5) as usize;
-    let (medium, fine) = spawn_surface_details(
-        rng,
-        &domes,
-        &overhangs,
-        DetailSpec {
-            seed,
-            erosion,
-            medium_count,
-            fine_count,
-            span_x: WIDTH * 0.5 - 2.0,
-            span_z: DEPTH * 0.5 - 2.0,
-        },
-    );
-    (domes, overhangs, medium, fine, 2.2)
-}
+fn generate_tower_slabs(cloud: &mut SlabCloud, rng: &mut Rng, seed: u32, erosion: f32) {
+    // Wind shear direction along which the upper anvil cantilevers smoothly.
+    let wind_dir = if rng.unit() > 0.5 { 1.0f32 } else { -1.0 };
+    let wind_z = rng.range(-0.35, 0.35);
 
-fn build_tower(
-    rng: &mut Rng,
-    seed: u32,
-    erosion: f32,
-) -> (Vec<Dome>, Vec<Blob>, Vec<Blob>, Vec<Blob>, f32) {
-    let base = Dome {
-        cx: rng.range(-2.0, 2.0),
-        cz: rng.range(-1.5, 1.5),
-        rx: rng.range(10.5, 13.0),
-        rz: rng.range(8.5, 11.0),
-        base_y: 0.0,
-        ry: rng.range(11.0, 14.0),
-    };
-    let mut domes = vec![base];
-    for index in 0..3 {
-        let angle = index as f32 * std::f32::consts::TAU / 3.0 + rng.range(-0.4, 0.4);
-        let rx = rng.range(5.2, 7.5);
-        let rz = rng.range(4.6, 6.6);
-        domes.push(Dome {
-            cx: base.cx + angle.cos() * base.rx * 0.68,
-            cz: base.cz + angle.sin() * base.rz * 0.68,
-            rx,
-            rz,
-            base_y: 0.0,
-            ry: rng.range(8.0, 11.5),
-        });
-    }
-
-    // Narrow rising convective shaft.
-    let wind_angle = rng.range(0.0, std::f32::consts::TAU);
-    let lean_x = wind_angle.cos() * rng.range(2.2, 4.5);
-    let lean_z = wind_angle.sin() * rng.range(1.8, 3.6);
-    let tower_top = rng.range(28.5, 33.5);
-    domes.push(Dome {
-        cx: base.cx + lean_x * 0.45,
-        cz: base.cz + lean_z * 0.45,
-        rx: rng.range(6.4, 8.2),
-        rz: rng.range(5.6, 7.4),
-        base_y: 0.0,
-        ry: tower_top,
-    });
-
-    // True overhanging anvil shelf high above an empty air gap underneath.
-    let anvil_y = tower_top * rng.range(0.70, 0.78);
-    let anvil_rx = rng.range(14.5, 18.5);
-    let anvil_rz = rng.range(10.5, 14.0);
-    let anvil_cx = (base.cx + lean_x * 1.35).clamp(
-        -(WIDTH * 0.5 - anvil_rx - 1.5),
-        WIDTH * 0.5 - anvil_rx - 1.5,
-    );
-    let anvil_cz = (base.cz + lean_z * 1.35).clamp(
-        -(DEPTH * 0.5 - anvil_rz - 1.5),
-        DEPTH * 0.5 - anvil_rz - 1.5,
-    );
-    let mut overhangs = vec![
-        Blob {
-            x: anvil_cx,
-            y: anvil_y,
-            z: anvil_cz,
-            rx: anvil_rx,
-            ry: rng.range(4.2, 5.8),
-            rz: anvil_rz,
-        },
-        // Mid-tower shoulder knuckle so the shaft steps outward as it rises.
-        Blob {
-            x: base.cx + lean_x * 0.75,
-            y: anvil_y * 0.64,
-            z: base.cz + lean_z * 0.75,
-            rx: rng.range(8.5, 11.0),
-            ry: rng.range(3.8, 5.2),
-            rz: rng.range(7.2, 9.5),
-        },
+    // Wide, muscular pyramidal base deck (NEVER a skinny mushroom stem!).
+    let mut base_lobes = vec![
+        Lobe2D::new(
+            -wind_dir * 5.0,
+            0.0,
+            rng.range(24.0, 29.0),
+            rng.range(18.0, 22.0),
+            0.15 * wind_dir,
+            1.02,
+        ),
+        Lobe2D::new(
+            wind_dir * 11.0,
+            wind_z * 6.0,
+            rng.range(17.0, 22.0),
+            rng.range(14.0, 17.5),
+            -0.12 * wind_dir,
+            0.88,
+        ),
+        Lobe2D::new(
+            -wind_dir * 17.0,
+            -wind_z * 7.0,
+            rng.range(14.0, 18.5),
+            rng.range(12.0, 15.5),
+            0.2,
+            0.82,
+        ),
     ];
-    // Overshooting crown turret above the anvil center.
-    overhangs.push(Blob {
-        x: anvil_cx - lean_x * 0.25,
-        y: (anvil_y + rng.range(3.6, 5.2)).min(GRID_Y as f32 - 2.8),
-        z: anvil_cz - lean_z * 0.25,
-        rx: rng.range(6.0, 8.6),
-        ry: rng.range(2.8, 4.0),
-        rz: rng.range(5.2, 7.4),
-    });
+    let mut tier1_lobes = base_lobes.clone();
+    tier1_lobes.push(Lobe2D::new(
+        -wind_dir * rng.range(32.0, 38.0),
+        rng.range(-10.0, 10.0),
+        rng.range(8.5, 11.0),
+        rng.range(6.5, 8.5),
+        0.0,
+        0.70,
+    ));
 
-    let medium_count = 12 + (rng.next_u32() % 4) as usize;
-    let fine_count = 20 + (rng.next_u32() % 6) as usize;
-    let (medium, fine) = spawn_surface_details(
-        rng,
-        &domes,
-        &overhangs,
-        DetailSpec {
-            seed,
-            erosion,
-            medium_count,
-            fine_count,
-            span_x: WIDTH * 0.5 - 2.5,
-            span_z: DEPTH * 0.5 - 2.5,
-        },
+    // Broad stepped convective shoulders rising toward the main updraft core.
+    let updraft_core = Lobe2D::new(
+        -wind_dir * 2.5,
+        wind_z * 2.0,
+        rng.range(16.0, 19.5),
+        rng.range(13.0, 16.5),
+        0.1 * wind_dir,
+        1.06,
     );
-    (domes, overhangs, medium, fine, 3.0)
+    let flank_tower = Lobe2D::new(
+        -wind_dir * 13.5,
+        -wind_z * 4.5,
+        rng.range(12.5, 15.5),
+        rng.range(10.5, 13.5),
+        0.0,
+        0.86,
+    );
+    base_lobes.push(updraft_core);
+
+    // Upper convective column & downwind-swept flat anvil canopy (Tiers 6 & 7).
+    let upper_column = Lobe2D::new(
+        wind_dir * 1.5,
+        wind_z * 3.0,
+        rng.range(14.0, 17.0),
+        rng.range(11.5, 14.5),
+        0.08 * wind_dir,
+        1.0,
+    );
+    let anvil_neck = Lobe2D::new(
+        wind_dir * 8.5,
+        wind_z * 5.0,
+        rng.range(19.0, 23.5),
+        rng.range(14.0, 18.0),
+        0.08 * wind_dir,
+        0.96,
+    );
+    let anvil_canopy = [
+        Lobe2D::new(
+            wind_dir * 13.5,
+            wind_z * 6.5,
+            rng.range(24.0, 30.0),
+            rng.range(16.5, 21.0),
+            0.10 * wind_dir,
+            1.02,
+        ),
+        Lobe2D::new(
+            -wind_dir * 1.5,
+            wind_z * 2.0,
+            rng.range(14.5, 18.0),
+            rng.range(12.5, 15.5),
+            0.0,
+            0.90,
+        ),
+    ];
+
+    rasterize_tier_slice(cloud, 0, &base_lobes, 0.44, seed, erosion * 0.7);
+    rasterize_tier_slice(cloud, 1, &tier1_lobes, 0.18, seed, erosion);
+    rasterize_tier_slice(cloud, 2, &base_lobes, 0.34, seed, erosion);
+    rasterize_tier_slice(cloud, 3, &[updraft_core, flank_tower], 0.28, seed, erosion);
+    rasterize_tier_slice(
+        cloud,
+        4,
+        &[updraft_core, flank_tower],
+        0.42,
+        seed,
+        erosion * 0.8,
+    );
+    rasterize_tier_slice(cloud, 5, &[upper_column], 0.36, seed, erosion * 0.7);
+    rasterize_tier_slice(
+        cloud,
+        6,
+        &[upper_column, anvil_neck],
+        0.32,
+        seed,
+        erosion * 0.75,
+    );
+    rasterize_tier_slice(cloud, 7, &anvil_canopy, 0.28, seed, erosion * 0.85);
 }
 
 pub fn generate_cloud_with_archetype(
     seed: u32,
     erosion: f32,
     archetype: CloudArchetype,
-) -> VoxelCloud {
+) -> SlabCloud {
     let mut rng = Rng::new(seed ^ ((archetype as u32).wrapping_mul(0x85EB_CA6B)));
-    let (domes, overhangs, medium_blobs, fine_blobs, lens_rim) = match archetype {
-        CloudArchetype::Cumulus => build_cumulus(&mut rng, seed, erosion),
-        CloudArchetype::Stratocumulus => build_stratocumulus(&mut rng, seed, erosion),
-        CloudArchetype::Tower => build_tower(&mut rng, seed, erosion),
-    };
+    let mut cloud = SlabCloud::new(archetype);
+    match archetype {
+        CloudArchetype::Cumulus => generate_cumulus_slabs(&mut cloud, &mut rng, seed, erosion),
+        CloudArchetype::Stratocumulus => {
+            generate_stratocumulus_slabs(&mut cloud, &mut rng, seed, erosion)
+        }
+        CloudArchetype::Tower => generate_tower_slabs(&mut cloud, &mut rng, seed, erosion),
+    }
+    prune_unsupported_upper_fragments(&mut cloud);
 
-    let mut cloud = VoxelCloud::new(archetype);
-    stamp_domes_and_blobs_coarse(&mut cloud, &domes, &overhangs, seed, erosion, lens_rim);
-    stamp_blobs(&mut cloud, &medium_blobs, 2, 2);
-    stamp_blobs(&mut cloud, &fine_blobs, 1, 1);
-    prune_disconnected_debris(&mut cloud);
-
-    let mut coarse_voxels = 0usize;
-    let mut medium_voxels = 0usize;
-    let mut fine_voxels = 0usize;
-    let mut top_y = 0usize;
-    for iy in 0..GRID_Y {
-        for iz in 0..GRID_Z {
-            for ix in 0..GRID_X {
-                match cloud.cells[VoxelCloud::index(ix, iy, iz)] {
-                    4 => {
-                        coarse_voxels += 1;
-                        top_y = top_y.max(iy + 1);
-                    }
-                    2 => {
-                        medium_voxels += 1;
-                        top_y = top_y.max(iy + 1);
-                    }
-                    1 => {
-                        fine_voxels += 1;
-                        top_y = top_y.max(iy + 1);
-                    }
-                    _ => {}
-                }
-            }
+    let slab_cells = cloud.occupied.iter().filter(|&&v| v).count();
+    let merged_boxes = count_greedy_merged_rectangles(&cloud);
+    let mut active_tiers = 0usize;
+    let mut top_height = 0.0f32;
+    for (tier, &[_, y_top]) in TIER_BOUNDS.iter().enumerate() {
+        let tier_has_any = (0..NZ)
+            .any(|iz| (0..NX).any(|ix| cloud.is_solid(tier as isize, ix as isize, iz as isize)));
+        if tier_has_any {
+            active_tiers += 1;
+            top_height = top_height.max(y_top);
         }
     }
-
-    let (faces, culled_interior_faces) = count_hull_and_culled_faces(&cloud);
-    let coarse_blocks = coarse_voxels.div_ceil(64);
-    let medium_blocks = medium_voxels.div_ceil(8);
-    let fine_blocks = fine_voxels;
+    let (faces, culled_interior_faces) = count_faces(&cloud);
     cloud.stats = CloudStats {
         archetype,
-        voxels: coarse_voxels + medium_voxels + fine_voxels,
-        blocks: coarse_blocks + medium_blocks + fine_blocks,
-        coarse_blocks,
-        medium_blocks,
-        fine_blocks,
+        slab_cells,
+        merged_boxes,
+        active_tiers,
         faces,
         culled_interior_faces,
-        top_height: top_y as f32,
+        top_height,
     };
     cloud
 }
 
-pub fn generate_cloud(seed: u32, erosion: f32) -> VoxelCloud {
+pub fn generate_cloud(seed: u32, erosion: f32) -> SlabCloud {
     let kind = CloudArchetype::from_slot((seed as usize) % 3);
     generate_cloud_with_archetype(seed, erosion, kind)
 }
 
-fn count_hull_and_culled_faces(cloud: &VoxelCloud) -> (usize, usize) {
-    let mut outer_faces = 0usize;
-    let mut cross_scale_contacts = 0usize;
-    for iy in 0..GRID_Y {
-        for iz in 0..GRID_Z {
-            for ix in 0..GRID_X {
-                let tag = cloud.cells[VoxelCloud::index(ix, iy, iz)];
-                if tag == 0 {
+fn count_faces(cloud: &SlabCloud) -> (usize, usize) {
+    let mut outer = 0usize;
+    let mut culled = 0usize;
+    for tier in 0..TIERS as isize {
+        for iz in 0..NZ as isize {
+            for ix in 0..NX as isize {
+                if !cloud.is_solid(tier, ix, iz) {
                     continue;
                 }
-                for (normal, _) in FACES {
-                    let neighbor = cloud.cell(
-                        ix as isize + normal[0] as isize,
-                        iy as isize + normal[1] as isize,
-                        iz as isize + normal[2] as isize,
-                    );
-                    if neighbor == 0 {
-                        outer_faces += 1;
-                    } else if neighbor != tag {
-                        cross_scale_contacts += 1;
+                for [dt, dx, dz] in [
+                    [0, 1, 0],
+                    [0, -1, 0],
+                    [1, 0, 0],
+                    [-1, 0, 0],
+                    [0, 0, 1],
+                    [0, 0, -1],
+                ] {
+                    if cloud.is_solid(tier + dt, ix + dx, iz + dz) {
+                        culled += 1;
+                    } else {
+                        outer += 1;
                     }
                 }
             }
         }
     }
-    (outer_faces, cross_scale_contacts)
+    (outer, culled)
 }
 
-const FACES: [([i32; 3], [[f32; 3]; 4]); 6] = [
-    (
-        [1, 0, 0],
-        [[1., 0., 0.], [1., 1., 0.], [1., 1., 1.], [1., 0., 1.]],
-    ),
-    (
-        [-1, 0, 0],
-        [[0., 0., 0.], [0., 0., 1.], [0., 1., 1.], [0., 1., 0.]],
-    ),
-    (
-        [0, 1, 0],
-        [[0., 1., 0.], [0., 1., 1.], [1., 1., 1.], [1., 1., 0.]],
-    ),
-    (
-        [0, -1, 0],
-        [[0., 0., 0.], [1., 0., 0.], [1., 0., 1.], [0., 0., 1.]],
-    ),
-    (
-        [0, 0, 1],
-        [[0., 0., 1.], [1., 0., 1.], [1., 1., 1.], [0., 1., 1.]],
-    ),
-    (
-        [0, 0, -1],
-        [[0., 0., 0.], [0., 1., 0.], [1., 1., 0.], [1., 0., 0.]],
-    ),
-];
-
-/// Four-state Minecraft corner ambient occlusion on the exterior plane `cell + normal`.
-fn vertex_ao(cloud: &VoxelCloud, cell: [isize; 3], normal: [i32; 3], corner: [f32; 3]) -> f32 {
-    let exterior = [
-        cell[0] + normal[0] as isize,
-        cell[1] + normal[1] as isize,
-        cell[2] + normal[2] as isize,
-    ];
-    let mut tangent_axes = [0usize; 2];
-    let mut count = 0;
-    for (axis, &n) in normal.iter().enumerate() {
-        if n == 0 {
-            tangent_axes[count] = axis;
-            count += 1;
+fn world_point_is_solid(cloud: &SlabCloud, x: f32, y: f32, z: f32) -> bool {
+    if !(0.0..ENV_HEIGHT).contains(&y) {
+        return false;
+    }
+    let fx = (x + ENV_WIDTH * 0.5) / CELL_XZ;
+    let fz = (z + ENV_DEPTH * 0.5) / CELL_XZ;
+    if fx < 0.0 || fz < 0.0 {
+        return false;
+    }
+    let ix = fx.floor() as isize;
+    let iz = fz.floor() as isize;
+    for (tier, &[y0, y1]) in TIER_BOUNDS.iter().enumerate() {
+        if y >= y0 && y < y1 {
+            return cloud.is_solid(tier as isize, ix, iz);
         }
     }
-    let a = tangent_axes[0];
-    let b = tangent_axes[1];
-    let step_a = if corner[a] > 0.5 { 1isize } else { -1isize };
-    let step_b = if corner[b] > 0.5 { 1isize } else { -1isize };
-
-    let mut s1 = exterior;
-    s1[a] += step_a;
-    let mut s2 = exterior;
-    s2[b] += step_b;
-    let mut diag = s1;
-    diag[b] += step_b;
-
-    let b1 = cloud.is_solid(s1[0], s1[1], s1[2]);
-    let b2 = cloud.is_solid(s2[0], s2[1], s2[2]);
-    let bd = cloud.is_solid(diag[0], diag[1], diag[2]);
-    let level = if b1 && b2 {
-        3
-    } else {
-        usize::from(b1) + usize::from(b2) + usize::from(bd)
-    };
-    [1.00, 0.79, 0.60, 0.43][level]
+    false
 }
 
-fn sample_solid_world(cloud: &VoxelCloud, x: f32, y: f32, z: f32) -> bool {
-    let ix = x.floor() as isize;
-    let iy = y.floor() as isize;
-    let iz = z.floor() as isize;
-    cloud.is_solid(ix, iy, iz)
-}
-
-/// Traces slanted shadow rays along [+X, -X, +Z, -Z] (+34 deg elevation) plus straight-up
-/// sky openness from an exposed face center so self-shadows rotate accurately with any view.
-fn trace_face_occlusion(cloud: &VoxelCloud, origin: [f32; 3]) -> ([f32; 4], f32) {
-    const DISTANCES: [f32; 8] = [1.1, 2.3, 3.8, 5.6, 7.8, 10.5, 13.8, 17.8];
-    const WEIGHTS: [f32; 8] = [0.24, 0.20, 0.17, 0.14, 0.11, 0.09, 0.07, 0.05];
-    const DIRS: [[f32; 2]; 4] = [[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]];
-
-    let mut cardinal = [0.0f32; 4];
-    for (dir_idx, [dx, dz]) in DIRS.iter().enumerate() {
-        let mut occ = 0.0f32;
-        for (&dist, &weight) in DISTANCES.iter().zip(WEIGHTS.iter()) {
-            let sx = origin[0] + dx * dist;
-            let sy = origin[1] + 0.68 * dist;
-            let sz = origin[2] + dz * dist;
-            if sample_solid_world(cloud, sx, sy, sz) {
-                occ += weight;
+/// Computes smooth volumetric optical thickness, soft sky bounce (without harsh black corner
+/// creases!), and wide-cone 4-cardinal macro self-shadow at an outer slab point.
+fn evaluate_optical_attributes(cloud: &SlabCloud, pos: Vec3) -> (f32, f32, [f32; 4]) {
+    // 1. Local neighborhood mass / optical thickness in a 9-unit 3D kernel:
+    // thin single-tier skirts and companion cloudlets get ~0.22..0.48, deep cores approach 1.0.
+    let mut mass_hits = 0.0f32;
+    let mut mass_total = 0.0f32;
+    for dy in [-3.2f32, 0.0, 3.2] {
+        for dz in [-4.0f32, 0.0, 4.0] {
+            for dx in [-4.0f32, 0.0, 4.0] {
+                let w = if dx == 0.0 && dy == 0.0 && dz == 0.0 {
+                    2.0
+                } else {
+                    1.0
+                };
+                mass_total += w;
+                if world_point_is_solid(cloud, pos.x + dx, pos.y + dy, pos.z + dz) {
+                    mass_hits += w;
+                }
             }
+        }
+    }
+    let local_thickness = (mass_hits / mass_total * 1.55).clamp(0.14, 1.0);
+
+    // 2. Soft sky openness: wide upward cone check so broad anvil overhangs cast soft shade
+    // underneath without painting black grid lines inside sunlit step corners.
+    let mut overhead_block = 0.0f32;
+    for &(up_y, spread, weight) in &[
+        (3.5f32, 1.5f32, 0.22f32),
+        (7.5, 3.0, 0.24),
+        (12.5, 4.5, 0.22),
+        (18.0, 6.0, 0.18),
+    ] {
+        let mut hits = 0.0f32;
+        for [ox, oz] in [
+            [0.0f32, 0.0],
+            [spread, 0.0],
+            [-spread, 0.0],
+            [0.0, spread],
+            [0.0, -spread],
+        ] {
+            if world_point_is_solid(cloud, pos.x + ox, pos.y + up_y, pos.z + oz) {
+                hits += 0.2;
+            }
+        }
+        overhead_block += hits * weight;
+    }
+    let sky_openness = (1.0 - overhead_block).clamp(0.22, 1.0);
+
+    // 3. Soft 4-cardinal macro slanted optical shadow [+X, -X, +Z, -Z].
+    const DIRS: [[f32; 2]; 4] = [[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]];
+    const STEPS: [(f32, f32); 6] = [
+        (4.0, 0.24),
+        (8.5, 0.22),
+        (14.0, 0.19),
+        (21.0, 0.15),
+        (29.0, 0.12),
+        (38.0, 0.08),
+    ];
+    let mut cardinal = [0.0f32; 4];
+    for (dir_idx, &[dx, dz]) in DIRS.iter().enumerate() {
+        let perp = [-dz, dx];
+        let mut occ = 0.0f32;
+        for &(dist, weight) in &STEPS {
+            let spread = dist * 0.18;
+            let mut sub = 0.0f32;
+            for s in [-1.0f32, 0.0, 1.0] {
+                let sx = pos.x + dx * dist + perp[0] * spread * s;
+                let sy = pos.y + 0.58 * dist;
+                let sz = pos.z + dz * dist + perp[1] * spread * s;
+                if world_point_is_solid(cloud, sx, sy, sz) {
+                    sub += 1.0 / 3.0;
+                }
+            }
+            occ += sub * weight;
         }
         cardinal[dir_idx] = occ.clamp(0.0, 1.0);
     }
 
-    let mut vertical_block = 0.0f32;
-    for (&dist, &weight) in [1.0f32, 2.5, 4.5, 7.0, 10.0, 14.0]
-        .iter()
-        .zip([0.28f32, 0.23, 0.18, 0.14, 0.10, 0.07].iter())
-    {
-        if sample_solid_world(cloud, origin[0], origin[1] + dist, origin[2]) {
-            vertical_block += weight;
-        }
-    }
-    let sky_openness = (1.0 - vertical_block).clamp(0.0, 1.0);
-    (cardinal, sky_openness)
+    (local_thickness, sky_openness, cardinal)
 }
 
+struct SlabFace {
+    normal: [i32; 3],
+    neighbor_step: [isize; 3],
+    corners: [[f32; 3]; 4],
+}
+
+const SLAB_FACES: [SlabFace; 6] = [
+    SlabFace {
+        normal: [1, 0, 0],
+        neighbor_step: [0, 1, 0],
+        corners: [[1., 0., 0.], [1., 1., 0.], [1., 1., 1.], [1., 0., 1.]],
+    },
+    SlabFace {
+        normal: [-1, 0, 0],
+        neighbor_step: [0, -1, 0],
+        corners: [[0., 0., 0.], [0., 0., 1.], [0., 1., 1.], [0., 1., 0.]],
+    },
+    SlabFace {
+        normal: [0, 1, 0],
+        neighbor_step: [1, 0, 0],
+        corners: [[0., 1., 0.], [0., 1., 1.], [1., 1., 1.], [1., 1., 0.]],
+    },
+    SlabFace {
+        normal: [0, -1, 0],
+        neighbor_step: [-1, 0, 0],
+        corners: [[0., 0., 0.], [1., 0., 0.], [1., 0., 1.], [0., 0., 1.]],
+    },
+    SlabFace {
+        normal: [0, 0, 1],
+        neighbor_step: [0, 0, 1],
+        corners: [[0., 0., 1.], [1., 0., 1.], [1., 1., 1.], [0., 1., 1.]],
+    },
+    SlabFace {
+        normal: [0, 0, -1],
+        neighbor_step: [0, 0, -1],
+        corners: [[0., 0., 0.], [0., 1., 0.], [1., 1., 0.], [1., 0., 0.]],
+    },
+];
+
 pub fn append_cloud_mesh(
-    cloud: &VoxelCloud,
+    cloud: &SlabCloud,
     offset: Vec3,
     vertices: &mut Vec<CloudVertex>,
     indices: &mut Vec<u32>,
 ) {
-    let base_x = -WIDTH * 0.5 + offset.x;
-    let base_y = offset.y;
-    let base_z = -DEPTH * 0.5 + offset.z;
+    let base_x = -ENV_WIDTH * 0.5;
+    let base_z = -ENV_DEPTH * 0.5;
     let top_inv = 1.0 / cloud.stats.top_height.max(1.0);
 
-    for iy in 0..GRID_Y {
-        for iz in 0..GRID_Z {
-            for ix in 0..GRID_X {
-                let tag = cloud.cells[VoxelCloud::index(ix, iy, iz)];
-                if tag == 0 {
+    for (tier, &[y0, y1]) in TIER_BOUNDS.iter().enumerate() {
+        let dy = y1 - y0;
+        let tier_tag = (tier + 1) as f32;
+        for iz in 0..NZ {
+            let z0 = base_z + (iz as f32) * CELL_XZ;
+            for ix in 0..NX {
+                if !cloud.is_solid(tier as isize, ix as isize, iz as isize) {
                     continue;
                 }
-                let cell = [ix as isize, iy as isize, iz as isize];
-                for (normal, corners) in FACES {
+                let x0 = base_x + (ix as f32) * CELL_XZ;
+                for face in SLAB_FACES {
                     if cloud.is_solid(
-                        cell[0] + normal[0] as isize,
-                        cell[1] + normal[1] as isize,
-                        cell[2] + normal[2] as isize,
+                        tier as isize + face.neighbor_step[0],
+                        ix as isize + face.neighbor_step[1],
+                        iz as isize + face.neighbor_step[2],
                     ) {
                         continue;
                     }
-                    let face_origin = [
-                        ix as f32 + 0.5 + normal[0] as f32 * 0.62,
-                        iy as f32 + 0.5 + normal[1] as f32 * 0.62,
-                        iz as f32 + 0.5 + normal[2] as f32 * 0.62,
+                    let normal_f = [
+                        face.normal[0] as f32,
+                        face.normal[1] as f32,
+                        face.normal[2] as f32,
                     ];
-                    let (occ_cardinal, sky_openness) = trace_face_occlusion(cloud, face_origin);
-                    let normal_f = [normal[0] as f32, normal[1] as f32, normal[2] as f32];
                     let start = vertices.len() as u32;
-                    let mut aos = [1.0f32; 4];
-
-                    for (corner_idx, corner) in corners.iter().copied().enumerate() {
-                        let ao = vertex_ao(cloud, cell, normal, corner);
-                        aos[corner_idx] = ao;
-                        let local_y = iy as f32 + corner[1];
+                    for corner in face.corners {
+                        let local_pos = Vec3::new(
+                            x0 + corner[0] * CELL_XZ,
+                            y0 + corner[1] * dy,
+                            z0 + corner[2] * CELL_XZ,
+                        );
+                        let sample_pos =
+                            local_pos + Vec3::new(normal_f[0], normal_f[1], normal_f[2]) * 0.35;
+                        let (thickness, sky_openness, occ_cardinal) =
+                            evaluate_optical_attributes(cloud, sample_pos);
+                        let world_pos = local_pos + offset;
                         vertices.push(CloudVertex {
-                            position: [
-                                base_x + ix as f32 + corner[0],
-                                base_y + local_y,
-                                base_z + iz as f32 + corner[2],
-                            ],
+                            position: [world_pos.x, world_pos.y, world_pos.z],
                             normal: normal_f,
                             intrinsic: [
-                                ao,
-                                (local_y * top_inv).clamp(0.0, 1.0),
+                                thickness,
+                                (local_pos.y * top_inv).clamp(0.0, 1.0),
                                 sky_openness,
-                                tag as f32,
+                                tier_tag,
                             ],
                             occ_cardinal,
                         });
                     }
-
-                    // Anisotropy-free Minecraft quad triangulation flip based on vertex AO.
-                    if aos[0] + aos[2] < aos[1] + aos[3] {
-                        indices.extend_from_slice(&[
-                            start + 1,
-                            start + 2,
-                            start + 3,
-                            start + 1,
-                            start + 3,
-                            start,
-                        ]);
-                    } else {
-                        indices.extend_from_slice(&[
-                            start,
-                            start + 1,
-                            start + 2,
-                            start,
-                            start + 2,
-                            start + 3,
-                        ]);
-                    }
+                    indices.extend_from_slice(&[
+                        start,
+                        start + 1,
+                        start + 2,
+                        start,
+                        start + 2,
+                        start + 3,
+                    ]);
                 }
             }
         }
     }
 }
 
-/// Builds the 6 deterministic prototypes used by the pre-generated multi-view atlas.
 pub fn build_prototype_library(
     seed: u32,
     erosion: f32,
@@ -1108,7 +992,6 @@ pub fn build_prototype_library(
         .collect()
 }
 
-/// Builds the close-up 3D observation world (`--mode near`).
 pub fn build_near_scene(seed: u32, count: u32, erosion: f32, choice: ArchetypeChoice) -> SceneMesh {
     let mut vertices = Vec::new();
     let mut indices = Vec::new();
@@ -1141,7 +1024,7 @@ pub fn build_near_scene(seed: u32, count: u32, erosion: f32, choice: ArchetypeCh
 #[allow(clippy::manual_is_multiple_of)]
 fn append_ground(vertices: &mut Vec<CloudVertex>, indices: &mut Vec<u32>) {
     let tile = 8.0f32;
-    let half = 360.0f32;
+    let half = 420.0f32;
     let count = (half * 2.0 / tile) as i32;
     for iz in 0..count {
         for ix in 0..count {
@@ -1150,7 +1033,7 @@ fn append_ground(vertices: &mut Vec<CloudVertex>, indices: &mut Vec<u32>) {
             let x1 = x0 + tile;
             let z1 = z0 + tile;
             let center = ((x0 + x1) * 0.5).hypot((z0 + z1) * 0.5);
-            let mix = ((center - 68.0) / 290.0).clamp(0.0, 1.0);
+            let mix = ((center - 80.0) / 340.0).clamp(0.0, 1.0);
             let near = if (ix + iz) % 2 == 0 {
                 Vec3::new(0.105, 0.145, 0.195)
             } else {

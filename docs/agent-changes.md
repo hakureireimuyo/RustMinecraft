@@ -6,7 +6,16 @@
 
 ## 2026-12-22
 
-### 实现 block-cloud 多云类体素生成器、多视角切空间图集与 64 片等距远景天空带
+### 重构 block-cloud 为分层扁长方板穿透柔光模型、XZ 高度三角正交投影与无插值双缓冲
+
+- 范围：`labs/space-lab/src/experiments/block_cloud/{mod.rs,model.rs,tests.rs,block_cloud.wgsl,distant_sky.wgsl}`、[block-cloud 实验记录](labs/block-cloud.md) 与 [试验台索引](labs/README.md)。
+- 行为：
+  - **分层各向异性扁长方板与穿透厚度柔光**：弃用会产生碎石麻点与蘑菇桩的 `4/2/1` 等边正方体切球及石缝黑线 AO，改为 `96×32×72` 包络下的 8 层水平扁云板（`3` 单位水平格网加形态学去单格毛刺，单朵等价 `38–78` 个宽扁长方盒，外露面缩减至 `746–1046` 个），并在多视角图集新增闭合外壳正背面深度差加性积分（`R16Float` 解析几何弦长），实现薄裙边与伴生小云片的 Beer–Lambert 半透明过渡及内部多次散射柔光。
+  - **统一 `XZ` 水平转盘 + 玩家/云层高差单次三角投影**：云体仅绕 `Y` 轴在 `XZ` 水平面旋转（取消随机视角与 2D 镜像），预拍 `16` 水平方位 × `7` 档观察仰角（`-14°..+13°`）正交图集并修正地面仰视时 `to_eye.y` 的俯仰符号；设定云层模拟高度 `Y=1000m` 与三环固定水平距离 `7.2 / 13.5 / 25.0 km`，同一环视张角保持常数不做三维透视缩放，仅由 `atan2(Y_cloud - Y_player, D_L)` 同时决定天空仰角、图集俯仰档位与动态等距带仰角窗。新增 `--player-y` 与窗口 `W/S`、`↑/↓` 高度升降控制（从地面仰望平暗云底平滑过渡到高空俯瞰受光云海）。
+  - **移除重计算交叉淡化插值**：将等距带改为 `display / building` 双缓冲，后台分片重烘期间前台始终采样单一完整缓冲，全片完成后连同仰角窗原子切换，消除交叉淡化双影模糊。
+- 验证：`cargo fmt -p space-lab -- --check`；`cargo clippy --locked -p space-lab --all-targets -- -D warnings`；`cargo test --locked --workspace --quiet`（304 通过、23 忽略）；GPU `cargo test --locked -p space-lab --lib block_cloud -- --ignored --test-threads=1`（5 项通过，含 `player_y = 120` 与 `2200` 跨地平线高度投影跃迁）；RTX 5060 / Vulkan 捕获地面宽幅、地面近景、高空俯瞰、三维近景与 `7×6` 俯仰图集固定帧；`python tools/check_docs.py`（61 页 0 错误）与 `git diff --cached --check` 通过。补记上一提交哈希 `24d5001`。
+
+### 实现 block-cloud 多云类体素生成器、多视角切空间图集与 64 片等距远景天空带 — `24d5001`
 
 - 范围：`labs/space-lab/src/experiments/block_cloud/{mod.rs,model.rs,tests.rs,block_cloud.wgsl,distant_sky.wgsl}`、[block-cloud 实验记录](labs/block-cloud.md) 与 [试验台索引](labs/README.md)；不改游戏本体代码与 `far-cloud`。
 - 行为：

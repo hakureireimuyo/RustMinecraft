@@ -1,76 +1,73 @@
-# block-cloud · 风格化方块云与多视角等距远景带
+# block-cloud · 分层扁板方块云与高度三角投影等距带
 
-用少量确定性的 `4 / 2 / 1` 多尺度体素云原型，经离屏多视角切空间几何图集预生成后，在 `360° × 0.25°..9.25°` 低空等距柱状带内按三层景深、镜像/方位复用与实时太阳重打光合成极远距离方块云系，并支持 64 片时间切片更新与三缓冲交叉淡化。通过 `--mode sky|near|atlas` 可在同一实验内逐级检查三维原型、预生成图集与远景天空带。
+用 8 层各向异性水平扁长方板生成风格化方块云原型，仅允许云体在 `XZ` 水平面绕 `Y` 轴旋转；经 `16` 水平转盘 × `7` 俯仰角离屏正交预生成切空间法线与精确视线穿透弦长厚度图集后，由玩家世界高度 $Y_{\text{player}}$、云层模拟高度 $Y_{\text{cloud}}$ 与各景深环固定水平距离 $D_L$ 做单次三角变换 $\theta = \arctan\big((Y_{\text{cloud}} - Y_{\text{player}}) / D_L\big)$，统一决定天空仰角与观察俯仰档位；双缓冲分片重烘完成后直接原子切换，不做新旧状态模糊交叉淡化。
 
 ## 核心机制与固定条件
 
-1. **多云类统一体素场与跨尺度外壳（`model.rs`）。**
-   - 单个原型位于 `64 × 36 × 48` 的 `1` 单位基础网格内，`4 / 2 / 1` 三级方块按二进对齐写入同一占据场（粗尺度优先保留结构归属），相邻异尺度方块的接触面直接抵消，并经 6-邻接主连通分量过滤剔除孤立浮空碎块。
-   - 提供三类风格化原型（`--archetype auto|cumulus|stratocumulus|tower`）：
-     - `cumulus`（多峰积云）：平整核心云底加微抬薄缘、主穹顶、非对称侧肩与 2/1 单位顶缘阶梯；
-     - `stratocumulus`（扁宽层积云簇）：沿倾斜轴延展的多核心低矮云板与横向阶梯裙边；
-     - `tower`（塔状悬挑浓积云）：紧凑底座、拔高塔柱与高处外挑悬空砧顶（下方为真实净空）。
-   - 每个外露面烘焙**与太阳无关**的固有几何光学量：外平面经典 Minecraft 四态顶点环境遮蔽（含消除阴影各向异性的四边形对角线翻转）、云内归一化高度、垂直天空开口度，以及沿 `+X / -X / +Z / -Z` 四个水平方位（仰角约 34°）步进体素场得到的斜向自遮挡系数。
+1. **8 层各向异性水平扁云板生成器（`model.rs`）。**
+   - 原型包络为 `96 × 32 × 72`（1 原型单位对应模拟世界 `12 m`，即约 `1152 m × 384 m × 864 m`）。水平面 `XZ` 采用 `3` 单位网格（`32 × 24`），纵向按 `8` 个离散水平云板层（单层厚 `2.5–4.5` 单位）组织，宽深远大于层厚。
+   - 每层水平轮廓由多组拉伸椭圆云泡平滑并集加低频域扭曲采样后，经二维形态学填孔与去单格毛刺，保证每层均由 `>= 6` 单位的干净宽扁长方板组成（平均每朵云等价为 `38–78` 个合并长方盒），消除墙面 `1×1` 碎体素麻点：
+     - `cumulus`（6 层，高 `23.5`）：宽阔平底主云板、侧翼漂移小扁云片与非对称多峰阶梯收分；
+     - `stratocumulus`（4 层，高 `14.5`）：大跨度低矮水平云板与两端延伸裙边；
+     - `tower`（8 层，高 `31.2`）：宽厚金字塔式阶梯底座托起对流主峰，顶层（第 7–8 层）沿盛行风向单侧平拉出薄悬挑砧板，告别“细柱顶厚盖”。
+   - 跨层相邻面完全剔除，保留闭合水密外壳；取消石块感的凹角黑缝 AO，改为预计算局部厚度、宽锥天空散射开口度与四向软遮挡。
 
-2. **多视角切空间预乘几何图集（`2048 × 1152`，双 `Rgba8Unorm` 附件）。**
-   - 默认按种子生成 `6` 个原型（`auto` 模式下三类各 2 个），对每个原型从 `16` 个水平方位角（间隔 `22.5°`）× `2` 个远景低仰角（`1.5°` 掠射视向与 `6.0°` 仰视视向）正交离屏光栅化为 `192` 张 `128 × 96` 切片，单次渲染 pass 完成。
-   - 图集不烘死太阳颜色：附件 0 存预乘视线切空间法线 `(n_right, n_up)`、体素复合 AO 与轮廓覆盖度；附件 1 存旋转到该观察视角下的 `(occ_right, occ_left, occ_away)` 水平体素自遮挡与归一化高度。双线性采样后除以覆盖 Alpha 解预乘，消除轮廓边缘的背景黑边与法线串色。
+2. **`XZ` 转盘 × 俯仰阶梯正交图集与解析穿透弦长（`2048 × 2688`）。**
+   - 远距环带不考虑云朵自身内部的近大远小透视形变，6 个原型全部以平行正交相机拍摄 `16` 个 `XZ` 水平转盘角 × `7` 档天空观察仰角（`-14°, -8.5°, -3.5°, 0°, +3.5°, +7.5°, +13°`，负角对应玩家高于云层向下俯视受光云顶，正角对应玩家低于云层向上仰视平暗云底），共 `672` 张 `128 × 64`（`2:1`）切片。
+   - 双 pass 预烘：第一 pass 写入预乘视线切空间法线 `(n_right, n_up)`、天空散射开口度与水平自遮挡；第二 pass 对闭合水密外壳做无深度加性混合（正向面 `-z_ray`、背向面 `+z_ray`），精确积分每个像素穿过方块云体的几何弦长 $L_{\text{chord}}$（`R16Float`），据此做 Beer–Lambert 薄边半透明透射与多次散射柔光着色。
 
-3. **等距低空带三层复用、镜像重打光与分帧摊销（`6144 × 256` `Rgba16Float`）。**
-   - 远景限制在 `360° × 0.25°..9.25°` 等距柱状带（`cos(9.25°) ≈ 0.987`），带外像素直接输出诊断海天背景。全周划分为 5 段带纵深剪切的区域云系与共享晴空间隙。
-   - 三层景深由近到远提前终止累积：第 3 层（近，`52` 槽位，角宽约 `6.8°–9.8°`）、第 2 层（中，`84` 槽位，角宽约 `4.5°–6.7°`）、第 1 层（远，`136` 槽位，角宽约 `2.7°–4.2°`，云底更近地平线且大气透视更强）。翼部偏向扁宽 `stratocumulus`，核心允许高耸悬挑 `tower`。
-   - 每个槽位独立选择原型、16 方位视角、仰角档位、纵横缩放与水平镜像。水平镜像时同步翻转切向法线 `n_right` 并交换左右体素自遮挡通道，使任意方位与镜像实例的受光面、阶梯阴影和逆光银边均与全局太阳严格一致。
-   - 等距带维护 `prev / curr / building` 三缓冲环：`view` 模式下每帧仅通过 scissor 更新 `1 / slices`（默认 `1/64`，即 `96 × 256` 纹素）的方位扇区至后台缓冲，同时前台在已完成的两份完整环带间线性交叉淡化；天空着色器每像素在带内只做两次 `O(1)` 等距纹理读取。
+3. **玩家世界高度三角变换与无插值双缓冲等距带（`6144 × 256` `Rgba16Float`）。**
+   - 云层基准模拟海拔固定在 `Y = 1000 m`（中心 `1192 m`，单槽带小幅个体高差），三层景深环固定在水平距离 `D_3 = 7.2 km`（`44` 槽）、`D_2 = 13.5 km`（`80` 槽）、`D_1 = 25.0 km`（`148` 槽，三环物理世界间距均为约 `1.05 km`）。
+   - 同一环上云朵视张角固定为常数（`2 × 56 × 12 / D_L`），不随高度做三维透视缩放；仅由高差 $\Delta Y = Y_{\text{cloud}, i} - Y_{\text{player}}$ 与环距 $D_L$ 做一次 `atan2(ΔY, D_L)` 三角变换，同时确定该云在天空中的投影仰角与所取的图集俯仰行；水平仅取 `XZ` 平面转盘方位角，不做二维镜像翻转。
+   - 等距柱状带的仰角窗口随 `--player-y` 自动紧包三环（如 `player_y = 120 m` 时为 `0.86°..12.75°`；升至 `player_y = 2200 m` 高空俯瞰时移至 `-12.14°..-0.68°`）。
+   - **去掉交叉淡化模糊插值**：仅保留 `display` 与 `building` 双缓冲；后台按 `--slices`（默认 `64` 片）逐帧 scissor 烘焙新状态期间，前台始终只采样单一 `display` 缓冲保持锐利方块边缘，全片完成后与对应仰角窗口原子交换。
 
 ## 参数与复现
 
-| 参数 | 默认值与范围 | 作用与模式归属 |
+| 参数 | 默认值与范围 | 作用与交互说明 |
 | --- | --- | --- |
-| `--seed` | `7`，`u32` | 控制 6 个原型结构、区域云系排布与海面波纹；`view` 按 `N` 随机换种 |
-| `--mode` | `sky` | `sky` 观察等距远景天空带；`near` 近看三维体素原型与棋盘地面；`atlas` 检视 `8×6` 多视角重打光图集（`view` 按 `M` 切换） |
+| `--seed` | `7`，`u32` | 控制 6 个原型与远景排布；`view` 按 `N` 随机换种 |
+| `--mode` | `sky` | `sky` 等距远景天空带；`near` 三维分层扁板近景；`atlas` `7×6` 俯仰阶梯（左俯视云顶 → 右仰视云底）图集面板（`view` 按 `M` 切换） |
+| `--player-y` | `120`，`-500..=4000` | 玩家世界高度（米，云底在 `1000 m`）；`view` 按 `W / S` 或 `↑ / ↓` 每次升降 `180 m` |
 | `--archetype` | `auto` | `auto` 混合三类云；`cumulus`、`stratocumulus`、`tower` 固定生成单一云类 |
-| `--layer` | `all` | `sky` 模式下切换 `1`（最远）、`2`（中层）、`3`（最近）、`1+3`（去掉中层）或 `all` |
-| `--slices` | `64`，`1..=64` | 等距带完整刷新一次切分的方位扇区数 |
-| `--count` | `1`，`1..=5` | `near` 模式下沿 X 轴并排摆放的云朵数（间距 `76`） |
-| `--erosion` | `0.35`，`0..=1` | 宏观云顶与悬挑层的噪声削切强度 |
-| `--sun-azimuth` | `-146°`，`-180°..=180°` | 世界太阳方位角（`0°` 朝 `-Z`，`view` 按 `[` / `]` 每次旋转 `15°`） |
-| `--sun-elevation` | `42°`，`3°..=85°` | 世界太阳仰角 |
+| `--layer` | `all` | `sky` 模式下切换 `1`（`25 km`）、`2`（`13.5 km`）、`3`（`7.2 km`）、`1+3` 或 `all` |
+| `--slices` | `64`，`1..=64` | 后台完成一轮等距带重算切分的方位扇区数（完成后直接切换，无渐变插值） |
+| `--count` / `--erosion` | `1` / `0.35` | `near` 模式横排云数（`1..=5`，间距 `108`）与水平港湾侵蚀强度（`0..=1`） |
+| `--sun-azimuth` / `--sun-elevation` | `-146°` / `42°` | 世界太阳方位角（`view` 按 `[` / `]` 旋转 `±15°`）与仰角 |
 | `--haze` / `--warmth` / `--exposure` | `1` / `1` / `1` | 大气透视融合权重、亮面暖色权重与整体曝光 |
 
 ```powershell
-# 交互观察极远距离等距天空带（M 切 near/atlas，[ / ] 转太阳看 64 帧分片交叉淡化，N 换种子）
+# 交互观察远景天空带（按 W/S 或 ↑/↓ 从地面 120m 一直升到 >1500m 俯瞰云海；M 切 near/atlas；[ / ] 转太阳）
 cargo run --locked -p space-lab -- view block-cloud --seed 7
 
-# 同机位对照远景天空带：宽幅、近景放大与去掉中层（1+3）
-cargo run --locked -p space-lab -- capture block-cloud --seed 7 --mode sky --width 640 --height 360 --output captures/lab/block-cloud-sky-wide.png
-cargo run --locked -p space-lab -- capture block-cloud --seed 7 --mode sky --pitch -3 --fov 18 --width 640 --height 360 --output captures/lab/block-cloud-sky-close.png
-cargo run --locked -p space-lab -- capture block-cloud --seed 7 --mode sky --pitch -3 --fov 18 --layer 1+3 --width 640 --height 360 --output captures/lab/block-cloud-sky-1+3.png
+# 近距离绕行查看重构后的三类 8 层水平扁板方块云模型
+cargo run --locked -p space-lab -- view block-cloud --seed 7 --mode near --count 3
 
-# 近景检视三类三维方块云原型（积云 / 层积云 / 悬挑塔云）与预生成多视角图集面板
-cargo run --locked -p space-lab -- capture block-cloud --seed 7 --mode near --count 3 --width 640 --height 360 --output captures/lab/block-cloud-near-three.png
-cargo run --locked -p space-lab -- capture block-cloud --seed 7 --mode atlas --width 960 --height 540 --output captures/lab/block-cloud-atlas.png
+# 查看 6 个原型从 -14°（俯视受光云顶）到 +13°（仰视平暗云底）的 7 档高度视角图集
+cargo run --locked -p space-lab -- view block-cloud --seed 7 --mode atlas
+
+# 固定帧对比：地面仰望（player-y 120）与高空俯瞰云海（player-y 2200）
+cargo run --locked -p space-lab -- capture block-cloud --seed 7 --mode sky --player-y 120 --pitch -5.5 --fov 20 --width 640 --height 360 --output captures/lab/block-cloud-sky-close.png
+cargo run --locked -p space-lab -- capture block-cloud --seed 7 --mode sky --player-y 2200 --pitch 5.5 --fov 24 --width 640 --height 360 --output captures/lab/block-cloud-sky-overlook.png
 ```
 
 ## 观察记录与适用范围
 
-### 多云类体素原型、多视角切空间图集与 64 片等距天空带闭环
+### 分层扁长方板、穿透弦长柔光与高度三角投影重构
 
-2026-12-22，RTX 5060 / Vulkan（NVIDIA 621.24），种子 7，按上方命令捕获本地固定帧（`captures/lab/block-cloud-*.png`）。日志摘要：
+2026-12-22，RTX 5060 / Vulkan（NVIDIA 621.24），种子 7。日志摘要：
 
 ```text
-experiment=block-cloud hypothesis=multiview_equirect_block_clouds mode=sky archetype=auto layer=all slices=64 seed=7 erosion=0.350 grid=64x36x48 atlas=2048x1152(6x16x2views) band=6144x256(0.25..9.25deg) sun_azimuth=-146.0 sun_elevation=42.0
-prototypes=[0(cumulus):blocks=313(4u=101,2u=84,1u=128),faces=3394,culled=994,top=21;1(stratocumulus):blocks=315(4u=105,2u=114,1u=96),faces=3934,culled=1408,top=14;2(tower):blocks=278(4u=139,2u=90,1u=49),faces=4390,culled=1072,top=32;3(cumulus):blocks=339(4u=105,2u=83,1u=151),faces=3404,culled=1070,top=22;4(stratocumulus):blocks=300(4u=91,2u=69,1u=140),faces=3448,culled=1038,top=12;5(tower):blocks=326(4u=142,2u=91,1u=93),faces=4362,culled=1172,top=35]
+experiment=block-cloud hypothesis=anisotropic_slab_xz_height_projection mode=sky player_y=120.0 cloud_y=1000.0 archetype=auto layer=all slices=64 crossfade=off seed=7 erosion=0.350 envelope=96x32x72(tiers=8) atlas=2048x2688(6x16xz_x7el) band=6144x256(0.86..12.75deg)
+prototypes=[0(cumulus):slabs=715,boxes=57,tiers=6,faces=746,culled=3544,top=23.5;1(stratocumulus):slabs=690,boxes=51,tiers=4,faces=820,culled=3320,top=14.5;2(tower):slabs=887,boxes=78,tiers=8,faces=1046,culled=4276,top=31.2;3(cumulus):slabs=829,boxes=71,tiers=6,faces=856,culled=4118,top=23.5;4(stratocumulus):slabs=630,boxes=38,tiers=4,faces=746,culled=3034,top=14.5;5(tower):slabs=856,boxes=62,tiers=8,faces=990,culled=4146,top=31.2]
 ```
 
-- **原型结构与跨尺度剔除**：种子 7 的 6 个原型共剔除 `6754` 个异尺度内部接触面；`stratocumulus` 顶高 `12–14`、`cumulus` 顶高 `21–22`、`tower` 顶高 `32–35`。CPU 单测验证三类原型均为单一 6-连通体（零浮空碎块），`tower` 存在超过 30 列下方净空（`y < 10` 全空、`y >= 16` 实心）的悬挑砧顶。
-- **重打光一致性、三层遮挡与分帧等价性**：`cargo test --locked -p space-lab --lib block_cloud -- --ignored --test-threads=1` 四项无头 GPU 测试通过：
-  - 太阳方位 `-125°` 与 `+125°` 互换时，`0.25°..9.25°` 等距带外像素逐位不变，带内含旋转与镜像复用的云团出现双向亮暗翻转；
-  - 四向（`yaw 0/90/180/270`）均同时保留区域云系与晴空间隙，近景（`pitch -3, fov 18`）中 `all` 相对 `1+3` 与 `2` 均产生显著层间遮挡与填充差异；
-  - `--slices 64` 分片 scissor 烘焙与 `--slices 1` 单次全带烘焙的最终天空帧逐像素一致（通道差 `<= 1`），无分片接缝。
-- **当前边界**：实验内未建模相机平移视差、穿云过渡、高层平面卷云及地表云影；生产游戏 `src/render/sky` 尚未接入本链路，待开发者检视 `sky / near / atlas` 固定帧与交互表现后再决定迁入游戏的参数与纹理预算。
+- **几何收敛与光学厚度**：每个原型的外露面从旧 `4/2/1` 等边碎体素版的 `3394–4816` 个降至 `746–1046` 个干净扁平台阶面（等价为 `38–78` 个宽扁长方板）；闭合外壳弦长积分让单层薄裙边与伴生小云片自然半透明，消除了旧版内部凹角黑缝与蘑菇细柱。
+- **统一高度投影与无插值切换**：同时修正了旧版正仰角下相机 `to_eye.y` 符号取反导致地面视角误拍到云顶的缺陷。`cargo test --locked -p space-lab --lib block_cloud -- --ignored --test-threads=1` 五项无头 GPU 测试通过（新增 `player_y = 120` 地平线上仰望云底到 `player_y = 2200` 地平线下俯瞰受光云顶的跨视平线跃迁验证，以及零交叉淡化下 64 片与 1 片烘焙逐像素一致验证）。
 
-### 首版三级方块结构观察（`831afe3`）
+### 早期记录
 
-2026-12-22，RTX 3050 Laptop / Vulkan（591.86），640×360，种子 7 单朵（`48×28×36` 包络，三层独立出面深度合成，固定顶点色，总块数 468）。该阶段确认了 `4 / 2 / 1` 三尺度分工的可行性，同时暴露了同向平面缺少体素 AO、层间内部面未裁剪及缺少远景复用管线的问题，已在本轮统一体素场与多视角图集方案中解决。
+- `24d5001`（2026-12-22）：首版 `4/2/1` 统一体素 + 2 仰角切空间图集 + 三缓冲交叉淡化。实机检查发现 `1:1:1` 等边体素切球产生碎石麻点与蘑菇细柱、实心 AO 黑缝像石块、随机视角缺少高度几何约束且三缓冲交叉淡化在移动/重烘时引入双影模糊，已由本轮分层扁云板与高度三角投影方案替代。
+- `831afe3`（2026-12-22）：最初 `4/2/1` 三层独立网格近景原型。
 
 [试验方法与记录模板](README.md)
