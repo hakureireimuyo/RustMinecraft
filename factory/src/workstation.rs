@@ -1,10 +1,8 @@
 //! 统一多工位状态机：管理入驻部件工位、通道目录、参数旋钮、差值基线与因果链探针读数。
 
-use std::path::Path;
-
 use mc_nature::{
-    AirMode, Biome, BoundedDomain, DAY_CYCLE_SECONDS, DynamicChannel, DynamicOverride, DynamicPart,
-    FieldGrid, FoundationChannel, FoundationPart, NatureModel,
+    AirMode, Biome, BoundedDomain, DAY_CYCLE_SECONDS, DynamicChannel, DynamicOverride, FieldGrid,
+    FoundationChannel, NatureModel,
 };
 use mc_terrain::terrain::{CavePolicy, Terrain, TerrainConfig};
 
@@ -424,35 +422,14 @@ pub struct Workbench {
     pub time_speed: f32,
     pub diff_mode: bool,
     pub cursor_norm: (f32, f32),
-    pub foundation_rev: u32,
-    pub dynamic_rev: u32,
     pub baseline: NatureModel,
     pub active: NatureModel,
     pub status_line: String,
 }
 
 impl Workbench {
-    pub fn load_or_default(
-        parts_dir: &Path,
-        seed: u32,
-        station: StationId,
-    ) -> Result<Self, String> {
-        let f_path = parts_dir.join("foundation.part");
-        let f_part = if f_path.exists() {
-            FoundationPart::load(&f_path)?
-        } else {
-            FoundationPart::default()
-        };
-        let d_path = parts_dir.join("dynamic.part");
-        let d_part = if d_path.exists() {
-            DynamicPart::load(&d_path)?
-        } else {
-            DynamicPart::default()
-        };
-
-        let mut baseline = NatureModel::new(seed);
-        baseline.foundation = f_part.params;
-        baseline.dynamic = d_part.params;
+    pub fn new(seed: u32, station: StationId) -> Self {
+        let baseline = NatureModel::new(seed);
         let active = baseline.clone();
         let default_channel = match station {
             StationId::Foundation => 13, // rainfall
@@ -460,7 +437,7 @@ impl Workbench {
             StationId::Terrain => 0,     // ground_height
         };
 
-        Ok(Self {
+        Self {
             station,
             channel_index: default_channel,
             knob_index: 0,
@@ -471,12 +448,10 @@ impl Workbench {
             time_speed: 1800.0,
             diff_mode: false,
             cursor_norm: (0.5, 0.5),
-            foundation_rev: f_part.revision,
-            dynamic_rev: d_part.revision,
             baseline,
             active,
-            status_line: "READY | TAB STATION | [/] CHANNEL | D DIFF | F5 STAMP PART".into(),
-        })
+            status_line: "TAB STATION | [/] CHANNEL | ARROWS TUNE | D DIFF | R RESET".into(),
+        }
     }
 
     pub fn channels(&self) -> Vec<AnyChannel> {
@@ -524,60 +499,7 @@ impl Workbench {
         self.active.foundation = self.baseline.foundation;
         self.active.dynamic = self.baseline.dynamic;
         self.active.overrides = DynamicOverride::default();
-        self.status_line = "RESET TO STAMPED BASELINE".into();
-    }
-
-    pub fn contract_status(&self) -> Result<(), String> {
-        self.active.foundation.validate_contract()?;
-        self.active.dynamic.validate_contract()?;
-        Ok(())
-    }
-
-    pub fn stamp_current(&mut self, parts_dir: &Path) -> Result<String, String> {
-        self.contract_status()?;
-        let msg = match self.station {
-            StationId::Foundation | StationId::Terrain => {
-                if self.active.foundation != self.baseline.foundation
-                    || !parts_dir.join("foundation.part").exists()
-                {
-                    self.foundation_rev +=
-                        usize::from(parts_dir.join("foundation.part").exists()) as u32;
-                }
-                let part = FoundationPart {
-                    revision: self.foundation_rev,
-                    params: self.active.foundation,
-                };
-                let path = parts_dir.join("foundation.part");
-                part.save(&path)?;
-                self.baseline.foundation = self.active.foundation;
-                format!(
-                    "STAMPED FOUNDATION REV {} ({:016X})",
-                    part.revision,
-                    part.params.digest()
-                )
-            }
-            StationId::Dynamic => {
-                if self.active.dynamic != self.baseline.dynamic
-                    || !parts_dir.join("dynamic.part").exists()
-                {
-                    self.dynamic_rev += usize::from(parts_dir.join("dynamic.part").exists()) as u32;
-                }
-                let part = DynamicPart {
-                    revision: self.dynamic_rev,
-                    params: self.active.dynamic,
-                };
-                let path = parts_dir.join("dynamic.part");
-                part.save(&path)?;
-                self.baseline.dynamic = self.active.dynamic;
-                format!(
-                    "STAMPED DYNAMIC REV {} ({:016X})",
-                    part.revision,
-                    part.params.digest()
-                )
-            }
-        };
-        self.status_line = msg.clone();
-        Ok(msg)
+        self.status_line = "RESET TO CODE BASELINE".into();
     }
 
     pub fn cursor_world(&self) -> (f32, f32) {

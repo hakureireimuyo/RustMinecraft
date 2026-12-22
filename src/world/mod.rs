@@ -33,7 +33,6 @@ pub mod light;
 pub mod coords;
 pub mod mesher;
 mod occlusion;
-pub mod parts;
 pub mod scene;
 pub mod spec;
 pub mod state;

@@ -46,17 +46,17 @@ const HEADER_LEN: u64 = HEADER_SECTORS as u64 * SECTOR;
 const REGION_MAGIC: &[u8; 4] = b"MCRG";
 const REGION_VERSION: u16 = 2;
 const META_MAGIC: &[u8; 4] = b"MCCH";
-const META_VERSION: u16 = 4;
+const META_VERSION: u16 = 3;
 const META_FILE: &str = "cache.meta";
 const REGION_DIR: &str = "regions";
 const SIDE: i32 = 32;
 const ENTRIES: usize = (SIDE * SIDE) as usize;
 const OFFSET_TABLE: u64 = 8;
 const LENGTH_TABLE: u64 = OFFSET_TABLE + ENTRIES as u64 * 4;
-const CACHE_IDENTITY_VERSION: u32 = 4;
+const CACHE_IDENTITY_VERSION: u32 = 3;
 const GENERATION_SEMANTICS_VERSION: u32 = 14;
 
-/// 缓存身份：所有会影响精确列内容的参数（含自然基底部件参数指纹）。
+/// 缓存身份：所有会影响精确列内容的参数。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CacheKey {
     seed: u32,
@@ -65,7 +65,6 @@ pub struct CacheKey {
     persistence_bits: u32,
     wobble: bool,
     biome: u8,
-    foundation_digest: u64,
 }
 
 impl CacheKey {
@@ -77,7 +76,6 @@ impl CacheKey {
             persistence_bits: config.persistence.to_bits(),
             wobble: config.wobble,
             biome: biome_code(config.biome),
-            foundation_digest: config.foundation.digest(),
         }
     }
 
@@ -120,7 +118,6 @@ impl CacheKey {
         bytes(&mut hash, &[self.algorithm_code()]);
         bytes(&mut hash, &self.persistence_bits.to_le_bytes());
         bytes(&mut hash, &[u8::from(self.wobble), self.biome]);
-        bytes(&mut hash, &self.foundation_digest.to_le_bytes());
         bytes(&mut hash, &(GENERATION_PAGE_X as u32).to_le_bytes());
         bytes(&mut hash, &(GENERATION_PAGE_Z as u32).to_le_bytes());
         bytes(&mut hash, &(crate::units::VOXEL_SECTION_SIZE as u32).to_le_bytes());
@@ -294,7 +291,6 @@ fn read_meta(path: &Path) -> Option<CacheKey> {
     if biome > BIOME_COUNT {
         return None;
     }
-    let foundation_digest = reader.u64().ok()?;
     reader.finish().ok()?;
     Some(CacheKey {
         seed,
@@ -303,12 +299,11 @@ fn read_meta(path: &Path) -> Option<CacheKey> {
         persistence_bits,
         wobble,
         biome,
-        foundation_digest,
     })
 }
 
 fn write_meta(path: &Path, key: &CacheKey) -> Result<(), String> {
-    let mut writer = Writer::new(33);
+    let mut writer = Writer::new(25);
     writer.bytes(META_MAGIC);
     writer.u16(META_VERSION);
     writer.u32(key.seed);
@@ -317,7 +312,6 @@ fn write_meta(path: &Path, key: &CacheKey) -> Result<(), String> {
     writer.u32(key.persistence_bits);
     writer.u8(u8::from(key.wobble));
     writer.u8(key.biome);
-    writer.u64(key.foundation_digest);
     std::fs::write(path, writer.finish()).map_err(|err| format!("{}: {err}", path.display()))
 }
 
@@ -558,18 +552,6 @@ mod tests {
         assert_ne!(base.directory_name(), flat.directory_name());
         assert_ne!(base.directory_name(), forced.directory_name());
         assert_ne!(forced.directory_name(), other_forced.directory_name());
-
-        let mut custom_foundation = base_config.foundation;
-        custom_foundation.rain_shadow_loss = 0.55;
-        let restamped = CacheKey::from_terrain(
-            &base_config.with_foundation(custom_foundation),
-            Algorithm::Natural,
-        );
-        assert_ne!(
-            base.directory_name(),
-            restamped.directory_name(),
-            "工厂修改自然基底部件后必须隔离地形缓存目录"
-        );
 
         let store = ChunkStore::open(&name, base.clone()).unwrap();
         store.save(pos, &sample_surface()).unwrap();

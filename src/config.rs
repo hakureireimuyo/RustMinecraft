@@ -95,13 +95,9 @@ pub fn metrics_stage() -> String {
     std::env::var("MC_STAGE").unwrap_or_default()
 }
 
-/// 自然地形的启动参数；自动装配 `assets/parts/` 中工厂定型的自然基底与动态环境部件。
+/// 自然地形的启动参数；换种子时沿用本次运行的噪声与扰动设置。
 pub fn terrain(seed: u32) -> TerrainConfig {
-    let parts = crate::world::parts::load_assembled()
-        .unwrap_or_else(|err| panic!("无法装配自然标准件（请运行工厂检查或重新定型部件）: {err}"));
-    let mut config = TerrainConfig::from_seed(seed)
-        .with_foundation(parts.foundation.params)
-        .with_dynamic(parts.dynamic.params);
+    let mut config = TerrainConfig::from_seed(seed);
     if let Some(value) = std::env::var("MC_PERSISTENCE")
         .ok()
         .and_then(|value| value.parse::<f32>().ok())

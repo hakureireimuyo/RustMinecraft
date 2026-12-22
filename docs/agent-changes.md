@@ -6,7 +6,13 @@
 
 ## 2026-12-22
 
-### 搭建统一多工位部件母机 `mc-factory` 并冲压入库首批自然标准件
+### 移除二进制零件冲压与自动质检产线，将 `mc-factory` 收敛为纯高倍观测与试调台
+
+- 删除过度字面化的零件资产与质检产线机制：移除 `assets/parts/*.part`、`crates/mc-nature/src/part.rs`（`MCFD`/`MCDY` 二进制格式与 `validate_contract` 自动质检）、`crates/mc-nature/src/binary.rs`、`src/world/parts.rs` 运行时加载器、`src/world/store.rs` 中的零件指纹字段及 `tools/package_release.py` 的零件打包。
+- 将 `mc-factory` 收敛为纯代码协议驱动的高倍观测与内存试调工具（仅保留 `stations`、`view`、`inspect`、`capture`），保留 `crates/mc-nature` 的静态自然场与限定空间动态环境数据结构协议解耦；同步修正 [docs/architecture.md](architecture.md)、[AGENT.md](../AGENT.md)、[factory/README.md](../factory/README.md) 与 [crates/mc-nature/README.md](../crates/mc-nature/README.md)，明确不将概念比喻字面化为多余的资产格式或质检产线。补记上一提交哈希 `0c0967c`。
+- 验证：`cargo fmt -p mc-factory -p mc-nature -- --check`、`cargo clippy --locked --no-deps -p mc-factory -p mc-nature --all-targets -- -D warnings`、`cargo test --locked --workspace --quiet`（通过 297 项，忽略 17 项）、`python tools/check_docs.py`（59 页 0 错误）与 `git diff --cached --check` 均通过。
+
+### 搭建统一多工位部件母机 `mc-factory` 并冲压入库首批自然标准件 — `0c0967c`
 
 - 新增统一部件母机与持续总装产线 [factory/README.md](../factory/README.md)（工作区包 `mc-factory`）：
   - **多工位统一底座**：入驻 `foundation`（自然属性基础分布，30 通道 + 18 项参数旋钮）、`dynamic`（限定空间动态环境，20 通道 + 昼夜与 32 日季节推演 + 14 项演化与干预旋钮）和 `terrain`（下游地形物化实时耦合核验，6 通道）三大工位，支持 `Tab` 跨工位热切换、`D` 键 `Δ` 差值场对比、游标全因果链探针与东西向一维横截面剖面仪。
@@ -16,8 +22,8 @@
 
 ### 建立标准部件二进制规格、插槽契约门禁与产品总装缓存隔离 — `4f42ff3`
 
-- 标准部件规格与契约（[crates/mc-nature/src/part.rs](../crates/mc-nature/src/part.rs)）：将共享二进制读写原语下沉至 `mc-nature::binary`，新增版本化小端二进制部件 `FoundationPart`（`MCFD v1`）与 `DynamicPart`（`MCDY v1`），提供插槽契约门禁 `validate_contract()`（检验参数定义域、干湿阈值不重叠、九群系权重归一化及各大气模式输出值域）、稳定指纹 `digest()`、同目录临时文件原子写入，以及截断/错版本/未知标志/多余字节/非法区间回归单测。
-- 产品总装插槽与缓存隔离（[src/world/parts.rs](../src/world/parts.rs)、[src/config.rs](../src/config.rs)、[src/world/store.rs](../src/world/store.rs)）：游戏启动时自动从 `assets/parts/` 装配工厂定型的自然基底与动态环境部件（缺省时回退第 1 代保底规格确保任意进度均可总装，文件损坏时显式报错）；`TerrainConfig` 与 `Renderer::update_weather` 贯通部件参数，`CacheKey`（`MCCH v4`）纳入 `FoundationParams::digest()` 使工厂更新自然基底后自动隔离地形缓存目录。
+- 标准部件规格与契约（`crates/mc-nature/src/part.rs`，后已移除）：将共享二进制读写原语下沉至 `mc-nature::binary`，新增版本化小端二进制部件 `FoundationPart`（`MCFD v1`）与 `DynamicPart`（`MCDY v1`），提供插槽契约门禁 `validate_contract()`（检验参数定义域、干湿阈值不重叠、九群系权重归一化及各大气模式输出值域）、稳定指纹 `digest()`、同目录临时文件原子写入，以及截断/错版本/未知标志/多余字节/非法区间回归单测。
+- 产品总装插槽与缓存隔离（`src/world/parts.rs` 后已移除、[src/config.rs](../src/config.rs)、[src/world/store.rs](../src/world/store.rs)）：游戏启动时自动从 `assets/parts/` 装配工厂定型的自然基底与动态环境部件（缺省时回退第 1 代保底规格确保任意进度均可总装，文件损坏时显式报错）；`TerrainConfig` 与 `Renderer::update_weather` 贯通部件参数，`CacheKey`（`MCCH v4`）纳入 `FoundationParams::digest()` 使工厂更新自然基底后自动隔离地形缓存目录。
 - 更新 [docs/architecture.md](architecture.md) 与 [AGENT.md](../AGENT.md) 中的“工厂与产品理论”为统一多工位母机、标准插槽隔离进度与持续总装出厂模型，并补记上一提交哈希 `0e564ce`。
 - 验证：`cargo test --locked --workspace --quiet`（通过 299 项，忽略 17 项）、`python tools/check_docs.py`（58 页 0 错误）与 `git diff --cached --check` 均通过。
 

@@ -11,7 +11,6 @@ const TEXT_MAIN: [u8; 4] = [226, 234, 242, 255];
 const TEXT_DIM: [u8; 4] = [148, 164, 182, 255];
 const TEXT_ACCENT: [u8; 4] = [104, 214, 255, 255];
 const TEXT_OK: [u8; 4] = [102, 232, 148, 255];
-const TEXT_ERR: [u8; 4] = [255, 108, 108, 255];
 const PROFILE_LINE: [u8; 4] = [110, 224, 255, 255];
 
 pub fn render_dashboard(bench: &Workbench, width: u32, height: u32) -> Vec<u8> {
@@ -149,7 +148,6 @@ pub fn render_dashboard(bench: &Workbench, width: u32, height: u32) -> Vec<u8> {
 
     let mut ty = 20usize;
     let tx = side_x + 10;
-    let contract_ok = bench.contract_status();
     draw_text(
         &mut pixels,
         w,
@@ -158,38 +156,12 @@ pub fn render_dashboard(bench: &Workbench, width: u32, height: u32) -> Vec<u8> {
         ty,
         1,
         &format!(
-            "MC-FACTORY | STATION {} | F#{} D#{}",
-            bench.station.name().to_uppercase(),
-            bench.foundation_rev,
-            bench.dynamic_rev
+            "MC-FACTORY | STATION {}",
+            bench.station.name().to_uppercase()
         ),
         TEXT_ACCENT,
     );
-    ty += 12;
-
-    match &contract_ok {
-        Ok(()) => draw_text(
-            &mut pixels,
-            w,
-            h,
-            tx,
-            ty,
-            1,
-            "SOCKET CONTRACT: PASS",
-            TEXT_OK,
-        ),
-        Err(e) => draw_text(
-            &mut pixels,
-            w,
-            h,
-            tx,
-            ty,
-            1,
-            &format!("CONTRACT FAIL: {}", ascii_clean(e)),
-            TEXT_ERR,
-        ),
-    }
-    ty += 12;
+    ty += 14;
 
     let ch_tag = if bench.diff_mode {
         format!(

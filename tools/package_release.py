@@ -58,7 +58,6 @@ def package(packs, output):
     exe = build_game()
     entries.append((exe, Path(exe.name)))
     entries.extend((p, p.relative_to(ROOT)) for p in sorted((ROOT / "assets/scenes").glob("*.scene")))
-    entries.extend((p, p.relative_to(ROOT)) for p in sorted((ROOT / "assets/parts").glob("*.part")))
     output.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=output.parent, delete=False) as tmp:
         tmp_path = Path(tmp.name)

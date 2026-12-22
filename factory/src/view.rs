@@ -1,6 +1,5 @@
 //! 交互式统一母机窗口：支持多工位热切换、限定空间平移缩放、动态时间推演、实时调参、`Δ` 差值对照与 `F5` 定型落盘。
 
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -41,17 +40,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
-pub fn run_window(
-    bench: Workbench,
-    parts_dir: PathBuf,
-    width: u32,
-    height: u32,
-) -> Result<(), String> {
+pub fn run_window(bench: Workbench, width: u32, height: u32) -> Result<(), String> {
     let event_loop = EventLoop::new().map_err(|e| format!("创建窗口事件循环失败: {e}"))?;
     event_loop.set_control_flow(ControlFlow::Poll);
     let mut app = FactoryApp {
         bench,
-        parts_dir,
         init_size: (width, height),
         modifiers: ModifiersState::default(),
         dirty: true,
@@ -85,7 +78,7 @@ struct GpuPresenter {
 impl GpuPresenter {
     fn new(event_loop: &ActiveEventLoop, width: u32, height: u32) -> Result<Self, String> {
         let attrs = Window::default_attributes()
-            .with_title("mc-factory | Tab Station | [/] Channel | Arrows Tune | D Diff | Space Play | F5 Stamp")
+            .with_title("mc-factory | Tab Station | [/] Channel | Arrows Tune | D Diff | Space Play | R Reset")
             .with_inner_size(LogicalSize::new(f64::from(width), f64::from(height)));
         let window = Arc::new(
             event_loop
@@ -325,7 +318,6 @@ impl GpuPresenter {
 
 struct FactoryApp {
     bench: Workbench,
-    parts_dir: PathBuf,
     init_size: (u32, u32),
     modifiers: ModifiersState,
     dirty: bool,
@@ -450,12 +442,6 @@ impl FactoryApp {
             }
             KeyCode::KeyR => {
                 self.bench.reset_active();
-                self.dirty = true;
-            }
-            KeyCode::F5 => {
-                if let Err(err) = self.bench.stamp_current(&self.parts_dir) {
-                    self.bench.status_line = format!("STAMP REJECTED: {err}");
-                }
                 self.dirty = true;
             }
             _ => {}
