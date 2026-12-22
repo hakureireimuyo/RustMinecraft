@@ -79,4 +79,4 @@
 
 | 专题页 | 限定问题边界（回答什么 / 排除什么） | 已收集内容概览 | 当前状态 |
 | --- | --- | --- | --- |
-| _待新增_ | _首个专题入库时替换本占位行，例如：`[horizon-cloud-shading](horizon-cloud-shading.md)`_ | _公式 / 常数表 / 对照笔记_ | _备选收集_ |
+| [sky-dome-volumetric-clouds](sky-dome-volumetric-clouds.md) | 天空域低空体积云的密度、步进、受光与缓存（回答外部方法依赖的公式与假设；不选型、不包含地形云影与天气模拟） | Horizon、Nubis、Frostbite、Ghost of Tsushima、FFXV、Godot、bevy_elements 等；Quilez 二维层试验失败记录 | 备选收集；Quilez 用法已排除 |

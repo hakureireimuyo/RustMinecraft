@@ -6,6 +6,12 @@
 
 ## 2026-12-22
 
+### 收集天空域体积云的外部算法资料
+
+- 范围：新增 [sky-dome-volumetric-clouds](knowledge/sky-dome-volumetric-clouds.md)，并在[资料收集库索引](knowledge/README.md)登记；不改实验或生产代码，不选型。
+- 内容：Horizon / Nubis / Nubis Evolved、Frostbite、Ghost of Tsushima、FFXV、Godot 半球缓存、bevy_elements 研究笔记、Godot-Cloud-Worlds、GameCrew 天空 shader 及若干二维云参考的公式、常量、前提与限制；记录 Quilez Dynamic Clouds 在当前三截面用法中被判定效果很差的否定结果。
+- 验证：`python tools/check_docs.py`（60 页 0 错误）。
+
 ### 在 far-cloud 的低空三截面中试 Inigo Quilez 的 Dynamic Clouds
 
 - 范围：`labs/space-lab/src/experiments/far_cloud/` 与 [实验记录](labs/far-cloud.md)。新增 `--model domes|dynclouds`，默认 `domes` 不变；`dynclouds` 仍在原来的 360° × 0.25°–7.5° 低空带内，对三层嵌套的同一二维周期 fBm 场做阈值重映射，并用四个太阳方向样本和射线高度 `0 / 0.3 / 0.6 / 0.9` 估算受光遮挡；不计算整个天空盒，没有三维光线步进。算法与改变后的调色连接、固定常量见实验记录。
