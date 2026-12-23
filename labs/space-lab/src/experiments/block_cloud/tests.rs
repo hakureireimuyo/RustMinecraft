@@ -1,8 +1,15 @@
-use super::*;
-use model::{
-    ArchetypeChoice, BX, BY, BZ, CLOUD_BASE_WORLD_Y, CloudArchetype, SPACING,
-    build_distant_cloud_field, build_near_scene, build_prototype_library, generate_cloud,
-    generate_cloud_with_archetype, project_field_to_band_quads,
+use std::sync::atomic::Ordering;
+
+use glam::{Vec3, Vec4};
+
+use super::atlas::{ATLAS_AZIMUTH_VIEWS, ATLAS_SKY_ELEVATION_DEGS, ortho_view_projection};
+use super::config::{Layer, ViewMode};
+use super::field::{CLOUD_BASE_WORLD_Y, build_distant_cloud_field, project_field_to_band_quads};
+use super::mesh::{SPACING, build_near_scene, build_prototype_library};
+use super::pipeline::RANDOM_COUNTER;
+use super::voxel::{
+    ArchetypeChoice, BX, BY, BZ, CloudArchetype, PROTOTYPE_COUNT, generate_cloud,
+    generate_cloud_with_archetype,
 };
 
 #[test]
@@ -15,23 +22,37 @@ fn generation_is_reproducible_and_seed_sensitive() {
 }
 
 #[test]
-fn coarse_box_archetypes_are_monotonically_supported_with_zero_overhangs() {
+fn plume_worley_ca_archetypes_have_anchored_overhangs_clean_steps_and_seed_diversity() {
     let cumulus = generate_cloud_with_archetype(11, 0.35, CloudArchetype::Cumulus);
     let strato = generate_cloud_with_archetype(11, 0.35, CloudArchetype::Stratocumulus);
     let tower = generate_cloud_with_archetype(11, 0.35, CloudArchetype::Tower);
 
     for cloud in [&cumulus, &strato, &tower] {
-        assert!(cloud.stats.coarse_blocks > 40, "{:?}", cloud.stats);
-        assert!(cloud.stats.merged_boxes >= 2, "{:?}", cloud.stats);
-        assert!(cloud.stats.culled_interior_faces > 80, "{:?}", cloud.stats);
-        // Every upper block sits directly on top of a supporting block (no narrow mushroom stems).
-        for iy in 1..BY as isize {
+        assert!(cloud.stats.coarse_blocks >= 80, "{:?}", cloud.stats);
+        assert!(cloud.stats.merged_boxes >= 6, "{:?}", cloud.stats);
+        assert!(cloud.stats.culled_interior_faces > 200, "{:?}", cloud.stats);
+
+        // 1. Every solid block has >= 1 horizontal cardinal neighbor (zero 1-cell isolated vertical needles),
+        //    and any overhanging block without a block directly below has >= 2 horizontal neighbors.
+        for iy in 0..BY as isize {
             for iz in 0..BZ as isize {
                 for ix in 0..BX as isize {
-                    if cloud.is_solid(iy, ix, iz) {
+                    if !cloud.is_solid(iy, ix, iz) {
+                        continue;
+                    }
+                    let horiz_neighbors = usize::from(cloud.is_solid(iy, ix - 1, iz))
+                        + usize::from(cloud.is_solid(iy, ix + 1, iz))
+                        + usize::from(cloud.is_solid(iy, ix, iz - 1))
+                        + usize::from(cloud.is_solid(iy, ix, iz + 1));
+                    assert!(
+                        horiz_neighbors >= 1,
+                        "1-cell vertical spike in {:?} at ({ix},{iy},{iz})",
+                        cloud.archetype
+                    );
+                    if iy >= 1 && !cloud.is_solid(iy - 1, ix, iz) {
                         assert!(
-                            cloud.is_solid(iy - 1, ix, iz),
-                            "unsupported overhanging block in {:?} at ({ix},{iy},{iz})",
+                            horiz_neighbors >= 2,
+                            "thin 1-cell overhanging bristle in {:?} at ({ix},{iy},{iz})",
                             cloud.archetype
                         );
                     }
@@ -40,9 +61,28 @@ fn coarse_box_archetypes_are_monotonically_supported_with_zero_overhangs() {
         }
     }
 
-    assert!(tower.stats.active_layers >= 6, "{:?}", tower.stats);
-    assert!(strato.stats.active_layers <= 2, "{:?}", strato.stats);
+    assert!(tower.stats.active_layers >= 8, "{:?}", tower.stats);
+    assert!(strato.stats.active_layers <= 4, "{:?}", strato.stats);
     assert!(tower.stats.top_height > strato.stats.top_height + 12.0);
+
+    // 2. Across 6 seeds, Tower & Cumulus morphologies vary substantially (no fixed centered pyramid stamp):
+    let towers: Vec<_> = (0..6)
+        .map(|s| generate_cloud_with_archetype(7 + s * 37, 0.35, CloudArchetype::Tower))
+        .collect();
+    let mut min_jaccard = 1.0f32;
+    for i in 0..towers.len() {
+        for j in (i + 1)..towers.len() {
+            let a = towers[i].occupied();
+            let b = towers[j].occupied();
+            let inter = a.iter().zip(b).filter(|&(&u, &v)| u && v).count();
+            let union = a.iter().zip(b).filter(|&(&u, &v)| u || v).count().max(1);
+            min_jaccard = min_jaccard.min(inter as f32 / union as f32);
+        }
+    }
+    assert!(
+        min_jaccard < 0.55,
+        "Tower clouds across seeds are too repetitive (min Jaccard = {min_jaccard:.3})"
+    );
 }
 
 #[test]
@@ -102,7 +142,6 @@ fn distant_xz_field_spans_long_depth_sorted_back_to_front() {
         ATLAS_AZIMUTH_VIEWS,
     );
     assert!(ground_quads.len() >= field.len());
-    // At 90 km, the 1000 m cloud base sits ~0.55° above the 120 m observer; quad padding hugs 0°.
     assert!(
         ground_win[0] > -0.5 && ground_win[0] < 1.5 && ground_win[1] > 8.0,
         "unexpected ground elevation window: {ground_win:?}"
@@ -110,7 +149,6 @@ fn distant_xz_field_spans_long_depth_sorted_back_to_front() {
     assert!(eye_win[0] < 0.0 && eye_win[1] > 0.0);
     assert!(high_win[1] < 0.5 && high_win[0] < -8.0);
 
-    // Verify cardinal +X wind translation preserves strict back-to-front quad depth ordering.
     let (_, drifted_quads) = project_field_to_band_quads(
         &field,
         120.0,

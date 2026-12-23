@@ -4,9 +4,19 @@
 
 每次独立改动对应一个提交；本文件记录提交标题、范围、行为变化和验证结果。
 
+## 2026-12-23
+
+### 解耦 block-cloud 实验模块并基于层级热泡、Worley 侵蚀与元胞整块化重构云体素生成算法
+
+- 范围：`labs/space-lab/src/experiments/block_cloud/{mod.rs,config.rs,voxel.rs,mesh.rs,field.rs,atlas.rs,band.rs,pipeline.rs,tests.rs}`（移除 `model.rs`）、[block-cloud 实验记录](labs/block-cloud.md)、[体素云形态资料收集](knowledge/voxel-cloud-morphology.md) 与 [资料收集库索引](knowledge/README.md)。
+- 行为：
+  - **按职责解耦 `block_cloud` 模块**：将原集中在 `mod.rs` 与 `model.rs` 的代码拆分为 `voxel`（纯云方块体素生成）、`mesh`（水密外壳与软遮挡顶点烘焙）、`field`（`4.8..90 km` 世界四向正交云簇与画家算法投影）、`atlas`（`32×7` 正交法线/遮挡与穿透弦长图集）、`band`（双缓冲分片等距天空带）、`pipeline`（近景渲染器与管线工具）及 `config`（CLI 解析与相机默认），远景场分布、投影窗口与着色管线逐值保持不变。
+  - **重构云方块体素生成算法（`voxel.rs`）**：在 `96×32×72` 固定包络内升级为 `24×12×18` 各向异性粗方块网格，弃用居中堆叠矩形与一刀切垂直削切，结合外部过程化云形态文献实现三段生成：① 按种子选取新月弧、L 形折钩、曲折云脊、双核鞍谷与主团伴生碎云五类非居中平面骨架，以超椭球平滑并集与黄金角顺风偏转递归萌发多级热泡（Bouthors & Neyret 2004），区分带裂隙凹湾的 `stratocumulus`、多峰不对称 `cumulus` 与顺风悬挑砧顶 `incus` / 双塔 `tower`；② 叠加两八度三维欧氏 Worley `F1` 外壳侵蚀与负空间干空气切口雕刻菜花状裂谷（Webanck 2018 / Nubis）；③ 经三维元胞自动机邻域凝结与孤立毛刺消散整块化（Dobashi 2000），并以锚定悬臂支撑（主干水平邻域 `≥ 2` 禁绝窄茎蘑菇桩，允许中低层 `1` 格鼓包底切与高层 `2` 格砧顶厚实悬挑）定型。
+- 验证：`cargo fmt -p space-lab -- --check`；`cargo clippy --locked -p space-lab --all-targets -- -D warnings`；`cargo test --locked -p space-lab`（20 项通过，含跨种子 Jaccard 形态差异度与无单格悬挑毛刺断言）；GPU `cargo test --locked -p space-lab --lib block_cloud -- --ignored --test-threads=1`（5 项通过）；RTX 5060 / Vulkan 捕获 `near`、`atlas` 与 `sky` 固定帧；`python tools/check_docs.py`（62 页 0 错误）与 `git diff --cached --check` 通过。补记上一提交哈希 `e2f6460`。
+
 ## 2026-12-22
 
-### 锁死 block-cloud 云体世界 XZ 四向正交旋转并加密 32 档视线图集与正交风向平移
+### 锁死 block-cloud 云体世界 XZ 四向正交旋转并加密 32 档视线图集与正交风向平移 — `e2f6460`
 
 - 范围：`labs/space-lab/src/experiments/block_cloud/{mod.rs,model.rs,tests.rs,distant_sky.wgsl}`、[block-cloud 实验记录](labs/block-cloud.md) 与 [试验台索引](labs/README.md)。
 - 行为：

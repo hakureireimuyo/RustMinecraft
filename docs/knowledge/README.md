@@ -80,3 +80,4 @@
 | 专题页 | 限定问题边界（回答什么 / 排除什么） | 已收集内容概览 | 当前状态 |
 | --- | --- | --- | --- |
 | [sky-dome-volumetric-clouds](sky-dome-volumetric-clouds.md) | 天空域低空体积云的密度、步进、受光与缓存（回答外部方法依赖的公式与假设；不选型、不包含地形云影与天气模拟） | Horizon、Nubis、Frostbite、Ghost of Tsushima、FFXV、Godot、bevy_elements 等；Quilez 二维层试验失败记录 | 备选收集；Quilez 用法已排除 |
+| [voxel-cloud-morphology](voxel-cloud-morphology.md) | 有限三维体素网格内离散积云/层积云/浓积云的非对称骨架、热泡层级、Worley 胞状侵蚀与悬挑方块整块化（不含远景排布与着色管线） | Bouthors & Neyret 2004 递归热泡簇、Webanck 2018 / Nubis Worley 侵蚀、Dobashi 2000 元胞整块化与锚定悬臂支撑 | 试验台验证中 |
