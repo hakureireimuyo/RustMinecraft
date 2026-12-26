@@ -30,7 +30,7 @@ fn state(elapsed_seconds: f32) -> WorldState {
 
 #[test]
 fn definitions_are_bounded_and_versioned() -> Result<()> {
-    for def in [terrain(), Definition::scene("occlusion-test")?] {
+    for def in [terrain(), Definition::scene("occlusion-test", 512)?] {
         let data = def.encode()?;
         assert_eq!(Definition::decode(&data)?, def);
         for i in 0..data.len() {
@@ -132,6 +132,8 @@ fn invalid_headers_do_not_start_sessions() -> Result<()> {
         "PRAGMA application_id=0",
         "PRAGMA user_version=42",
         "DROP TABLE world",
+        "DROP TABLE sections",
+        "DROP TABLE spatial_revisions",
         "DELETE FROM world",
         "UPDATE world SET progress=x'00'",
         "UPDATE world SET definition=x'00'",
@@ -198,3 +200,5 @@ fn restoring_newer_snapshot_skips_its_revision() -> Result<()> {
     assert_eq!(inspect(&before)?.revision, 0);
     Ok(())
 }
+
+mod voxels;

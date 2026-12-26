@@ -20,6 +20,7 @@ pub(super) enum Definition {
     Scene {
         name: String,
         content: u32,
+        height: u16,
     },
 }
 
@@ -34,19 +35,23 @@ fn string<'a>(r: &mut Reader<'a>) -> Result<&'a str> {
 }
 
 impl Definition {
-    pub(super) fn scene(name: &str) -> Result<Self> {
+    pub(super) fn scene(name: &str, height: u16) -> Result<Self> {
+        if !crate::units::valid_world_height(height.into()) {
+            return Err("非法场景高度".into());
+        }
         let scene = Scene::load(name)?;
         let mut crc = flate2::Crc::new();
         crc.update(&scene.to_bytes()?);
         Ok(Self::Scene {
             name: name.into(),
             content: crc.sum(),
+            height,
         })
     }
     pub(super) fn encode(&self) -> Result<Vec<u8>> {
         let mut w = Writer::new(64);
         w.bytes(b"MWDF");
-        w.u16(1);
+        w.u16(2);
         w.u32(GENERATION_SEMANTICS_VERSION);
         match self {
             Self::Terrain {
@@ -65,10 +70,15 @@ impl Definition {
                 w.f32(*persistence);
                 w.u8(*wobble as u8);
             }
-            Self::Scene { name, content } => {
+            Self::Scene {
+                name,
+                content,
+                height,
+            } => {
                 w.u8(1);
                 text(&mut w, name)?;
                 w.u32(*content);
+                w.u16(*height);
             }
         }
         let data = w.finish();
@@ -79,7 +89,7 @@ impl Definition {
     }
     pub(super) fn decode(data: &[u8]) -> Result<Self> {
         let mut r = Reader::new(data);
-        if r.take(4)? != b"MWDF" || r.u16()? != 1 || r.u32()? != GENERATION_SEMANTICS_VERSION {
+        if r.take(4)? != b"MWDF" || r.u16()? != 2 || r.u32()? != GENERATION_SEMANTICS_VERSION {
             return Err("世界定义或生成语义版本不兼容".into());
         }
         let def = match r.u8()? {
@@ -114,11 +124,13 @@ impl Definition {
             1 => {
                 let name = string(&mut r)?;
                 let content = r.u32()?;
-                let current = Self::scene(name)?;
+                let height = r.u16()?;
+                let current = Self::scene(name, height)?;
                 if current
                     != (Self::Scene {
                         name: name.into(),
                         content,
+                        height,
                     })
                 {
                     return Err("固定场景内容已变化".into());

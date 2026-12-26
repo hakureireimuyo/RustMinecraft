@@ -6,6 +6,11 @@
 
 ## 2026-12-26
 
+### 验证完整体素区段的增量保存与跨区块事务恢复
+
+- [P2 区块事务](game/section-persistence.md#p2-区块事务原型)增加名称调色板、紧密索引、区块存在性、空间修订和恢复代次。验证真实区块重开、局部更新、全空气、损坏与失败回滚。仅测试构建使用临时库，未切换存档。
+- `cargo test -p minecraft world::database -- --nocapture` 通过 14 项。`cargo test --workspace --offline --locked -j 3` 通过 342 项，忽略 25 项。`python3 tools/check_docs.py` 检查链接。
+
 ### 验证世界数据库身份、事务保存与备份恢复
 
 - [P1 世界头原型](game/persistence.md#p1-世界头原型)使用临时 SQLite 库，验证单写者、过期写入、更新和提交失败、备份校验及恢复后的修订号。仅测试构建启用，未切换游戏读写路径。
