@@ -277,3 +277,80 @@ fn changed_chunk_keeps_coverage_and_rejects_late_tiles() {
     assert!(scheduler.refreshed_since(key, revision));
     assert!(!scheduler.stale.contains(&key));
 }
+
+#[test]
+fn settled_motion_reuses_only_equivalent_selections() {
+    let mut scheduler = TileScheduler::new(source(42), identity(42));
+    scheduler.use_manual();
+    let mut view = config([32.0, 4000.0, 32.0], 257.0);
+    scheduler.advance_view(view.clone(), deadline());
+    for _ in 0..64 {
+        while let Some(job) = scheduler.take_manual_job() {
+            scheduler.deliver_manual_result(execute_result(job));
+        }
+        scheduler.advance(deadline());
+        if scheduler.pending_count() == 0 {
+            break;
+        }
+    }
+    assert_eq!(scheduler.pending_count(), 0);
+    let before = scheduler.selection_revision();
+    let mut leaves = scheduler.visible_selection().leaves;
+    leaves.sort_unstable();
+    view.camera[0] += 0.125;
+    assert!(!scheduler.advance_view(view.clone(), deadline()));
+    assert_eq!(scheduler.selection_revision(), before);
+    let mut expected = select_visible_tiles(&view, scheduler.summaries()).leaves;
+    expected.sort_unstable();
+    assert_eq!(leaves, expected);
+    let mut changed = view.clone();
+    changed.camera[0] += 512.0;
+    assert!(!scheduler.can_reuse_selection(&changed));
+    changed = view.clone();
+    changed.camera[1] = 24.0;
+    assert!(!scheduler.can_reuse_selection(&changed));
+    changed = view.clone();
+    Arc::make_mut(&mut changed.near_clusters).insert((0, 0));
+    assert!(!scheduler.can_reuse_selection(&changed));
+    view.max_tiles = 1;
+    scheduler.advance_view(view.clone(), deadline());
+    view.camera[0] += 0.125;
+    assert!(scheduler.advance_view(view, deadline()));
+}
+
+#[test]
+#[ignore = "CPU comparison for a settled synthetic view"]
+fn compare_settled_tile_motion() {
+    let mut scheduler = TileScheduler::new(source(42), identity(42));
+    let mut view = config([32.0, 64.0, 32.0], 6144.0);
+    view.max_tiles = 4096;
+    let mut template = scheduler.source.tile_summary(TileKey::new(0, 0, 0));
+    template.error = Default::default();
+    scheduler.set_view(view.clone());
+    loop {
+        scheduler.reconcile();
+        if scheduler.pending_count() == 0 {
+            break;
+        }
+        for &key in &scheduler.requested {
+            scheduler.published.entry(key).or_insert_with(|| TileSummary { key, ..template.clone() });
+        }
+    }
+    let mut leaves = scheduler.visible_selection().leaves;
+    leaves.sort_unstable();
+    let mut reuse = Duration::ZERO;
+    let mut full = Duration::ZERO;
+    for i in 0..100 {
+        view.camera[0] = 32.0 + (i % 2) as f32 * 0.1;
+        let start = Instant::now();
+        assert!(!scheduler.set_view(view.clone()));
+        reuse += start.elapsed();
+        let start = Instant::now();
+        scheduler.reconcile();
+        let mut expected = scheduler.visible_selection().leaves;
+        expected.sort_unstable();
+        full += start.elapsed();
+        assert_eq!(expected, leaves);
+    }
+    eprintln!("{} leaves, full {:?}, reuse {:?} per frame", leaves.len(), full / 100, reuse / 100);
+}

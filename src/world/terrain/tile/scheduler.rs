@@ -270,10 +270,8 @@ impl TileScheduler {
     }
 
     pub fn pending_count(&self) -> usize {
-        self.requested
-            .iter()
-            .filter(|key| !self.published.contains_key(key) || self.stale.contains(key))
-            .count()
+        // Published tiles remain requested until both sets are pruned together.
+        self.requested.len() - self.published.len() + self.stale.len()
     }
 
     pub fn active_count(&self) -> usize {
@@ -378,8 +376,39 @@ impl TileScheduler {
         }
     }
 
+    // Once settled, movement only affects the root footprint, subdivision and
+    // budget priority. Compare the exact decisions before rebuilding the tree.
+    fn can_reuse_selection(&self, next: &TileSelectionConfig) -> bool {
+        let Some(old) = &self.config else { return false };
+        if self.needs_reconcile || self.pending_count() != 0
+            || super::root_bounds(old) != super::root_bounds(next)
+            || &(TileSelectionConfig { camera: next.camera, ..old.clone() }) != next
+        {
+            return false;
+        }
+        let focal = focal_px(next.viewport_height_px, next.vertical_fov_rad);
+        let mut leaf_bound = self.published.len();
+        for (&key, summary) in &self.published {
+            if key.level == 0 {
+                continue;
+            }
+            let refined = tile_needs_refine(next, focal, key, summary);
+            if refined != tile_needs_refine(old, focal, key, summary) {
+                return false;
+            }
+            // A refined parent is either hidden by near meshes or replaced by
+            // its children. With spare budget, distance ordering cannot matter.
+            leaf_bound -= usize::from(refined);
+        }
+        leaf_bound <= next.max_tiles
+    }
+
     pub fn set_view(&mut self, config: TileSelectionConfig) -> bool {
         if self.config.as_ref() == Some(&config) {
+            return false;
+        }
+        if self.can_reuse_selection(&config) {
+            self.config = Some(config);
             return false;
         }
         self.config = Some(config);

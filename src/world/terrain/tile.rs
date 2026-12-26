@@ -273,17 +273,23 @@ pub(crate) fn tile_needs_refine(
         || tile_decision(error_px, false) == TileDecision::Refine
 }
 
+fn root_bounds(config: &TileSelectionConfig) -> [i32; 4] {
+    let width = tile_width_blocks(tile_level_for_distance(config.view_radius_blocks)) as f32;
+    let radius = config.view_radius_blocks.max(0.0);
+    let min_x = ((config.camera[0] - radius) / width).floor() as i32;
+    let max_x = ((config.camera[0] + radius) / width).floor() as i32;
+    let min_z = ((config.camera[2] - radius) / width).floor() as i32;
+    let max_z = ((config.camera[2] + radius) / width).floor() as i32;
+    [min_x, max_x, min_z, max_z]
+}
+
 pub(crate) fn root_tile_keys(config: &TileSelectionConfig) -> Vec<TileKey> {
     if config.view_radius_blocks <= 0.0 {
         return Vec::new();
     }
     let root_level = tile_level_for_distance(config.view_radius_blocks);
     let width = tile_width_blocks(root_level) as f32;
-    let radius = config.view_radius_blocks.max(0.0);
-    let min_x = ((config.camera[0] - radius) / width).floor() as i32;
-    let max_x = ((config.camera[0] + radius) / width).floor() as i32;
-    let min_z = ((config.camera[2] - radius) / width).floor() as i32;
-    let max_z = ((config.camera[2] + radius) / width).floor() as i32;
+    let [min_x, max_x, min_z, max_z] = root_bounds(config);
     let mut roots = Vec::new();
     for z in min_z..=max_z {
         for x in min_x..=max_x {
