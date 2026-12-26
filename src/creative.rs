@@ -94,8 +94,10 @@ impl Inventory {
             }
             Action::Place => {}
         }
+        let complete_slab =
+            held.block() == block::STONE_SLAB && hit.state == held && hit.normal == IVec3::Y;
         let replace = block::info(hit.state.block()).replaceable && hit.state != held;
-        let cell = if replace {
+        let cell = if complete_slab || replace {
             hit.cell
         } else {
             hit.cell + hit.normal
@@ -103,15 +105,18 @@ impl Inventory {
         let Some(old) = world.state_at(cell.x, cell.y, cell.z) else {
             return Ok(false);
         };
-        if !block::info(old.block()).replaceable {
+        let mut state = if complete_slab {
+            StateId::default_for(block::STONE).unwrap()
+        } else if block::info(old.block()).replaceable {
+            held
+        } else {
             return Ok(false);
-        }
+        };
         let full = |p: IVec3| {
             world
                 .state_at(p.x, p.y, p.z)
                 .is_some_and(|s| s.resolve().model.collision == block::Shape::FullCube)
         };
-        let mut state = held;
         if held.block() == block::TORCH {
             let normal = if replace { IVec3::Y } else { hit.normal };
             let Some(torch) = mounted(held, normal) else {
@@ -203,6 +208,28 @@ mod tests {
         assert_eq!(world.block_at(-5, 6, 3), block::AIR);
         assert!(inv.catalog.iter().all(|&s| s != StateId::AIR));
     }
+    #[test]
+    fn slab_top_replaces_one_cell_and_checks_the_completed_cube() {
+        let mut world = flat();
+        let mut inv = Inventory::default();
+        inv.slots[0] = StateId::default_for(block::STONE_SLAB).unwrap();
+        let eye = Vec3::new(-4.5, 9.5, 3.5);
+        let mut place = |world: &mut World, eye, dir| {
+            inv.interact(world, &Movement::Free, eye, dir, Action::Place)
+                .unwrap()
+        };
+        assert!(place(&mut world, eye, Vec3::NEG_Y));
+        assert!(!place(&mut world, eye.with_y(6.5 + 1.62), Vec3::NEG_Y));
+        assert!(place(&mut world, Vec3::new(-1.5, 6.25, 3.5), Vec3::NEG_X));
+        assert_eq!(world.block_at(-4, 6, 3), block::STONE_SLAB);
+        assert_eq!(world.block_at(-5, 6, 3), block::STONE_SLAB);
+        assert!(place(&mut world, eye, Vec3::NEG_Y));
+        load(&mut world, 512);
+        load(&mut world, -5);
+        assert_eq!(world.block_at(-5, 6, 3), block::STONE);
+        assert_eq!(world.block_at(-5, 7, 3), block::AIR);
+    }
+
     #[test]
     fn creative_water_and_slab_selection() {
         let mut world = flat();
