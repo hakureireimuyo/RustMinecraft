@@ -6,6 +6,12 @@
 
 ## 2026-12-26
 
+### 修复后台读库期间退出后立即重开的世界写锁冲突
+
+- 关闭会话时等待当前数据库读取结束，撤销旧区块和远景任务的读库入口。后台写线程仍完成已接收的存档请求。
+- `closing_world_releases_lock_even_with_an_active_reader` 在修复前重现无法取得世界写锁，修复后立即重开成功，旧读取句柄失效。退出排空测试和软件 Vulkan 离屏游玩测试也通过，未运行窗口。
+- `cargo test --workspace --offline --locked` 通过 387 项，忽略 32 项。`cargo check -p minecraft`、`cargo build -p minecraft` 和 `python3 tools/check_docs.py` 通过。
+
 ### 修正命名世界加载提示并离屏验证出生、编辑和重开
 
 - 加载界面和日志按成功交付的完整区块区分读库与新建。离屏测试与游戏共用出生就绪条件，使用临时命名世界和正式渲染器。

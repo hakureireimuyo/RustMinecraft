@@ -14,8 +14,12 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 
+// Hold the gate only for database access, never during terrain or mesh generation.
+type ReaderGate = Arc<Mutex<Weak<Mutex<Storage>>>>;
+
 pub(in crate::world) struct Runtime {
     storage: Arc<Mutex<Storage>>,
+    readers: ReaderGate,
     region: Arc<Mutex<Region>>,
     leaf_locks: Arc<[Mutex<()>; 32]>,
     #[cfg(test)]
@@ -24,7 +28,7 @@ pub(in crate::world) struct Runtime {
 }
 #[derive(Clone)]
 pub(in crate::world) struct ReaderHandle {
-    storage: Weak<Mutex<Storage>>,
+    readers: ReaderGate,
     region: Arc<Mutex<Region>>,
     leaf_locks: Arc<[Mutex<()>; 32]>,
     #[cfg(test)]
@@ -47,10 +51,17 @@ struct Region {
     view: Option<(ChunkPos, i32, i32, bool)>,
 }
 
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        // Wait for the current read and prevent queued jobs from extending the world lock.
+        *self.readers.lock().unwrap_or_else(|e| e.into_inner()) = Weak::new();
+    }
+}
+
 impl Runtime {
     pub(in crate::world) fn reader(&self) -> ReaderHandle {
         ReaderHandle {
-            storage: Arc::downgrade(&self.storage),
+            readers: self.readers.clone(),
             region: self.region.clone(),
             leaf_locks: self.leaf_locks.clone(),
             #[cfg(test)]
@@ -121,7 +132,8 @@ impl CommitHandle {
 
 impl ReaderHandle {
     fn access<T>(&self, f: impl FnOnce(&Storage) -> Result<T>) -> Result<T> {
-        let owner = self.storage.upgrade().ok_or("世界会话已关闭")?;
+        let gate = self.readers.lock().map_err(|_| "世界读取锁损坏")?;
+        let owner = gate.upgrade().ok_or("世界会话已关闭")?;
         let db = owner.lock().map_err(|_| "世界会话锁损坏")?;
         f(&db)
     }
@@ -182,8 +194,10 @@ impl World {
                 )
             })
             .map(Arc::new);
+        let storage = Arc::new(Mutex::new(Storage { session, cache }));
         let runtime = Runtime {
-            storage: Arc::new(Mutex::new(Storage { session, cache })),
+            readers: Arc::new(Mutex::new(Arc::downgrade(&storage))),
+            storage,
             region: Default::default(),
             leaf_locks: Default::default(),
             #[cfg(test)]
@@ -763,6 +777,33 @@ mod tests {
         );
         world.advance_stream(p, 0, 0, 5, 0, Instant::now() + Duration::from_secs(1));
         assert_eq!(world.manual_compute_job_count(), 5);
+        Ok(())
+    }
+
+    #[test]
+    fn closing_world_releases_lock_even_with_an_active_reader() -> Result<()> {
+        let dir = Temp::new();
+        let (world, _) = open(&dir.0)?;
+        let reader = world.database.as_ref().unwrap().reader();
+        let pending = reader.clone();
+        let (started, ready) = std::sync::mpsc::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let task = std::thread::spawn(move || {
+            pending
+                .access(|_| {
+                    started.send(()).unwrap();
+                    let _ = wait.recv_timeout(Duration::from_millis(200));
+                    Ok(())
+                })
+                .unwrap();
+        });
+        ready.recv().unwrap();
+        drop(world);
+        let reopened = open(&dir.0);
+        let _ = release.send(());
+        task.join().unwrap();
+        let (_world, _) = reopened?;
+        assert!(reader.access(|_| Ok(())).is_err());
         Ok(())
     }
 
