@@ -100,7 +100,8 @@
         let surface = make_surface(|x, z| {
             let roof = 12 + ((x + z) % 5) as u16;
             let mut spans = vec![
-                span(0, 4),
+                span(0, 2),
+                SolidSpan { base: block::DIRT, ..span(2, 4) },
                 SolidSpan {
                     start: 8,
                     end: roof,

@@ -6,6 +6,11 @@
 
 ## 2026-12-26
 
+### 剔除竖直相邻实体材质之间的内部面
+
+- [近景建网](../src/world/mesher.rs)检查上下接触段，避免按实际体素材质分段后在石头和泥土之间生成不可见的面。保留水床和岸边，对照逐方块建网的面数、材质和 AO。
+- `cargo test -p minecraft world::mesher::tests` 通过 26 项，忽略 2 项。`cargo test --workspace --offline --locked -j 3` 通过 342 项，忽略 25 项。`python3 tools/check_docs.py` 检查链接。
+
 ### 验证完整体素区段的增量保存与跨区块事务恢复
 
 - [P2 区块事务](game/section-persistence.md#p2-区块事务原型)增加名称调色板、紧密索引、区块存在性、空间修订和恢复代次。验证真实区块重开、局部更新、全空气、损坏与失败回滚。仅测试构建使用临时库，未切换存档。
