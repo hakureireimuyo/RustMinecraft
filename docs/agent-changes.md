@@ -6,6 +6,11 @@
 
 ## 2026-12-26
 
+### 设计两类 LOD 来源共用的多层列与瓦片更新协议
+
+- [远景 LOD 数据设计](game/lod-storage.md)、区块存储提案与导航。记录现有四层截断和粗网格漏采边界，提出区块列复用、按范围选源和局部细化方案。未接入运行时。
+- 枚举 0 至 7 级顶点和误差探针。无窗口运行 `cargo test --locked --offline -p minecraft world::terrain::tile` 和 `world::terrain::tests::cave_lod` 两组既有测试，共 36 项通过、1 项忽略。`python3 tools/check_docs.py` 检查链接。
+
 ### 统一活动区域调度，按完整体素是否存在选择 LOD 来源
 
 - [区块设计](game/section-persistence.md)、存档提案、架构和未来目标。玩家附近改为系统默认指定的活动区域。已生成区块的 LOD 源于当前体素，有效结果跨会话复用，连续修改后按需合并重算。未生成区块使用低精度算法。

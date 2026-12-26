@@ -21,6 +21,7 @@
 | 洞穴、空岛、水域怎样组合，粗采样会丢什么 | [地形生成](game/mc-terrain.md) | `crates/mc-terrain` 生成接口、事实归属、页与瓦片 |
 | 气候怎样决定地貌和植被 | [群系数据流](game/biomes.md) · [候选地貌与水文](game/biome-goals.md) | 群系剖面实现与调参 |
 | 天气如何影响画面，云层怎样调试 | [游戏天空与云层](game/cloud-system.md) | 运行时天空着色路径、参数和固定机位 |
+| 已生成和未生成区块如何共用远景 | [远景 LOD 数据设计](game/lod-storage.md) | 下一版列摘要、混合来源与缓存复用 |
 | 世界身份、进度、缓存和故障恢复如何划分 | [持久化设计提案](game/persistence.md) · [完整区块加载与保存](game/section-persistence.md) | 下一版存储方案，尚未切换 |
 | 方块如何绑定贴图 | [方块身份与材质库](game/materials.md) | SQLite 二进制材质协议、名单同步与资源制作 |
 | 怎样复核背光、大气和曝光 | [增强光影](game/enhanced-lighting.md) | 画面目标与复拍方法 |
