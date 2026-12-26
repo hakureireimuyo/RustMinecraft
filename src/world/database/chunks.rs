@@ -203,7 +203,7 @@ pub(super) fn restore(
     Ok(())
 }
 
-const MAX_DEPTH: u32 = ((crate::lod::TILE_BASE_BLOCKS << crate::lod::TILE_MAX_LEVEL)
+pub(super) const MAX_DEPTH: u32 = ((crate::lod::TILE_BASE_BLOCKS << crate::lod::TILE_MAX_LEVEL)
     / VOXEL_SECTION_SIZE as i32)
     .ilog2();
 

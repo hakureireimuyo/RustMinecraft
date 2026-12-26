@@ -3,7 +3,7 @@ use super::*;
 use crate::world::block::{AIR, GRASS, STONE};
 use glam::Vec3;
 
-fn open(tmp: &Temp, empty: &[Region]) -> Result<ActiveWorld> {
+pub(super) fn open(tmp: &Temp, empty: &[Region]) -> Result<ActiveWorld> {
     let mut s = Session::open(&tmp.0.join("world.sqlite"), Some(terrain()))?;
     let mut batch = vec![];
     for r in empty {
@@ -16,7 +16,7 @@ fn open(tmp: &Temp, empty: &[Region]) -> Result<ActiveWorld> {
     }
     ActiveWorld::new(s)
 }
-fn fail_writes(a: &ActiveWorld) -> Result<()> {
+pub(super) fn fail_writes(a: &ActiveWorld) -> Result<()> {
     a.session.db.execute_batch(
         "CREATE TEMP TRIGGER fail BEFORE UPDATE ON world BEGIN SELECT RAISE(ABORT,'fail'); END;",
     )?;

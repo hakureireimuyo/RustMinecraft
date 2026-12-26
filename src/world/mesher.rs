@@ -540,6 +540,14 @@ fn lod_column<'a>(
     original
 }
 
+// Keep all outer faces until a parent combines adjacent source meshes.
+#[cfg(test)]
+pub(super) fn isolated_mesh(chunk: &Chunk, height: usize) -> MeshData {
+    let mut builder = MeshBuilder::new([0; 3], true, height);
+    mesh_spans(&mut builder, chunk.surface(), 1, |_, _| &[], None);
+    builder.finish()
+}
+
 #[cfg(test)]
 fn mesh_spans<'a>(
     mesh: &mut MeshBuilder,

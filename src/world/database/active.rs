@@ -5,6 +5,7 @@ use crate::world::{
     terrain::TerrainConfig,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
+mod lod;
 mod tests;
 
 #[derive(Clone, Copy)]
@@ -45,6 +46,7 @@ struct ActiveWorld {
     world: World,
     requested: HashSet<ChunkPos>,
     resident: HashMap<ChunkPos, Resident>,
+    lod: lod::Cache,
     stamp: u64,
 }
 
@@ -76,6 +78,7 @@ impl ActiveWorld {
             world: World::with_map(config, kind),
             requested: HashSet::new(),
             resident: HashMap::new(),
+            lod: lod::Cache::default(),
             stamp: 0,
         })
     }
@@ -156,6 +159,7 @@ impl ActiveWorld {
             batch.push(v);
         }
         self.session.save_chunks(progress, batch)?;
+        self.commit_lod(&batch[..fresh_count]);
         for v in batch.drain(fresh_count..) {
             let meta = self.resident.get_mut(&v.pos).unwrap();
             meta.revision = v.revision.unwrap();
@@ -257,6 +261,7 @@ impl ActiveWorld {
             let meta = self.resident.get_mut(&pos).unwrap();
             meta.dirty.extend(dirty);
             meta.stamp = self.stamp;
+            self.lod.changed(pos);
             self.world
                 .install_slot(pos, ChunkSlot::Full(Box::new(chunk)));
         }
