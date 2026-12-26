@@ -34,8 +34,8 @@ pub(super) struct LocalLights {
 impl LocalLights {
     const ABSORPTION_OFFSET: u64 = (16 + BINS * 8 + 8) as u64;
     const MASK_OFFSET: u64 = Self::ABSORPTION_OFFSET + 5 * 16;
-    pub(super) const BYTES: u64 =
-        Self::MASK_OFFSET + occlusion::BYTES + (BINS * LIMIT * size_of::<Light>()) as u64;
+    const LIGHT_OFFSET: u64 = Self::MASK_OFFSET + occlusion::BYTES + occlusion::SUMMARY_BYTES;
+    pub(super) const BYTES: u64 = Self::LIGHT_OFFSET + (BINS * LIMIT * size_of::<Light>()) as u64;
 
     pub(super) fn refresh(&mut self, world: &World, eye: Vec3) {
         let center = eye.floor().as_ivec3().div_euclid(IVec3::splat(SIDE));
@@ -191,11 +191,7 @@ impl LocalLights {
         );
         let (spans, lights) = self.pack();
         queue.write_buffer(buffer, 16, bytemuck::cast_slice(&spans));
-        queue.write_buffer(
-            buffer,
-            Self::MASK_OFFSET + occlusion::BYTES,
-            bytemuck::cast_slice(&lights),
-        );
+        queue.write_buffer(buffer, Self::LIGHT_OFFSET, bytemuck::cast_slice(&lights));
     }
 }
 

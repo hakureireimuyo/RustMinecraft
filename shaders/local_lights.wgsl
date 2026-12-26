@@ -8,6 +8,7 @@ struct LocalGrid {
     padding: vec2<u32>,
     absorption: array<vec4<f32>, 5>,
     masks: array<u32, 175616>, // 7 x 7 pages, 16 x 16 columns, 14 vertical words
+    occupied: array<vec2<u32>, 5488>,
     lights: array<LocalLight>,
 };
 @group(3) @binding(4) var<storage, read> local_grid: LocalGrid;
@@ -65,7 +66,7 @@ fn local_transmission(start: vec3<f32>, target_pos: vec3<f32>) -> vec3<f32> {
     return filtered_glass_light(vec4<f32>(exp(-tau * length(delta)), border));
 }
 
-fn local_irradiance(world: vec3<f32>, normal: vec3<f32>, geometric: vec3<f32>) -> vec3<f32> {
+fn local_irradiance(world: vec3<f32>, normal: vec3<f32>, geometric: vec3<f32>, dist: f32) -> vec3<f32> {
     let size = local_grid.origin_size.w;
     var result = vec3<f32>(0.0);
     if size == 0 { return result; }
@@ -73,6 +74,13 @@ fn local_irradiance(world: vec3<f32>, normal: vec3<f32>, geometric: vec3<f32>) -
     let cell = vec3<i32>(floor(p / 16.0));
     if any(cell < vec3<i32>(0)) || any(cell >= vec3<i32>(size)) { return result; }
     let span = local_grid.spans[(cell.y * size + cell.z) * size + cell.x];
+    if span.y == 0u { return result; }
+    let start = p + geometric * 0.001;
+    let origin = vec3<i32>(floor(start));
+    let row = (cell.z * size + cell.x) * 112 + clamp(origin.y, 0, 111);
+    let occupied = local_grid.occupied[row];
+    let lod = smoothstep(16.0, 48.0, dist);
+    let threshold = lod * 0.0006;
     for (var i = 0u; i < span.y; i++) {
         let light = local_grid.lights[span.x + i];
         let delta = light.position_range.xyz - p;
@@ -80,15 +88,34 @@ fn local_irradiance(world: vec3<f32>, normal: vec3<f32>, geometric: vec3<f32>) -
         let range = abs(light.position_range.w);
         let facing = dot(normal, delta);
         if facing <= 0.0 || d2 >= range * range { continue; }
-        var transmission = vec3<f32>(1.0);
-        if light.position_range.w > 0.0 {
-            transmission = local_transmission(p + geometric * 0.001, light.position_range.xyz);
-        }
         let r = light.energy_radius.w;
         let cosine = facing * inverseSqrt(max(d2, 1e-6));
         let fade = 1.0 - d2 / (range * range);
         let weight = 4.0 * cosine * fade * fade / (1.0 + r * r + d2);
-        result += light.energy_radius.rgb * weight * transmission;
+        // A conservative peak before occlusion. Fade only the weakest distant contributions.
+        let energy = light.energy_radius.rgb;
+        let peak = max(energy.r, max(energy.g, energy.b)) * weight;
+        if peak <= threshold { continue; }
+        var transmission = vec3<f32>(1.0);
+        if light.position_range.w > 0.0 {
+            let target_cell = vec3<i32>(floor(light.position_range.xyz));
+            var trace = range > 16.0 || origin.y != target_cell.y;
+            if !trace && all(occupied != vec2<u32>(0u)) {
+                // Inclusive X/Z intervals, modulo 32. Require overlap on both axes.
+                let lo = vec2<u32>(min(origin.xz, target_cell.xz)) & vec2<u32>(31u);
+                let hi = vec2<u32>(max(origin.xz, target_cell.xz)) & vec2<u32>(31u);
+                let ones = vec2<u32>(0xffffffffu);
+                let left = ones << lo;
+                let right = ones >> (vec2<u32>(31u) - hi);
+                let bits = select(left & right, left | right, lo > hi);
+                trace = all((occupied & bits) != vec2<u32>(0u));
+            }
+            if trace {
+                transmission = local_transmission(start, light.position_range.xyz);
+            }
+        }
+        let contribution = select(1.0, smoothstep(threshold, max(2.0 * threshold, 1e-9), peak), lod > 0.0);
+        result += energy * weight * contribution * transmission;
     }
     return result;
 }

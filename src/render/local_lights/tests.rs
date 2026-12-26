@@ -69,18 +69,18 @@ fn mounted_sources_follow_edits_unload_and_reload() {
     assert!(grid.pages.is_empty());
 }
 
-#[test]
-#[ignore = "requires a headless graphics adapter"]
-fn torches_add_warm_light_at_midnight_without_sun_shadows() {
+fn night_scene<const W: u32, const H: u32>() -> (
+    crate::gpu::GpuContext,
+    crate::render::Renderer,
+    World,
+    ChunkPos,
+) {
     use crate::{
-        camera::Camera,
         render::{Renderer, RendererOptions},
         settings::{Air, Settings},
         texture::MaterialLibrary,
     };
-    const W: u32 = 800;
-    const H: u32 = 450;
-    let mut gpu = crate::gpu::GpuContext::headless(W, H);
+    let gpu = crate::gpu::GpuContext::headless(W, H);
     let settings = Settings {
         enhanced_lighting: true,
         shadows: false,
@@ -111,6 +111,16 @@ fn torches_add_warm_light_at_midnight_without_sun_shadows() {
     let center = ChunkPos::new(2, 2);
     let mut world = flat();
     world.stream(center, 64, 128, 1024, 1024, deadline());
+    (gpu, renderer, world, center)
+}
+
+#[test]
+#[ignore = "requires a headless graphics adapter"]
+fn torches_add_warm_light_at_midnight_without_sun_shadows() {
+    use crate::camera::Camera;
+    const W: u32 = 800;
+    const H: u32 = 450;
+    let (mut gpu, mut renderer, mut world, center) = night_scene::<W, H>();
     let camera = Camera::new(Vec3::new(32.5, 9., 38.5), 0., -0.5_f32.atan());
     let mut render = |edits: &[([i32; 3], &str)]| {
         for &(point, key) in edits {
@@ -217,4 +227,66 @@ fn dense_sections_keep_the_nearest_lights_in_bounds() {
     assert_eq!(packed.len(), LIMIT);
     assert_eq!(packed[0].position_range[0], 8.);
     assert!(packed.last().unwrap().position_range[0] < 12.);
+}
+
+#[test]
+#[ignore = "headless dense local light benchmark"]
+fn dense_torch_frames() {
+    use crate::camera::Camera;
+    const W: u32 = 400;
+    const H: u32 = 224;
+    let (mut gpu, mut renderer, mut world, center) = night_scene::<W, H>();
+    for x in (24..40).step_by(2) {
+        for z in (24..40).step_by(2) {
+            world.set_block([x, 6, z], block::TORCH).unwrap();
+        }
+    }
+    for walls in [false, true] {
+        if walls {
+            for (x, id) in [(31, block::STONE), (35, block::RED_STAINED_GLASS)] {
+                for z in 25..39 {
+                    world.set_block([x, 6, z], id).unwrap();
+                }
+            }
+        }
+        let end = deadline();
+        let refined = world.stream(center, 64, 128, 1024, 1024, end);
+        renderer.update(&gpu, &world, &refined, center, 64, 64, 128);
+        while !renderer
+            .clusters
+            .values()
+            .flatten()
+            .any(|m| m.origin == [0; 3])
+        {
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(5));
+            renderer.update(&gpu, &world, &[], center, 64, 64, 128);
+        }
+        for distance in [9., 30.] {
+            let camera = Camera::new(
+                Vec3::new(32.5, 6. + distance * 0.65, 32.5 + distance),
+                0.,
+                -0.65_f32.atan(),
+            );
+            renderer.update_environment(&world, camera.position);
+            let mut times = Vec::new();
+            let mut pixels = Vec::new();
+            for frame in 0..9 {
+                let start = Instant::now();
+                renderer.render(&mut gpu, &camera, crate::ui::UiFrame::default());
+                pixels = renderer.read_capture(&gpu).unwrap().2;
+                if frame >= 2 {
+                    times.push(start.elapsed());
+                }
+            }
+            times.sort();
+            let i = ((H / 2 * W + W / 2) * 4) as usize;
+            eprintln!(
+                "64 torches, walls={walls}, distance {distance}, median {:?}, center {:?}",
+                times[3],
+                &pixels[i..i + 3]
+            );
+            assert!(pixels[i] > 50, "dense field should illuminate the centre");
+        }
+    }
 }
