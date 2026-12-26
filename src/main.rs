@@ -17,6 +17,7 @@ mod capture;
 mod cli;
 mod command;
 mod config;
+mod creative;
 mod gpu;
 mod input;
 mod launch;

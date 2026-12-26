@@ -19,6 +19,7 @@
 //! - 鞘翅触地或撞墙时收翼，恢复直立行走；落地后 Space 跳跃，下落时单击 Space 展翼
 //! - Esc → 打开设置并释放鼠标；再次按 Esc 或点击返回按钮继续游戏
 
+mod building;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -281,6 +282,10 @@ fn prepare_session(launch: &Launch, settings: &mut Settings) -> Result<SessionSt
             World::open_saved(&WorldSpec::dir(name)?, terrain_config, kind.clone())
                 .map_err(|error| format!("打开世界 {name} 失败: {error}"))?;
         (world, Some(elapsed))
+    } else if launch.entry == Entry::World && launch.capture.is_none() {
+        let world = World::open_temporary(terrain_config, kind.clone())
+            .map_err(|e| format!("创建临时世界失败: {e}"))?;
+        (world, None)
     } else {
         (World::with_map(terrain_config, kind.clone()), None)
     };
@@ -387,6 +392,8 @@ pub struct App {
     /// 上一帧时间，用来算 dt
     last_frame: Instant,
     settings: Settings,
+    inventory: crate::creative::Inventory,
+    wheel: f64,
     menu_open: bool,
     cursor: Option<(f64, f64)>,
     cpu: String,
@@ -468,6 +475,8 @@ impl App {
             metrics_enabled: launch.metrics,
             trends: Default::default(),
             show_trends: launch.metrics,
+            inventory: Default::default(),
+            wheel: 0.,
             menu_open: false,
             cursor: None,
             show_debug,
@@ -563,6 +572,8 @@ impl App {
         self.last_time_save = Instant::now();
         self.free = FreeCamera::off();
         self.input = InputState::default();
+        self.inventory = Default::default();
+        self.wheel = 0.;
         self.menu_open = false;
         self.console = None;
         self.console_message = None;
@@ -650,6 +661,8 @@ impl App {
         self.resume_elapsed = None;
         self.free = FreeCamera::off();
         self.input = InputState::default();
+        self.inventory = Default::default();
+        self.wheel = 0.;
         self.menu_open = false;
         self.console = None;
         self.console_message = None;
@@ -925,6 +938,7 @@ impl App {
             }
             Command::Help => crate::command::HELP.into(),
             Command::SetBlock(point, id) => match self.world.set_state(point, id) {
+                Ok(true) if self.save_name.is_none() => "BLOCK UPDATED".into(),
                 Ok(true) => "BLOCK SAVED".into(),
                 Ok(false) => "BLOCK UNCHANGED".into(),
                 Err(error) => {
@@ -1307,6 +1321,17 @@ impl ApplicationHandler for App {
                     }
                     return;
                 }
+                if self.can_build() && (self.inventory.open || event.state.is_pressed()) {
+                    if !event.repeat
+                        && event.state.is_pressed()
+                        && self.build_key(event.physical_key)
+                    {
+                        return;
+                    }
+                    if self.inventory.open {
+                        return;
+                    }
+                }
                 if event.physical_key == PhysicalKey::Code(KeyCode::Escape) {
                     if event.state.is_pressed() && !event.repeat {
                         self.toggle_menu();
@@ -1343,6 +1368,18 @@ impl ApplicationHandler for App {
                 }
             }
 
+            WindowEvent::MouseWheel { delta, .. }
+                if self.can_build() && (self.grabbed || self.inventory.open) =>
+            {
+                self.scroll_bar(delta);
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button,
+                ..
+            } if self.can_build() && (self.grabbed || self.inventory.open) => {
+                self.build_click(button);
+            }
             // 左键点击 → 抓住光标，进入「视角控制」模式
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
@@ -1523,6 +1560,7 @@ impl ApplicationHandler for App {
                 if !loading_active
                     && !self.advance_free_camera(axes, (dx, dy), speed, dt)
                     && !self.menu_open
+                    && !self.inventory.open
                     && self.console.is_none()
                 {
                     if self.grabbed && (dx != 0.0 || dy != 0.0) {
@@ -1747,6 +1785,15 @@ impl ApplicationHandler for App {
                         elapsed: state.elapsed(),
                     });
                 let ui = crate::ui::UiFrame {
+                    inventory: (!preview
+                        && !self.free.active()
+                        && !loading_active
+                        && !self.menu_open
+                        && self.console.is_none())
+                    .then_some(crate::ui::inventory::View {
+                        inventory: &self.inventory,
+                        cursor: self.cursor,
+                    }),
                     overlay,
                     trends: self.show_trends.then_some(&self.trends),
                     menu: self.menu_open.then_some(crate::ui::menu::MenuView {

@@ -929,8 +929,16 @@ impl Renderer {
                     );
                 }
             }
+            if let Some(view) = ui.inventory {
+                crate::ui::inventory::draw(&mut self.hud, (w, h), view);
+            }
             if let Some(console) = ui.console {
-                crate::ui::console::draw(&mut self.hud, (w, h), console);
+                let bottom = if ui.inventory.is_some() {
+                    h.saturating_sub(112)
+                } else {
+                    h
+                };
+                crate::ui::console::draw(&mut self.hud, (w, bottom), console);
             }
             self.hud.finish(&gpu.queue);
 

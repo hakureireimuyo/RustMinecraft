@@ -123,6 +123,23 @@ fn saved_play_spawn_edit_move_reopen() -> Result<(), Box<dyn std::error::Error>>
             let i = ((h / 2 * w + w / 2) * 4) as usize;
             Ok(rgba[i..i + 4].try_into().unwrap())
         };
+        for open in [true, false] {
+            let inventory = crate::creative::Inventory {
+                open,
+                ..Default::default()
+            };
+            renderer.render(
+                &mut gpu,
+                &camera,
+                crate::ui::UiFrame {
+                    inventory: Some(crate::ui::inventory::View {
+                        inventory: &inventory,
+                        cursor: None,
+                    }),
+                    ..Default::default()
+                },
+            );
+        }
         renderer.render(&mut gpu, &camera, Default::default());
         let before = pixel(&renderer, &gpu)?;
         if reopen {
@@ -142,7 +159,19 @@ fn saved_play_spawn_edit_move_reopen() -> Result<(), Box<dyn std::error::Error>>
             break;
         }
         assert_eq!(world.block_at(0, point[1], 206), block::AIR);
-        assert!(world.set_block(point, block::GLOWSTONE)?);
+        let mut inventory = crate::creative::Inventory {
+            selected: 6,
+            ..Default::default()
+        };
+        assert!(world.set_block([0, point[1], point[2] - 1], block::STONE)?);
+        assert!(inventory.interact(
+            &mut world,
+            &Movement::Free,
+            camera.position,
+            camera.forward(),
+            crate::creative::Action::Place
+        )?);
+        assert_eq!(world.block_at(0, point[1], 206), block::GLOWSTONE);
         assert!(world.set_block([1, point[1], point[2]], block::STONE_SLAB)?);
         assert!(world.set_state(
             [-1, point[1], point[2]],

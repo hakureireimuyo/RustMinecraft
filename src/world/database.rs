@@ -35,7 +35,7 @@ struct Session {
     db: Connection,
     header: Header,
     path: PathBuf,
-    _lock: File,
+    _lock: Option<File>,
 }
 
 fn at<T>(path: &Path, f: impl FnOnce() -> Result<T>) -> Result<T> {
@@ -96,6 +96,45 @@ fn publish(path: &Path, build: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
 }
 
 impl Session {
+    fn initialize(conn: &mut Connection, definition: &Definition) -> Result<()> {
+        let mut id = [0u8; 16];
+        getrandom::fill(&mut id)?;
+        let data = definition.encode()?;
+        conn.execute_batch(
+            "PRAGMA foreign_keys=ON; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;",
+        )?;
+        let tx = conn.transaction()?;
+        tx.pragma_update(None, "application_id", APP)?;
+        tx.pragma_update(None, "user_version", SCHEMA)?;
+        tx.execute_batch(
+            "CREATE TABLE world(
+            slot INTEGER PRIMARY KEY CHECK(slot=1),
+            world_id BLOB NOT NULL CHECK(length(world_id)=16),
+            revision INTEGER NOT NULL CHECK(revision>=0),
+            definition BLOB NOT NULL, progress BLOB NOT NULL, epoch INTEGER NOT NULL CHECK(epoch>=0)
+        ) STRICT;",
+        )?;
+        tx.execute_batch(chunks::TABLES)?;
+        tx.execute(
+            "INSERT INTO world VALUES(1,?,0,?,?,0)",
+            params![id, data, WorldState::default().to_bytes()?],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn temporary(definition: &Definition) -> Result<Self> {
+        // An empty SQLite filename creates a private database deleted on close.
+        let mut db = Connection::open("")?;
+        Self::initialize(&mut db, definition)?;
+        Ok(Self {
+            header: read(&db)?,
+            db,
+            path: "<temporary>".into(),
+            _lock: None,
+        })
+    }
+
     fn open(path: &Path, create: Option<Definition>) -> Result<Self> {
         at(path, || {
             let lock = File::options()
@@ -107,29 +146,9 @@ impl Session {
             lock.try_lock()
                 .map_err(|e| format!("无法取得世界写锁: {e}"))?;
             if let Some(definition) = create {
-                let mut id = [0u8; 16];
-                getrandom::fill(&mut id)?;
-                let data = definition.encode()?;
                 publish(path, |temp| {
                     let mut conn = Connection::open(temp)?;
-                    conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;")?;
-                    let tx = conn.transaction()?;
-                    tx.pragma_update(None, "application_id", APP)?;
-                    tx.pragma_update(None, "user_version", SCHEMA)?;
-                    tx.execute_batch(
-                        "CREATE TABLE world(
-                        slot INTEGER PRIMARY KEY CHECK(slot=1),
-                        world_id BLOB NOT NULL CHECK(length(world_id)=16),
-                        revision INTEGER NOT NULL CHECK(revision>=0),
-                        definition BLOB NOT NULL, progress BLOB NOT NULL, epoch INTEGER NOT NULL CHECK(epoch>=0)
-                    ) STRICT;",
-                    )?;
-                    tx.execute_batch(chunks::TABLES)?;
-                    tx.execute(
-                        "INSERT INTO world VALUES(1,?,0,?,?,0)",
-                        params![id, data, WorldState::default().to_bytes()?],
-                    )?;
-                    tx.commit()?;
+                    Self::initialize(&mut conn, &definition)?;
                     drop(conn);
                     inspect(temp)?;
                     Ok(())
@@ -144,7 +163,7 @@ impl Session {
                 db,
                 header,
                 path: path.into(),
-                _lock: lock,
+                _lock: Some(lock),
             })
         })
     }

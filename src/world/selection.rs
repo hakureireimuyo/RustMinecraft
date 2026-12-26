@@ -2,33 +2,55 @@ use super::{
     World,
     block::{Bounds, StateId},
 };
-use glam::Vec3;
+use glam::{IVec3, Vec3};
+
+pub(crate) struct Hit {
+    pub cell: IVec3,
+    pub state: StateId,
+    pub normal: IVec3,
+}
 
 const REACH: f32 = 6.;
 
-fn intersects(bounds: Bounds, origin: Vec3, dir: Vec3) -> bool {
-    let mut near = 0f32;
+fn intersection(bounds: Bounds, origin: Vec3, dir: Vec3) -> Option<(f32, IVec3)> {
+    let mut near = f32::NEG_INFINITY;
+    let mut enter = IVec3::ZERO;
+    let mut exit = IVec3::ZERO;
     let mut far = f32::INFINITY;
     for i in 0..3 {
         let lo = bounds.min[i] as f32 / 16.;
         let hi = bounds.max[i] as f32 / 16.;
         if dir[i] == 0. {
             if !(lo..hi).contains(&origin[i]) {
-                return false;
+                return None;
             }
         } else {
             let a = (lo - origin[i]) / dir[i];
             let b = (hi - origin[i]) / dir[i];
-            near = near.max(a.min(b));
-            far = far.min(a.max(b));
+            if a.min(b) > near {
+                near = a.min(b);
+                enter = IVec3::ZERO;
+                enter[i] = -dir[i].signum() as i32;
+            }
+            if a.max(b) < far {
+                far = a.max(b);
+                exit = IVec3::ZERO;
+                exit[i] = dir[i].signum() as i32;
+            }
         }
     }
-    near < far && near <= REACH
+    (near.max(0.) < far && near <= REACH)
+        .then_some((near.max(0.), if near < 0. { exit } else { enter }))
 }
 
 impl World {
     /// Walk cells in ray order. Never select through an unknown section.
     pub(crate) fn pick(&self, origin: Vec3, direction: Vec3) -> Option<([i32; 3], StateId)> {
+        self.target(origin, direction, false)
+            .map(|hit| (hit.cell.to_array(), hit.state))
+    }
+
+    pub(crate) fn target(&self, origin: Vec3, direction: Vec3, include_water: bool) -> Option<Hit> {
         let dir = direction.try_normalize()?;
         if !origin.is_finite() {
             return None;
@@ -48,15 +70,22 @@ impl World {
         loop {
             if (0..self.height() as i32).contains(&cell.y) {
                 let state = self.state_at(cell.x, cell.y, cell.z)?;
-                if state
-                    .resolve()
-                    .model
-                    .selection
+                let shape = if include_water && state.block() == super::block::WATER {
+                    super::block::Shape::FullCube
+                } else {
+                    state.resolve().model.selection
+                };
+                if let Some((_, normal)) = shape
                     .boxes()
                     .iter()
-                    .any(|&b| intersects(b, origin - cell.as_vec3(), dir))
+                    .filter_map(|&b| intersection(b, origin - cell.as_vec3(), dir))
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
                 {
-                    return Some((cell.to_array(), state));
+                    return Some(Hit {
+                        cell,
+                        state,
+                        normal,
+                    });
                 }
             }
             let t = next.min_element();

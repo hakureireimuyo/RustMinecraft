@@ -1254,10 +1254,14 @@ fn describe(name: &str, spec: &WorldSpec) -> Result<String, String> {
             None => "未预生成（还没有固定种子）".to_string(),
         }
     };
-    let biome = spec.biome.map_or_else(
-        || "按气候分布".to_string(),
-        |biome| biome.name().to_string(),
-    );
+    let biome = if spec.algorithm == Algorithm::Superflat {
+        "不适用（超平坦）".to_string()
+    } else {
+        spec.biome.map_or_else(
+            || "按气候分布".to_string(),
+            |biome| biome.name().to_string(),
+        )
+    };
     Ok(format!(
         "世界 {name}\n  文件: {}（{bytes} 字节，二进制）\n  打开: {}\n  生成: {source}\n  种子: {seed}\n  高度: {}\n  群系: {biome}\n  预览: {}，采样步长 {}\n  体素与进度: {storage}\n  预生成缓存: {cache}\n",
         path.display(),

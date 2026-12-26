@@ -72,6 +72,27 @@ pub enum Movement {
 }
 
 impl Movement {
+    pub(crate) fn overlaps(
+        &self,
+        world: &World,
+        eye: Vec3,
+        cell: glam::IVec3,
+        shape: block::Shape,
+    ) -> bool {
+        let (feet, height) = match self {
+            Self::Free => (eye - Vec3::Y * EYE_HEIGHT, STANDING_HEIGHT),
+            Self::Glide(_) => (eye - Vec3::Y * HALF_WIDTH, 2. * HALF_WIDTH),
+            Self::Walk(w) => (w.feet, w.height(world)),
+        };
+        let local = feet - cell.as_vec3();
+        let lo = local - Vec3::new(HALF_WIDTH, 0., HALF_WIDTH);
+        let hi = local + Vec3::new(HALF_WIDTH, height, HALF_WIDTH);
+        shape
+            .boxes()
+            .iter()
+            .any(|b| b.overlaps(lo.to_array(), hi.to_array()))
+    }
+
     pub fn tap_space(&mut self, camera: &mut Camera, now: Instant) {
         let is_double = |last: Instant| now.duration_since(last) <= Duration::from_millis(250);
         match self {

@@ -3,6 +3,7 @@
 pub mod console;
 pub mod debug_overlay;
 pub mod frontend;
+pub mod inventory;
 pub mod loading;
 pub mod menu;
 
@@ -14,6 +15,7 @@ use crate::metrics::Trends;
 /// 优先级为 菜单 > 性能曲线 > 调试文字。指令输入条独立，永远叠在最上面。
 #[derive(Default)]
 pub struct UiFrame<'a> {
+    pub inventory: Option<inventory::View<'a>>,
     pub overlay: Option<&'a str>,
     pub trends: Option<&'a Trends>,
     pub menu: Option<menu::MenuView<'a>>,
@@ -23,7 +25,8 @@ pub struct UiFrame<'a> {
 
 impl UiFrame<'_> {
     pub fn is_empty(&self) -> bool {
-        self.overlay.is_none()
+        self.inventory.is_none()
+            && self.overlay.is_none()
             && self.trends.is_none()
             && self.menu.is_none()
             && self.loading.is_none()

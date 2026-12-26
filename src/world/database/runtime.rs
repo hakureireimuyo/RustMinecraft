@@ -169,6 +169,14 @@ impl World {
         config: TerrainConfig,
         kind: MapKind,
     ) -> Result<(Self, f32)> {
+        Self::open_play(Some(dir), config, kind)
+    }
+
+    pub(crate) fn open_temporary(config: TerrainConfig, kind: MapKind) -> Result<Self> {
+        Self::open_play(None, config, kind).map(|(world, _)| world)
+    }
+
+    fn open_play(dir: Option<&Path>, config: TerrainConfig, kind: MapKind) -> Result<(Self, f32)> {
         let height = config.height.try_into()?;
         let definition = match kind.algorithm() {
             Some(algorithm) => Definition::Terrain {
@@ -181,22 +189,25 @@ impl World {
             },
             None => Definition::scene(kind.name(), height)?,
         };
-        std::fs::create_dir_all(dir)?;
-        let path = dir.join("world.sqlite");
-        let create = !path.try_exists()?;
-        let session = Session::open(&path, create.then(|| definition.clone()))?;
+        let session = if let Some(dir) = dir {
+            std::fs::create_dir_all(dir)?;
+            let path = dir.join("world.sqlite");
+            Session::open(&path, (!path.try_exists()?).then(|| definition.clone()))?
+        } else {
+            Session::temporary(&definition)?
+        };
         if session.header.definition != definition {
             return Err("世界生成参数与数据库不一致，请恢复原参数或另建世界".into());
         }
         let elapsed = session.header.progress.elapsed_seconds;
         log::info!(target: "runtime", "database opened elapsed_s={elapsed:.2}");
-        let cache = surfaces::open(&dir.join("cache.sqlite"))
+        let cache = surfaces::open(&dir.map(|d| d.join("cache.sqlite")).unwrap_or_default())
             .map_err(|e| log::warn!("远景缓存不可用: {e}"))
             .ok();
         log::info!(target: "runtime", "database cache_available={}", cache.is_some());
-        let baked = kind
-            .algorithm()
-            .and_then(|algorithm| {
+        let baked = dir
+            .zip(kind.algorithm())
+            .and_then(|(dir, algorithm)| {
                 crate::world::ChunkStore::baked(
                     dir,
                     crate::world::CacheKey::from_terrain(&config, algorithm),

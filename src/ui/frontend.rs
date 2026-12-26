@@ -1198,10 +1198,7 @@ fn draw_create(
             &truncate(error, 92),
         );
     } else {
-        let biome = state
-            .form
-            .biome
-            .map_or("AUTO CLIMATE", |biome| biome.name());
+        let biome = state.form.value_label(ParamKind::Biome);
         let summary = format!(
             "{} | {} | {} | {} | SEED: {}",
             state.form.algorithm.name(),
@@ -1618,7 +1615,11 @@ fn world_summary(spec: &WorldSpec) -> String {
     let seed = spec
         .seed
         .map_or_else(|| "random".into(), |seed| seed.to_string());
-    let biome = spec.biome.map_or("auto", Biome::name);
+    let biome = if spec.algorithm == Algorithm::Superflat {
+        "flat"
+    } else {
+        spec.biome.map_or("auto", Biome::name)
+    };
     format!(
         "SEED {seed} | {source} | {} | {}B | {biome}",
         spec.mode.name().to_ascii_uppercase(),

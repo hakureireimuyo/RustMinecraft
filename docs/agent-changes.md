@@ -6,6 +6,12 @@
 
 ## 2026-12-27
 
+### 接入创造背包、快捷栏和第一人称建造
+
+- Play 默认提供九格无限快捷栏、E 键背包、准星与鼠标放置、移除、取样。沿实际命中面选格，检查玩家碰撞和放置支撑，复用活动体素写入。无名游玩和参数覆盖使用独立 SQLite 临时库。修正超平坦菜单摘要与 `show` 的群系提示。
+- `cargo test --workspace --offline --locked` 通过 415 项，忽略 36 项。覆盖输入隔离、格子命中、负坐标、火把、水、台阶与卸载折返。`cargo check -p minecraft`、`cargo build -p minecraft`、`python3 tools/check_docs.py`、临时目录 `new` 和 `show` 通过。
+- 软件 Vulkan 回退材质下，`saved_play_spawn_edit_move_reopen` 和 `tile_upload_rollback_and_recovery_across_camera_jumps` 两项离屏回归通过，含背包绘制与创造放置后重开。`minecraft capture --mode play --algorithm superflat --seed 42 --height 512 --resolution 640x360 --converge-frame --wait 30 --output /tmp/superflat-ready.png` 在测试视距下 634/634 瓦片就绪，未启动窗口。
+
 ### 新增超平坦测试世界并统一近景与远景地层
 
 - 菜单和命令行可选 `superflat`，支持预览、命名存档和编辑后重开。
