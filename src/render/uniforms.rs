@@ -43,15 +43,15 @@ pub struct Globals {
     pub sky_phase: [f32; 4],
     /// xy = 远端淡出区间（方块），z = 每方块消光系数，w = 浓雾覆盖率。
     pub fog: [f32; 4],
-    /// xyz = 三级级联的结束距离，w = 级联混合宽度（方块）。
+    /// 四级阴影覆盖半径（方块）。
     pub shadow_splits: [f32; 4],
     /// x 为视差，y 为 PBR 表面效果，z 为增强光影。
     pub material_flags: [u32; 4],
     /// x = 地形种子，用于宏观材质的确定性相位。
     pub terrain_seed: [u32; 4],
-    /// xyz = 三级阴影深度图的深度跨度（方块），用于世界尺度深度偏移。
+    /// 四级阴影深度图的深度跨度（方块），用于世界尺度深度偏移。
     pub shadow_depth: [f32; 4],
-    /// xyz = 三级阴影贴图单个纹素的世界宽度（方块）。
+    /// 四级阴影贴图单个纹素的世界宽度（方块）。
     pub shadow_texel: [f32; 4],
 }
 

@@ -230,22 +230,17 @@ impl Renderer {
         let shadows = self.settings.shadows
             && self.settings.mode == RenderMode::Textured
             && sun_intensity > 0.02;
-        let (shadow_matrices, shadow_depth, shadow_texel) = if shadows {
-            let shadow_sun = shadow::sun_direction((time_seconds * 2.0).floor() * 0.5);
-            let light_eye = snapshot
-                .as_ref()
-                .map_or(camera_eye, |set| set.source_camera.position - anchor_f);
-            let matrices = std::array::from_fn(|index| {
-                shadow::light_matrix(light_eye, shadow_sun, shadow::RADII[index])
-            });
-            (
-                matrices,
-                shadow::depth_ranges(shadow_sun),
-                shadow::world_texels(),
-            )
+        let shadow_sun = if shadows {
+            shadow::sun_direction((time_seconds * 2.0).floor() * 0.5)
         } else {
-            ([Mat4::IDENTITY; shadow::CASCADES], [1.0; 4], [1.0; 4])
+            sun
         };
+        let light_eye = snapshot
+            .as_ref()
+            .map_or(world_eye, |set| set.source_camera.position);
+        let cascades = shadow::RADII
+            .map(|radius| shadows.then(|| shadow::Cascade::new(light_eye, shadow_sun, radius)));
+        let shadow_matrices = cascades.map(|c| c.map_or(Mat4::IDENTITY, |c| c.matrix(anchor_f)));
         let (width, height) = gpu.size();
         // 预览保留原来的「按远裁剪面取比例」的雾；游戏内雾由 LOD 分层决定。
         // S5 远景瓦片启用后，雾延伸到新的粗覆盖半径，避免远瓦片被近景雾完全吞掉。
@@ -305,7 +300,7 @@ impl Renderer {
                 weather.rain,
             ],
             fog: [fog_start, fog_end, 4.0 / visibility, fog_coverage],
-            shadow_splits: shadow::splits(),
+            shadow_splits: shadow::RADII,
             material_flags: [
                 self.settings.parallax as u32,
                 self.settings.surface_shading as u32,
@@ -313,8 +308,8 @@ impl Renderer {
                 0,
             ],
             terrain_seed: [self.terrain_seed, 0, 0, 0],
-            shadow_depth,
-            shadow_texel,
+            shadow_depth: shadow::depth_ranges(shadow_sun),
+            shadow_texel: shadow::world_texels(),
         };
         gpu.queue
             .write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&globals));
@@ -415,10 +410,12 @@ impl Renderer {
         let mut stamp_mask = 0u16;
 
         if shadows && let Some(enhanced) = &self.enhanced {
-            for (index, matrix) in shadow_matrices.iter().enumerate() {
-                if self.shadow_matrix[index] == Some(*matrix) {
-                    continue;
-                }
+            let mut dirty = (0..shadow::CASCADES)
+                .filter(|&i| self.shadow_cache[i] != cascades[i])
+                .peekable();
+            let mut first = true;
+            while let Some(index) = dirty.next() {
+                let matrix = shadow_matrices[index];
                 gpu.queue.write_buffer(
                     &enhanced.cascade_buffers[index],
                     0,
@@ -426,11 +423,22 @@ impl Renderer {
                         view_proj: matrix.to_cols_array_2d(),
                     }),
                 );
-                let writes =
-                    render_stamp(timers, record_gpu, &mut stamp_mask, timing::Span::Shadow);
-                self.draw_shadow_map(&mut encoder, enhanced, index, *matrix, anchor, writes);
+                // One timestamp interval covers all dirty cascades, including skipped layers.
+                let last = dirty.peek().is_none();
+                let writes = timers.filter(|_| record_gpu).and_then(|timer| {
+                    let span = timing::Span::Shadow;
+                    stamp_mask |= span.bit();
+                    match (first, last) {
+                        (true, true) => Some(timer.render_writes(span)),
+                        (true, false) => Some(timer.begin_writes(span)),
+                        (false, true) => Some(timer.end_writes(span)),
+                        _ => None,
+                    }
+                });
+                first = false;
+                self.draw_shadow_map(&mut encoder, enhanced, index, matrix, anchor, writes);
             }
-            self.shadow_matrix = shadow_matrices.map(Some);
+            self.shadow_cache = cascades;
         }
 
         let mut next_live_submission = None;

@@ -1,21 +1,20 @@
 //! 相机附近的太阳深度图。光空间按纹素对齐，减少移动时的阴影抖动。
 //!
-//! 用三级级联覆盖从近景到 LOD 远景：
+//! 用四级级联覆盖从近景到 LOD 远景：
 //! 近处纹素细、能看清单个方块的影子；远处纹素粗，但整片 LOD 地形都有阴影，
 //! 不会在固定半径处突然「影子消失」。级联之间留一段混合带，过渡不用硬切。
 
-use glam::{Mat4, Vec3};
+use glam::{DVec3, Mat4, Vec3};
 
 use super::clock::DAY_CYCLE_SECONDS;
 use crate::units::MAX_WORLD_HEIGHT;
 
-pub const SIZE: u32 = 2048;
-pub const CASCADES: usize = 3;
-/// 每一级覆盖的半径（方块，相机为中心）。最后一级盖到默认视距的大部分，
-/// 更远处由雾接管。
-pub const RADII: [f32; CASCADES] = [112.0, 384.0, 1024.0];
-/// 级联交界处的混合宽度（方块）。
-pub const BLEND: f32 = 24.0;
+pub const SIZE: u32 = 1536;
+pub const CASCADES: usize = 4;
+/// 近景每格 64 个纹素，保留原有的 1024 格远端覆盖。
+pub const RADII: [f32; CASCADES] = [12., 72., 288., 1024.];
+/// 一次平移 16 个纹素，各级分别约为 0.25、1.5、6、21.33 格。
+const SNAP: f64 = 16.;
 /// 沿太阳方向最多追踪多长的投影光线（方块）。默认远景覆盖半径 6144，
 /// 加一档瓦片余量后仍不足以超出这个距离，再远的地形本来就不在渲染集合里。
 pub const MAX_CASTER_REACH: f32 = 8192.0;
@@ -55,11 +54,6 @@ pub fn time_at_elevation(elevation_deg: f32, rising: bool) -> f32 {
         .rem_euclid(DAY_CYCLE_SECONDS)
 }
 
-/// 相机到每级级联边界的距离，写进 shader 做选择与混合。
-pub fn splits() -> [f32; 4] {
-    [RADII[0], RADII[1], RADII[2], BLEND]
-}
-
 /// 阴影 pass 的每级级联矩阵。布局必须和 WGSL 的 CascadeMatrix 一致。
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -96,40 +90,76 @@ fn depth_extents(sun: Vec3, radius: f32) -> (f32, f32) {
 
 /// 每级阴影深度图的完整深度跨度（方块），写入 shader 把世界尺度偏移换算为深度值。
 pub fn depth_ranges(sun: Vec3) -> [f32; 4] {
-    let [near, middle, far] = RADII.map(|radius| depth_extents(sun, radius).1);
-    [near, middle, far, 0.0]
+    RADII.map(|radius| depth_extents(sun, radius).1)
 }
 
 /// 每级贴图的纹素宽度（方块）。横向覆盖半径没有随投影距离放大，近景仍然清晰。
 pub fn world_texels() -> [f32; 4] {
-    let [near, middle, far] = RADII.map(world_texel);
-    [near, middle, far, 0.0]
+    RADII.map(world_texel)
 }
 
 fn light_rotation(sun: Vec3) -> Mat4 {
     glam::camera::rh::view::look_to_mat4(Vec3::ZERO, -sun, Vec3::Y)
 }
 
-pub fn light_matrix(center: Vec3, sun: Vec3, radius: f32) -> Mat4 {
-    let rotation = light_rotation(sun);
-    let texel = world_texel(radius);
-    let light_center = rotation.transform_point3(center);
-    let snapped = Vec3::new(
-        (light_center.x / texel).round() * texel,
-        (light_center.y / texel).round() * texel,
-        light_center.z.round(),
-    );
-    // 光空间 +Z 指向太阳。把近平面对齐到“接收区+最长投影光线”的太阳侧边界，
-    // 这样相机附近的平原也能收到数公里外山体的投影。
-    let (toward_sun, depth) = depth_extents(sun, radius);
-    let view = Mat4::from_translation(-snapped - Vec3::Z * toward_sun) * rotation;
-    glam::camera::rh::proj::directx::orthographic(-radius, radius, -radius, radius, 0.0, depth)
-        * view
+// Cache in absolute light space. Crossing a camera anchor only rebases the sampling matrix.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Cascade {
+    sun: Vec3,
+    radius: f32,
+    center: DVec3,
+}
+
+impl Cascade {
+    pub fn new(eye: Vec3, sun: Vec3, radius: f32) -> Self {
+        let light = light_rotation(sun)
+            .as_dmat4()
+            .transform_point3(eye.as_dvec3());
+        let step = SNAP * f64::from(world_texel(radius));
+        Self {
+            sun,
+            radius,
+            center: (light / step).round() * step,
+        }
+    }
+
+    pub fn matrix(self, anchor: Vec3) -> Mat4 {
+        let rotation = light_rotation(self.sun);
+        let origin = rotation.as_dmat4().transform_point3(anchor.as_dvec3());
+        let local = (self.center - origin).as_vec3();
+        let radius = self.radius;
+        let (toward_sun, depth) = depth_extents(self.sun, radius);
+        let view = Mat4::from_translation(-local - Vec3::Z * toward_sun) * rotation;
+        glam::camera::rh::proj::directx::orthographic(-radius, radius, -radius, radius, 0.0, depth)
+            * view
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn light_matrix(center: Vec3, sun: Vec3, radius: f32) -> Mat4 {
+        Cascade::new(center, sun, radius).matrix(Vec3::ZERO)
+    }
+
+    #[test]
+    fn anchor_changes_rebase_the_same_world_shadow_and_far_layers_move_less() {
+        let sun = sun_direction(7200.);
+        let far = Cascade::new(Vec3::ZERO, sun, RADII[3]);
+        assert_eq!(far, Cascade::new(Vec3::X * 2., sun, RADII[3]));
+        assert_ne!(
+            Cascade::new(Vec3::ZERO, sun, RADII[0]),
+            Cascade::new(Vec3::X * 2., sun, RADII[0])
+        );
+        let eye = Vec3::new(1_000_000., 81., -200_000.);
+        let c = Cascade::new(eye, sun, RADII[0]);
+        let a = c.matrix(eye).project_point3(Vec3::ZERO);
+        let b = c.matrix(eye + Vec3::X).project_point3(-Vec3::X);
+        assert!(a.distance(b) < 1e-5);
+        assert!(world_texels()[0] <= 1. / 64.);
+        assert!(SIZE * SIZE * CASCADES as u32 <= 3 * 2048 * 2048);
+    }
 
     #[test]
     fn sun_ray_uses_same_texel_and_caster_is_closer_to_the_light() {
@@ -138,7 +168,7 @@ mod tests {
         let matrix = light_matrix(receiver, sun, RADII[0]);
         let a = matrix.project_point3(receiver);
         let b = matrix.project_point3(receiver + sun * 150.0);
-        assert!(a.truncate().abs().max_element() <= 2.0 / SIZE as f32 + 0.00001);
+        assert!(a.truncate().abs().max_element() <= SNAP as f32 / SIZE as f32 + 0.00001);
         assert!((a.truncate() - b.truncate()).length() < 0.00001);
         assert!(0.0 < b.z && b.z < a.z && a.z < 1.0);
     }
@@ -158,8 +188,8 @@ mod tests {
                 "caster at {distance} blocks lost: {projected:?}, receiver {center_depth}"
             );
             assert!(
-                projected.x.abs() <= 2.0 / SIZE as f32 + 0.00001
-                    && projected.y.abs() <= 2.0 / SIZE as f32 + 0.00001,
+                projected.x.abs() <= SNAP as f32 / SIZE as f32 + 0.00001
+                    && projected.y.abs() <= SNAP as f32 / SIZE as f32 + 0.00001,
                 "caster at {distance} blocks drifted in light XY: {projected:?}"
             );
         }
@@ -174,12 +204,9 @@ mod tests {
     }
 
     #[test]
-    fn cascades_cover_increasing_areas_and_splits_match_radii() {
+    fn cascades_cover_increasing_areas() {
         let sun = sun_direction(0.0);
         let center = Vec3::new(12.0, 80.0, -5.0);
-        let splits = splits();
-        assert_eq!(&splits[..CASCADES], &RADII);
-        assert!(splits[3] > 0.0);
         let rotation = light_rotation(sun);
         let axis_x = rotation.inverse().transform_vector3(Vec3::X);
         let axis_y = rotation.inverse().transform_vector3(Vec3::Y);

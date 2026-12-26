@@ -6,6 +6,12 @@
 
 ## 2026-12-27
 
+### 收紧近景太阳阴影并按四级光空间网格复用深度图
+
+- 四层 1536²，半径 12/72/288/1024 格。近级每格 64 纹素，深度图 48 降至 36 MiB。每级一次双线性深度比较，法线偏移随纹素变化，混合在有效投影内完成。以绝对光空间格缓存，整数相机锚点变化只重算采样矩阵。GPU 阴影计时覆盖当帧首个至最后一个脏层。几何变化仍使全部级联失效。
+- `minecraft capture --map edge --time 7200 --resolution 800x600 --no-post --wait 3`，`MC_LIGHTING=enhanced`，软件 Vulkan 回退材质。临时固定场景为 32×32 石面，高 6，X=14、Z=14–17 墙高至 9，相机 `[16,9,20,0,-0.65]`。Y=200–350 每行从 X=450 向右测绿色通道 78 到 133 的边缘宽度，中位数 20 降至 2 像素。末轮旧版 32.8 FPS，新着色器首次 24.2、重复 34.7 FPS，仅供离屏验证，未验证独显性能。旧版仅计最后一层阴影，耗时不可直接比较。
+- `cargo test --workspace --offline --locked` 通过 417 项，忽略 36 项。软件 Vulkan 单独运行 `lighting_toggle_restores_classic_sky_and_releases_shadow_maps`、`snapshot_replays_frozen_submission_from_the_observer_camera`、`saved_play_spawn_edit_move_reopen`。`cargo build -p minecraft` 和 `python3 tools/check_docs.py` 通过，未启动窗口。
+
 ### 同款石半砖点击顶面时原格替换为石头
 
 - 检查完整石头与玩家的碰撞，保留侧面相邻放置，复用单格写入。`cargo test --workspace --offline --locked` 通过 416 项，忽略 36 项，覆盖补全、玩家阻挡、侧面和卸载折返。`python3 tools/check_docs.py` 通过。未运行窗口。

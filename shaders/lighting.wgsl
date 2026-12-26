@@ -9,7 +9,7 @@ struct Globals {
     sun_light: vec4<f32>,
     horizon_color: vec4<f32>,
     zenith_color: vec4<f32>,
-    light_view_proj: array<mat4x4<f32>, 3>,
+    light_view_proj: array<mat4x4<f32>, 4>,
     sun: vec4<f32>,
     inv_view_proj: mat4x4<f32>,
     sky_params: vec4<f32>,
@@ -72,53 +72,45 @@ fn sun_visibility(world: vec3<f32>, normal: vec3<f32>, dist: f32) -> f32 {
     if globals.sun.w == 0.0 || dot(normal, globals.sun.xyz) <= 0.0 {
         return 1.0;
     }
-    let s0 = globals.shadow_splits.x;
-    let s1 = globals.shadow_splits.y;
-    let band = max(globals.shadow_splits.w, 0.001);
-    if dist <= s0 - band {
-        return cascade_visibility(world, normal, 0);
+    // Frozen submissions keep the original shadow center even when the observer moves.
+    var d = dist;
+    if globals.snapshot_face_camera.w > 0.5 {
+        d = distance(world, globals.snapshot_face_camera.xyz);
     }
-    if dist <= s0 + band {
-        let t = smoothstep(s0 - band, s0 + band, dist);
-        return mix(cascade_visibility(world, normal, 0), cascade_visibility(world, normal, 1), t);
+    // Use constant layer indices so each path can load one uniform matrix directly.
+    let start = globals.shadow_splits * 0.82;
+    let end = globals.shadow_splits * 0.98;
+    if d >= end.w { return 1.0; }
+    if d <= start.x { return cascade_visibility(world, normal, 0); }
+    if d < end.x {
+        return mix(cascade_visibility(world, normal, 0), cascade_visibility(world, normal, 1),
+                   smoothstep(start.x, end.x, d));
     }
-    if dist <= s1 - band {
-        return cascade_visibility(world, normal, 1);
+    if d <= start.y { return cascade_visibility(world, normal, 1); }
+    if d < end.y {
+        return mix(cascade_visibility(world, normal, 1), cascade_visibility(world, normal, 2),
+                   smoothstep(start.y, end.y, d));
     }
-    if dist <= s1 + band {
-        let t = smoothstep(s1 - band, s1 + band, dist);
-        return mix(cascade_visibility(world, normal, 1), cascade_visibility(world, normal, 2), t);
+    if d <= start.z { return cascade_visibility(world, normal, 2); }
+    if d < end.z {
+        return mix(cascade_visibility(world, normal, 2), cascade_visibility(world, normal, 3),
+                   smoothstep(start.z, end.z, d));
     }
-    // 最远一级在地形边缘淡出，避免「突然没有影子」的硬边。
-    let far = cascade_visibility(world, normal, 2);
-    return mix(far, 1.0, smoothstep(globals.shadow_splits.z * 0.82, globals.shadow_splits.z, dist));
+    return mix(cascade_visibility(world, normal, 3), 1.0, smoothstep(start.w, end.w, d));
 }
 
 fn cascade_visibility(world: vec3<f32>, normal: vec3<f32>, layer: i32) -> f32 {
-    let p = (globals.light_view_proj[layer] * vec4<f32>(world + normal * 0.12, 1.0)).xyz;
-    let edge = max(abs(p.x), abs(p.y));
-    if edge >= 1.0 || p.z <= 0.0 || p.z >= 1.0 {
+    let texel = globals.shadow_texel[layer];
+    let slope = 1.0 - clamp(dot(normal, globals.sun.xyz), 0.0, 1.0);
+    let offset = normal * (texel * (0.25 + 0.75 * slope));
+    let p = (globals.light_view_proj[layer] * vec4<f32>(world + offset, 1.0)).xyz;
+    if any(abs(p.xy) >= vec2<f32>(1.0)) || p.z <= 0.0 || p.z >= 1.0 {
         return 1.0;
     }
     let uv = p.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
-    let texel = 1.0 / vec2<f32>(textureDimensions(shadow_map));
-    // 硬件双线性比较已提供抗锯齿；四点偏移取半纹素，保留干净的软边，
-    // 不再扩大成一大片半影。远处级联的柔和程度由世界纹素宽度自然决定。
-    let radius = texel * 0.5;
-    let ndotl = max(dot(normal, globals.sun.xyz), 0.0);
-    // 低角度日出时深度图要容纳数公里的投影光线，固定归一化偏移会膨胀成几个方块，
-    // 让墙脚和树根附近的影子与物体分离。这里按该级的世界纹素宽度计算偏移，
-    // 再除以实际深度跨度换成比较值；扩大深度范围不会再改变阴影的接合位置。
-    let world_bias = globals.shadow_texel[layer]
-        * (0.45 + 0.55 * (1.0 - ndotl));
-    let depth = p.z - world_bias / max(globals.shadow_depth[layer], 1.0);
-    let visible =
-        textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-radius.x, -radius.y), layer, depth)
-        + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>( radius.x, -radius.y), layer, depth)
-        + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-radius.x,  radius.y), layer, depth)
-        + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>( radius.x,  radius.y), layer, depth);
-    let filtered = visible * 0.25;
-    return mix(filtered, 1.0, smoothstep(0.82, 1.0, edge));
+    let depth = p.z - texel * (0.45 + 0.55 * slope) / globals.shadow_depth[layer];
+    // A single linear comparison already filters the four neighboring depths.
+    return textureSampleCompareLevel(shadow_map, shadow_sampler, uv, layer, depth);
 }
 
 // 天空背景和远景共用同一方向的散射色。晨昏时暖色只沿太阳方位铺在地平线，

@@ -22,8 +22,6 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use glam::Mat4;
-
 use crate::gpu::GpuContext;
 pub(crate) mod frontend;
 use crate::lod::LodLayout;
@@ -251,7 +249,7 @@ impl EnhancedLighting {
         if !settings.enhanced_lighting {
             return None;
         }
-        // 三级级联共用一张深度纹理数组；每级一个渲染视图，绑定用整张数组。
+        // 四级级联共用一张深度纹理数组；每级一个渲染视图，绑定用整张数组。
         let shadow_texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("sun-shadow-map"),
             size: wgpu::Extent3d {
@@ -397,7 +395,7 @@ pub struct Renderer {
     scene_msaa: Option<wgpu::TextureView>,
     depth_view: wgpu::TextureView,
     water_depth: wgpu::BindGroup,
-    shadow_matrix: [Option<Mat4>; shadow::CASCADES],
+    shadow_cache: [Option<shadow::Cascade>; shadow::CASCADES],
     post: post::Post,
     post_enabled: bool,
     capture: Option<CaptureTarget>,
@@ -566,7 +564,7 @@ impl Renderer {
             scene_msaa: create_msaa_color(&gpu.device, width, height),
             depth_view,
             water_depth,
-            shadow_matrix: [None; shadow::CASCADES],
+            shadow_cache: [None; shadow::CASCADES],
             post,
             post_enabled: options.post,
             capture: None,
@@ -661,7 +659,7 @@ impl Renderer {
 
     /// 几何集合变了：下一帧必须重画所有级联。
     fn invalidate_shadows(&mut self) {
-        self.shadow_matrix = [None; shadow::CASCADES];
+        self.shadow_cache = [None; shadow::CASCADES];
     }
 
     /// 切到离屏渲染：之后的帧画进内部纹理，不再碰交换链。
