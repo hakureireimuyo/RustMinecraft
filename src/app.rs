@@ -915,7 +915,7 @@ impl App {
         );
         let status = match command {
             Command::Help => crate::command::HELP.into(),
-            Command::SetBlock(point, id) => match self.world.set_block(point, id) {
+            Command::SetBlock(point, id) => match self.world.set_state(point, id) {
                 Ok(true) => "BLOCK SAVED".into(),
                 Ok(false) => "BLOCK UNCHANGED".into(),
                 Err(error) => {

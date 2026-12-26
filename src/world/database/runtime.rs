@@ -221,6 +221,10 @@ impl World {
     }
 
     pub(crate) fn set_block(&mut self, point: [i32; 3], id: block::BlockId) -> Result<bool> {
+        self.set_state(point, block::StateId::default_for(id).ok_or("未知方块")?)
+    }
+
+    pub(crate) fn set_state(&mut self, point: [i32; 3], id: block::StateId) -> Result<bool> {
         let _timer = crate::runtime_log::EDIT.start();
         let [x, _, z] = point;
         let pos = ChunkPos::from_block(x, z);
@@ -238,7 +242,7 @@ impl World {
         let mut storage = db.storage.lock().map_err(|_| "世界会话锁损坏")?;
         let session = &mut storage.session;
         let mut data = session.load(pos)?.ok_or("活动区块缺失")?;
-        if !data.set(point, id)? {
+        if !data.set_state(point, id)? {
             return Ok(false);
         }
         let columns = [(ChunkPos::local_x(x), ChunkPos::local_z(z))]
@@ -250,7 +254,7 @@ impl World {
         db.mark_changed(pos);
         self.install_slot(pos, ChunkSlot::Full(Box::new(chunk)));
         self.edited.push(pos);
-        log::info!(target: "runtime", "block committed point={point:?} id={id}");
+        log::info!(target: "runtime", "block committed point={point:?} state={}", id.resolve().key);
         Ok(true)
     }
 }
@@ -361,6 +365,36 @@ mod tests {
         let (mut world, _) = open_world()?;
         advance(&mut world, pos);
         assert_eq!(world.block_at(x, y, z), block::LAVENDER);
+        Ok(())
+    }
+
+    #[test]
+    fn commanded_states_survive_reopen_without_changing_material() -> Result<()> {
+        use crate::command::{Command, parse};
+        let dir = Temp::new();
+        let pos = ChunkPos::new(-1, 0);
+        let (mut world, _) = open(&dir.0)?;
+        assert_eq!(world.state_at(-1, 511, 0), None);
+        advance(&mut world, pos);
+        let Command::SetBlock(p, off) = parse("/setblock -1 511 0 GLOWSTONE[LIT=FALSE]")? else {
+            panic!()
+        };
+        let on = block::StateId::from_command("glowstone").unwrap();
+        assert_eq!(on.resolve().key, "glowstone[lit=true]");
+        assert!(world.set_state(p, on)?);
+        assert!(world.set_state(p, off)?);
+        assert!(!world.set_state(p, off)?);
+        assert!(world.set_state([-2, 511, 0], on)?);
+        assert_eq!(world.state_at(-1, 511, 0), Some(off));
+        drop(world);
+        let (mut world, _) = open(&dir.0)?;
+        advance(&mut world, pos);
+        assert_eq!(world.state_at(-1, 511, 0), Some(off));
+        assert_eq!(world.state_at(-2, 511, 0), Some(on));
+        assert_eq!(world.block_at(-1, 511, 0), block::GLOWSTONE);
+        assert_eq!(world.state_at(-1, 512, 0), None);
+        assert!(world.set_block(p, block::GLOWSTONE)?);
+        assert_eq!(world.state_at(-1, 511, 0), Some(on));
         Ok(())
     }
 

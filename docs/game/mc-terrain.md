@@ -25,6 +25,8 @@ minecraft 游戏（渲染、瓦片 LOD、流式加载、缓存）
 
 ## 方块属性
 
+完整体素保存[注册状态](../../crates/mc-terrain/src/block/state.rs)。`World::state_at` 只读取已物化体素或已知空层，预览、未加载和越界返回 `None`。`block_at`、地表列、植被和材质继续使用 `BlockId`。萤石的两种状态共用材质，只有完整段保存开关。详见[方块架构](block-architecture.md)。
+
 [方块表](../../crates/mc-terrain/src/block.rs)按 `BlockId` 查询。`collidable` 表示整格碰撞，行走和滑翔共享[玩家占用检测](../../src/player.rs)。`selectable` 与 `replaceable` 分别声明能否选中、普通放置能否直接覆盖。鼠标选取和放置还没有接入，`/setblock` 仍可直接写入活动区体素。
 
 | 方块 | 碰撞 | 选取 | 可替换 | 阻断视线 | 绘制 |

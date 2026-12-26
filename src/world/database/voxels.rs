@@ -1,6 +1,6 @@
 use super::{Definition, Header, Result};
 use crate::world::{
-    block::{self, BlockId},
+    block::{self, BlockId, StateId},
     chunk::{Chunk, CubeBlocks},
     coords::{ChunkPos, VOXEL_SECTION_SIZE as SIDE},
 };
@@ -65,25 +65,28 @@ impl Voxels {
         ))
     }
     pub(super) fn get(&self, p: [i32; 3]) -> Result<BlockId> {
+        Ok(self.state(p)?.block())
+    }
+    pub(super) fn state(&self, p: [i32; 3]) -> Result<StateId> {
         let (sy, local) = self.local(p)?;
         Ok(match self.cubes.get(&sy) {
-            Some(c) => c.get(SIDE, local)?,
-            None => block::AIR,
+            Some(c) => c.state(SIDE, local)?,
+            None => StateId::AIR,
         })
     }
     pub(super) fn set(&mut self, p: [i32; 3], id: BlockId) -> Result<bool> {
-        if block::id_named(block::info(id).name) != Some(id) {
-            return Err("未知方块".into());
-        }
+        self.set_state(p, StateId::default_for(id).ok_or("未知方块")?)
+    }
+    pub(super) fn set_state(&mut self, p: [i32; 3], id: StateId) -> Result<bool> {
         let (sy, [x, y, z]) = self.local(p)?;
-        let previous = self.get(p)?;
+        let previous = self.state(p)?;
         if previous == id {
             return Ok(false);
         }
         let cube = self
             .cubes
             .entry(sy)
-            .or_insert(CubeBlocks::Uniform(block::AIR));
+            .or_insert(CubeBlocks::Uniform(StateId::AIR));
         if let CubeBlocks::Uniform(old) = cube {
             *cube = CubeBlocks::Dense(vec![*old; SIDE.pow(3)].into_boxed_slice());
         }
@@ -92,8 +95,8 @@ impl Voxels {
         }
         self.dirty.insert(sy);
         // Removing support and its plant is one edit, even across a section boundary.
-        if block::info(previous).collidable
-            && !block::info(id).collidable
+        if block::info(previous.block()).collidable
+            && !block::info(id.block()).collidable
             && (p[1] + 1) < (self.layers * SIDE) as i32
         {
             let above = [p[0], p[1] + 1, p[2]];

@@ -66,15 +66,15 @@ fn cube_blocks_validate_lengths_and_indexes_and_uniform_has_zero_allocation() {
     assert_eq!(uniform.get(16, [16, 0, 0]), Err(ChunkError::IndexOutOfRange));
     assert!(uniform.get(16, [15, 15, 15]).is_ok());
 
-    let mut dense = vec![block::AIR; 16 * 16 * 16];
-    dense[15] = block::GRASS;
+    let mut dense = vec![block::StateId::AIR; 16 * 16 * 16];
+    dense[15] = block::StateId::default_for(block::GRASS).unwrap();
     let dense = CubeBlocks::dense(16, dense.into_boxed_slice()).unwrap();
     assert_eq!(dense.byte_size(), 16 * 16 * 16 * 2);
     assert_eq!(dense.get(16, [15, 0, 0]), Ok(block::GRASS));
     assert_eq!(dense.get(16, [7, 8, 9]), Ok(block::AIR));
     assert!(matches!(dense, CubeBlocks::Dense(_)));
 
-    let too_short = CubeBlocks::Dense(vec![block::AIR; 10].into_boxed_slice());
+    let too_short = CubeBlocks::Dense(vec![block::StateId::AIR; 10].into_boxed_slice());
     assert_eq!(
         too_short.validate(16),
         Err(ChunkError::InvalidDenseLength {
@@ -85,7 +85,7 @@ fn cube_blocks_validate_lengths_and_indexes_and_uniform_has_zero_allocation() {
     assert_eq!(CubeBlocks::dense(0, Box::new([])), Err(ChunkError::InvalidSide(0)));
 
     let uniform_built = CubeBlocks::from_fn(4, |_| block::STONE).unwrap();
-    assert_eq!(uniform_built, CubeBlocks::Uniform(block::STONE));
+    assert_eq!(uniform_built, CubeBlocks::uniform(block::STONE));
     let mixed = CubeBlocks::from_fn(4, |[x, _, _]| if x == 0 { block::AIR } else { block::STONE }).unwrap();
     assert!(matches!(mixed, CubeBlocks::Dense(_)));
     assert_eq!(mixed.get(4, [0, 0, 0]), Ok(block::AIR));
@@ -242,9 +242,18 @@ fn expanded_world_height_tracks_high_sections_without_dense_allocation() {
     assert_eq!(chunk.get(0, 2047, 0), block::AIR);
     assert_eq!(chunk.materialize_all_occupied().unwrap(), 6);
     assert_eq!(chunk.sections().cube_bytes(), 0);
-    assert_eq!(chunk.sections().cube(0).unwrap(), &CubeBlocks::Uniform(block::STONE));
-    assert_eq!(chunk.sections().cube(95).unwrap(), &CubeBlocks::Uniform(block::STONE));
-    assert_eq!(chunk.sections().cube(118).unwrap(), &CubeBlocks::Uniform(block::OAK_LEAVES));
+    assert_eq!(
+        chunk.sections().cube(0).unwrap(),
+        &CubeBlocks::uniform(block::STONE)
+    );
+    assert_eq!(
+        chunk.sections().cube(95).unwrap(),
+        &CubeBlocks::uniform(block::STONE)
+    );
+    assert_eq!(
+        chunk.sections().cube(118).unwrap(),
+        &CubeBlocks::uniform(block::OAK_LEAVES)
+    );
     assert!(chunk.sections().cube(100).is_none());
     assert_eq!(chunk.get(7, 1902, 7), block::OAK_LEAVES);
 }
@@ -260,8 +269,17 @@ fn uniform_and_empty_sections_do_not_allocate_dense_blocks() {
     assert_eq!(stone.sections().occupied_count(), 32);
     assert_eq!(stone.materialize_all_occupied().unwrap(), 32);
     assert_eq!(stone.sections().materialized_count(), 32);
-    assert_eq!(stone.sections().cube_bytes(), 0, "纯石层应是 Uniform，不分配稠密数组");
-    assert!(stone.sections().cube(0).is_some_and(|cube| matches!(cube, CubeBlocks::Uniform(block::STONE))));
+    assert_eq!(
+        stone.sections().cube_bytes(),
+        0,
+        "纯石层应是 Uniform，不分配稠密数组"
+    );
+    assert!(
+        stone
+            .sections()
+            .cube(0)
+            .is_some_and(|cube| *cube == CubeBlocks::uniform(block::STONE))
+    );
     assert_eq!(stone.get(15, 511, 15), block::STONE);
 
     let grass = Chunk::from_surface(make_surface(|_, _| vec![span(0, 66, block::STONE, true)]), DEFAULT_WORLD_HEIGHT);
@@ -311,7 +329,7 @@ fn exact_block(pages: &PageMap, wx: i32, wy: i32, wz: i32) -> BlockId {
 }
 
 fn build_cube_from_pages(side: usize, origin: [i32; 3], pages: &PageMap) -> CubeBlocks {
-    let mut blocks = vec![block::AIR; side * side * side];
+    let mut blocks = vec![block::StateId::AIR; side * side * side];
     let x0 = origin[0];
     let z0 = origin[2];
     let y0 = origin[1] as u16;
@@ -345,7 +363,8 @@ fn build_cube_from_pages(side: usize, origin: [i32; 3], pages: &PageMap) -> Cube
                             (wy as i32 - origin[1]) as usize,
                             (wz - z0) as usize,
                         ];
-                        blocks[(local[1] * side + local[2]) * side + local[0]] = id;
+                        blocks[(local[1] * side + local[2]) * side + local[0]] =
+                            block::StateId::default_for(id).unwrap();
                     }
                 }
             }

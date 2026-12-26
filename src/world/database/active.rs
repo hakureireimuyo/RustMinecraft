@@ -152,7 +152,7 @@ impl ActiveWorld {
                     sy,
                     col.cube(sy)
                         .cloned()
-                        .unwrap_or(CubeBlocks::Uniform(crate::world::block::AIR)),
+                        .unwrap_or(CubeBlocks::uniform(crate::world::block::AIR)),
                 );
                 v.dirty.insert(sy);
             }

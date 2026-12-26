@@ -328,6 +328,17 @@ impl World {
         }
     }
 
+    /// Exact state only. A preview cannot establish even an empty voxel.
+    pub fn state_at(&self, x: i32, y: i32, z: i32) -> Option<block::StateId> {
+        let y = usize::try_from(y).ok()?;
+        let sections = self.chunk(ChunkPos::from_block(x, z))?.sections();
+        let side = sections.side();
+        sections.voxel_state(
+            y / side,
+            [ChunkPos::local_x(x), y % side, ChunkPos::local_z(z)],
+        )
+    }
+
     pub fn chunks(&self) -> impl Iterator<Item = (&ChunkPos, &ChunkSlot)> {
         self.chunks.iter()
     }

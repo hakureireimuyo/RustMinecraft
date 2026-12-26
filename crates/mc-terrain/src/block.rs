@@ -6,6 +6,9 @@
 //! - 属性表可以像数据一样被后续系统读取（光照、碰撞、掉落物），
 //!   而 `match` 会把知识散落在各处。
 //!
+mod state;
+pub use state::{BlockState, StateId};
+
 pub type BlockId = u16;
 
 pub const AIR: BlockId = 0;

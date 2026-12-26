@@ -13,15 +13,17 @@ fn scalar(db: &Connection, sql: &str) -> i64 {
 
 #[test]
 fn palette_roundtrips_and_rejects_invalid_data() -> Result<()> {
-    assert!(section::encode(&CubeBlocks::Uniform(block::AIR))?.is_none());
-    assert!(section::encode(&CubeBlocks::Uniform(u16::MAX)).is_err());
-    let stone = CubeBlocks::Uniform(block::STONE);
+    assert!(section::encode(&CubeBlocks::uniform(block::AIR))?.is_none());
+    let stone = CubeBlocks::uniform(block::STONE);
     assert_eq!(section::decode(&section::encode(&stone)?.unwrap())?, stone);
     for n in [2, 3, 4, 5, 9, block::names().count()] {
         let cube = CubeBlocks::from_fn(16, |[x, y, z]| (((y * 16 + z) * 16 + x) % n) as u16)?;
         let data = section::encode(&cube)?.unwrap();
         assert_eq!(section::decode(&data)?, cube);
-        let header = 8 + block::names().take(n).map(|s| s.len() + 1).sum::<usize>();
+        let header = 8 + block::StateId::all()
+            .take(n)
+            .map(|s| s.resolve().key.len() + 1)
+            .sum::<usize>();
         assert_eq!(data.len(), header + 512 * (n - 1).ilog2() as usize + 512);
         for i in [0, 4, 5, 6, 8, 9, header] {
             let mut bad = data.clone();
@@ -235,5 +237,30 @@ fn sibling_revisions_are_coalesced_and_failed_edits_stay_dirty() -> Result<()> {
     assert_eq!(batch[0].get([0, 0, 0])?, block::SNOW);
     assert!(batch[0].dirty.contains(&0));
     assert!(s.load(B).is_err());
+    Ok(())
+}
+
+#[test]
+fn state_palette_validates_keys_version_and_every_truncation() -> Result<()> {
+    let states: Vec<_> = block::StateId::all().collect();
+    let cube = CubeBlocks::dense(16, states.iter().copied().cycle().take(4096).collect())?;
+    let bytes = section::encode(&cube)?.unwrap();
+    assert_eq!(section::decode(&bytes)?, cube);
+    for len in 0..bytes.len() {
+        assert!(section::decode(&bytes[..len]).is_err());
+    }
+    let mut old = bytes;
+    old[4] = 1;
+    assert!(section::decode(&old).is_err());
+    for key in [
+        "glowstone",
+        "glowstone[lit=false,lit=true]",
+        "stone[lit=true]",
+    ] {
+        let mut data = b"MCVS\x02\0\x01\0".to_vec();
+        data.push(key.len() as u8);
+        data.extend_from_slice(key.as_bytes());
+        assert!(section::decode(&data).is_err());
+    }
     Ok(())
 }

@@ -21,7 +21,7 @@ mod definition;
 mod tests;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const APP: i64 = 0x4d435744;
-const SCHEMA: i64 = 2;
+const SCHEMA: i64 = 3;
 
 #[derive(Debug, Clone, PartialEq)]
 struct Header {
@@ -45,7 +45,7 @@ fn at<T>(path: &Path, f: impl FnOnce() -> Result<T>) -> Result<T> {
 fn read(db: &Connection) -> Result<Header> {
     let pragma = |key| db.pragma_query_value(None, key, |r| r.get::<_, i64>(0));
     if pragma("application_id")? != APP || pragma("user_version")? != SCHEMA {
-        return Err("无法识别世界库或版本".into());
+        return Err("无法识别世界库或版本，请保留原文件并使用新名称创建世界".into());
     }
     db.prepare("SELECT cx,cz,generation,revision,mask FROM chunks LIMIT 0")?;
     db.prepare("SELECT cx,cz,sy,payload,checksum FROM sections LIMIT 0")?;

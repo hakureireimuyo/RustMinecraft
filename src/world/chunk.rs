@@ -1,10 +1,10 @@
 //! 完整区块：命名世界以体素段存档，精确列供网格和地表查询共享。
 //!
-//! `Uniform(BlockId)` 不分配堆内存，空层只记录在已知/非空位图里；
-//! `Dense(Box<[BlockId]>)` 只用于真正需要物化的非均匀区段。
+//! `Uniform(StateId)` 不分配堆内存，空层只记录在已知/非空位图里；
+//! `Dense(Box<[StateId]>)` 只用于真正需要物化的非均匀区段。
 
 use crate::units::VOXEL_SECTION_HEIGHT;
-use crate::world::block::{self, BlockId};
+use crate::world::block::{self, BlockId, StateId};
 use crate::world::coords::{GENERATION_PAGE_X, GENERATION_PAGE_Z};
 use crate::world::surface::SurfaceChunk;
 
@@ -144,16 +144,16 @@ impl BitMask {
 /// 一个立方块区段：均匀块不分配内存，稠密块长度必须等于边长³。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CubeBlocks {
-    Uniform(BlockId),
-    Dense(Box<[BlockId]>),
+    Uniform(StateId),
+    Dense(Box<[StateId]>),
 }
 
 impl CubeBlocks {
     pub fn uniform(block: BlockId) -> Self {
-        Self::Uniform(block)
+        Self::Uniform(StateId::default_for(block).expect("registered block"))
     }
 
-    pub fn dense(side: usize, blocks: Box<[BlockId]>) -> Result<Self, ChunkError> {
+    pub fn dense(side: usize, blocks: Box<[StateId]>) -> Result<Self, ChunkError> {
         let expected = cube_volume(side)?;
         if blocks.len() != expected {
             return Err(ChunkError::InvalidDenseLength {
@@ -166,7 +166,7 @@ impl CubeBlocks {
 
     pub fn from_fn(side: usize, mut sample: impl FnMut([usize; 3]) -> BlockId) -> Result<Self, ChunkError> {
         let volume = cube_volume(side)?;
-        let first = sample([0, 0, 0]);
+        let first = StateId::default_for(sample([0, 0, 0])).expect("registered block");
         let mut blocks = Vec::with_capacity(volume);
         blocks.push(first);
         let mut uniform = true;
@@ -176,7 +176,7 @@ impl CubeBlocks {
                     if (x, y, z) == (0, 0, 0) {
                         continue;
                     }
-                    let id = sample([x, y, z]);
+                    let id = StateId::default_for(sample([x, y, z])).expect("registered block");
                     uniform &= id == first;
                     blocks.push(id);
                 }
@@ -204,6 +204,10 @@ impl CubeBlocks {
 
     #[inline]
     pub fn get(&self, side: usize, local: [usize; 3]) -> Result<BlockId, ChunkError> {
+        self.state(side, local).map(StateId::block)
+    }
+
+    pub fn state(&self, side: usize, local: [usize; 3]) -> Result<StateId, ChunkError> {
         if local[0] >= side || local[1] >= side || local[2] >= side {
             return Err(ChunkError::IndexOutOfRange);
         }
@@ -222,12 +226,12 @@ impl CubeBlocks {
     pub fn byte_size(&self) -> usize {
         match self {
             Self::Uniform(_) => 0,
-            Self::Dense(blocks) => blocks.len() * std::mem::size_of::<BlockId>(),
+            Self::Dense(blocks) => blocks.len() * std::mem::size_of::<StateId>(),
         }
     }
 
     pub fn is_air(&self) -> bool {
-        matches!(self, Self::Uniform(block::AIR))
+        matches!(self, Self::Uniform(StateId::AIR))
     }
 }
 
@@ -339,20 +343,24 @@ impl SectionColumn {
     /// 查询已物化值；未知或非空未物化返回 `None`，由调用方回查精确列。
     #[inline]
     pub fn get(&self, layer: usize, local: [usize; 3]) -> Option<BlockId> {
+        self.voxel_state(layer, local).map(StateId::block)
+    }
+
+    pub fn voxel_state(&self, layer: usize, local: [usize; 3]) -> Option<StateId> {
         let word = BitMask::word_index(layer);
         let bit = 1u64 << BitMask::bit_index(layer);
         if word >= self.known.words.len() || self.known.words[word] & bit == 0 {
             return None;
         }
         if self.occupied.words[word] & bit == 0 {
-            return Some(block::AIR);
+            return Some(StateId::AIR);
         }
         if self.materialized.words[word] & bit == 0 {
             return None;
         }
         let index = self.materialized.count_below(layer);
         let cube = self.cubes.get(index)?;
-        cube.get(self.side, local).ok()
+        cube.state(self.side, local).ok()
     }
 
     pub fn materialize(&mut self, layer: usize, cube: CubeBlocks) -> Result<(), ChunkError> {
@@ -478,14 +486,15 @@ impl Chunk {
                 let y0 = u16::try_from(layer * VOXEL_SECTION_HEIGHT)
                     .map_err(|_| ChunkError::InvalidLayer { layer, layers: self.sections.layers() })?;
                 let y1 = y0.saturating_add(side as u16);
-                let mut blocks = vec![block::AIR; side * side * side];
+                let mut blocks = vec![StateId::AIR; side * side * side];
                 for z in 0..GENERATION_PAGE_Z.min(side) {
                     for x in 0..GENERATION_PAGE_X.min(side) {
                         for (wy, id) in
                             SurfaceChunk::clipped_solid_runs(self.surface.column(x, z), y0, y1)
                         {
                             let local_y = usize::from(wy) - usize::from(y0);
-                            blocks[(local_y * side + z) * side + x] = id;
+                            blocks[(local_y * side + z) * side + x] =
+                                StateId::default_for(id).expect("registered terrain block");
                         }
                     }
                 }
@@ -493,8 +502,8 @@ impl Chunk {
                     if (y0..y1).contains(&plant.y) {
                         let i = (usize::from(plant.y - y0) * side + plant.z as usize) * side
                             + plant.x as usize;
-                        debug_assert_eq!(blocks[i], block::AIR);
-                        blocks[i] = plant.id;
+                        debug_assert_eq!(blocks[i], StateId::AIR);
+                        blocks[i] = StateId::default_for(plant.id).expect("registered plant");
                     }
                 }
                 let first = blocks[0];
@@ -552,7 +561,7 @@ impl Chunk {
                             blocks[(local_y * side + z) * side + x]
                         }
                     };
-                    return block::info(id).is_opaque;
+                    return block::info(id.block()).is_opaque;
                 }
             }
         }
