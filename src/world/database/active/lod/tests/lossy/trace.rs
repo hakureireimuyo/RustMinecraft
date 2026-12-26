@@ -4,6 +4,7 @@ use glam::I64Vec3;
 use std::io::Read;
 use std::process::Child;
 mod intersection;
+mod uv;
 
 type Tri = [Point; 3];
 type Path = Vec<(u32, Tri)>;
@@ -22,7 +23,7 @@ fn reduce(
     mut history: Vec<Path>,
     level: u32,
     helper: &mut Child,
-    before: &mut intersection::Counts,
+    before: Option<&mut intersection::Counts>,
 ) -> Result<(Part, Vec<Path>)> {
     let side = 16 << (level - 2);
     assert_eq!(part.faces.len(), history.len());
@@ -34,19 +35,33 @@ fn reduce(
             .map(|&(t, _)| vec![(1, t)]),
     );
     let (owners, faces): (Vec<_>, Vec<_>) = progressive::split_sources(&part.faces).unzip();
-    intersection::scan(&faces, before, None);
+    if let Some(before) = before {
+        intersection::scan(&faces, before, None);
+    }
     let error = 0.5 * (1 << (level - 2)) as f32;
-    part.faces = progressive::simplify(&faces, error, helper);
+    let mut batches = BTreeMap::<_, Vec<_>>::new();
+    for (owner, (t, id)) in owners.into_iter().zip(faces) {
+        batches
+            .entry(Policy::Shared.group(t, id))
+            .or_default()
+            .push((owner, (t, id)));
+    }
+    part.faces.clear();
     let mut paths = Vec::new();
-    let out = helper.stdout.as_mut().unwrap();
-    for &(t, id) in &part.faces {
-        let mut bytes = [0; 4];
-        out.read_exact(&mut bytes)?;
-        let index = u32::from_le_bytes(bytes) as usize;
-        assert_eq!(faces[index].1, id);
-        let mut path = history[owners[index]].clone();
-        path.push((level, t));
-        paths.push(path);
+    for batch in batches.into_values() {
+        let (owners, faces): (Vec<_>, Vec<_>) = batch.into_iter().unzip();
+        let reduced = progressive::simplify(&faces, error, helper);
+        let out = helper.stdout.as_mut().unwrap();
+        for &(t, id) in &reduced {
+            let mut bytes = [0; 4];
+            out.read_exact(&mut bytes)?;
+            let index = u32::from_le_bytes(bytes) as usize;
+            assert_eq!(faces[index].1, id);
+            let mut path = history[owners[index]].clone();
+            path.push((level, t));
+            paths.push(path);
+        }
+        part.faces.extend(reduced);
     }
     Ok((part, paths))
 }
@@ -54,6 +69,16 @@ fn reduce(
 #[test]
 #[ignore = "requires meshoptimizer 0.20 and liblodtrace.so built by tools/lod_trace.py"]
 fn trace_stair_hits() -> Result<()> {
+    run(false)
+}
+
+#[test]
+#[ignore = "requires meshoptimizer 0.20 and liblodtrace.so built by tools/lod_trace.py"]
+fn trace_terrain_uv() -> Result<()> {
+    run(true)
+}
+
+fn run(terrain: bool) -> Result<()> {
     let mut helper = Command::new("python3")
         .args(["tools/lod_simplify.py", "--trace"])
         .stdin(Stdio::piped())
@@ -63,9 +88,11 @@ fn trace_stair_hits() -> Result<()> {
     let area: Vec<_> = (-4..0)
         .flat_map(|x| (0..4).map(move |z| region(x, z)))
         .collect();
-    let mut a = open(&tmp, &area)?;
+    let mut a = open(&tmp, if terrain { &[] } else { &area })?;
     a.reconcile(&area, state(0.))?;
-    build_stairs(&mut a)?;
+    if !terrain {
+        build_stairs(&mut a)?;
+    }
     a.reconcile(&[], state(1.))?;
     let mut nodes = BTreeMap::new();
     for r in area {
@@ -79,16 +106,28 @@ fn trace_stair_hits() -> Result<()> {
         let side = 16u16 << (level - 2);
         let mut groups = BTreeMap::<_, Vec<_>>::new();
         let mut count = 0;
+        let mut mapping = uv::Stats::default();
         let mut before = intersection::Counts::default();
         let mut after = intersection::Counts::default();
         for ((x, z), (part, paths)) in nodes {
-            let (part, paths) = reduce(part, paths, level, &mut helper, &mut before)?;
+            let (part, paths) = reduce(
+                part,
+                paths,
+                level,
+                &mut helper,
+                (!terrain).then_some(&mut before),
+            )?;
             count += part.faces.len();
+            mapping.measure(&part.faces, &paths);
             if level == 4 {
-                report(&part.faces, &paths, &mut after);
+                if !terrain {
+                    report(&part.faces, &paths, &mut after);
+                }
                 continue;
             }
-            intersection::scan(&part.faces, &mut after, None);
+            if !terrain {
+                intersection::scan(&part.faces, &mut after, None);
+            }
             let offset = [
                 x.rem_euclid(2) as u16 * side,
                 0,
@@ -99,15 +138,20 @@ fn trace_stair_hits() -> Result<()> {
                 .or_default()
                 .push((offset, part, paths));
         }
-        eprintln!("level {level} before {before:?} after {after:?}");
-        assert_eq!(
-            (before.cross, before.coplanar, before.degenerate),
-            (0, 0, 0)
-        );
-        if level < 4 {
-            assert_eq!((after.cross, after.coplanar, after.degenerate), (0, 0, 0));
+        eprintln!("terrain={terrain} LOD {level} triangles={count} {mapping:?}");
+        if terrain {
+            assert_eq!(count, [2069, 674, 225][level as usize - 2]);
+        } else {
+            eprintln!("level {level} before {before:?} after {after:?}");
+            assert_eq!(
+                (before.cross, before.coplanar, before.degenerate),
+                (0, 0, 0)
+            );
+            if level < 4 {
+                assert_eq!((after.cross, after.coplanar, after.degenerate), (0, 0, 0));
+            }
+            assert_eq!(count, [2944, 1888, 1414][level as usize - 2]);
         }
-        assert_eq!(count, [2944, 1888, 1414][level as usize - 2]);
         nodes = groups
             .into_iter()
             .map(|(key, children)| {

@@ -333,7 +333,7 @@ LOD 2 以覆盖区块的内容版本判断是否有效。瓦片用覆盖范围�
 
 ## P4 有损简化与上下表面
 
-[无窗口对照](../../src/world/database/active/lod/tests/lossy.rs)复用上一节的 16 个区块及[原有简化工具](../../tools/lod_simplify.py)。需要 Python 3 和动态库 `libmeshoptimizer.so.2d`（0.20）。运行 `cargo test -p minecraft active::lod::tests::lossy -- --include-ignored --skip trace_stair_hits --nocapture`。游戏构建没有引入这两个依赖。
+[无窗口对照](../../src/world/database/active/lod/tests/lossy.rs)复用上一节的 16 个区块及[原有简化工具](../../tools/lod_simplify.py)。需要 Python 3 和动态库 `libmeshoptimizer.so.2d`（0.20）。运行 `cargo test -p minecraft active::lod::tests::lossy -- --include-ignored --skip trace_stair_hits --skip trace_terrain_uv --nocapture`。游戏构建没有引入这两个依赖。
 
 LOD 2 从数据库原型的区块矩形开始。先保留节点外侧四周的竖直矩形，其他表面按原朝向三角化并在已有顶点处切分轴向长边。父级只拿子级简化三角形和外壁，平移后在共享平面裁掉被遮挡的部分，将剩余的内部面加入本级简化。原始各级无损网格只用于测量。每轮检查三角网格和外壁的编码往返，有损结果尚未写入正式缓存路径。
 
@@ -369,6 +369,21 @@ probe=$(mktemp -d)
 python3 tools/lod_trace.py /path/to/meshoptimizer-0.20/src "$probe"
 LD_LIBRARY_PATH="$probe${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" cargo test -p minecraft lossy::trace -- --include-ignored --nocapture
 ```
+
+### 斜面纹理投影对照
+
+沿用上一节的复测命令。[无窗口 UV 检查](../../src/world/database/active/lod/tests/lossy/trace/uv.rs)在真实地形和双层台阶上复用共同简化组的材质分批。两组都沿用存活面的方块 ID 和最初面编号作为贴图选择依据，只改变铺图方向。一组保持原面投影，另一组参考 [Blender Box 投影](https://docs.blender.org/manual/en/4.4/render/shader_nodes/textures/image.html)，按当前三角形法线绝对值最大的分量取带符号的轴，并列按 X、Y、Z 取首个。复用[方块着色器](../../shaders/chunk.wgsl)六个方向的符号和每格一次的平铺周期，不混合多轴。原始面方向由测试追踪获得，未增加正式缓存字段。
+
+对法线 `n` 和投影轴 `i`，最大线性拉伸为 `|n| / |n[i]|`。分母为零表示 UV 压成线，单独计数。主轴投影的上限为 `√3`。几何零面积面不参与投影。表中斜线分隔的拉伸值依次为原面和主轴的最大有限值。
+
+| 样本 | 三角形 | 几何零面积 | 原面 UV 压成线 | 最大拉伸 | 主轴 UV 不连续边 / 检查边 |
+|---|---:|---:|---:|---:|---:|
+| 地形 LOD 2 | 2069 | 2 | 1 | 3.32 / 1.73 | 101 / 1441 |
+| 地形 LOD 3 | 674 | 1 | 9 | 7.14 / 1.73 | 69 / 494 |
+| 地形 LOD 4 | 225 | 0 | 20 | 14.05 / 1.54 | 16 / 166 |
+| 台阶 LOD 4 | 1414 | 0 | 2 | 4.58 / 1.50 | 96 / 932 |
+
+只检查节点内恰有两个非零面积三角形共享、方块 ID 与原面编号均一致的边。顶点为整数，沿同一方向的 UV 增量相等时全边平铺相位一致。原面投影在这些边上全部连续，主轴投影没有压成线的面。坐标不连续不一定产生可见色差。未采样实际贴图、mip 或光照，未统计跨节点接缝，也未测混合材质覆盖率。下一步可用已有贴图的不同 mip 检查这些边的实际色差，再决定是否需要额外 UV 数据。
 
 ## Rust 原型验证范围
 

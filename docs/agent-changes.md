@@ -6,6 +6,11 @@
 
 ## 2026-12-26
 
+### 对比逐级简化斜面的原面与主轴纹理投影
+
+- [无窗口 UV 对照](game/lod-storage.md#斜面纹理投影对照)复用共同简化分组，检查六向映射、拉伸、UV 退化与共享边连续性。仅修改测试和文档。地形 LOD 4 主轴投影消除了 20 个 UV 压成线的情况，166 条检查边中 16 条相位不连续。
+- 带追踪库运行 `cargo test -p minecraft active::lod::tests::lossy -- --include-ignored --nocapture` 通过 7 项。`cargo test --workspace --offline --locked -j 3` 通过 358 项，忽略 28 项。`python3 tools/check_docs.py` 检查文档链接。
+
 ### 追踪双层台阶的可见石面并独立检查网格自交
 
 - [来源与相交回归](game/lod-storage.md#追踪侧面倾斜与表面自交)记录简化前后存活面编号，对比原库与临时追踪库的索引。16 个俯视石头样本来自 4 个外露侧面。另查出 50 对顶底面交叉和 32 对共面重叠。仅修改无窗口测试、工具与文档。
