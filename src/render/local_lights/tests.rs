@@ -112,10 +112,10 @@ fn torches_add_warm_light_at_midnight_without_sun_shadows() {
     let mut world = flat();
     world.stream(center, 64, 128, 1024, 1024, deadline());
     let camera = Camera::new(Vec3::new(32.5, 9., 38.5), 0., -0.5_f32.atan());
-    let mut sample = |left: &str, right: &str| {
-        for (x, key) in [(31, left), (33, right)] {
+    let mut render = |edits: &[([i32; 3], &str)]| {
+        for &(point, key) in edits {
             world
-                .set_state([x, 6, 32], block::StateId::from_command(key).unwrap())
+                .set_state(point, block::StateId::from_command(key).unwrap())
                 .unwrap();
         }
         let end = deadline();
@@ -143,6 +143,7 @@ fn torches_add_warm_light_at_midnight_without_sun_shadows() {
         let y = ((1. - ndc.y) * 0.5 * H as f32) as u32;
         (ground, pixels[((y * W + x) * 4) as usize])
     };
+    let mut sample = |left: &str, right: &str| render(&[([31, 6, 32], left), ([33, 6, 32], right)]);
     let (dark, _) = sample("air", "air");
     let (one, flame) = sample("torch", "air");
     let (two, _) = sample("torch", "torch");
@@ -155,6 +156,36 @@ fn torches_add_warm_light_at_midnight_without_sun_shadows() {
     );
     assert_eq!(dark, cold);
     assert_eq!(dark, removed);
+
+    // From the ground at x=32.5 to the flame at x=29.5, the segment crosses
+    // x=31 at heights 0.13..0.39. Raising the flame three cells reverses the test.
+    let low = [29, 6, 32];
+    let high = [29, 9, 32];
+    let wall = [31, 6, 32];
+    let (open, _) = render(&[(low, "torch")]);
+    let (blocked, _) = render(&[(wall, "stone")]);
+    let (bottom, _) = render(&[(wall, "stone_slab")]);
+    let (top, _) = render(&[(wall, "stone_slab[half=top]")]);
+    let (restored, _) = render(&[(wall, "air")]);
+    let (high_open, _) = render(&[(low, "air"), (high, "torch")]);
+    let (high_bottom, _) = render(&[(wall, "stone_slab")]);
+    let (high_top, _) = render(&[(wall, "stone_slab[half=top]")]);
+    let (glow, _) = render(&[(high, "air"), (wall, "air"), (low, "glowstone")]);
+    let (glow_blocked, _) = render(&[(wall, "stone")]);
+    assert!(
+        open[0].saturating_sub(blocked[0]) > 5 && top[0].saturating_sub(bottom[0]) > 5,
+        "open={open:?} wall={blocked:?} bottom={bottom:?} top={top:?}"
+    );
+    assert_eq!(restored, open);
+    assert!(
+        high_open[0].saturating_sub(high_top[0]) > 5
+            && high_bottom[0].saturating_sub(high_top[0]) > 5,
+        "open={high_open:?} bottom={high_bottom:?} top={high_top:?}"
+    );
+    assert!(
+        glow[0].saturating_sub(glow_blocked[0]) > 5,
+        "glow={glow:?} wall={glow_blocked:?}"
+    );
 }
 
 #[test]

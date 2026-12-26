@@ -6,6 +6,8 @@ use crate::world::{
 use glam::{IVec3, Vec3};
 use std::collections::HashMap;
 
+mod occlusion;
+
 const SIDE: i32 = VOXEL_SECTION_SIZE as i32;
 const RADIUS: i32 = 2;
 // One extra receiver section on each side covers the current 14/15-block ranges.
@@ -26,10 +28,13 @@ pub(super) struct LocalLights {
     origin: Option<IVec3>,
     pages: HashMap<ChunkPos, Vec<Light>>,
     dirty: bool,
+    occlusion: occlusion::Occlusion,
 }
 
 impl LocalLights {
-    pub(super) const BYTES: u64 = (16 + BINS * 8 + 8 + BINS * LIMIT * size_of::<Light>()) as u64;
+    const MASK_OFFSET: u64 = (16 + BINS * 8 + 8) as u64;
+    pub(super) const BYTES: u64 =
+        Self::MASK_OFFSET + occlusion::BYTES + (BINS * LIMIT * size_of::<Light>()) as u64;
 
     pub(super) fn refresh(&mut self, world: &World, eye: Vec3) {
         let center = eye.floor().as_ivec3().div_euclid(IVec3::splat(SIDE));
@@ -53,6 +58,11 @@ impl LocalLights {
             let old = self.pages.len();
             self.pages.retain(|&p, _| world.chunk(p).is_some());
             self.dirty |= self.pages.len() != old;
+        }
+        if self.pages.is_empty() {
+            self.occlusion = Default::default();
+        } else {
+            self.occlusion.refresh(world, origin);
         }
     }
 
@@ -85,7 +95,14 @@ impl LocalLights {
                             let position = base.as_vec3() + Vec3::from_array(light.position);
                             let energy = Vec3::from_array(light.linear_rgb) * light.intensity;
                             lights.push(Light {
-                                position_range: position.extend(light.range).to_array(),
+                                // A negative range opts out of shadow tracing without growing the GPU record.
+                                position_range: position
+                                    .extend(if light.casts_shadows {
+                                        light.range
+                                    } else {
+                                        -light.range
+                                    })
+                                    .to_array(),
                                 energy_radius: energy.extend(light.source_radius).to_array(),
                             });
                         }
@@ -116,7 +133,7 @@ impl LocalLights {
         for (_, lights) in pages {
             for light in lights {
                 let pos = Vec3::from_slice(&light.position_range);
-                let range = light.position_range[3];
+                let range = light.position_range[3].abs();
                 let lo = cell(pos - range);
                 let hi = cell(pos + range);
                 for y in lo.y..=hi.y {
@@ -153,6 +170,7 @@ impl LocalLights {
     }
 
     pub(super) fn upload(&mut self, queue: &wgpu::Queue, buffer: &wgpu::Buffer) {
+        self.occlusion.upload(queue, buffer, Self::MASK_OFFSET);
         if !std::mem::take(&mut self.dirty) {
             return;
         }
@@ -169,7 +187,7 @@ impl LocalLights {
         queue.write_buffer(buffer, 16, bytemuck::cast_slice(&spans));
         queue.write_buffer(
             buffer,
-            16 + (spans.len() * 8) as u64,
+            Self::MASK_OFFSET + occlusion::BYTES,
             bytemuck::cast_slice(&lights),
         );
     }

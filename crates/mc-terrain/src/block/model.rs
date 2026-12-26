@@ -150,7 +150,7 @@ pub(super) const LIT_GLOWSTONE: Model = Model {
         intensity: 1.0,
         source_radius: 0.5,
         range: 15.0,
-        casts_shadows: false,
+        casts_shadows: true,
     }],
     ..CUBE
 };

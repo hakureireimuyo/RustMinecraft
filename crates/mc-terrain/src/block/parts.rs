@@ -90,7 +90,7 @@ const fn flame(head: Bounds) -> PointLight {
         intensity: 0.93,
         source_radius: 0.1,
         range: 14.,
-        casts_shadows: false,
+        casts_shadows: true,
     }
 }
 
