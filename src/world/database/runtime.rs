@@ -1,4 +1,6 @@
 mod patches;
+#[cfg(test)]
+mod scale;
 use super::{Definition, Result, Session, Voxels, WorldState, surfaces};
 use crate::world::{
     Chunk, ChunkPos, ChunkSlot, GenerationTarget, MapKind, SurfaceChunk, TerrainConfig, World,
@@ -15,6 +17,8 @@ pub(in crate::world) struct Runtime {
     storage: Arc<Mutex<Storage>>,
     region: Arc<Mutex<Region>>,
     leaf_locks: Arc<[Mutex<()>; 32]>,
+    #[cfg(test)]
+    metrics: Arc<scale::Metrics>,
     pub(in crate::world) baked: Option<Arc<crate::world::ChunkStore>>,
 }
 #[derive(Clone)]
@@ -22,6 +26,8 @@ pub(in crate::world) struct ReaderHandle {
     storage: Weak<Mutex<Storage>>,
     region: Arc<Mutex<Region>>,
     leaf_locks: Arc<[Mutex<()>; 32]>,
+    #[cfg(test)]
+    metrics: Arc<scale::Metrics>,
 }
 
 pub(in crate::world) struct CommitHandle(Arc<Mutex<Storage>>);
@@ -46,6 +52,8 @@ impl Runtime {
             storage: Arc::downgrade(&self.storage),
             region: self.region.clone(),
             leaf_locks: self.leaf_locks.clone(),
+            #[cfg(test)]
+            metrics: self.metrics.clone(),
         }
     }
 
@@ -177,6 +185,8 @@ impl World {
             storage: Arc::new(Mutex::new(Storage { session, cache })),
             region: Default::default(),
             leaf_locks: Default::default(),
+            #[cfg(test)]
+            metrics: Default::default(),
             baked,
         };
         let mut world = Self::with_map(config, kind);

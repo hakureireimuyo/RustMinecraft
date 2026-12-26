@@ -142,6 +142,8 @@ pub(super) struct ComputeJob {
 
 impl ComputeJob {
     fn execute(self) -> ComputeResult {
+        #[cfg(test)]
+        let _timer = self.database.as_ref().map(|db| db.time_stream());
         let pos = self.token.pos;
         let stored = self
             .database

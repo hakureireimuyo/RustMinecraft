@@ -98,6 +98,8 @@ enum Outcome {
 
 impl TileJob {
     fn execute(self) -> TileResult {
+        #[cfg(test)]
+        let _timer = self.database.as_ref().map(|db| db.time_tile());
         TileResult {
             token: self.token,
             key: self.key,
@@ -126,6 +128,8 @@ impl TileJob {
         if !complete {
             return Ok(Outcome::Paused(build));
         }
+        #[cfg(test)]
+        let _summary = db.time_summary(build.input.known.is_empty());
         Ok(Outcome::Complete(super::summary_from_input(
             &self.source,
             self.key,

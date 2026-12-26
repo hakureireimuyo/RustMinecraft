@@ -326,6 +326,8 @@ impl ReaderHandle {
         if let Some(bytes) = snapshot.bytes
             && let Ok(leaf) = Leaf::decode(&bytes, snapshot.height)
         {
+            #[cfg(test)]
+            self.metrics.lookup(true, true);
             return Ok(Some(leaf));
         }
         let (live, active) = {
@@ -335,6 +337,8 @@ impl ReaderHandle {
                 region.active.contains(&p),
             )
         };
+        #[cfg(test)]
+        self.metrics.lookup(true, false);
         let leaf = if let Some(surface) = live {
             Leaf::from_surface(&surface)?
         } else {
@@ -361,8 +365,12 @@ impl ReaderHandle {
         if let Some(bytes) = snapshot.bytes
             && let Ok(mesh) = decode(&bytes, snapshot.height)
         {
+            #[cfg(test)]
+            self.metrics.lookup(false, true);
             return Ok(Some(mesh));
         }
+        #[cfg(test)]
+        self.metrics.lookup(false, false);
         build.parents.push(vec![vec![]; N * N]);
         build.pending.push(Task::Merge(k, snapshot.source));
         let depth = k.depth - 1;
