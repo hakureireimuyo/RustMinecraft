@@ -79,6 +79,12 @@ fn trace_terrain_uv() -> Result<()> {
 }
 
 fn run(terrain: bool) -> Result<()> {
+    let lib = crate::texture::MaterialLibrary::load(
+        &block::names().collect::<Vec<_>>(),
+        std::path::Path::new("assets"),
+        None,
+    )?;
+    eprintln!("material report {:?}", lib.report());
     let mut helper = Command::new("python3")
         .args(["tools/lod_simplify.py", "--trace"])
         .stdin(Stdio::piped())
@@ -138,6 +144,8 @@ fn run(terrain: bool) -> Result<()> {
                 .or_default()
                 .push((offset, part, paths));
         }
+        let edges = std::mem::take(&mut mapping.edges);
+        crate::texture::lod_edges::measure(&lib, &edges, &format!("terrain={terrain} LOD {level}"));
         eprintln!("terrain={terrain} LOD {level} triangles={count} {mapping:?}");
         if terrain {
             assert_eq!(count, [2069, 674, 225][level as usize - 2]);

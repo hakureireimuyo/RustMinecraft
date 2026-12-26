@@ -158,3 +158,6 @@ impl MaterialLibrary {
         })
     }
 }
+
+#[cfg(test)]
+pub(crate) mod lod_edges;

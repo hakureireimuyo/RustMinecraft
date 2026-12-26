@@ -6,6 +6,11 @@
 
 ## 2026-12-26
 
+### 测量斜面共享边的分级贴图色差与平均色误差
+
+- [固定 mip 对照](game/lod-storage.md#接缝色差与平均色)按原始面绑定读取本地 SQLite，单列回退与非不透明边。服务器无真实材质库，以细条和宽条验证差异。只改无窗口测试与文档。
+- 带追踪库运行 `cargo test -p minecraft active::lod::tests::lossy -- --include-ignored --nocapture` 通过 7 项。临时宽条纹 SQLite 库下运行 `lossy::trace --include-ignored` 通过 4 项。`cargo test --workspace --offline --locked -j 3` 通过 359 项，忽略 28 项。`python3 tools/check_docs.py` 检查文档链接。
+
 ### 对比逐级简化斜面的原面与主轴纹理投影
 
 - [无窗口 UV 对照](game/lod-storage.md#斜面纹理投影对照)复用共同简化分组，检查六向映射、拉伸、UV 退化与共享边连续性。仅修改测试和文档。地形 LOD 4 主轴投影消除了 20 个 UV 压成线的情况，166 条检查边中 16 条相位不连续。

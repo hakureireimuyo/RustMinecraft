@@ -22,6 +22,7 @@ fn dominant(n: I64Vec3) -> usize {
 
 #[derive(Default, Debug)]
 pub(super) struct Stats {
+    pub(super) edges: Vec<crate::texture::lod_edges::Edge>,
     changed: usize,
     zero_area: usize,
     collapsed: usize,
@@ -74,6 +75,14 @@ impl Stats {
             // With integral endpoints and Repeat, phases agree everywhere on
             // the edge iff both UV increments along the edge are identical.
             let d = (vector(b) - vector(a)).to_array();
+            let delta = [uv(left[1], d), uv(right[1], d)];
+            if delta[0] != delta[1] {
+                self.edges.push(crate::texture::lod_edges::Edge {
+                    block: id,
+                    face: left[0],
+                    delta,
+                });
+            }
             for i in 0..2 {
                 self.seams[i] += usize::from(uv(left[i], d) != uv(right[i], d));
             }
