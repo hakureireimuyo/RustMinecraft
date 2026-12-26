@@ -97,7 +97,7 @@ fn gpu_glass_integrates_only_the_intersected_thickness() {
     use wgpu::BufferUsages as U;
     let glass = buffer(Volume::BYTES, U::STORAGE | U::COPY_DST);
     grid.upload(&gpu.queue, &glass);
-    let bytes = 10 * 16;
+    let bytes = 12 * 16;
     let output = buffer(bytes, U::STORAGE | U::COPY_SRC);
     let readback = buffer(bytes, U::MAP_READ | U::COPY_DST);
     let shader = concat!(
@@ -109,16 +109,19 @@ fn gpu_glass_integrates_only_the_intersected_thickness() {
     let p = vec3<f32>(32.5, 40.0, 32.5);
     let up = vec3<f32>(0, 1, 0);
     let x = vec3<f32>(1, 0, 0);
-    result[0] = vec4<f32>(glass_transmission(p - up, up), 1);
-    result[1] = vec4<f32>(glass_transmission(p + 3.0*up, -up), 1);
-    result[2] = vec4<f32>(glass_transmission(p + up*0.5, -up), 1);
-    result[3] = vec4<f32>(glass_transmission(p + x, up), 1);
-    result[4] = vec4<f32>(glass_transmission(p - x, up), 1);
-    result[5] = vec4<f32>(glass_transmission(p - x*0.5, normalize(up+x)), 1);
-    result[6] = vec4<f32>(glass_transmission(p + 2.0*up, up), 1);
-    result[7] = vec4<f32>(glass_transmission(p + 3.0*x, up), 1);
-    result[8] = vec4<f32>(glass_transmission(p + 3.0*x + up, up), 1);
-    result[9] = vec4<f32>(glass_transmission(p + 2.0*x, up), 1);
+    result[0] = glass_transmission(p - up, up);
+    result[1] = glass_transmission(p + 3.0*up, -up);
+    result[2] = glass_transmission(p + up*0.5, -up);
+    result[3] = glass_transmission(p + x, up);
+    result[4] = glass_transmission(p - x, up);
+    result[5] = glass_transmission(p - x*0.5, normalize(up+x));
+    result[6] = glass_transmission(p + 2.0*up, up);
+    result[7] = glass_transmission(p + 3.0*x, up);
+    result[8] = glass_transmission(p + 3.0*x + up, up);
+    result[9] = glass_transmission(p + 2.0*x, up);
+    result[10] = glass_transmission(p + 2.53*x, up);
+    // Cross the internal corner of four touching glass blocks.
+    result[11] = glass_transmission(p - 0.3*x, normalize(up + 0.8*x));
 }
 "#
     )
@@ -175,7 +178,12 @@ fn gpu_glass_integrates_only_the_intersected_thickness() {
         clear * clear,
         clear,
         Vec3::ONE,
+        clear * clear,
+        (r * g).powf(1.64_f32.sqrt()),
     ];
+    assert_eq!(actual[7][3], 0.0);
+    assert_eq!(actual[10][3], 1.0);
+    assert_eq!(actual[11][3], 0.0);
     for (i, expected) in expected.into_iter().enumerate() {
         let value = Vec3::from_slice(&actual[i]);
         assert!(
@@ -194,7 +202,9 @@ fn stained_glass_filters_sunlight_on_the_ground_and_removal_restores_it() {
         settings::{Air, Settings},
         texture::MaterialLibrary,
     };
-    let mut gpu = crate::gpu::GpuContext::headless(160, 90);
+    const WIDTH: u32 = 800;
+    const HEIGHT: u32 = 450;
+    let mut gpu = crate::gpu::GpuContext::headless(WIDTH, HEIGHT);
     let settings = Settings {
         enhanced_lighting: true,
         atmosphere: Air::Clear,
@@ -213,18 +223,16 @@ fn stained_glass_filters_sunlight_on_the_ground_and_removal_restores_it() {
         &settings,
         RendererOptions {
             greedy: true,
-            post: false,
+            post: true,
             terrain_seed: 42,
             show_clouds: false,
         },
     );
-    renderer.enable_capture(&gpu, 160, 90);
-    renderer.set_time(21600.);
+    renderer.enable_capture(&gpu, WIDTH, HEIGHT);
     renderer.freeze_time(true);
-    let camera = Camera::new(Vec3::new(32.5, 8., 36.5), 0., -0.5_f32.atan());
     let center = ChunkPos::new(2, 2);
     let mut world = flat();
-    let refined = world.stream(
+    world.stream(
         center,
         64,
         128,
@@ -232,38 +240,64 @@ fn stained_glass_filters_sunlight_on_the_ground_and_removal_restores_it() {
         1024,
         Instant::now() + Duration::from_secs(10),
     );
-    renderer.update(&gpu, &world, &refined, center, 64, 64, 128);
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !renderer
-        .clusters
-        .values()
-        .flatten()
-        .any(|m| m.origin == [0; 3])
-    {
-        assert!(Instant::now() < deadline);
-        std::thread::sleep(Duration::from_millis(5));
-        renderer.update(&gpu, &world, &[], center, 64, 64, 128);
-    }
-    // Keep the receiver mesh fixed. The glass is above the camera, outside its view.
-    let mut sample = |id| {
-        world.set_block([32, 10, 32], id).unwrap();
+    // Aim at the projected centre and wait for the edited glass mesh, including its removal.
+    let mut sample = |id, time| {
+        renderer.set_time(time);
+        let sun = crate::render::shadow::sun_direction(time);
+        let receiver = Vec3::new(32.5, 8.5, 32.5) - sun * (2.5 / sun.y);
+        let camera = Camera::new(receiver + Vec3::new(0., 2., 7.), 0., -(2.0_f32 / 7.).atan());
+        world.set_block([32, 8, 32], id).unwrap();
         renderer.update_environment(&world, camera.position);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let refined = world.stream(center, 64, 128, 1024, 1024, deadline);
+        renderer.update(&gpu, &world, &refined, center, 64, 64, 128);
+        while !renderer
+            .clusters
+            .values()
+            .flatten()
+            .any(|m| m.origin == [0; 3])
+        {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+            renderer.update(&gpu, &world, &[], center, 64, 64, 128);
+        }
+        let mesh = renderer
+            .clusters
+            .values()
+            .flatten()
+            .find(|m| m.origin == [0; 3])
+            .unwrap();
+        assert_eq!(mesh.mesh.translucent_count > 0, id != block::AIR);
         renderer.render(&mut gpu, &camera, crate::ui::UiFrame::default());
         let (_, _, pixels) = renderer.read_capture(&gpu).unwrap();
-        let i = (45 * 160 + 80) * 4;
-        [pixels[i], pixels[i + 1], pixels[i + 2]]
+        let pixel = |point| {
+            let ndc = camera
+                .view_proj(WIDTH as f32 / HEIGHT as f32)
+                .project_point3(point);
+            let x = ((ndc.x + 1.) * 0.5 * WIDTH as f32) as u32;
+            let y = ((1. - ndc.y) * 0.5 * HEIGHT as f32) as u32;
+            let i = ((y * WIDTH + x) * 4) as usize;
+            [pixels[i], pixels[i + 1], pixels[i + 2]]
+        };
+        let rim = Vec3::new(32.03, 9., 32.5) - sun * (3. / sun.y);
+        (pixel(receiver), pixel(rim))
     };
-    let air = sample(block::AIR);
-    let clear = sample(block::GLASS);
-    assert!(
-        (0..3).all(|i| clear[i] < air[i]),
-        "air={air:?} clear={clear:?}"
-    );
-    let red = sample(block::RED_STAINED_GLASS);
-    let blue = sample(block::BLUE_STAINED_GLASS);
-    assert!(
-        red[0] > blue[0] && red[2] < blue[2] && red[1] < clear[1],
-        "clear={clear:?} red={red:?} blue={blue:?}"
-    );
-    assert_eq!(sample(block::AIR), air);
+    for time in [21600., crate::render::time_at_elevation(35., true)] {
+        let (air, lit_rim) = sample(block::AIR, time);
+        let (clear, rim) = sample(block::GLASS, time);
+        let center_drop = air[1].saturating_sub(clear[1]);
+        let rim_drop = lit_rim[1].saturating_sub(rim[1]);
+        // A one-code-value change is measurable but practically invisible after tone mapping.
+        assert!(
+            center_drop >= 10 && rim_drop >= center_drop.saturating_add(20),
+            "time={time} air={air:?} clear={clear:?} lit_rim={lit_rim:?} rim={rim:?}"
+        );
+        let (red, _) = sample(block::RED_STAINED_GLASS, time);
+        let (blue, _) = sample(block::BLUE_STAINED_GLASS, time);
+        assert!(
+            red[0] > blue[0] && red[2] < blue[2] && red[1] < air[1],
+            "clear={clear:?} red={red:?} blue={blue:?}"
+        );
+        assert_eq!(sample(block::AIR, time), (air, lit_rim));
+    }
 }

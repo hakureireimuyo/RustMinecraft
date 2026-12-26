@@ -216,11 +216,12 @@ fn shade_textured_surface(in: VertexOutput, alpha_blend: bool) -> vec4<f32> {
     if normal_changed {
         sun_light = direct_light(surface_normal);
     }
-    if visibility < 1.0 || normal_changed {
-        sky_light = ambient_light(surface_normal, visibility);
+    let transmission = sun_filter(in.world_pos, in.normal, visibility);
+    let fill_visibility = glass_fill_visibility(visibility, transmission);
+    if fill_visibility < 1.0 || normal_changed {
+        sky_light = ambient_light(surface_normal, fill_visibility);
     }
     let ambient = sky_light * (1.0 - 0.68 * occlusion) * material_ao;
-    let transmission = sun_filter(in.world_pos, in.normal, visibility);
     let direct = sun_light * (1.0 - 0.32 * occlusion) * visibility * transmission;
     let diffuse = albedo * (ambient + direct);
     var lit_color = diffuse;
