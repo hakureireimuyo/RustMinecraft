@@ -570,3 +570,5 @@ fn snapshot_build_matches_direct_mesh_build() {
         assert_eq!(vertices(&direct), vertices(&copied));
     }
 }
+
+mod lod_projection;

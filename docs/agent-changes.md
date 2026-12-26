@@ -6,6 +6,11 @@
 
 ## 2026-12-26
 
+### 对比三维远景的投影选层和顶点颜色误差
+
+- [三维表面对照](game/lod-storage.md#三维表面取色对照)覆盖生成地形、桥、空心建筑、悬空平台和拟合斜坡。记录六向投影的错层、漏采与材质表达成本。仅新增测试和研究记录。
+- `cargo test -p minecraft lod_projection -- --nocapture` 通过 3 项。`cargo test --workspace --offline --locked -j 3` 通过 318 项，忽略 23 项。`python3 tools/check_docs.py` 检查链接。
+
 ### 对比远景逐面材质、烘焙底色和混合表示
 
 - [远景表面材质实验](game/lod-storage.md#远景表面材质实验)新增可复测的 CPU 夹具，比较五种不透明平面在四级采样下的三角形数、估算字节和颜色误差。没有改变存档、运行时和依赖。
