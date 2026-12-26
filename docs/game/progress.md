@@ -9,7 +9,7 @@
 | 主题 | 已落地 | 待办与依据 |
 | --- | --- | --- |
 | 世界持久化 | 当前仍使用 `.world`、`state.bin` 和区域缓存 | [设计提案](persistence.md) 已整理，待验证故障恢复和离线转换 |
-| 逐级 LOD | [Rust 内存原型](lod-storage.md#rust-原型验证范围)验证按需逐级聚合、混合来源和修改后的缓存复用 | [逐级网格实验](lod-storage.md#网格对照实验)已测锁边代价，[材质实验](lod-storage.md#远景表面材质实验)对比逐面与烘焙，[三维对照](lod-storage.md#三维表面取色对照)已检查错层和颜色误差，[折叠实验](lod-storage.md#折叠来源与边界预算)已测来源和锁边下限，待验证共享边简化与跨级拼接 |
+| 逐级 LOD | [Rust 内存原型](lod-storage.md#rust-原型验证范围)验证按需逐级聚合、混合来源和修改后的缓存复用 | [逐级网格实验](lod-storage.md#网格对照实验)已测锁边代价，[材质实验](lod-storage.md#远景表面材质实验)对比逐面与烘焙，[三维对照](lod-storage.md#三维表面取色对照)已检查错层和颜色误差，[折叠实验](lod-storage.md#折叠来源与边界预算)已测来源和锁边下限，[边界实验](lod-storage.md#逐级边界和跨级过渡带)已测逐级轮廓与独立过渡带，待接入实际网格 |
 | 地形生成 | [生成库](mc-terrain.md)按地貌归集精细与简化规则，水域先塑形再填水 | 粗格点漏采与摘要层数仍限制远景覆盖。回归范围见[提交台账](../agent-changes.md) |
 | 天空与云层 | [增强天空](cloud-system.md)绘制二维远云。已移除停用的近景云和云影 | 按固定机位复核天气与光照。云类分布见[候选方向](future.md#天气与云系) |
 | 自然地形 | 六个群系独立调参，已新增干草原与独立 `dry_grass` 方块材质。已删除群系专用纹理调色。新增 `--biome` / `MC_BIOME` 单群系调试参数与存档版本 3 | 验证干草原的画面与边界。[设计与资料](biomes.md) · [两轮实测](../history/refactor/results/biome-results.md) · [早期地貌](../history/refactor/results/terrain-history.md) |

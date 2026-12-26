@@ -6,6 +6,11 @@
 
 ## 2026-12-26
 
+### 验证相邻区块独立简化边界和跨级过渡带
+
+- [边界实验](game/lod-storage.md#逐级边界和跨级过渡带)用 16 个区块检查角点释放、三轮轮廓一致性和过渡带边配对，增加薄层交叉反例。仅改测试和文档，未改存档或运行时。
+- `cargo test -p minecraft lod_seams -- --nocapture` 通过 4 项。`cargo test --workspace --offline --locked -j 3` 通过 323 项，忽略 23 项。`python3 tools/check_docs.py` 检查链接。
+
 ### 验证贪心网格切边、折叠来源与远景边界预算
 
 - [几何实验](game/lod-storage.md#折叠来源与边界预算)记录临时 meshoptimizer 探针结果，新增真实地形切边回归，检查跨区块分点、面积及朝向。未改运行时和存档。

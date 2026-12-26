@@ -573,3 +573,4 @@ fn snapshot_build_matches_direct_mesh_build() {
 
 mod lod_projection;
 mod lod_edges;
+mod lod_seams;
