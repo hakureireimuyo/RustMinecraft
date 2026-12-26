@@ -6,6 +6,11 @@
 
 ## 2026-12-26
 
+### 提出世界身份、进度与缓存分离的持久化设计
+
+- [持久化设计提案](game/persistence.md)、文档导航和当前进度。整理现有同名覆盖、临时游玩、读档失败的风险，提出按世界事务保存、故障恢复和离线转换方案。未改变运行时或迁移现有文件。
+- 临时 SQLite 库实验验证写入进程在提交前退出后可读取原记录，同名重建后旧身份条件更新影响零行。`python3 tools/check_docs.py` 通过。
+
 ### 用 SQLite 一致快照校验和打包材质库
 
 - `tools/package_release.py`、`tools/test_package_release.py`、`docs/game/materials.md`。只读备份各源库，将已提交的 WAL 数据纳入快照，校验后打包同一文件。校验失败时保留已有 ZIP。
