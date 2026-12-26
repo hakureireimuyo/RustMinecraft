@@ -2,6 +2,8 @@
 
 **局部设计** · [文档导航](../README.md)
 
+世界光源和光学属性的归属见[方块状态、模型与光照](block-architecture.md)。
+
 游戏默认在 `assets/pbr/materials.sqlite` 查找本地材质资源库（代码仓库不携带任何 `.sqlite` 数据库、`.blend` 工程或 `.zip` 打包文件；材质数据仅在本地制作期生成，并在构建发行版时随压缩包分发）。[资源定位器](../../src/assets.rs)统一从 `assets/` 查找场景（`assets/scenes/`）和材质（`assets/pbr/`）。无本地材质库、未绑定或解码失败的面使用无高度回退材质，着色器按方块 ID 显示纯色。
 
 程序和外部绘制插件唯一共享的方块标识是**稳定字符串方块 ID**，例如 `grass` 或干草原的 `dry_grass`。它来自[方块注册表](../../src/world/block.rs)，不是内部整数、文件名、材质名或 GPU 层号。`dry_grass` 未绑定时按顶面/侧面显示不同的纯色回退。
