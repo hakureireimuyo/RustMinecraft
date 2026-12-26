@@ -291,7 +291,7 @@ impl ReaderHandle {
         let db = owner.lock().map_err(|_| "世界会话锁损坏")?;
         f(&db)
     }
-    fn resolve(&self, k: Node) -> Result<Vec<Patch>> {
+    fn visit(&self, k: Node, build: &mut TileBuild) -> Result<Option<Vec<Patch>>> {
         let snapshot = self.access(|db| {
             let Some(s) = db.source(k)? else {
                 return Ok(None);
@@ -300,34 +300,41 @@ impl ReaderHandle {
             Ok(Some((s, db.session.header.definition.layers() * N, cached)))
         })?;
         let Some((s, height, cached)) = snapshot else {
-            return Ok(vec![]);
+            return Ok(Some(vec![]));
         };
         if let Some((bytes, crc)) = cached
             && crc == checksum(k, s, &bytes)
             && let Ok(mesh) = decode(&bytes, height)
         {
-            return Ok(mesh);
+            return Ok(Some(mesh));
         }
-        let mesh = if k.depth == 0 {
-            let voxels = self
-                .access(|db| db.session.load(k.p))?
-                .ok_or("表面来源缺失")?;
-            extract(voxels.into_chunk(None)?.surface())
-        } else {
-            let mut grid = vec![vec![]; N * N];
-            let depth = k.depth - 1;
-            for dz in 0..2 {
-                for dx in 0..2 {
-                    let p = ChunkPos::new(
-                        k.p.x + ((dx as i32) << depth),
-                        k.p.z + ((dz as i32) << depth),
-                    );
-                    reduce(&mut grid, &self.resolve(Node { p, depth })?, dx, dz);
-                }
-            }
-            merge(grid)
-        };
-        let bytes = encode(&mesh)?;
+        if k.depth == 0 {
+            let mesh = self.extract_saved(k.p)?;
+            self.store(k, s, &mesh)?;
+            return Ok(Some(mesh));
+        }
+        build.parents.push(vec![vec![]; N * N]);
+        build.pending.push(Task::Merge(k, s));
+        let depth = k.depth - 1;
+        for child in (0..4).rev() {
+            let p = ChunkPos::new(
+                k.p.x + ((child % 2) << depth),
+                k.p.z + ((child / 2) << depth),
+            );
+            build.pending.push(Task::Visit(Node { p, depth }));
+        }
+        Ok(None)
+    }
+
+    fn extract_saved(&self, p: ChunkPos) -> Result<Vec<Patch>> {
+        let v = self
+            .access(|db| db.session.load(p))?
+            .ok_or("表面来源缺失")?;
+        Ok(extract(v.into_chunk(None)?.surface()))
+    }
+
+    fn store(&self, k: Node, s: Source, mesh: &[Patch]) -> Result<()> {
+        let bytes = encode(mesh)?;
         let crc = checksum(k, s, &bytes);
         self.access(|db| {
             if db.source(k)? == Some(s)
@@ -342,14 +349,14 @@ impl ReaderHandle {
                 log::warn!("表面网格缓存写入失败: {e}");
             }
             Ok(())
-        })?;
-        Ok(mesh)
+        })
     }
-    pub(in crate::world) fn tile(&self, key: TileKey) -> Result<TileInput> {
+
+    pub(in crate::world) fn plan_tile(&self, key: TileKey) -> Result<TileBuild> {
         let positions = self.access(|db| db.samples(key))?;
-        let mut input = TileInput::default();
+        let mut build = TileBuild::default();
         if positions.is_empty() {
-            return Ok(input);
+            return Ok(build);
         }
         let depth = u32::from(key.level.saturating_sub(1));
         let [ox, oz] = key.origin();
@@ -365,24 +372,12 @@ impl ReaderHandle {
                 }
             }
         }
-        let live: HashMap<_, _> = positions
-            .iter()
-            .filter_map(|p| region.live.get(p).map(|s| (*p, s.clone())))
-            .collect();
         drop(region);
         let mut visited = HashSet::new();
         for p in positions {
-            input.known.insert(p);
-            if let Some(surface) = live.get(&p) {
-                input.project(key, Node::at(p, 0), extract(surface));
-                continue;
-            }
-            // The chunk can still be in flight when the parent tile is requested.
+            build.input.known.insert(p);
             if active.contains(&Node::at(p, 0)) {
-                let v = self
-                    .access(|db| db.session.load(p))?
-                    .ok_or("活动区体素缺失")?;
-                input.project(key, Node::at(p, 0), extract(v.into_chunk(None)?.surface()));
+                build.pending.push(Task::Live(p));
                 continue;
             }
             // Shared edges need one line, never build an adjacent subtree for that line.
@@ -415,10 +410,82 @@ impl ReaderHandle {
                 break k;
             };
             if visited.insert(k) {
-                input.project(key, k, self.resolve(k)?);
+                build.pending.push(Task::Visit(k));
             }
         }
-        Ok(input)
+        build.pending.reverse();
+        Ok(build)
+    }
+
+    pub(in crate::world) fn tile(&self, key: TileKey) -> Result<TileInput> {
+        let mut build = self.plan_tile(key)?;
+        while !build.advance(self, key, usize::MAX, || false)? {}
+        Ok(build.input)
+    }
+}
+
+// A depth-first traversal holds one partly reduced grid per ancestor. No session
+// lock, connection or live chunk is retained while waiting for another frame.
+enum Task {
+    Live(ChunkPos),
+    Visit(Node),
+    Merge(Node, Source),
+}
+
+#[derive(Default)]
+pub(in crate::world) struct TileBuild {
+    pending: Vec<Task>,
+    parents: Vec<Grid>,
+    pub input: TileInput,
+}
+
+impl TileBuild {
+    pub(in crate::world) fn advance(
+        &mut self,
+        db: &ReaderHandle,
+        key: TileKey,
+        limit: usize,
+        mut should_yield: impl FnMut() -> bool,
+    ) -> Result<bool> {
+        for _ in 0..limit {
+            let Some(task) = self.pending.pop() else {
+                return Ok(true);
+            };
+            let result = match task {
+                Task::Live(p) => {
+                    let live = db
+                        .region
+                        .lock()
+                        .map_err(|_| "活动区锁损坏")?
+                        .live
+                        .get(&p)
+                        .cloned();
+                    let mesh = match live {
+                        Some(surface) => extract(&surface),
+                        None => db.extract_saved(p)?,
+                    };
+                    Some((Node::at(p, 0), mesh))
+                }
+                Task::Visit(k) => db.visit(k, self)?.map(|mesh| (k, mesh)),
+                Task::Merge(k, source) => {
+                    let mesh = merge(self.parents.pop().expect("父网格与合并任务成对创建"));
+                    db.store(k, source, &mesh)?;
+                    Some((k, mesh))
+                }
+            };
+            if let Some((k, mesh)) = result {
+                if let Some(grid) = self.parents.last_mut() {
+                    let quadrant = |v: i32| ((v >> k.depth) & 1) as usize;
+                    reduce(grid, &mesh, quadrant(k.p.x), quadrant(k.p.z));
+                } else {
+                    self.input.project(key, k, mesh);
+                }
+            }
+            if should_yield() {
+                break;
+            }
+        }
+        Ok(self.pending.is_empty())
     }
 }
 

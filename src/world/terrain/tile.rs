@@ -436,13 +436,21 @@ pub(in crate::world) fn saved_summary(
     key: TileKey,
     db: Option<&crate::world::database::ReaderHandle>,
 ) -> Result<TileSummary, String> {
-    use crate::world::TerrainSource;
     let Some(db) = db else {
         return Ok(source.tile_summary(key));
     };
     let pages = db.tile(key).map_err(|e| e.to_string())?;
+    Ok(summary_from_input(source, key, pages))
+}
+
+fn summary_from_input(
+    source: &crate::world::TerrainSource,
+    key: TileKey,
+    pages: crate::world::database::TileInput,
+) -> TileSummary {
+    use crate::world::TerrainSource;
     if pages.known.is_empty() {
-        return Ok(source.tile_summary(key));
+        return source.tile_summary(key);
     }
     let mut summary = match source {
         TerrainSource::Generated { terrain, .. } => {
@@ -476,7 +484,7 @@ pub(in crate::world) fn saved_summary(
         ),
     };
     summary.patches = pages.patches;
-    Ok(summary)
+    summary
 }
 
 struct GeneratedSampler<'a> {

@@ -2,11 +2,13 @@
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::lod::{focal_px, tile_level_for_distance};
+use crate::world::database::TileBuild;
 use crate::world::source::TerrainSource;
 
 use super::{
@@ -15,6 +17,11 @@ use super::{
 };
 
 pub const TILE_RESERVE_BYTES: usize = 8 * 1024;
+// A saved tile retains probe samples, projected faces and partial parent grids between slices.
+const BUILD_RESERVE_BYTES: usize = 512 * 1024;
+const MAX_RUNNING_SLICES: usize = 2;
+const SLICE_STEPS: usize = 32;
+const SLICE_TIME: Duration = Duration::from_millis(3);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TileIdentity {
@@ -55,6 +62,7 @@ struct TileToken {
 }
 
 struct Active {
+    cancelled: Arc<AtomicBool>,
     token: TileToken,
     reserved_bytes: usize,
 }
@@ -68,6 +76,8 @@ struct ReadyKey {
 }
 
 pub(super) struct TileJob {
+    build: Option<Box<TileBuild>>,
+    cancelled: Arc<AtomicBool>,
     database: Option<crate::world::database::ReaderHandle>,
     token: TileToken,
     key: TileKey,
@@ -77,7 +87,13 @@ pub(super) struct TileJob {
 pub(super) struct TileResult {
     token: TileToken,
     key: TileKey,
-    summary: Result<TileSummary, String>,
+    outcome: Result<Outcome, String>,
+}
+
+enum Outcome {
+    Paused(Box<TileBuild>),
+    Complete(TileSummary),
+    Cancelled,
 }
 
 impl TileJob {
@@ -85,8 +101,36 @@ impl TileJob {
         TileResult {
             token: self.token,
             key: self.key,
-            summary: super::saved_summary(&self.source, self.key, self.database.as_ref()),
+            outcome: self.run().map_err(|e| e.to_string()),
         }
+    }
+
+    fn run(self) -> Result<Outcome, Box<dyn std::error::Error>> {
+        if self.cancelled.load(Ordering::Relaxed) {
+            return Ok(Outcome::Cancelled);
+        }
+        let Some(db) = &self.database else {
+            return Ok(Outcome::Complete(self.source.tile_summary(self.key)));
+        };
+        let deadline = Instant::now() + SLICE_TIME;
+        let mut build = match self.build {
+            Some(build) => build,
+            None => Box::new(db.plan_tile(self.key)?),
+        };
+        let complete = build.advance(db, self.key, SLICE_STEPS, || {
+            self.cancelled.load(Ordering::Relaxed) || Instant::now() >= deadline
+        })?;
+        if self.cancelled.load(Ordering::Relaxed) {
+            return Ok(Outcome::Cancelled);
+        }
+        if !complete {
+            return Ok(Outcome::Paused(build));
+        }
+        Ok(Outcome::Complete(super::summary_from_input(
+            &self.source,
+            self.key,
+            build.input,
+        )))
     }
 }
 
@@ -123,6 +167,8 @@ pub struct TileScheduler {
     ready: BinaryHeap<Reverse<ReadyKey>>,
     queued: HashSet<TileKey>,
     active: HashMap<TileKey, Active>,
+    paused: VecDeque<(TileKey, Box<TileBuild>)>,
+    prefer_resume: bool,
     // 已离开视野的任务仍持有工作线程和结果内存，收到完成通知后才能释放预算。
     retiring: HashMap<u64, usize>,
     reserved_bytes: usize,
@@ -160,6 +206,8 @@ impl TileScheduler {
             ready: BinaryHeap::new(),
             queued: HashSet::new(),
             active: HashMap::new(),
+            paused: VecDeque::new(),
+            prefer_resume: false,
             retiring: HashMap::new(),
             reserved_bytes: 0,
             max_reserved_bytes_seen: 0,
@@ -346,6 +394,21 @@ impl TileScheduler {
         self.refreshed.get(&key).is_some_and(|&r| r > revision)
     }
 
+    fn retire(&mut self, key: TileKey) -> bool {
+        let Some(active) = self.active.remove(&key) else {
+            return false;
+        };
+        if let Some(i) = self.paused.iter().position(|(k, _)| *k == key) {
+            self.paused.remove(i);
+            self.reserved_bytes -= active.reserved_bytes;
+        } else {
+            active.cancelled.store(true, Ordering::Relaxed);
+            self.retiring
+                .insert(active.token.task_id, active.reserved_bytes);
+        }
+        true
+    }
+
     pub(in crate::world) fn invalidate_chunk(&mut self, p: crate::world::ChunkPos) {
         let (x, z) = p.origin();
         // A sample on a shared edge belongs to both adjacent tiles.
@@ -358,13 +421,10 @@ impl TileScheduler {
                     if stale {
                         self.stale.insert(key);
                     }
-                    let active = self.active.remove(&key);
-                    if stale || active.is_some() {
+                    let active = self.retire(key);
+                    if stale || active {
                         self.needs_reconcile = self.config.is_some();
                         self.selection_revision = self.selection_revision.wrapping_add(1);
-                    }
-                    if let Some(job) = active {
-                        self.retiring.insert(job.token.task_id, job.reserved_bytes);
                     }
                 }
             }
@@ -376,9 +436,8 @@ impl TileScheduler {
         self.requested.clear();
         self.ready.clear();
         self.queued.clear();
-        for (_, active) in self.active.drain() {
-            self.retiring
-                .insert(active.token.task_id, active.reserved_bytes);
+        for key in self.active.keys().copied().collect::<Vec<_>>() {
+            self.retire(key);
         }
         for job in self.manual_jobs.drain(..) {
             if let Some(bytes) = self.retiring.remove(&job.token.task_id) {
@@ -427,10 +486,7 @@ impl TileScheduler {
         for key in removed {
             self.requested.remove(&key);
             self.queued.remove(&key);
-            if let Some(active) = self.active.remove(&key) {
-                self.retiring
-                    .insert(active.token.task_id, active.reserved_bytes);
-            }
+            self.retire(key);
         }
         for key in &desired {
             if !self.published.contains_key(key) || self.stale.contains(key) {
@@ -573,14 +629,19 @@ impl TileScheduler {
                 self.dropped_stale += 1;
                 continue;
             }
+            if let Ok(Outcome::Paused(build)) = result.outcome {
+                self.paused.push_back((result.key, build));
+                continue;
+            }
             let active = self.active.remove(&result.key).expect("已校验活动瓦片");
             self.reserved_bytes = self.reserved_bytes.saturating_sub(active.reserved_bytes);
             if !self.requested.contains(&result.key) {
                 self.dropped_stale += 1;
                 continue;
             }
-            let summary = match result.summary {
-                Ok(summary) => summary,
+            let summary = match result.outcome {
+                Ok(Outcome::Complete(summary)) => summary,
+                Ok(Outcome::Cancelled | Outcome::Paused(_)) => unreachable!("已校验任务状态"),
                 Err(error) => {
                     self.storage_error = Some(format!("读取远景 {:?} 失败: {error}", result.key));
                     continue;
@@ -608,36 +669,63 @@ impl TileScheduler {
             if dispatched >= limits.max_tasks_per_frame || Instant::now() >= deadline {
                 break;
             }
-            let Some(entry) = self.pop_valid_ready() else {
-                break;
+            let reserve = if self.database.is_some() {
+                BUILD_RESERVE_BYTES
+            } else {
+                TILE_RESERVE_BYTES
             };
-            if self.active_count() >= limits.max_in_flight
-                || self.reserved_bytes.saturating_add(TILE_RESERVE_BYTES)
-                    > limits.max_reserved_bytes
-            {
-                self.deferred_backpressure += 1;
-                self.queued.insert(entry.key);
-                self.ready.push(Reverse(entry));
+            if self.ready.is_empty() && self.paused.is_empty() {
                 break;
             }
-            self.next_task_id = self.next_task_id.wrapping_add(1);
-            let token = TileToken {
-                epoch: self.epoch,
-                task_id: self.next_task_id,
+            if self.database.is_some()
+                && self.active_count() - self.paused.len() >= MAX_RUNNING_SLICES
+            {
+                self.deferred_backpressure += 1;
+                break;
+            }
+            let can_start = self.active_count() < limits.max_in_flight
+                && self.reserved_bytes.saturating_add(reserve) <= limits.max_reserved_bytes;
+            // Alternate new work and FIFO continuations. A full reservation budget must
+            // still allow the jobs that own it to finish.
+            let fresh = if can_start && (!self.prefer_resume || self.paused.is_empty()) {
+                self.pop_valid_ready()
+            } else {
+                None
             };
-            let key = entry.key;
-            self.active.insert(
-                key,
-                Active {
-                    token,
-                    reserved_bytes: TILE_RESERVE_BYTES,
-                },
-            );
-            self.reserved_bytes += TILE_RESERVE_BYTES;
-            self.max_reserved_bytes_seen = self.max_reserved_bytes_seen.max(self.reserved_bytes);
+            let (key, build) = if let Some(entry) = fresh {
+                self.next_task_id = self.next_task_id.wrapping_add(1);
+                let token = TileToken {
+                    epoch: self.epoch,
+                    task_id: self.next_task_id,
+                };
+                self.active.insert(
+                    entry.key,
+                    Active {
+                        token,
+                        reserved_bytes: reserve,
+                        cancelled: Arc::new(AtomicBool::new(false)),
+                    },
+                );
+                self.reserved_bytes += reserve;
+                self.max_reserved_bytes_seen =
+                    self.max_reserved_bytes_seen.max(self.reserved_bytes);
+                self.prefer_resume = true;
+                (entry.key, None)
+            } else if let Some((key, build)) = self.paused.pop_front() {
+                self.prefer_resume = false;
+                (key, Some(build))
+            } else {
+                if !can_start && !self.ready.is_empty() {
+                    self.deferred_backpressure += 1;
+                }
+                break;
+            };
             dispatched += 1;
+            let active = &self.active[&key];
             let job = TileJob {
-                token,
+                build,
+                cancelled: active.cancelled.clone(),
+                token: active.token,
                 key,
                 source: self.source.clone(),
                 database: self.database.clone(),
@@ -681,6 +769,15 @@ impl TileScheduler {
 
     pub(super) fn deliver_manual_result(&mut self, result: TileResult) {
         self.manual_results.push_back(result);
+    }
+
+    #[cfg(test)]
+    pub(in crate::world) fn run_manual_slice(&mut self) -> TileKey {
+        let job = self.take_manual_job().expect("缺少待执行瓦片");
+        let key = job.key;
+        self.deliver_manual_result(job.execute());
+        self.advance(Instant::now());
+        key
     }
 
     #[cfg(test)]

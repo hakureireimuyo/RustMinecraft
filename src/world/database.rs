@@ -10,7 +10,7 @@ use std::{
 mod active;
 mod runtime;
 mod surfaces;
-pub(super) use runtime::{CommitHandle, Patch, ReaderHandle, Runtime, TileInput};
+pub(super) use runtime::{CommitHandle, Patch, ReaderHandle, Runtime, TileBuild, TileInput};
 mod chunks;
 mod section;
 mod voxels;

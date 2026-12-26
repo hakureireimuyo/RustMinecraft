@@ -4,7 +4,7 @@ use crate::world::{
     Chunk, ChunkPos, ChunkSlot, GenerationTarget, MapKind, SurfaceChunk, TerrainConfig, World,
     block, terrain::tile::TileKey,
 };
-pub(in crate::world) use patches::{Patch, TileInput};
+pub(in crate::world) use patches::{Patch, TileBuild, TileInput};
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
@@ -498,6 +498,102 @@ mod tests {
         world.tile_summary(coarse)?;
         world.tile_summary(coarse)?;
         assert_eq!(writes()?, [0, 1, 2]);
+        Ok(())
+    }
+
+    #[test]
+    fn sliced_tile_retains_budget_cancels_and_resumes_without_partial_publication() -> Result<()> {
+        use crate::world::terrain::tile::{TileSelectionConfig, scheduler::TileLimits};
+        let dir = Temp::new();
+        let (mut world, _) = open(&dir.0)?;
+        let key = TileKey::new(3, 0, 0);
+        {
+            let runtime = world.database.as_ref().unwrap();
+            let mut db = runtime.storage.lock().unwrap();
+            let mut batch = vec![];
+            for z in 0..8 {
+                for x in 0..8 {
+                    let mut v = Voxels::empty(&db.session.header, ChunkPos::new(x, z))?;
+                    v.set([x * 16, 490, z * 16], block::GLOWSTONE)?;
+                    batch.push(v);
+                }
+            }
+            db.session.save_chunks(WorldState::default(), &mut batch)?;
+        }
+        let view = TileSelectionConfig {
+            camera: [128., 20., 128.],
+            viewport_height_px: 1080.,
+            vertical_fov_rad: 1.,
+            view_radius_blocks: 1025.,
+            near_clusters: Default::default(),
+            world_height: 512,
+            max_tiles: 128,
+            near_plane_blocks: 0.5,
+        };
+        let deadline = || Instant::now() + Duration::from_secs(5);
+        world.tiles.use_manual();
+        world.tiles.set_limits(TileLimits {
+            max_in_flight: 1,
+            max_tasks_per_frame: 1,
+            ..Default::default()
+        });
+        world.tiles.advance_view(view.clone(), deadline());
+        let reserved = world.tiles.reserved_bytes();
+        assert!(reserved > 0);
+        assert_eq!(world.tiles.run_manual_slice(), key);
+        assert!(world.tiles.published(key).is_none());
+        assert_eq!(world.tiles.reserved_bytes(), reserved);
+        assert_eq!(world.tiles.active_count(), 1);
+        assert!(count(&world, true) <= 32);
+        // An edit cancels a parked traversal immediately, without waiting for a worker.
+        world.tiles.invalidate_chunk(ChunkPos::new(1, 1));
+        assert_eq!(world.tiles.reserved_bytes(), 0);
+        assert_eq!(world.tiles.active_count(), 0);
+        world.tiles.advance(deadline());
+        let before = count(&world, true);
+        world.tiles.invalidate_chunk(ChunkPos::new(1, 1));
+        assert_eq!(world.tiles.reserved_bytes(), reserved);
+        assert_eq!(world.tiles.run_manual_slice(), key);
+        assert_eq!(count(&world, true), before);
+        assert_eq!(world.tiles.reserved_bytes(), 0);
+        assert_eq!(world.tiles.dropped_stale(), 1);
+        world.tiles.set_limits(TileLimits {
+            max_reserved_bytes: reserved,
+            ..world.tiles.limits()
+        });
+        let mut slices = 0;
+        while world.tiles.published(key).is_none() {
+            world.tiles.advance(deadline());
+            assert_eq!(world.tiles.reserved_bytes(), reserved);
+            assert_eq!(world.tiles.run_manual_slice(), key);
+            slices += 1;
+            assert!(slices < 128);
+            assert_eq!(world.tiles.storage_error, None);
+        }
+        assert!(slices > 1);
+        assert_eq!(world.tiles.reserved_bytes(), 0);
+        assert_eq!(world.tiles.published_count(), 1);
+        assert_eq!(count(&world, true), 84);
+        let expected = world.tile_summary(key)?;
+        assert_eq!(world.tiles.published(key), Some(&expected));
+
+        // Repeat the cold build through the real Rayon queue, including a world reopen.
+        drop(world);
+        std::fs::remove_file(dir.0.join("cache.sqlite"))?;
+        let (mut world, _) = open(&dir.0)?;
+        world.tiles.set_limits(TileLimits {
+            max_in_flight: 1,
+            ..Default::default()
+        });
+        world.tiles.set_view(view);
+        let end = deadline();
+        while world.tiles.published(key).is_none() {
+            world.tiles.advance(end);
+            assert_eq!(world.tiles.storage_error, None);
+            assert!(Instant::now() < end);
+            std::thread::yield_now();
+        }
+        assert_eq!(world.tiles.published(key), Some(&expected));
         Ok(())
     }
 
