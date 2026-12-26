@@ -591,10 +591,11 @@ impl TileScheduler {
         if !self.requested.contains(&parent) {
             return true;
         }
+        // Children hidden by near geometry are deliberately never requested.
         parent.children().is_some_and(|children| {
-            children
-                .iter()
-                .all(|child| self.published.contains_key(child))
+            children.iter().all(|child| {
+                !self.requested.contains(child) || self.published.contains_key(child)
+            })
         })
     }
 

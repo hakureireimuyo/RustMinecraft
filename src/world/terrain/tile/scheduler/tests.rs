@@ -413,3 +413,22 @@ fn section_motion_matches_full_quadtree_after_every_split_and_merge() {
     assert!(local_changes > 0 && reused > 0);
     eprintln!("72 samples, {local_changes} local updates, {reused} samples with cached subtrees");
 }
+
+#[test]
+fn near_covered_sibling_does_not_block_edge_publication() {
+    let mut scheduler = TileScheduler::new(source(42), identity(42));
+    let parent = TileKey::new(2, -1, 0);
+    let [hidden, a, b, c] = parent.children().unwrap();
+    let mut view = config([8., 64., 8.], 1024.);
+    let [x, z] = hidden.origin();
+    let size = crate::units::RENDER_CLUSTER_BLOCKS as i32;
+    Arc::make_mut(&mut view.near_clusters).insert((x.div_euclid(size), z.div_euclid(size)));
+    assert!(covered_by_near(&view, hidden));
+    scheduler.config = Some(view);
+    scheduler.requested.extend([parent, a, b, c]);
+    let template = scheduler.source.tile_summary(a);
+    for key in [a, b, c] {
+        scheduler.published.insert(key, TileSummary { key, ..template.clone() });
+        assert_eq!(scheduler.selection_may_change(key), key == c);
+    }
+}
