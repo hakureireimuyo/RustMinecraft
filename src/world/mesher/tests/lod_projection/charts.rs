@@ -106,8 +106,9 @@ fn roundtrip(input: &Charts, compact: bool) -> (Charts, usize, usize, usize) {
     (out, raw.len(), blob.len(), mixed)
 }
 
-#[test]
-fn lod_charts() {
+mod cost;
+
+fn samples() -> [(&'static str, Rays); 4] {
     let bridge = scene(|[x, y, z]| match y {
         0 => block::SAND,
         1..=7 if x < 2 && (4..12).contains(&z) => block::STONE,
@@ -141,12 +142,17 @@ fn lod_charts() {
             block::STONE
         }
     });
-    for (name, rays) in [
+    [
         ("bridge", bridge),
         ("cave", cave),
         ("steps", steps),
         ("terrain", terrain()),
-    ] {
+    ]
+}
+
+#[test]
+fn lod_charts() {
+    for (name, rays) in samples() {
         let mut current = charts(&rays);
         let count: usize = rays.values().map(|h| h.len()).sum();
         assert_eq!(count, current.values().map(|p| p.len() / 4).sum::<usize>());

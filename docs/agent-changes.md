@@ -6,6 +6,11 @@
 
 ## 2026-12-26
 
+### 对比混合材质边界与局部附图的合计成本
+
+- [八组轴向样本](game/lod-storage.md#保留材质边界与附图的合计成本)对比网格和附图的压缩载荷，分开检查原格细节和远景像素均色。只改无窗口测试与文档。
+- `cargo test -p minecraft lod_chart -- --nocapture` 通过 2 项。`cargo test --workspace --offline --locked -j 3` 通过 360 项，忽略 28 项。`python3 tools/check_docs.py` 检查文档链接。
+
 ### 测量斜面共享边的分级贴图色差与平均色误差
 
 - [固定 mip 对照](game/lod-storage.md#接缝色差与平均色)按原始面绑定读取本地 SQLite，单列回退与非不透明边。服务器无真实材质库，以细条和宽条验证差异。只改无窗口测试与文档。
