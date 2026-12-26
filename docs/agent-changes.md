@@ -6,6 +6,11 @@
 
 ## 2026-12-26
 
+### 对比远景逐面材质、烘焙底色和混合表示
+
+- [远景表面材质实验](game/lod-storage.md#远景表面材质实验)新增可复测的 CPU 夹具，比较五种不透明平面在四级采样下的三角形数、估算字节和颜色误差。没有改变存档、运行时和依赖。
+- `cargo test -p minecraft compare_lod_surface_materials -- --nocapture` 通过。`cargo test --workspace --offline --locked -j 3` 通过 315 项，忽略 23 项。`python3 tools/check_docs.py` 检查链接。
+
 ### 用真实区块对比逐级网格简化的材质、朝向和锁边约束
 
 - [实验与设计](game/lod-storage.md#网格对照实验)记录 16 个区块的三轮简化和合成材质对照。候选缓存改为带材质的真实表面网格，保留来源隔离和按需更新。未改游戏代码或依赖。

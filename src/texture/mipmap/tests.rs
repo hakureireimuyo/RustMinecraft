@@ -1,3 +1,4 @@
+mod lod_surface;
 use super::*;
 use image::{Rgba, RgbaImage};
 
