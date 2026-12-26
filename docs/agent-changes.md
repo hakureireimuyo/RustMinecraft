@@ -6,6 +6,11 @@
 
 ## 2026-12-26
 
+### 对照三维表面分块烘焙与混色附图成本
+
+- [轴向对照](game/lod-storage.md#三维表面的局部附图)覆盖桥、洞穴、台阶和生成地形。验证逐级解码、独立过滤与留边，未改运行时。
+- `cargo test -p minecraft lod_charts -- --nocapture` 通过。`cargo test --workspace --offline --locked -j 3` 通过 328 项，忽略 25 项。`python3 tools/check_docs.py` 检查链接。
+
 ### 验证逐级网格材质传递与细线丢失
 
 - [材质传递实验](game/lod-storage.md#逐级传递真实材质)复用三级简化网格，对比重心、七点投票与固定几何下的错配下限，验证交叉细线逐级过滤后的底色和压缩成本。仅改测试与文档。

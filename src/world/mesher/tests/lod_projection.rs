@@ -3,6 +3,7 @@ use super::*;
 use std::collections::BTreeMap;
 
 mod colors;
+mod charts;
 
 // (face, u, v) -> all visible depths on that ray, in block coordinates.
 type Rays = BTreeMap<(usize, u16, u16), BTreeMap<u16, BlockId>>;

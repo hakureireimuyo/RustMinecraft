@@ -2,7 +2,7 @@ use super::*;
 use glam::Vec3;
 use image::{Rgba, RgbaImage};
 
-fn linear(rgb: [u8; 3]) -> Vec3 {
+pub(super) fn linear(rgb: [u8; 3]) -> Vec3 {
     Vec3::from_array(rgb.map(|v| {
         let c = f32::from(v) / 255.;
         if c <= 0.04045 {
@@ -13,7 +13,7 @@ fn linear(rgb: [u8; 3]) -> Vec3 {
     }))
 }
 
-fn interpolate([a, b, c, d]: [Vec3; 4], x: f32, y: f32) -> Vec3 {
+pub(super) fn interpolate([a, b, c, d]: [Vec3; 4], x: f32, y: f32) -> Vec3 {
     // Split the surface along the (0,0) to (1,1) diagonal.
     a * (1. - x.max(y)) + b * (x - y).max(0.) + c * (y - x).max(0.) + d * x.min(y)
 }
