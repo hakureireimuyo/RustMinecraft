@@ -797,7 +797,7 @@ mod tests {
                         for layer in 0..32 {
                             let (x, y, z) = ((chunk % 4 * 16) as u16, (layer * 16) as u16, (chunk / 4 * 16) as u16);
                             let base = p.vertices.len() as u32;
-                            p.vertices.extend([[x,y,z], [x+16,y+16,z], [x,y,z+16]].map(|pos| Vertex::new(pos, 2, 4, 0, 4)));
+                            p.vertices.extend([[x,y,z], [x+16,y+16,z], [x,y,z+16]].map(|pos| Vertex::new(pos, 2, 4, crate::world::block::STONE, 4)));
                             p.append_section(chunk, layer, base, &[0,1,2]);
                         }
                     }
@@ -827,9 +827,17 @@ mod tests {
     fn pack_cells_partitions_opaque_translucent_and_water_in_contiguous_order() {
         use crate::world::block;
         let mut p = PartialCluster::new(1, crate::units::DEFAULT_WORLD_HEIGHT, 0);
-        for (i, id) in [block::WATER, block::GLASS, block::STONE, block::OAK_LEAVES]
-            .into_iter()
-            .enumerate()
+        for (i, id) in [
+            block::WATER,
+            block::GLASS,
+            block::AIR,
+            block::STONE,
+            block::SHORT_GRASS,
+            block::OAK_LEAVES,
+            block::LAVENDER,
+        ]
+        .into_iter()
+        .enumerate()
         {
             let base = p.vertices.len() as u32;
             let x = (i * 2) as u16;
@@ -839,7 +847,7 @@ mod tests {
             p.append_section(0, 0, base, &[0, 1, 2]);
         }
         let (indices, sections, opaque_count, translucent_count) = p.pack_cells([0, 0, 0]);
-        assert_eq!(indices.len(), 12);
+        assert_eq!(indices, [9, 10, 11, 3, 4, 5, 15, 16, 17, 0, 1, 2]);
         assert_eq!(opaque_count, 3);
         assert_eq!(translucent_count, 6);
         assert_eq!(sections.len(), 1);

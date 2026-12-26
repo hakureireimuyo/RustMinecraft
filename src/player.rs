@@ -26,7 +26,7 @@ pub(crate) fn occupancy_bounds(feet: Vec3, height: f32) -> (glam::IVec3, glam::I
 pub(crate) fn occupied(world: &World, feet: Vec3, height: f32) -> bool {
     let (lo, hi) = occupancy_bounds(feet, height);
     (lo.y..hi.y).any(|y| {
-        (lo.z..hi.z).any(|z| (lo.x..hi.x).any(|x| block::info(world.block_at(x, y, z)).is_opaque))
+        (lo.z..hi.z).any(|z| (lo.x..hi.x).any(|x| block::info(world.block_at(x, y, z)).collidable))
     })
 }
 

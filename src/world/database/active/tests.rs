@@ -244,3 +244,29 @@ fn plants_occupy_voxels_without_cube_faces_or_collision() -> Result<()> {
     assert_eq!(a.block([3, 16, 2]), Some(AIR));
     Ok(())
 }
+
+#[test]
+fn transparent_cubes_block_movement_and_support_plants_across_reload() -> Result<()> {
+    use crate::world::block::{GLASS, ICE, LAVENDER, OAK_LEAVES, WATER};
+    let tmp = Temp::new();
+    let area = [Region::around_player([0, 0], 0)];
+    let mut a = open(&tmp, &area)?;
+    a.reconcile(&area, state(1.))?;
+    let point = [4, 15, 4];
+    let above = [4, 16, 4];
+    a.edit(&[(point, STONE), (above, LAVENDER)])?;
+    for id in [GLASS, ICE, OAK_LEAVES] {
+        a.edit(&[(point, id)])?;
+        assert_eq!(a.block(above), Some(LAVENDER));
+        assert_eq!(a.occupied(Vec3::new(4.5, 15., 4.5), 1.8), Some(true));
+        assert_eq!(a.occupied(Vec3::new(4.5, 16., 4.5), 1.8), Some(false));
+        assert!(!a.world.ray_occluded([1., 15.5, 4.5], Vec3::new(8., 15.5, 4.5)));
+    }
+    a.reconcile(&[], state(2.))?;
+    a.reconcile(&area, state(3.))?;
+    assert_eq!(a.occupied(Vec3::new(4.5, 15., 4.5), 1.8), Some(true));
+    a.edit(&[(point, WATER)])?;
+    assert_eq!(a.block(above), Some(AIR));
+    assert_eq!(a.occupied(Vec3::new(4.5, 15., 4.5), 1.8), Some(false));
+    Ok(())
+}

@@ -41,6 +41,22 @@ pub const GLASS: BlockId = 29;
 pub const SHORT_GRASS: BlockId = 30;
 pub const LAVENDER: BlockId = 31;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenderKind {
+    Invisible,
+    Cube,
+    CutoutCube,
+    TranslucentCube,
+    Water,
+    Plant,
+}
+
+impl RenderKind {
+    pub fn uses_translucent_pass(self) -> bool {
+        matches!(self, Self::CutoutCube | Self::TranslucentCube)
+    }
+}
+
 pub fn is_plant(id: BlockId) -> bool {
     matches!(id, SHORT_GRASS | LAVENDER)
 }
@@ -49,12 +65,17 @@ pub struct BlockInfo {
     /// sRGB base color for missing textures and map previews.
     pub color: [u8; 3],
     pub name: &'static str,
+    /// 当前只有整格碰撞和无碰撞两种形状。
+    pub collidable: bool,
+    /// 普通玩家射线能否选中此格。
+    pub selectable: bool,
+    /// 普通放置能否直接覆盖此格。管理员命令直接写入体素。
+    pub replaceable: bool,
+    pub render: RenderKind,
     /// 邻居是它时，当前面是否被完全遮挡
     pub is_opaque: bool,
     /// 是否能阻断从相机到目标点的视线。
     pub blocks_sight: bool,
-    /// 是否声明为走独立透明渲染管线的半透明材质方块（插件仅允许此类方块绑定半透明通道材质）。
-    pub translucent: bool,
     /// 光照穿过该方块时的额外衰减；15 视为不透光。
     pub light_attenuation: u8,
     /// 方块自身发出的光照等级 0..15。
@@ -67,7 +88,10 @@ const fn solid(name: &'static str, color: [u8; 3]) -> BlockInfo {
         color,
         is_opaque: true,
         blocks_sight: true,
-        translucent: false,
+        collidable: true,
+        selectable: true,
+        replaceable: false,
+        render: RenderKind::Cube,
         light_attenuation: 15,
         light_emission: 0,
     }
@@ -75,6 +99,10 @@ const fn solid(name: &'static str, color: [u8; 3]) -> BlockInfo {
 
 pub static INFO: [BlockInfo; 32] = [
     BlockInfo {
+        collidable: false,
+        selectable: false,
+        replaceable: true,
+        render: RenderKind::Invisible,
         is_opaque: false,
         blocks_sight: false,
         light_attenuation: 0,
@@ -87,7 +115,7 @@ pub static INFO: [BlockInfo; 32] = [
     BlockInfo {
         is_opaque: false,
         blocks_sight: false,
-        translucent: true,
+        render: RenderKind::CutoutCube,
         light_attenuation: 1,
         ..solid("oak_leaves", [46, 106, 38])
     },
@@ -101,7 +129,7 @@ pub static INFO: [BlockInfo; 32] = [
     BlockInfo {
         is_opaque: false,
         blocks_sight: false,
-        translucent: true,
+        render: RenderKind::TranslucentCube,
         light_attenuation: 2,
         ..solid("ice", [149, 188, 206])
     },
@@ -118,6 +146,10 @@ pub static INFO: [BlockInfo; 32] = [
     solid("ash", [130, 120, 115]),
     solid("granite", [137, 109, 104]),
     BlockInfo {
+        collidable: false,
+        selectable: false,
+        replaceable: true,
+        render: RenderKind::Water,
         is_opaque: false,
         blocks_sight: false,
         light_attenuation: 2,
@@ -131,17 +163,25 @@ pub static INFO: [BlockInfo; 32] = [
     BlockInfo {
         is_opaque: false,
         blocks_sight: false,
-        translucent: true,
+        render: RenderKind::TranslucentCube,
         light_attenuation: 0,
         ..solid("glass", [200, 224, 232])
     },
     BlockInfo {
+        collidable: false,
+        selectable: true,
+        replaceable: true,
+        render: RenderKind::Plant,
         is_opaque: false,
         blocks_sight: false,
         light_attenuation: 0,
         ..solid("short_grass", [90, 142, 59])
     },
     BlockInfo {
+        collidable: false,
+        selectable: true,
+        replaceable: true,
+        render: RenderKind::Plant,
         is_opaque: false,
         blocks_sight: false,
         light_attenuation: 0,
@@ -155,7 +195,7 @@ pub fn info(id: BlockId) -> &'static BlockInfo {
 }
 
 pub fn is_translucent(id: BlockId) -> bool {
-    info(id).translucent
+    info(id).render.uses_translucent_pass()
 }
 
 pub fn is_grass(id: BlockId) -> bool {
@@ -181,7 +221,31 @@ pub fn names() -> impl Iterator<Item = &'static str> {
 /// 需要参与外部材质名单配对的方块名（排除空气与实例绘制的草本）。
 pub fn material_names() -> impl Iterator<Item = &'static str> {
     INFO.iter()
-        .enumerate()
-        .filter(|&(id, _)| !is_air(id as BlockId) && !is_plant(id as BlockId))
-        .map(|(_, b)| b.name)
+        .filter(|b| !matches!(b.render, RenderKind::Invisible | RenderKind::Plant))
+        .map(|b| b.name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interaction_rules_are_independent_of_face_occlusion() {
+        for (id, b) in INFO.iter().enumerate() {
+            let id = id as BlockId;
+            let passable = matches!(id, AIR | WATER | SHORT_GRASS | LAVENDER);
+            assert_eq!(b.collidable, !passable, "{}", b.name);
+            assert_eq!(b.selectable, !matches!(id, AIR | WATER), "{}", b.name);
+            assert_eq!(b.replaceable, passable, "{}", b.name);
+            assert_eq!(is_translucent(id), matches!(id, GLASS | ICE | OAK_LEAVES));
+        }
+        for id in [GLASS, ICE, OAK_LEAVES] {
+            assert!(!info(id).is_opaque && !info(id).blocks_sight);
+        }
+        assert_eq!(info(OAK_LEAVES).render, RenderKind::CutoutCube);
+        assert_eq!(info(GLASS).render, RenderKind::TranslucentCube);
+        assert_eq!(info(WATER).render, RenderKind::Water);
+        assert_eq!(info(AIR).render, RenderKind::Invisible);
+        assert!(info(u16::MAX).collidable && !info(u16::MAX).replaceable);
+    }
 }

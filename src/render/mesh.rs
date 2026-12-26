@@ -11,6 +11,7 @@ use wgpu::util::DeviceExt;
 
 use crate::gpu::buffer::{PoolAlloc, PoolStats, RangePool};
 use crate::vertex::Vertex;
+use crate::world::block::{self, RenderKind};
 
 // Keep opaque indices first, followed by PBR translucent blocks (so shadow draws cover
 // `0..opaque_count + translucent_count` in one range), and procedural water last.
@@ -23,16 +24,19 @@ pub(super) fn split_transparent(
     let mut write = 0;
     for start in (0..indices.len()).step_by(3) {
         let vertex = vertices[indices[start] as usize];
-        let block_id = (vertex.packed >> 8) as u16;
-        if block_id == crate::world::block::WATER {
-            water.extend_from_slice(&indices[start..start + 3]);
-        } else if crate::world::block::is_translucent(block_id) {
-            translucent.extend_from_slice(&indices[start..start + 3]);
-        } else {
-            if write != start {
-                indices.copy_within(start..start + 3, write);
+        let block_id = (vertex.packed >> Vertex::BLOCK_SHIFT) as u16;
+        match block::info(block_id).render {
+            RenderKind::Water => water.extend_from_slice(&indices[start..start + 3]),
+            RenderKind::CutoutCube | RenderKind::TranslucentCube => {
+                translucent.extend_from_slice(&indices[start..start + 3]);
             }
-            write += 3;
+            RenderKind::Cube => {
+                if write != start {
+                    indices.copy_within(start..start + 3, write);
+                }
+                write += 3;
+            }
+            RenderKind::Invisible | RenderKind::Plant => continue,
         }
     }
     indices.truncate(write);
