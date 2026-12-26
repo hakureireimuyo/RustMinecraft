@@ -216,16 +216,9 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
                 Instant::now() + Duration::from_millis(6),
             );
         }
-        let vegetation_plan = crate::render::vegetation::plan_view(
-            camera.position,
-            world
-                .vegetation()
-                .published_instances()
-                .flat_map(|(_, instances)| instances.iter()),
-            world.vegetation().summaries().map(|(_, summary)| summary),
-            |x, z| world.ground_height_at(x, z),
-        );
-        renderer.update_vegetation(&gpu, &vegetation_plan);
+        if let Some(plan) = renderer.prepare_vegetation(&world, camera.position) {
+            renderer.update_vegetation(&gpu, &plan);
+        }
         let submit_started = Instant::now();
         renderer.render(&mut gpu, &camera, UiFrame::default());
         submit_samples.push(submit_started.elapsed().as_secs_f32() * 1000.0);

@@ -1646,21 +1646,6 @@ impl ApplicationHandler for App {
                         Instant::now() + Duration::from_millis(6),
                     );
                 }
-                let plan_timer = diag::PLAN.start();
-                let vegetation_plan = crate::render::vegetation::plan_view(
-                    camera.position,
-                    self.world
-                        .vegetation()
-                        .published_instances()
-                        .flat_map(|(_, instances)| instances.iter()),
-                    self.world
-                        .vegetation()
-                        .summaries()
-                        .map(|(_, summary)| summary),
-                    |x, z| self.world.ground_height_at(x, z),
-                );
-                drop(plan_timer);
-
                 // ---- 6. 渲染 ----
                 let ui_timer = diag::UI.start();
                 let stats = self
@@ -1766,6 +1751,13 @@ impl ApplicationHandler for App {
                 if let Some(graphics) = &mut self.graphics {
                     let gpu = &mut graphics.gpu;
                     if let Some(renderer) = graphics.renderer.as_mut() {
+                        // Free camera replays the frozen GPU buffers.
+                        let vegetation_plan = if !self.free.active() && !loading_active {
+                            let _timer = diag::PLAN.start();
+                            renderer.prepare_vegetation(world, camera.position)
+                        } else {
+                            None
+                        };
                         let mesh_start = Instant::now();
                         if preview {
                             renderer.update_preview(gpu, world, camera.position);
@@ -1786,10 +1778,9 @@ impl ApplicationHandler for App {
                                 renderer.update_tiles(gpu, &mut self.world, camera, far_radius);
                             }
                         }
-                        // 游离视角重放冻结提交集合，不能按观察相机重写植被实例缓冲区。
-                        if !self.free.active() && !loading_active {
+                        if let Some(plan) = vegetation_plan {
                             let _timer = diag::VEG_UPLOAD.start();
-                            renderer.update_vegetation(gpu, &vegetation_plan);
+                            renderer.update_vegetation(gpu, &plan);
                         }
                         mesh_ms = mesh_start.elapsed().as_secs_f32() * 1000.0;
                         mesh_build_ms = renderer.stats.mesh_build_ms;

@@ -1,0 +1,250 @@
+use super::*;
+use crate::world::World;
+use crate::world::coords::{ChunkPos, GENERATION_PAGE_X, GENERATION_PAGE_Z};
+use crate::world::vegetation::scheduler::VEGETATION_INSTANCE_TILE;
+use std::sync::Arc;
+
+// Every batch and every proxy cell fits inside one aligned 128-block square.
+const SIZE: i32 = PROXY_SPATIAL_CELL_BLOCKS as i32;
+const PAGES: i32 = SIZE / VEGETATION_INSTANCE_TILE as i32;
+const NX: i32 = SIZE / GENERATION_PAGE_X as i32;
+const NZ: i32 = SIZE / GENERATION_PAGE_Z as i32;
+const _: () = assert!(NX * NZ <= 64 && SIZE % VEGETATION_INSTANCE_TILE as i32 == 0);
+type Cell = (i32, i32);
+type Pages = [Option<Arc<[PlantInstance]>>; (PAGES * PAGES) as usize];
+
+#[derive(Default)]
+struct Group {
+    pages: Pages,
+    loaded: u64,
+    dirty: bool,
+    centers: Vec<(Vec3, Option<VegetationLod>)>,
+    plan: VegetationPlan,
+}
+
+#[derive(Default)]
+pub(crate) struct VegetationPlanner {
+    cursor: u64,
+    groups: BTreeMap<Cell, Group>,
+    pub(super) plan: VegetationPlan,
+}
+
+impl VegetationPlanner {
+    pub(super) fn update(&mut self, world: &World, eye: Vec3) -> bool {
+        if let Some(changes) = world.published_since(&mut self.cursor) {
+            for pos in changes {
+                let cell = (pos.x.div_euclid(NX), pos.z.div_euclid(NZ));
+                if let Some(group) = self.groups.get_mut(&cell) {
+                    group.dirty = true;
+                }
+            }
+        } else {
+            for group in self.groups.values_mut() {
+                group.dirty = true;
+            }
+        }
+        let mut inputs = BTreeMap::<Cell, Pages>::new();
+        for (key, page) in world.vegetation().instance_pages() {
+            if page.is_empty() {
+                continue;
+            }
+            let cell = (key.tile_x.div_euclid(PAGES), key.tile_z.div_euclid(PAGES));
+            let index = key.tile_x.rem_euclid(PAGES) + PAGES * key.tile_z.rem_euclid(PAGES);
+            inputs.entry(cell).or_default()[index as usize] = Some(page.clone());
+        }
+        let changed = self.refresh(
+            eye,
+            inputs,
+            |p| world.slot(p).is_some(),
+            |x, z| world.ground_height_at(x, z),
+        );
+        update_coverage(
+            &mut self.plan,
+            eye,
+            world.vegetation().summaries().map(|(_, s)| s),
+        );
+        changed
+    }
+
+    fn refresh(
+        &mut self,
+        eye: Vec3,
+        inputs: BTreeMap<Cell, Pages>,
+        loaded: impl Fn(ChunkPos) -> bool,
+        ground: impl Fn(f32, f32) -> Option<f32>,
+    ) -> bool {
+        let count = self.groups.len();
+        self.groups.retain(|cell, _| inputs.contains_key(cell));
+        let mut changed = count != self.groups.len();
+        for (cell, pages) in inputs {
+            let group = self.groups.entry(cell).or_default();
+            // The publication log covers replacements, but unloading has no publication.
+            let mut mask = 0u64;
+            for z in 0..NZ {
+                for x in 0..NX {
+                    let pos = ChunkPos::new(cell.0 * NX + x, cell.1 * NZ + z);
+                    mask |= u64::from(loaded(pos)) << (z * NX + x);
+                }
+            }
+            let same_pages = group.pages.iter().zip(&pages).all(|(a, b)| match (a, b) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            });
+            if !group.dirty
+                && group.loaded == mask
+                && same_pages
+                && group
+                    .centers
+                    .iter()
+                    .all(|(center, lod)| lod_for_distance(center.distance(eye)) == *lod)
+            {
+                continue;
+            }
+            group.dirty = false;
+            group.loaded = mask;
+            group.pages = pages;
+            group.centers.clear();
+            group.plan = plan_instances(
+                eye,
+                group.pages.iter().flatten().flat_map(|page| page.iter()),
+                &ground,
+                |center, lod| group.centers.push((center, lod)),
+            );
+            changed = true;
+        }
+        if changed {
+            self.plan = VegetationPlan::default();
+            for group in self.groups.values() {
+                self.plan.instance_count += group.plan.instance_count;
+                self.plan.proxy_count += group.plan.proxy_count;
+                self.plan.represented_proxies += group.plan.represented_proxies;
+                self.plan.batches.extend(group.plan.batches.iter().cloned());
+            }
+            self.plan.batches.sort_unstable_by_key(|batch| {
+                let [x, _, z] = batch.instances[0].position;
+                (batch.key, spatial_cell(batch.key.lod, x, z))
+            });
+        }
+        changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::render::vegetation::tests::instance;
+
+    fn field(step: i32) -> BTreeMap<Cell, Pages> {
+        let mut inputs = BTreeMap::<Cell, Pages>::new();
+        for x in -8i32..8 {
+            for z in -8i32..8 {
+                let mut page = Vec::new();
+                for dx in (0..64).step_by(step as usize) {
+                    for dz in (0..64).step_by(step as usize) {
+                        let mut plant =
+                            instance((64 * x + dx) as f32 + 0.25, (64 * z + dz) as f32 + 0.5, 0);
+                        plant.key.cell_z = 64 * z + dz;
+                        plant.variant = dx as u8 % 3;
+                        page.push(plant);
+                    }
+                }
+                let pages = inputs
+                    .entry((x.div_euclid(2), z.div_euclid(2)))
+                    .or_default();
+                pages[(x.rem_euclid(2) + 2 * z.rem_euclid(2)) as usize] = Some(page.into());
+            }
+        }
+        inputs
+    }
+
+    #[test]
+    fn cached_groups_match_full_plan_during_motion_and_terrain_changes() {
+        let mut inputs = field(31);
+        let mut cache = VegetationPlanner::default();
+        for x in [0., 0.1, 64.25, -160., 512., -512., 0.] {
+            let eye = Vec3::new(x, 0., 0.);
+            cache.refresh(eye, inputs.clone(), |_| true, |_, _| Some(0.));
+            let expected = plan_view(
+                eye,
+                inputs
+                    .values()
+                    .flatten()
+                    .flatten()
+                    .flat_map(|page| page.iter()),
+                [],
+                |_, _| Some(0.),
+            );
+            assert_eq!(cache.plan, expected);
+            assert!(!cache.refresh(
+                eye,
+                inputs.clone(),
+                |_| true,
+                |_, _| panic!("unexpected lookup")
+            ));
+        }
+        inputs.retain(|key, _| *key == (0, 0));
+        assert!(cache.refresh(Vec3::ZERO, inputs.clone(), |_| true, |_, _| Some(0.)));
+        inputs.get_mut(&(0, 0)).unwrap()[0] = Some(vec![instance(1., 2., 1)].into());
+        assert!(cache.refresh(Vec3::ZERO, inputs.clone(), |_| true, |_, _| Some(0.)));
+        assert!(
+            cache
+                .plan
+                .batches
+                .iter()
+                .flat_map(|b| &b.instances)
+                .any(|i| i.position == [1., 0., 2.])
+        );
+        cache.groups.get_mut(&(0, 0)).unwrap().dirty = true;
+        assert!(cache.refresh(Vec3::ZERO, inputs.clone(), |_| true, |_, _| Some(3.)));
+        assert!(
+            cache
+                .plan
+                .batches
+                .iter()
+                .flat_map(|b| &b.instances)
+                .all(|i| i.position[1] == 3.)
+        );
+        assert!(cache.refresh(Vec3::ZERO, inputs.clone(), |_| false, |_, _| None));
+        assert_eq!(cache.plan.instance_count, 0);
+        assert!(cache.refresh(Vec3::ZERO, inputs, |_| true, |_, _| Some(0.)));
+        assert!(cache.plan.instance_count > 0);
+        assert!(cache.refresh(Vec3::ZERO, BTreeMap::new(), |_| false, |_, _| None));
+        assert!(cache.plan.batches.is_empty());
+    }
+
+    #[test]
+    #[ignore = "CPU comparison for moving through dense vegetation"]
+    fn compare_vegetation_motion() {
+        use std::time::{Duration, Instant};
+        let inputs = field(4);
+        let mut cache = VegetationPlanner::default();
+        let mut full = Duration::ZERO;
+        let mut cached = Duration::ZERO;
+        for i in 0..60 {
+            let eye = Vec3::new(i as f32 * 0.1, 0., 0.);
+            let start = Instant::now();
+            let expected = plan_view(
+                eye,
+                inputs
+                    .values()
+                    .flatten()
+                    .flatten()
+                    .flat_map(|page| page.iter()),
+                [],
+                |_, _| Some(0.),
+            );
+            full += start.elapsed();
+            let start = Instant::now();
+            cache.refresh(eye, inputs.clone(), |_| true, |_, _| Some(0.));
+            cached += start.elapsed();
+            assert_eq!(cache.plan, expected);
+        }
+        eprintln!(
+            "{} draw instances, full {:?}, cached {:?} per frame",
+            cache.plan.instance_count,
+            full / 60,
+            cached / 60
+        );
+    }
+}

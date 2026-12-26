@@ -6,6 +6,12 @@
 
 ## 2026-12-26
 
+### 按空间分组复用植被绘制批次并跳过重复上传
+
+- 游戏与离屏采集按 128 格分组缓存植被批次。实例页、地表发布、区块装卸和植株跨级触发对应组重算。覆盖统计随视角更新，批次未变时保留 GPU 缓冲区。调度已完成且需求范围相同时跳过重建队列。
+- `cargo test -p minecraft vegetation::cache -- --include-ignored --nocapture` 比较跨级、负坐标、地表和页面变化。合成 65536 株、60 帧移动时绘制计划逐帧一致，完整规划平均 6.81 毫秒，缓存路径 1.59 毫秒。固定地面高度，仅测 CPU 分组规划。
+- `cargo test --workspace --offline --locked` 通过 391 项，忽略 34 项。另跑 `saved_play_spawn_edit_move_reopen` 软件 Vulkan 离屏存档回归通过。`cargo check -p minecraft` 和 `python3 tools/check_docs.py` 通过。未启动窗口。
+
 ### 移动时复用细分结果不变的远景瓦片集合
 
 - 已收敛时比较根范围、配置和各层细分结果，叶数上界超过预算时仍按距离重选。待处理数量由请求、已发布和失效集合的大小计算。

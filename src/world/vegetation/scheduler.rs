@@ -293,7 +293,7 @@ pub struct VegetationScheduler {
     deferred_backpressure: u64,
     published_summaries: HashMap<SummaryKey, VegetationSummary>,
     published_features: HashMap<FeatureTileKey, Vec<FeatureDescriptor>>,
-    published_instances: HashMap<InstanceKey, Vec<PlantInstance>>,
+    published_instances: HashMap<InstanceKey, Arc<[PlantInstance]>>,
     summary_publish_count: u64,
     feature_publish_count: u64,
     instance_publish_count: u64,
@@ -477,6 +477,17 @@ impl VegetationScheduler {
             tile_range(center, summary_radius, VEGETATION_SUMMARY_TILE);
         let (min_ix, max_ix, min_iz, max_iz) =
             tile_range(center, detail_radius, VEGETATION_INSTANCE_TILE);
+        if self.pending == 0 && self.center.is_some_and(|old| {
+            tile_range(old, self.detail_radius, VEGETATION_INSTANCE_TILE)
+                == (min_ix, max_ix, min_iz, max_iz)
+                && tile_range(old, self.summary_radius, VEGETATION_SUMMARY_TILE)
+                    == (min_sx, max_sx, min_sz, max_sz)
+        }) {
+            self.center = Some(center);
+            self.detail_radius = detail_radius;
+            self.summary_radius = summary_radius;
+            return;
+        }
         let mut desired = HashSet::new();
         for region_z in min_sz..=max_sz {
             for region_x in min_sx..=max_sx {
@@ -654,7 +665,7 @@ impl VegetationScheduler {
                     let TaskKey::Instances(instance_key) = key else {
                         continue;
                     };
-                    self.published_instances.insert(instance_key, instances);
+                    self.published_instances.insert(instance_key, instances.into());
                     self.instance_publish_count += 1;
                 }
             }
@@ -768,17 +779,21 @@ impl VegetationScheduler {
     }
 
     pub fn instances(&self, key: InstanceKey) -> Option<&[PlantInstance]> {
-        self.published_instances.get(&key).map(Vec::as_slice)
+        self.published_instances.get(&key).map(AsRef::as_ref)
     }
 
     pub fn summaries(&self) -> impl Iterator<Item = (&SummaryKey, &VegetationSummary)> {
         self.published_summaries.iter()
     }
 
+    pub(crate) fn instance_pages(&self) -> impl Iterator<Item = (&InstanceKey, &Arc<[PlantInstance]>)> {
+        self.published_instances.iter()
+    }
+
     pub fn published_instances(&self) -> impl Iterator<Item = (&InstanceKey, &[PlantInstance])> {
         self.published_instances
             .iter()
-            .map(|(key, value)| (key, value.as_slice()))
+            .map(|(key, value)| (key, value.as_ref()))
     }
 
     pub fn pending_count(&self) -> usize {

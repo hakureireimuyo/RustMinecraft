@@ -240,11 +240,25 @@ fn batch_bounds(lod: VegetationLod, instances: &[PlantDrawInstance]) -> ([f32; 3
     (min.to_array(), max.to_array())
 }
 
+mod cache;
+pub(super) use cache::VegetationPlanner;
+
 pub fn plan_view<'a>(
     eye: Vec3,
     instances: impl IntoIterator<Item = &'a PlantInstance>,
     summaries: impl IntoIterator<Item = &'a VegetationSummary>,
     ground_y: impl Fn(f32, f32) -> Option<f32>,
+) -> VegetationPlan {
+    let mut plan = plan_instances(eye, instances, ground_y, |_, _| {});
+    update_coverage(&mut plan, eye, summaries);
+    plan
+}
+
+fn plan_instances<'a>(
+    eye: Vec3,
+    instances: impl IntoIterator<Item = &'a PlantInstance>,
+    ground_y: impl Fn(f32, f32) -> Option<f32>,
+    mut record: impl FnMut(Vec3, Option<VegetationLod>),
 ) -> VegetationPlan {
     let mut batches: BTreeMap<(VegetationBatchKey, i32, i32), Vec<PlantDrawInstance>> =
         BTreeMap::new();
@@ -260,14 +274,15 @@ pub fn plan_view<'a>(
         let (min, max) = plant_bounds(instance, base_y);
         let center = (min + max) * 0.5;
         let distance = center.distance(eye);
-        let order = instance.key;
-        let stable_id = order.stable_id();
-        let Some(lod) = lod_for_distance(distance) else {
+        let lod = lod_for_distance(distance);
+        record(center, lod);
+        let Some(lod) = lod else {
             continue;
         };
         if matches!(lod, VegetationLod::Coverage | VegetationLod::MacroColor) {
             continue;
         }
+        let stable_id = instance.key.stable_id();
         let draw = PlantDrawInstance {
             stable_id,
             position: [x, base_y, z],
@@ -378,6 +393,16 @@ pub fn plan_view<'a>(
         }
     }
 
+    plan
+}
+
+fn update_coverage<'a>(
+    plan: &mut VegetationPlan,
+    eye: Vec3,
+    summaries: impl IntoIterator<Item = &'a VegetationSummary>,
+) {
+    plan.coverage_tiles.clear();
+    plan.macro_tiles = 0;
     for summary in summaries {
         if summary.covered_area <= 0.0 {
             continue;
@@ -398,11 +423,18 @@ pub fn plan_view<'a>(
             plan.macro_tiles += 1;
         }
     }
-
-    plan
 }
 
 impl Renderer {
+    pub fn prepare_vegetation(&mut self, world: &crate::world::World, eye: Vec3) -> Option<VegetationPlan> {
+        let planner = &mut self.vegetation_planner;
+        let changed = planner.update(world, eye);
+        self.vegetation_upload_bytes = 0;
+        self.vegetation_coverage_tiles = planner.plan.coverage_tiles.len();
+        self.vegetation_macro_tiles = planner.plan.macro_tiles;
+        changed.then(|| std::mem::take(&mut planner.plan))
+    }
+
     pub fn update_vegetation(&mut self, gpu: &GpuContext, plan: &VegetationPlan) {
         let (instances, ranges) = plan.pack_gpu();
         self.vegetation_instances = plan.instance_count;
@@ -465,7 +497,7 @@ mod tests {
         }
     }
 
-    fn instance(x: f32, z: f32, slot: u8) -> PlantInstance {
+    pub(super) fn instance(x: f32, z: f32, slot: u8) -> PlantInstance {
         PlantInstance {
             key: key(x as i32, slot),
             feature: None,
