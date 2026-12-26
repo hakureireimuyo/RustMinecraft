@@ -55,6 +55,7 @@ mod frame;
 pub mod frustum;
 mod hiz;
 pub mod hud;
+mod local_lights;
 pub mod mesh;
 pub mod pipeline;
 mod post;
@@ -233,6 +234,8 @@ pub struct MemoryUsage {
 
 // F7 切回经典时释放整组级联阴影资源。
 struct EnhancedLighting {
+    local_lights: local_lights::LocalLights,
+    light_buffer: wgpu::Buffer,
     glass: transmission::Volume,
     glass_buffer: wgpu::Buffer,
     shadow_views: [wgpu::TextureView; shadow::CASCADES],
@@ -278,6 +281,12 @@ impl EnhancedLighting {
             compare: Some(wgpu::CompareFunction::LessEqual),
             ..Default::default()
         });
+        let light_buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("local-lights"),
+            size: local_lights::LocalLights::BYTES,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let glass_buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("glass-transmission"),
             size: transmission::Volume::BYTES,
@@ -299,6 +308,10 @@ impl EnhancedLighting {
                 wgpu::BindGroupEntry {
                     binding: 3,
                     resource: glass_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: light_buffer.as_entire_binding(),
                 },
             ],
         });
@@ -324,6 +337,8 @@ impl EnhancedLighting {
         Some(Self {
             shadow_views,
             shadow_bind_group,
+            local_lights: Default::default(),
+            light_buffer,
             glass: Default::default(),
             glass_buffer,
             cascade_buffers,
@@ -840,6 +855,7 @@ impl Renderer {
         let enhanced_bytes = if self.enhanced.is_some() {
             shadow_bytes
                 + transmission::Volume::BYTES
+                + local_lights::LocalLights::BYTES
                 + shadow::CASCADES as u64 * std::mem::size_of::<shadow::CascadeUniform>() as u64
         } else {
             0
@@ -918,6 +934,7 @@ impl Renderer {
         let elapsed = self.clock.visual_elapsed();
         self.environment = world.environment(eye.x, eye.z, elapsed);
         if let Some(enhanced) = &mut self.enhanced {
+            enhanced.local_lights.refresh(world, eye);
             if self.settings.shadows {
                 enhanced.glass.refresh(world, eye);
             }

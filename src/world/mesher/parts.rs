@@ -52,7 +52,7 @@ impl MeshBuilder {
                             (self.base[i] + cell[i] as i32 + i32::from(value / 16)) as u16
                         });
                         let mut vertex = Vertex::new(local, face_index as u32, 4, part.material, 1);
-                        vertex.set_fraction(offset);
+                        vertex.set_fraction(offset, part.fallback_emissive);
                         self.data.vertices.push(vertex);
                     }
                     self.section_indices[y / SECTION_HEIGHT]

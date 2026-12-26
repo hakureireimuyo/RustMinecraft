@@ -58,10 +58,14 @@ impl Vertex {
     pub const BLOCK_SHIFT: u32 = 8;
     pub const AREA_SHIFT: u32 = 24;
 
-    // Terrain uses only 0..=255 for canopy. Parts use bit 15 and three 4-bit fractions.
-    pub fn set_fraction(&mut self, [x, y, z]: [u8; 3]) {
+    // Terrain uses only 0..=255 for canopy. Parts use bit 15, fallback emission at bit 12 and three 4-bit fractions.
+    pub fn set_fraction(&mut self, [x, y, z]: [u8; 3], fallback_emissive: bool) {
         debug_assert!(x < 16 && y < 16 && z < 16);
-        self.pos[3] = 0x8000 | u16::from(x) | (u16::from(y) << 4) | (u16::from(z) << 8);
+        self.pos[3] = 0x8000
+            | (u16::from(fallback_emissive) << 12)
+            | u16::from(x)
+            | (u16::from(y) << 4)
+            | (u16::from(z) << 8);
     }
 
     pub fn new(local: [u16; 3], face: u32, ao_level: u8, block: u16, area: u8) -> Self {

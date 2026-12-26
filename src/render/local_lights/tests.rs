@@ -1,0 +1,176 @@
+use super::*;
+use crate::world::{MapKind, terrain::TerrainConfig};
+use std::time::{Duration, Instant};
+
+fn flat() -> World {
+    World::open_temporary(
+        TerrainConfig::from_seed(42).with_height(512),
+        MapKind::Superflat,
+    )
+    .unwrap()
+}
+fn deadline() -> Instant {
+    Instant::now() + Duration::from_secs(10)
+}
+
+#[test]
+fn mounted_sources_follow_edits_unload_and_reload() {
+    let mut world = flat();
+    let page = ChunkPos::new(-1, 0);
+    world.stream(page, 0, 0, 16, 16, deadline());
+    let count = world.loaded_count();
+    let eye = Vec3::new(-0.5, 8., 1.);
+    let mut grid = LocalLights::default();
+    grid.refresh(&world, eye);
+    assert!(grid.pages.is_empty());
+    let p = [-1, 8, 1];
+    for mount in ["floor", "west", "east", "north", "south"] {
+        let state = block::StateId::from_key(&format!("torch[lit=true,mount={mount}]")).unwrap();
+        world.set_state(p, state).unwrap();
+        grid.refresh(&world, eye);
+        let lights = &grid.pages[&page];
+        assert_eq!(lights.len(), 1);
+        let local = Vec3::from_slice(&lights[0].position_range) + grid.origin.unwrap().as_vec3()
+            - IVec3::from_array(p).as_vec3();
+        assert_eq!(local.to_array(), state.resolve().model.lights[0].position);
+        assert!(std::mem::take(&mut grid.dirty));
+        grid.refresh(&world, eye + Vec3::Y);
+        assert!(!grid.dirty);
+    }
+    let (bins, _) = grid.pack();
+    assert_eq!(bins[((3 * GRID + 3) * GRID + 4) as usize][1], 1);
+    assert_eq!(bins[0][1], 0);
+    grid.refresh(&world, eye + Vec3::Y * 64.);
+    assert!(grid.pages.is_empty());
+    grid.refresh(&world, eye);
+    assert_eq!(grid.pages.len(), 1);
+    assert_eq!(world.loaded_count(), count);
+    world.stream(ChunkPos::new(20, 20), 0, 0, 16, 16, deadline());
+    grid.refresh(&world, eye);
+    assert!(grid.pages.is_empty());
+    world.stream(page, 0, 0, 16, 16, deadline());
+    grid.refresh(&world, eye);
+    assert_eq!(grid.pages.len(), 1);
+    world
+        .set_state(
+            p,
+            block::StateId::from_key("torch[lit=false,mount=south]").unwrap(),
+        )
+        .unwrap();
+    grid.refresh(&world, eye);
+    assert!(grid.pages.is_empty());
+    world.set_block(p, block::GLOWSTONE).unwrap();
+    grid.refresh(&world, eye);
+    assert_eq!(grid.pages[&page][0].position_range[3], 15.);
+    world
+        .set_state(p, block::StateId::from_key("glowstone[lit=false]").unwrap())
+        .unwrap();
+    grid.refresh(&world, eye);
+    assert!(grid.pages.is_empty());
+}
+
+#[test]
+#[ignore = "requires a headless graphics adapter"]
+fn torches_add_warm_light_at_midnight_without_sun_shadows() {
+    use crate::{
+        camera::Camera,
+        render::{Renderer, RendererOptions},
+        settings::{Air, Settings},
+        texture::MaterialLibrary,
+    };
+    const W: u32 = 800;
+    const H: u32 = 450;
+    let mut gpu = crate::gpu::GpuContext::headless(W, H);
+    let settings = Settings {
+        enhanced_lighting: true,
+        shadows: false,
+        atmosphere: Air::Clear,
+        hiz: false,
+        ..Default::default()
+    };
+    let materials = MaterialLibrary::load(
+        &block::names().collect::<Vec<_>>(),
+        std::path::Path::new("target/no-light-test-assets"),
+        None,
+    )
+    .unwrap();
+    let mut renderer = Renderer::new(
+        &gpu,
+        materials,
+        &settings,
+        RendererOptions {
+            greedy: true,
+            post: true,
+            terrain_seed: 42,
+            show_clouds: false,
+        },
+    );
+    renderer.enable_capture(&gpu, W, H);
+    renderer.set_time(64800.);
+    renderer.freeze_time(true);
+    let center = ChunkPos::new(2, 2);
+    let mut world = flat();
+    world.stream(center, 64, 128, 1024, 1024, deadline());
+    let camera = Camera::new(Vec3::new(32.5, 9., 38.5), 0., -0.5_f32.atan());
+    let mut sample = |left: &str, right: &str| {
+        for (x, key) in [(31, left), (33, right)] {
+            world
+                .set_state([x, 6, 32], block::StateId::from_command(key).unwrap())
+                .unwrap();
+        }
+        let end = deadline();
+        let refined = world.stream(center, 64, 128, 1024, 1024, end);
+        renderer.update_environment(&world, camera.position);
+        renderer.update(&gpu, &world, &refined, center, 64, 64, 128);
+        while !renderer
+            .clusters
+            .values()
+            .flatten()
+            .any(|m| m.origin == [0; 3])
+        {
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(5));
+            renderer.update(&gpu, &world, &[], center, 64, 64, 128);
+        }
+        renderer.render(&mut gpu, &camera, crate::ui::UiFrame::default());
+        let (_, _, pixels) = renderer.read_capture(&gpu).unwrap();
+        let i = ((H / 2 * W + W / 2) * 4) as usize;
+        let ground = [pixels[i], pixels[i + 1], pixels[i + 2]];
+        let flame = Vec3::new(31., 6., 32.)
+            + Vec3::from_array(block::info(block::TORCH).model.lights[0].position);
+        let ndc = camera.view_proj(W as f32 / H as f32).project_point3(flame);
+        let x = ((ndc.x + 1.) * 0.5 * W as f32) as u32;
+        let y = ((1. - ndc.y) * 0.5 * H as f32) as u32;
+        (ground, pixels[((y * W + x) * 4) as usize])
+    };
+    let (dark, _) = sample("air", "air");
+    let (one, flame) = sample("torch", "air");
+    let (two, _) = sample("torch", "torch");
+    let (cold, ash) = sample("torch[lit=false,mount=floor]", "air");
+    let (removed, _) = sample("air", "air");
+    assert!(flame.saturating_sub(ash) > 100, "lit={flame}, cold={ash}");
+    assert!(
+        one[0].saturating_sub(dark[0]) > 15 && two[0] > one[0] && one[0] > one[2],
+        "dark={dark:?}, one={one:?}, two={two:?}"
+    );
+    assert_eq!(dark, cold);
+    assert_eq!(dark, removed);
+}
+
+#[test]
+fn dense_sections_keep_the_nearest_lights_in_bounds() {
+    let mut grid = LocalLights::default();
+    let sources = (0..=LIMIT)
+        .rev()
+        .map(|i| Light {
+            position_range: [8. + i as f32 / 16., 8., 8., 1.],
+            energy_radius: [1.; 4],
+        })
+        .collect();
+    grid.pages.insert(ChunkPos::new(0, 0), sources);
+    let (spans, packed) = grid.pack();
+    assert_eq!(spans[0], [0, LIMIT as u32]);
+    assert_eq!(packed.len(), LIMIT);
+    assert_eq!(packed[0].position_range[0], 8.);
+    assert!(packed.last().unwrap().position_range[0] < 12.);
+}

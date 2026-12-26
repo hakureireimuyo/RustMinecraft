@@ -45,15 +45,18 @@ impl Shape {
 pub struct Part {
     pub bounds: Bounds,
     pub material: BlockId,
+    pub fallback_emissive: bool,
 }
 
 pub(super) const SLAB: Model = slab(&[Part {
     bounds: Bounds::new([0; 3], [16, 8, 16]),
     material: STONE,
+    fallback_emissive: false,
 }]);
 pub(super) const UPPER_SLAB: Model = slab(&[Part {
     bounds: Bounds::new([0, 8, 0], [16; 3]),
     material: STONE,
+    fallback_emissive: false,
 }]);
 
 const fn slab(parts: &'static [Part; 1]) -> Model {
@@ -103,9 +106,9 @@ macro_rules! fixture {
     ($lit:ident, $cold:ident, $support:expr, $stem:expr, $head:expr $(, $arm:expr)?) => {
         pub(super) const $lit: Model = Model {
             geometry: Geometry::Parts(&[
-                Part { bounds: $stem, material: JUNGLE_LOG },
-                Part { bounds: $head, material: GLOWSTONE },
-                $(Part { bounds: $arm, material: JUNGLE_LOG },)?
+                Part { bounds: $stem, material: JUNGLE_LOG, fallback_emissive: false },
+                Part { bounds: $head, material: GLOWSTONE, fallback_emissive: true },
+                $(Part { bounds: $arm, material: JUNGLE_LOG, fallback_emissive: false },)?
             ]),
             selection: Shape::Compound(&[$stem, $head, $($arm,)?]),
             support_offset: Some($support),
@@ -114,9 +117,9 @@ macro_rules! fixture {
         };
         pub(super) const $cold: Model = Model {
             geometry: Geometry::Parts(&[
-                Part { bounds: $stem, material: JUNGLE_LOG },
-                Part { bounds: $head, material: ASH },
-                $(Part { bounds: $arm, material: JUNGLE_LOG },)?
+                Part { bounds: $stem, material: JUNGLE_LOG, fallback_emissive: false },
+                Part { bounds: $head, material: ASH, fallback_emissive: false },
+                $(Part { bounds: $arm, material: JUNGLE_LOG, fallback_emissive: false },)?
             ]),
             selection: $lit.selection,
             support_offset: $lit.support_offset,

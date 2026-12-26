@@ -153,6 +153,7 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
             source: scene_shader(concat!(
                 include_str!("../../shaders/lighting.wgsl"),
                 include_str!("../../shaders/transmission.wgsl"),
+                include_str!("../../shaders/local_lights.wgsl"),
                 "\n",
                 include_str!("../../shaders/chunk.wgsl"),
                 "\n",
@@ -208,6 +209,16 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
 
@@ -219,6 +230,7 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
                 concat!(
                     include_str!("../../shaders/lighting.wgsl"),
                     include_str!("../../shaders/transmission.wgsl"),
+                    include_str!("../../shaders/local_lights.wgsl"),
                     "\n",
                     include_str!("../../shaders/vegetation.wgsl")
                 )

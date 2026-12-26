@@ -223,7 +223,8 @@ fn shade_textured_surface(in: VertexOutput, alpha_blend: bool) -> vec4<f32> {
     }
     let ambient = sky_light * (1.0 - 0.68 * occlusion) * material_ao;
     let direct = sun_light * (1.0 - 0.32 * occlusion) * visibility * transmission;
-    let diffuse = albedo * (ambient + direct);
+    let local = local_irradiance(in.world_pos, surface_normal);
+    let diffuse = albedo * (ambient + direct + local);
     var lit_color = diffuse;
     var out_alpha = select(1.0, texel.a, alpha_blend);
     if globals.material_flags.y != 0u {
@@ -244,6 +245,9 @@ fn shade_textured_surface(in: VertexOutput, alpha_blend: bool) -> vec4<f32> {
         }
     }
 
+    if in.layer == 0u && in.fallback_emissive != 0u {
+        lit_color += albedo * vec3<f32>(3.0, 1.6, 0.65);
+    }
     return vec4<f32>(atmosphere(lit_color, in.world_pos, dist), out_alpha);
 }
 

@@ -60,6 +60,7 @@ struct VertexOutput {
     @location(9) @interpolate(flat) world_i: vec3<i32>,
     @location(10) @interpolate(flat) fallback: u32,
     @location(11) @interpolate(flat) forest_coverage: f32,
+    @location(12) @interpolate(flat) fallback_emissive: u32,
 };
 
 // 面序号 → 法线（顺序必须和 Rust 侧 FACES 一致）
@@ -126,6 +127,7 @@ fn vs_main(in: VertexInput, @builtin(instance_index) instance_index: u32) -> Ver
     out.ao = f32(ao_level) * 0.25;
     out.layer = material.layer;
     out.fallback = material.fallback;
+    out.fallback_emissive = (in.local_pos.w >> 12u) & 1u;
     out.forest_coverage = select(f32(in.local_pos.w) / 255.0, 0.0, (in.local_pos.w & 0x8000u) != 0u);
     out.world_pos = world;
     out.world_i = world_i;
