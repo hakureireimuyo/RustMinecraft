@@ -26,11 +26,11 @@ pub enum Medium {
     Water,
 }
 
-/// Two-bit indices shared with the near-field transmission volume.
+/// Near-field material indices. Zero is reserved for empty space.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum GlassTint {
-    Clear = 0,
+    Clear = 4,
     Red = 1,
     Green = 2,
     Blue = 3,
@@ -42,7 +42,7 @@ impl GlassTint {
     /// Linear RGB transmittance at one block of thickness, independent of texture opacity.
     pub fn transmission(self) -> [f32; 3] {
         match self {
-            Self::Clear => [1.; 3],
+            Self::Clear => [0.8; 3],
             Self::Red => [0.92, 0.16, 0.09],
             Self::Green => [0.14, 0.90, 0.22],
             Self::Blue => [0.10, 0.32, 0.94],

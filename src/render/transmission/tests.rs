@@ -26,11 +26,11 @@ fn near_glass_updates_on_edits_and_section_changes_only() {
     let mut grid = Volume::default();
     let eye = Vec3::new(-0.5, 6., 0.);
     let p = [-1, 15, 0];
-    world.set_block(p, block::GLASS).unwrap();
     grid.refresh(&world, eye);
     assert!(!grid.active());
     assert!(grid.cells.is_empty());
     for (id, tint) in [
+        (block::GLASS, 4),
         (block::RED_STAINED_GLASS, 1),
         (block::BLUE_STAINED_GLASS, 3),
     ] {
@@ -46,7 +46,7 @@ fn near_glass_updates_on_edits_and_section_changes_only() {
                 .copied()
                 .filter(|&v| v != 0)
                 .collect::<Vec<_>>(),
-            [tint << 30]
+            [tint << 21]
         );
         grid.refresh(&world, eye + Vec3::Y);
         assert!(grid.pending.is_none());
@@ -77,6 +77,8 @@ fn gpu_glass_integrates_only_the_intersected_thickness() {
         ([0, 9, 0], block::BLUE_STAINED_GLASS),
         ([1, 8, 0], block::GREEN_STAINED_GLASS),
         ([1, 9, 0], block::GREEN_STAINED_GLASS),
+        ([3, 8, 0], block::GLASS),
+        ([3, 10, 0], block::GLASS),
     ] {
         world.set_block(p, id).unwrap();
     }
@@ -95,7 +97,7 @@ fn gpu_glass_integrates_only_the_intersected_thickness() {
     use wgpu::BufferUsages as U;
     let glass = buffer(Volume::BYTES, U::STORAGE | U::COPY_DST);
     grid.upload(&gpu.queue, &glass);
-    let bytes = 7 * 16;
+    let bytes = 10 * 16;
     let output = buffer(bytes, U::STORAGE | U::COPY_SRC);
     let readback = buffer(bytes, U::MAP_READ | U::COPY_DST);
     let shader = concat!(
@@ -114,6 +116,9 @@ fn gpu_glass_integrates_only_the_intersected_thickness() {
     result[4] = vec4<f32>(glass_transmission(p - x, up), 1);
     result[5] = vec4<f32>(glass_transmission(p - x*0.5, normalize(up+x)), 1);
     result[6] = vec4<f32>(glass_transmission(p + 2.0*up, up), 1);
+    result[7] = vec4<f32>(glass_transmission(p + 3.0*x, up), 1);
+    result[8] = vec4<f32>(glass_transmission(p + 3.0*x + up, up), 1);
+    result[9] = vec4<f32>(glass_transmission(p + 2.0*x, up), 1);
 }
 "#
     )
@@ -158,15 +163,18 @@ fn gpu_glass_integrates_only_the_intersected_thickness() {
     device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     let mapped = slice.get_mapped_range().unwrap();
     let actual = bytemuck::cast_slice::<u8, [f32; 4]>(&mapped);
-    let [white, r, g, b] = GlassTint::ALL.map(|t| Vec3::from_array(t.transmission()));
+    let [clear, r, g, b] = GlassTint::ALL.map(|t| Vec3::from_array(t.transmission()));
     let expected = [
         r * b,
         r * b,
         r.powf(0.5),
         g * g,
-        white,
+        Vec3::ONE,
         (r * g).powf(std::f32::consts::SQRT_2),
-        white,
+        Vec3::ONE,
+        clear * clear,
+        clear,
+        Vec3::ONE,
     ];
     for (i, expected) in expected.into_iter().enumerate() {
         let value = Vec3::from_slice(&actual[i]);
@@ -245,12 +253,17 @@ fn stained_glass_filters_sunlight_on_the_ground_and_removal_restores_it() {
         let i = (45 * 160 + 80) * 4;
         [pixels[i], pixels[i + 1], pixels[i + 2]]
     };
+    let air = sample(block::AIR);
     let clear = sample(block::GLASS);
+    assert!(
+        (0..3).all(|i| clear[i] < air[i]),
+        "air={air:?} clear={clear:?}"
+    );
     let red = sample(block::RED_STAINED_GLASS);
     let blue = sample(block::BLUE_STAINED_GLASS);
     assert!(
         red[0] > blue[0] && red[2] < blue[2] && red[1] < clear[1],
         "clear={clear:?} red={red:?} blue={blue:?}"
     );
-    assert_eq!(sample(block::AIR), clear);
+    assert_eq!(sample(block::AIR), air);
 }

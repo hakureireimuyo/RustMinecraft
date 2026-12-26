@@ -1,4 +1,4 @@
-//! Camera-near glass only. A cell stores a two-bit optical material, not a light value.
+//! Camera-near glass only. A cell stores a three-bit optical material, not a light value.
 use crate::world::{
     ChunkSlot, World,
     block::{GlassTint, Medium, info},
@@ -9,7 +9,9 @@ use glam::{IVec3, Vec3};
 const PAGE: i32 = VOXEL_SECTION_SIZE as i32;
 const RADIUS: i32 = 2;
 const SIDE: i32 = (2 * RADIUS + 1) * PAGE;
-const WORDS: usize = SIDE.pow(3) as usize / 16;
+// Match transmission.wgsl. Keep each index inside a single storage word.
+const PER_WORD: usize = 10;
+const WORDS: usize = (SIDE.pow(3) as usize).div_ceil(PER_WORD);
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -17,7 +19,7 @@ struct Header {
     origin: [i32; 4],
     lo: [i32; 4],
     hi: [i32; 4],
-    absorption: [[f32; 4]; 4],
+    absorption: [[f32; 4]; 5],
 }
 
 #[derive(Default)]
@@ -70,9 +72,6 @@ impl Volume {
                             let Medium::Glass(tint) = info(span.base).model.medium else {
                                 continue;
                             };
-                            if tint == GlassTint::Clear {
-                                continue;
-                            }
                             let bottom = (i32::from(span.start) - origin.y).max(0);
                             let top = (i32::from(span.end) - origin.y).min(SIDE);
                             if bottom >= top {
@@ -87,7 +86,8 @@ impl Volume {
                             }
                             for y in bottom..top {
                                 let index = ((y * SIDE + a.z) * SIDE + a.x) as usize;
-                                self.cells[index / 16] |= (tint as u32) << (2 * (index % 16));
+                                self.cells[index / PER_WORD] |=
+                                    (tint as u32) << (3 * (index % PER_WORD));
                             }
                         }
                     }
@@ -98,12 +98,15 @@ impl Volume {
             }
         }
         if had_glass || !self.occupied.is_empty() {
+            let mut absorption = [[0.; 4]; 5];
+            for tint in GlassTint::ALL {
+                absorption[tint as usize][..3].copy_from_slice(&tint.absorption());
+            }
             self.pending = Some(Header {
                 origin: origin.extend(SIDE).to_array(),
                 lo: lo.extend(0).to_array(),
                 hi: hi.extend(0).to_array(),
-                absorption: GlassTint::ALL
-                    .map(|t| Vec3::from_array(t.absorption()).extend(0.).to_array()),
+                absorption,
             });
         }
     }

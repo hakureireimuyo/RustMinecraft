@@ -45,7 +45,7 @@ pub struct Globals {
     pub fog: [f32; 4],
     /// 四级阴影覆盖半径（方块）。
     pub shadow_splits: [f32; 4],
-    /// x 为视差，y 为 PBR 表面效果，z 为增强光影，w 为近景染色玻璃透射。
+    /// x 为视差，y 为 PBR 表面效果，z 为增强光影，w 为近景玻璃透射。
     pub material_flags: [u32; 4],
     /// x = 地形种子，用于宏观材质的确定性相位。
     pub terrain_seed: [u32; 4],

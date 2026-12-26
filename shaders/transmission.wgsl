@@ -2,7 +2,7 @@ struct GlassVolume {
     origin: vec4<i32>,
     lo: vec4<i32>,
     hi: vec4<i32>,
-    absorption: array<vec4<f32>, 4>,
+    absorption: array<vec4<f32>, 5>,
     cells: array<u32>,
 };
 @group(3) @binding(3) var<storage, read> glass: GlassVolume;
@@ -31,7 +31,7 @@ fn glass_transmission(start: vec3<f32>, ray: vec3<f32>) -> vec3<f32> {
     for (var i = 0; i < 3 * side; i++) {
         let exit = min(end, min(next.x, min(next.y, next.z)));
         let index = u32((cell.y * side + cell.z) * side + cell.x);
-        let tint = (glass.cells[index >> 4u] >> (2u * (index & 15u))) & 3u;
+        let tint = (glass.cells[index / 10u] >> (3u * (index % 10u))) & 7u;
         tau += glass.absorption[tint].xyz * max(0.0, exit - t);
         if exit >= end { break; }
         let crossed = next <= vec3<f32>(exit);
