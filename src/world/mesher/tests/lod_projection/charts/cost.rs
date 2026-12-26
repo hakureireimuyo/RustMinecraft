@@ -42,19 +42,27 @@ fn linear(p: &Rgba<u8>) -> glam::Vec3 {
     colors::linear([r, g, b])
 }
 
-fn measure(name: &str, rays: Rays) {
+mod predict;
+mod selection;
+
+fn measure(name: &str, rays: Rays) -> selection::Trial {
+    let mut trial = selection::Trial::default();
     let exact = geometry(&rays);
     let mut base = rays.clone();
     let mut overlays = Charts::new();
     for (key, tile) in charts(&rays) {
         let (face, d, u, v, n) = key;
         let cell = |x, y| (face as usize, u + x, v + y);
+        let mut ids = [0; 64];
         let mut votes = BTreeMap::new();
         for x in 0..u16::from(n) {
             for y in 0..u16::from(n) {
-                *votes.entry(rays[&cell(x, y)][&d]).or_insert(0usize) += 1;
+                let id = rays[&cell(x, y)][&d];
+                ids[usize::from(y * n as u16 + x)] = id;
+                *votes.entry(id).or_insert(0usize) += 1;
             }
         }
+        trial.estimate.add(&ids[..usize::from(n).pow(2)], n.into());
         if votes.len() == 1 {
             continue;
         }
@@ -126,14 +134,17 @@ fn measure(name: &str, rays: Rays) {
             assert!(exact.2 < reduced.2 + packed);
         }
         println!("{name} L{level} exact={exact:?} base={reduced:?} charts={} units={count} extra={packed} total_raw={} total_z={} detail={detail:.5?} footprint={footprint:.5?}",decoded.len(),reduced.1+raw,reduced.2+packed);
+        trial.cost[level - 2] = [exact.2, reduced.2 + packed];
         overlays = decoded;
     }
+    trial
 }
 
 #[test]
 fn lod_chart_cost() {
+    let mut report = selection::Report::default();
     for (name, rays) in samples() {
-        measure(name, rays);
+        report.record(name, measure(name, rays));
     }
     for (name, pattern) in [("line", 0), ("split", 1), ("checker", 2), ("mosaic", 3)] {
         let mut rays = Rays::new();
@@ -150,6 +161,7 @@ fn lod_chart_cost() {
                     .insert(1, if snow { block::SNOW } else { block::BASALT });
             }
         }
-        measure(name, rays);
+        report.record(name, measure(name, rays));
     }
+    report.print("original");
 }

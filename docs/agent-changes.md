@@ -6,6 +6,11 @@
 
 ## 2026-12-26
 
+### 验证合面前按连续色带估算附图收益
+
+- [估算对照](game/lod-storage.md#合面前估算附图收益)比较 32 组样本的三级压缩成本，限制为单向切换。连续色带法比事后最小值多 727 B。只改无窗口实验与文档。
+- `cargo test -p minecraft lod_chart -- --nocapture --test-threads=1` 通过 3 项。`cargo test --workspace --offline --locked -j 3` 通过 361 项，忽略 28 项。`rustc --edition 2021 -O src/world/mesher/tests/lod_projection/charts/cost/timing.rs -o /tmp/lod-chart-time && /tmp/lod-chart-time` 单片计数和选择约 92 至 165 ns。`python3 tools/check_docs.py` 检查文档链接。
+
 ### 对比混合材质边界与局部附图的合计成本
 
 - [八组轴向样本](game/lod-storage.md#保留材质边界与附图的合计成本)对比网格和附图的压缩载荷，分开检查原格细节和远景像素均色。只改无窗口测试与文档。
