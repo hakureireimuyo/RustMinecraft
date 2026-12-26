@@ -9,7 +9,7 @@
 mod parts;
 pub use parts::{Bounds, Part, Shape};
 mod model;
-pub use model::{AlphaMode, Geometry, Medium, Model, PointLight};
+pub use model::{AlphaMode, Geometry, GlassTint, Medium, Model, PointLight};
 mod state;
 pub use state::{BlockState, StateId};
 
@@ -49,6 +49,13 @@ pub const SHORT_GRASS: BlockId = 30;
 pub const LAVENDER: BlockId = 31;
 pub const STONE_SLAB: BlockId = 32;
 pub const TORCH: BlockId = 33;
+pub const RED_STAINED_GLASS: BlockId = 34;
+pub const GREEN_STAINED_GLASS: BlockId = 35;
+pub const BLUE_STAINED_GLASS: BlockId = 36;
+
+pub fn is_glass(id: BlockId) -> bool {
+    matches!(info(id).model.medium, Medium::Glass(_))
+}
 
 pub fn is_plant(id: BlockId) -> bool {
     matches!(id, SHORT_GRASS | LAVENDER)
@@ -78,7 +85,7 @@ const fn solid(name: &'static str, color: [u8; 3]) -> BlockInfo {
     }
 }
 
-pub static INFO: [BlockInfo; 34] = [
+pub static INFO: [BlockInfo; 37] = [
     BlockInfo {
         replaceable: true,
         model: &model::AIR,
@@ -165,6 +172,24 @@ pub static INFO: [BlockInfo; 34] = [
         blocks_sight: false,
         ..solid("torch", [228, 161, 76])
     },
+    BlockInfo {
+        is_opaque: false,
+        blocks_sight: false,
+        model: &model::glass(GlassTint::Red),
+        ..solid("red_stained_glass", [225, 64, 50])
+    },
+    BlockInfo {
+        is_opaque: false,
+        blocks_sight: false,
+        model: &model::glass(GlassTint::Green),
+        ..solid("green_stained_glass", [65, 211, 95])
+    },
+    BlockInfo {
+        is_opaque: false,
+        blocks_sight: false,
+        model: &model::glass(GlassTint::Blue),
+        ..solid("blue_stained_glass", [55, 130, 241])
+    },
 ];
 
 /// 查表。未知 ID 一律按石头处理，避免越界 panic。
@@ -227,8 +252,11 @@ mod tests {
                 b.name
             );
             assert_eq!(b.replaceable, passable && id != TORCH, "{}", b.name);
-            assert_eq!(accepts_opacity(id), matches!(id, GLASS | ICE | OAK_LEAVES));
-            assert_eq!(b.model.uses_translucent_pass(), matches!(id, GLASS | ICE));
+            assert_eq!(
+                accepts_opacity(id),
+                is_glass(id) || matches!(id, ICE | OAK_LEAVES)
+            );
+            assert_eq!(b.model.uses_translucent_pass(), is_glass(id) || id == ICE);
         }
         for id in [GLASS, ICE, OAK_LEAVES] {
             assert!(!info(id).is_opaque && !info(id).blocks_sight);

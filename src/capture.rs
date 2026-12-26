@@ -147,7 +147,7 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
             let offset = flight_frame.min(2 * turn - flight_frame);
             camera.position.x = start_x + offset as f32 * 64.0 / FLIGHT_FPS as f32;
         }
-        renderer.update_weather(&world, camera.position);
+        renderer.update_environment(&world, camera.position);
         {
             let center = chunk_at(&camera);
             let started = Instant::now();

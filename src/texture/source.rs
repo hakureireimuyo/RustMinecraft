@@ -177,8 +177,16 @@ impl Tile {
                         255
                     }
                 }
-                block::GLASS if x == 0 || y == 0 || x == 15 || y == 15 => 108,
-                block::GLASS => 40,
+                _ if block::is_glass(id) => {
+                    let edge = x == 0 || y == 0 || x == 15 || y == 15;
+                    if edge {
+                        108
+                    } else if id == block::GLASS {
+                        40
+                    } else {
+                        78
+                    }
+                }
                 block::ICE => 116,
                 _ => unreachable!(),
             };
@@ -490,8 +498,9 @@ impl MaterialLibrary {
                 missing_bindings += 1;
             }
             use crate::world::block;
-            let layer = match (layer, block::id_named(blocks[slot / 6])) {
-                (0, Some(id @ (block::OAK_LEAVES | block::GLASS | block::ICE))) => {
+            let block_id = block::id_named(blocks[slot / 6]);
+            let layer = match (layer, block_id) {
+                (0, Some(id)) if block::accepts_opacity(id) => {
                     *defaults.entry(id).or_insert_with(|| {
                         tiles.push(Tile::transparent_fallback(id));
                         tiles.len() - 1
@@ -504,6 +513,7 @@ impl MaterialLibrary {
             normal_ao_faces += usize::from(tile.has_normal_ao);
             let fallback = fallback_color(blocks[slot / 6], slot % 6);
             faces.push(FaceBinding {
+                glass: block_id.is_some_and(block::is_glass) as u32,
                 fallback,
                 layer: layer as u32,
                 resolution: tile.color.width(),

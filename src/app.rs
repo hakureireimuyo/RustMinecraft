@@ -943,7 +943,7 @@ impl App {
             if let Some(renderer) = graphics.renderer.as_mut() {
                 renderer.apply_settings(&graphics.gpu, s);
                 if self.free.active() && !old.enhanced_lighting && s.enhanced_lighting {
-                    renderer.update_weather(&self.world, self.camera.position);
+                    renderer.update_environment(&self.world, self.camera.position);
                 }
             }
         }
@@ -1464,7 +1464,7 @@ impl ApplicationHandler for App {
                 {
                     if let Some(renderer) = graphics.renderer.as_mut() {
                         let _timer = diag::WEATHER.start();
-                        renderer.update_weather(&self.world, camera.position);
+                        renderer.update_environment(&self.world, camera.position);
                     }
                 }
                 let cam_chunk = chunk_of(camera);

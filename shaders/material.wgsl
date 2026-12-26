@@ -220,7 +220,8 @@ fn shade_textured_surface(in: VertexOutput, alpha_blend: bool) -> vec4<f32> {
         sky_light = ambient_light(surface_normal, visibility);
     }
     let ambient = sky_light * (1.0 - 0.68 * occlusion) * material_ao;
-    let direct = sun_light * (1.0 - 0.32 * occlusion) * visibility;
+    let transmission = sun_filter(in.world_pos, in.normal, visibility);
+    let direct = sun_light * (1.0 - 0.32 * occlusion) * visibility * transmission;
     let diffuse = albedo * (ambient + direct);
     var lit_color = diffuse;
     var out_alpha = select(1.0, texel.a, alpha_blend);
@@ -230,7 +231,7 @@ fn shade_textured_surface(in: VertexOutput, alpha_blend: bool) -> vec4<f32> {
         let f0 = mix(vec3<f32>(p.g), albedo, p.b);
         let view = normalize(globals.camera_pos_far.xyz - in.world_pos);
         let specular = specular_sun(surface_normal, view, roughness, f0)
-            * visibility * (1.0 - smoothstep(80.0, 220.0, dist));
+            * visibility * transmission * (1.0 - smoothstep(80.0, 220.0, dist));
         let base_lit = diffuse * (1.0 - p.b) * (1.0 - f0);
         let additive = specular + albedo * p.a;
         if alpha_blend {

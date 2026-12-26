@@ -62,6 +62,7 @@ mod shadow;
 pub(crate) mod sky;
 mod tile;
 pub mod timing;
+mod transmission;
 pub mod uniforms;
 pub(crate) mod vegetation;
 
@@ -232,6 +233,8 @@ pub struct MemoryUsage {
 
 // F7 切回经典时释放整组级联阴影资源。
 struct EnhancedLighting {
+    glass: transmission::Volume,
+    glass_buffer: wgpu::Buffer,
     shadow_views: [wgpu::TextureView; shadow::CASCADES],
     shadow_bind_group: wgpu::BindGroup,
     cascade_buffers: [wgpu::Buffer; shadow::CASCADES],
@@ -275,6 +278,12 @@ impl EnhancedLighting {
             compare: Some(wgpu::CompareFunction::LessEqual),
             ..Default::default()
         });
+        let glass_buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("glass-transmission"),
+            size: transmission::Volume::BYTES,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let shadow_bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("shadow-map-bind-group"),
             layout: &pipelines.shadow_layout,
@@ -286,6 +295,10 @@ impl EnhancedLighting {
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: wgpu::BindingResource::Sampler(&shadow_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: glass_buffer.as_entire_binding(),
                 },
             ],
         });
@@ -311,6 +324,8 @@ impl EnhancedLighting {
         Some(Self {
             shadow_views,
             shadow_bind_group,
+            glass: Default::default(),
+            glass_buffer,
             cascade_buffers,
             cascade_bind_groups,
         })
@@ -824,6 +839,7 @@ impl Renderer {
         let post_bytes = width * height * 8 + bloom_bytes;
         let enhanced_bytes = if self.enhanced.is_some() {
             shadow_bytes
+                + transmission::Volume::BYTES
                 + shadow::CASCADES as u64 * std::mem::size_of::<shadow::CascadeUniform>() as u64
         } else {
             0
@@ -898,10 +914,13 @@ impl Renderer {
         self.clock.restore_elapsed(seconds);
     }
 
-    pub(crate) fn update_weather(&mut self, world: &crate::world::World, eye: glam::Vec3) {
+    pub(crate) fn update_environment(&mut self, world: &crate::world::World, eye: glam::Vec3) {
         let elapsed = self.clock.visual_elapsed();
         self.environment = world.environment(eye.x, eye.z, elapsed);
-        if self.enhanced.is_some() {
+        if let Some(enhanced) = &mut self.enhanced {
+            if self.settings.shadows {
+                enhanced.glass.refresh(world, eye);
+            }
             let params = world.dynamic_params();
             self.weather =
                 sky::weather_with(&params, self.settings.atmosphere, elapsed, self.environment);

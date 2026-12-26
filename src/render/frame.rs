@@ -230,6 +230,11 @@ impl Renderer {
         let shadows = self.settings.shadows
             && self.settings.mode == RenderMode::Textured
             && sun_intensity > 0.02;
+        let mut has_glass = false;
+        if shadows && let Some(enhanced) = &mut self.enhanced {
+            enhanced.glass.upload(&gpu.queue, &enhanced.glass_buffer);
+            has_glass = enhanced.glass.active();
+        }
         let shadow_sun = if shadows {
             shadow::sun_direction((time_seconds * 2.0).floor() * 0.5)
         } else {
@@ -302,7 +307,7 @@ impl Renderer {
                 self.settings.parallax as u32,
                 self.settings.surface_shading as u32,
                 self.settings.enhanced_lighting as u32,
-                0,
+                has_glass as u32,
             ],
             terrain_seed: [self.terrain_seed, 0, 0, 0],
             shadow_depth: shadow::depth_ranges(shadow_sun),
@@ -1070,7 +1075,7 @@ fn lighting_toggle_restores_classic_sky_and_releases_shadow_maps() {
     let mut frame = |enhanced| {
         settings.enhanced_lighting = enhanced;
         renderer.apply_settings(&gpu, &settings);
-        renderer.update_weather(&world, camera.position);
+        renderer.update_environment(&world, camera.position);
         assert_eq!(
             renderer.aerial_perspective().is_some(),
             enhanced
@@ -1095,7 +1100,7 @@ fn lighting_toggle_restores_classic_sky_and_releases_shadow_maps() {
     renderer.set_time(21_600.0);
     renderer.freeze_time(true);
     let horizon = Camera::new(Vec3::new(0.0, 140.0, 0.0), 0.0, 4.0_f32.to_radians());
-    renderer.update_weather(&world, horizon.position);
+    renderer.update_environment(&world, horizon.position);
     let mut panorama = |show_clouds| {
         renderer.show_clouds = show_clouds;
         renderer.render(&mut gpu, &horizon, crate::ui::UiFrame::default());

@@ -19,10 +19,39 @@ pub enum AlphaMode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Medium {
     Clear,
+    Glass(GlassTint),
     Solid,
     Foliage,
     Ice,
     Water,
+}
+
+/// Two-bit indices shared with the near-field transmission volume.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum GlassTint {
+    Clear = 0,
+    Red = 1,
+    Green = 2,
+    Blue = 3,
+}
+
+impl GlassTint {
+    pub const ALL: [Self; 4] = [Self::Clear, Self::Red, Self::Green, Self::Blue];
+
+    /// Linear RGB transmittance at one block of thickness, independent of texture opacity.
+    pub fn transmission(self) -> [f32; 3] {
+        match self {
+            Self::Clear => [1.; 3],
+            Self::Red => [0.92, 0.16, 0.09],
+            Self::Green => [0.14, 0.90, 0.22],
+            Self::Blue => [0.10, 0.32, 0.94],
+        }
+    }
+
+    pub fn absorption(self) -> [f32; 3] {
+        self.transmission().map(|t| -t.ln())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -104,7 +133,10 @@ const fn model(geometry: Geometry, alpha: AlphaMode, medium: Medium) -> Model {
 pub(super) const CUBE: Model = model(Geometry::Cube, AlphaMode::Opaque, Medium::Solid);
 pub(super) const AIR: Model = model(Geometry::Invisible, AlphaMode::Opaque, Medium::Clear);
 pub(super) const LEAVES: Model = model(Geometry::Cube, AlphaMode::Mask, Medium::Foliage);
-pub(super) const GLASS: Model = model(Geometry::Cube, AlphaMode::Blend, Medium::Clear);
+pub(super) const fn glass(tint: GlassTint) -> Model {
+    model(Geometry::Cube, AlphaMode::Blend, Medium::Glass(tint))
+}
+pub(super) const GLASS: Model = glass(GlassTint::Clear);
 pub(super) const ICE: Model = model(Geometry::Cube, AlphaMode::Blend, Medium::Ice);
 pub(super) const WATER: Model = model(Geometry::Fluid, AlphaMode::Blend, Medium::Water);
 pub(super) const PLANT: Model = Model {

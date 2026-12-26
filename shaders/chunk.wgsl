@@ -22,6 +22,7 @@ struct MaterialFace {
     height: u32,
     normal_ao: u32,
     fallback: u32,
+    glass: u32,
 };
 @group(1) @binding(2) var normal_height: texture_2d_array<f32>;
 @group(1) @binding(3) var surface_params: texture_2d_array<f32>;
@@ -158,6 +159,8 @@ fn vs_shadow(in: VertexInput, @builtin(instance_index) instance_index: u32) -> S
     out.position = cascade_matrix.view_proj * vec4<f32>(world, 1.0);
     out.uv = face_uv_int(face, world_i) + face_uv(face, offset);
     out.layer = material.layer;
+    // Glass has a separate volumetric transmission path, even with opaque artwork.
+    if material.glass != 0u { out.position = vec4<f32>(2.0, 2.0, 2.0, 1.0); }
     return out;
 }
 

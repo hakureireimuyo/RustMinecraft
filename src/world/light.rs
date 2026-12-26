@@ -208,7 +208,7 @@ impl LightField {
                     let model = voxels(world).resolve().model;
                     let index = (y * d + z) * w + x;
                     attenuation[index] = match model.medium {
-                        Medium::Clear => 0,
+                        Medium::Clear | Medium::Glass(_) => 0,
                         Medium::Foliage => 1,
                         Medium::Ice | Medium::Water => 2,
                         Medium::Solid => LIGHT_LEVEL_MAX,

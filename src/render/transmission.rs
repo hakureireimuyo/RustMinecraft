@@ -1,0 +1,130 @@
+//! Camera-near glass only. A cell stores a two-bit optical material, not a light value.
+use crate::world::{
+    ChunkSlot, World,
+    block::{GlassTint, Medium, info},
+    coords::{ChunkPos, VOXEL_SECTION_SIZE},
+};
+use glam::{IVec3, Vec3};
+
+const PAGE: i32 = VOXEL_SECTION_SIZE as i32;
+const RADIUS: i32 = 2;
+const SIDE: i32 = (2 * RADIUS + 1) * PAGE;
+const WORDS: usize = SIDE.pow(3) as usize / 16;
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Header {
+    origin: [i32; 4],
+    lo: [i32; 4],
+    hi: [i32; 4],
+    absorption: [[f32; 4]; 4],
+}
+
+#[derive(Default)]
+pub(super) struct Volume {
+    origin: Option<IVec3>,
+    cursor: u64,
+    cells: Vec<u32>,
+    occupied: Vec<ChunkPos>,
+    pending: Option<Header>,
+}
+
+impl Volume {
+    pub(super) const BYTES: u64 = (size_of::<Header>() + WORDS * 4) as u64;
+
+    pub(super) fn refresh(&mut self, world: &World, eye: Vec3) {
+        let section = eye.floor().as_ivec3().div_euclid(IVec3::splat(PAGE));
+        let origin = (section - IVec3::splat(RADIUS)) * PAGE;
+        let first = ChunkPos::from_block(origin.x, origin.z);
+        let pages = world.published_since(&mut self.cursor);
+        if self.origin == Some(origin)
+            && pages.is_some_and(|mut pages| {
+                !pages.any(|p| {
+                    (0..=RADIUS * 2).contains(&(p.x - first.x))
+                        && (0..=RADIUS * 2).contains(&(p.z - first.z))
+                })
+            })
+            && self.occupied.iter().all(|&p| world.chunk(p).is_some())
+        {
+            return;
+        }
+        self.origin = Some(origin);
+        let had_glass = !self.occupied.is_empty();
+        self.occupied.clear();
+        if had_glass {
+            self.cells.fill(0);
+        }
+        let mut lo = IVec3::splat(SIDE);
+        let mut hi = IVec3::ZERO;
+        for dz in 0..=2 * RADIUS {
+            for dx in 0..=2 * RADIUS {
+                let p = ChunkPos::new(first.x + dx, first.z + dz);
+                let Some(slot @ ChunkSlot::Full(_)) = world.slot(p) else {
+                    continue;
+                };
+                let surface = slot.surface();
+                let mut present = false;
+                for z in 0..PAGE {
+                    for x in 0..PAGE {
+                        for span in surface.column(x as usize, z as usize) {
+                            let Medium::Glass(tint) = info(span.base).model.medium else {
+                                continue;
+                            };
+                            if tint == GlassTint::Clear {
+                                continue;
+                            }
+                            let bottom = (i32::from(span.start) - origin.y).max(0);
+                            let top = (i32::from(span.end) - origin.y).min(SIDE);
+                            if bottom >= top {
+                                continue;
+                            }
+                            present = true;
+                            let a = IVec3::new(dx * PAGE + x, bottom, dz * PAGE + z);
+                            lo = lo.min(a);
+                            hi = hi.max(IVec3::new(a.x + 1, top, a.z + 1));
+                            if self.cells.is_empty() {
+                                self.cells.resize(WORDS, 0);
+                            }
+                            for y in bottom..top {
+                                let index = ((y * SIDE + a.z) * SIDE + a.x) as usize;
+                                self.cells[index / 16] |= (tint as u32) << (2 * (index % 16));
+                            }
+                        }
+                    }
+                }
+                if present {
+                    self.occupied.push(p);
+                }
+            }
+        }
+        if had_glass || !self.occupied.is_empty() {
+            self.pending = Some(Header {
+                origin: origin.extend(SIDE).to_array(),
+                lo: lo.extend(0).to_array(),
+                hi: hi.extend(0).to_array(),
+                absorption: GlassTint::ALL
+                    .map(|t| Vec3::from_array(t.absorption()).extend(0.).to_array()),
+            });
+        }
+    }
+
+    pub(super) fn upload(&mut self, queue: &wgpu::Queue, buffer: &wgpu::Buffer) {
+        if let Some(header) = self.pending.take() {
+            queue.write_buffer(buffer, 0, bytemuck::bytes_of(&header));
+            if !self.occupied.is_empty() {
+                queue.write_buffer(
+                    buffer,
+                    size_of::<Header>() as u64,
+                    bytemuck::cast_slice(&self.cells),
+                );
+            }
+        }
+    }
+
+    pub(super) fn active(&self) -> bool {
+        !self.occupied.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests;

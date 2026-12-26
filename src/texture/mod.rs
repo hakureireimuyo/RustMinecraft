@@ -18,6 +18,7 @@ pub struct FaceBinding {
     height: u32,
     normal_ao: u32,
     fallback: u32,
+    glass: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

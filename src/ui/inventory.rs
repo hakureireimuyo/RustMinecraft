@@ -105,7 +105,7 @@ fn icon(hud: &mut Hud, x: f32, y: f32, size: f32, item: StateId) {
         rect(3., top, 10., 13. - top, shade(light * 0.78));
         rect(3., top, 10., 2., shade(light));
         rect(11., top + 2., 2., 11. - top, shade(light * 0.55));
-        if id == block::GLASS {
+        if block::is_glass(id) {
             rect(4., 5., 7., 7., DARK);
             rect(5., 6., 1., 3., WHITE);
         }
