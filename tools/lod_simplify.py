@@ -11,6 +11,12 @@ def main():
     lib.meshopt_simplifyScale.restype = scalar
     lib.meshopt_simplify.argtypes = [ptr, ptr, size, ptr, size, size, size, scalar, ct.c_uint, ptr]
     lib.meshopt_simplify.restype = size
+    trace = None
+    if sys.argv[1:] == ['--trace']:
+        trace = ct.CDLL('liblodtrace.so')
+        trace.meshopt_simplify.argtypes = lib.meshopt_simplify.argtypes
+        trace.meshopt_simplify.restype = size
+        sources = ptr.in_dll(trace, 'lod_sources')
     while header := sys.stdin.buffer.read(12):
         nv, ni, limit = struct.unpack('<IIf', header)
         positions = (scalar * (3 * nv))(*struct.unpack(f'<{3*nv}H', sys.stdin.buffer.read(6*nv)))
@@ -23,6 +29,15 @@ def main():
         count = lib.meshopt_simplify(result, indices, ni, positions, nv, 12,
                                      3 * (ni // 12), limit / scale, 1, None)
         sys.stdout.buffer.write(struct.pack(f'<I{count}I', count, *result[:count]))
+        if trace:
+            ids = (ct.c_uint * (ni // 3))(*range(ni // 3))
+            sources.value = ct.addressof(ids)
+            check = (ct.c_uint * ni)()
+            n = trace.meshopt_simplify(check, indices, ni, positions, nv, 12,
+                                       3 * (ni // 12), limit / scale, 1, None)
+            if n != count or check[:n] != result[:count]:
+                raise ValueError('trace build changed simplified indices')
+            sys.stdout.buffer.write(struct.pack(f'<{n//3}I', *ids[:n//3]))
         sys.stdout.buffer.flush()
 
 

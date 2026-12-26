@@ -6,16 +6,17 @@ use std::{collections::HashMap, process::Child};
 pub(in crate::world) type Triangle = ([Point; 3], BlockId);
 
 pub(in crate::world) fn split(input: &[Triangle]) -> Vec<Triangle> {
+    split_sources(input).map(|(_, face)| face).collect()
+}
+pub(in crate::world) fn split_sources(
+    input: &[Triangle],
+) -> impl Iterator<Item = (usize, Triangle)> + '_ {
     let points = input.iter().flat_map(|(t, _)| *t).collect();
-    let mut faces = vec![];
-    for &(t, id) in input {
-        faces.extend(
-            lod_edges::split_edges(&[t], &points)
-                .into_iter()
-                .map(|t| (t, id)),
-        );
-    }
-    faces
+    input.iter().enumerate().flat_map(move |(i, &(t, id))| {
+        lod_edges::split_edges(&[t], &points)
+            .into_iter()
+            .map(move |t| (i, (t, id)))
+    })
 }
 
 pub(in crate::world) fn simplify(

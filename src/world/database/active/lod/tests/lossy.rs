@@ -9,6 +9,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     process::{Command, Stdio},
 };
+mod trace;
 mod views;
 use views::check_stairs;
 type Point = [u16; 3];
@@ -18,7 +19,12 @@ struct Part {
     faces: Vec<Triangle>,
 }
 
-fn prepare(side: u16, mut part: Part) -> Part {
+fn prepare(side: u16, part: Part) -> Part {
+    let mut part = append_walls(side, part);
+    part.faces = progressive::split(&part.faces);
+    part
+}
+fn append_walls(side: u16, mut part: Part) -> Part {
     let corners: Vec<_> = mesher::face_corners().collect();
     part.walls.retain(|q| {
         let n = usize::from(q.face / 2);
@@ -30,10 +36,12 @@ fn prepare(side: u16, mut part: Part) -> Part {
         part.faces.extend([([a, b, c], q.id), ([a, c, d], q.id)]);
         false
     });
-    part.faces = progressive::split(&part.faces);
     part
 }
 fn parent(half: u16, parts: Vec<(Point, Part)>) -> Part {
+    prepare(2 * half, join(half, parts))
+}
+fn join(half: u16, parts: Vec<(Point, Part)>) -> Part {
     let mut faces = vec![];
     let mut walls = vec![];
     for (offset, child) in parts {
@@ -42,13 +50,10 @@ fn parent(half: u16, parts: Vec<(Point, Part)>) -> Part {
         }
         walls.push((offset, child.walls));
     }
-    prepare(
-        2 * half,
-        Part {
-            faces,
-            walls: mesh::combine(half, walls),
-        },
-    )
+    Part {
+        faces,
+        walls: mesh::combine(half, walls),
+    }
 }
 fn boundary(faces: &[Triangle]) -> BTreeSet<(Point, Point)> {
     let mut counts = BTreeMap::new();
@@ -178,14 +183,7 @@ fn progressive_lossy_database_mesh() -> Result<()> {
         let mut a = open(&tmp, if terrain { &[] } else { &area })?;
         a.reconcile(&area, state(0.))?;
         if !terrain {
-            let mut edits = vec![];
-            for x in -64..0 {
-                for z in 0..64 {
-                    let y = 20 + ((x + 64) / 4 + z / 4) % 4;
-                    edits.extend([([x, y, z], STONE), ([x, y + 1, z], GRASS)]);
-                }
-            }
-            a.edit(&edits)?;
+            build_stairs(&mut a)?;
         }
         a.reconcile(&[], state(1.))?;
         let mut nodes = BTreeMap::new();
@@ -279,5 +277,17 @@ fn progressive_lossy_database_mesh() -> Result<()> {
     }
     drop(helper.stdin.take());
     assert!(helper.wait()?.success());
+    Ok(())
+}
+
+fn build_stairs(a: &mut ActiveWorld) -> Result<()> {
+    let mut edits = vec![];
+    for x in -64..0 {
+        for z in 0..64 {
+            let y = 20 + ((x + 64) / 4 + z / 4) % 4;
+            edits.extend([([x, y, z], STONE), ([x, y + 1, z], GRASS)]);
+        }
+    }
+    a.edit(&edits)?;
     Ok(())
 }
