@@ -27,6 +27,8 @@
 
 mod bake;
 mod binary;
+#[cfg(test)]
+mod database;
 pub mod block;
 pub mod chunk;
 pub mod light;

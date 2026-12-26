@@ -6,6 +6,11 @@
 
 ## 2026-12-26
 
+### 验证世界数据库身份、事务保存与备份恢复
+
+- [P1 世界头原型](game/persistence.md#p1-世界头原型)使用临时 SQLite 库，验证单写者、过期写入、更新和提交失败、备份校验及恢复后的修订号。仅测试构建启用，未切换游戏读写路径。
+- `cargo test -p minecraft world::database` 通过 7 项。`cargo test --workspace --offline --locked -j 3` 通过 335 项，忽略 25 项。`python3 tools/check_docs.py` 检查链接。
+
 ### 对照三维表面分块烘焙与混色附图成本
 
 - [轴向对照](game/lod-storage.md#三维表面的局部附图)覆盖桥、洞穴、台阶和生成地形。验证逐级解码、独立过滤与留边，未改运行时。
