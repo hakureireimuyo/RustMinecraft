@@ -2,7 +2,7 @@
 
 **局部设计** · [文档导航](../README.md)
 
-世界光源和光学属性的归属见[方块状态、模型与光照](block-architecture.md)。
+萤石的两种状态共享 `glowstone` 材质。PBR 自发光贴图只改变表面亮度，替换贴图不会修改模型的光源列表。世界光源和光学属性的归属见[方块状态、模型与光照](block-architecture.md)。
 
 游戏默认在 `assets/pbr/materials.sqlite` 查找本地材质资源库（代码仓库不携带任何 `.sqlite` 数据库、`.blend` 工程或 `.zip` 打包文件；材质数据仅在本地制作期生成，并在构建发行版时随压缩包分发）。[资源定位器](../../src/assets.rs)统一从 `assets/` 查找场景（`assets/scenes/`）和材质（`assets/pbr/`）。无本地材质库、未绑定或解码失败的面使用无高度回退材质，着色器按方块 ID 显示纯色。
 

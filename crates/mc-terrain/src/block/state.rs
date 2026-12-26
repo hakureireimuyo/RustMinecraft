@@ -1,4 +1,4 @@
-use super::{AIR, BlockId, GLOWSTONE, INFO, id_named};
+use super::{AIR, BlockId, GLOWSTONE, INFO, Model, id_named, model};
 
 /// Only registered states can enter a voxel. Numeric slots are process-local.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -9,12 +9,14 @@ pub struct StateId(u16);
 pub struct BlockState {
     pub block: BlockId,
     pub key: &'static str,
+    pub model: &'static Model,
 }
 
 // The first slot per definition is its default. Extra variants follow all defaults.
 const EXTRA: &[BlockState] = &[BlockState {
     block: GLOWSTONE,
     key: "glowstone[lit=false]",
+    model: &model::CUBE,
 }];
 
 impl StateId {
@@ -41,6 +43,7 @@ impl StateId {
         }
         BlockState {
             block: self.0,
+            model: INFO[i].model,
             key: match self.0 {
                 GLOWSTONE => "glowstone[lit=true]",
                 _ => INFO[i].name,

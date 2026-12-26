@@ -107,3 +107,23 @@ fn adding_and_removing_a_light_matches_fresh_solves() {
     assert!(all_levels(&removed).iter().all(|levels| levels.block == 0));
     assert_eq!(removed.stats().block_cells, 0);
 }
+
+#[test]
+fn switching_model_lights_clears_propagation_without_changing_geometry() {
+    let on = StateId::default_for(block::GLOWSTONE).unwrap();
+    let off = StateId::from_key("glowstone[lit=false]").unwrap();
+    let lit = on.resolve().model;
+    let dark = off.resolve().model;
+    assert_eq!(lit.geometry, dark.geometry);
+    assert_eq!(lit.alpha, dark.alpha);
+    assert_eq!(lit.medium, dark.medium);
+    assert_eq!(lit.lights.len(), 1);
+    assert_eq!(lit.lights[0].position, [0.5; 3]);
+    assert!(dark.lights.is_empty());
+    let mut field = LightField::new([3, 1, 1]);
+    for (state, expected) in [(on, 14), (off, 0), (on, 14)] {
+        field.solve_states([0; 3], |p| if p[0] == 1 { state } else { StateId::AIR });
+        assert_eq!(field.get([2, 0, 0]).block, expected);
+        assert_eq!(field.get([1, 0, 0]).sky, 0);
+    }
+}

@@ -4,7 +4,15 @@
 
 每次独立改动对应一个提交；本文件记录提交标题、范围、行为变化和验证结果。
 
+## 2026-12-27
+
+### 模型分别声明几何、透明方式、光学介质和局部光源
+
+- 地形分批和材质名单读取模型，保留原有通道。移除方块定义上的发光与衰减等级。独立光场按状态解析模型，验证萤石开关后邻格亮度为 14、0、14。实时局部照明尚未接入。
+- `cargo test --workspace --offline --locked` 通过 407 项，忽略 36 项。软件 Vulkan 离屏回归 `saved_play_spawn_edit_move_reopen` 和 `tile_upload_rollback_and_recovery_across_camera_jumps` 均通过，使用回退材质。`cargo check -p minecraft`、`cargo build -p minecraft` 和 `python3 tools/check_docs.py` 通过。未运行窗口程序。
+
 ## 2026-12-26
+
 ### 完整体素按注册状态编辑、保存和重载
 
 - 用 16 位状态替换段内方块编号，保留材质和地表的方块查询。命令可切换萤石状态。世界库第 3 版与 MCVS 第 2 版拒绝旧输入。

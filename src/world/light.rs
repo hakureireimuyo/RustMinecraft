@@ -1,12 +1,12 @@
 //! 独立光照计算原型：天空光与方块光各占 4 bit，按 32³ 体积压缩存储。
 //!
-//! 先逐列计算垂直通天天空光，再用有界队列向 6 邻格松弛传播；方块光从实际方块
-//! 属性的 emission 种子开始做同样传播。常量层只保存 1 字节，密集层每层保存
+//! 先逐列计算垂直通天天空光，再用有界队列向 6 邻格松弛传播；方块光从状态模型
+//! 显式定义的局部光源开始做同样传播。常量层只保存 1 字节，密集层每层保存
 //! `width * depth` 字节，因此 32³ 体积在完全展开时为 32 KiB。
 
 use std::collections::VecDeque;
 
-use super::block::{self, BlockId};
+use super::block::{BlockId, Medium, StateId};
 
 pub const LIGHT_VOLUME_SIZE: usize = 32;
 pub const LIGHT_LEVEL_MAX: u8 = 15;
@@ -183,6 +183,16 @@ impl LightField {
         origin: [i32; 3],
         voxels: impl Fn([i32; 3]) -> BlockId,
     ) -> LightBuildStats {
+        self.solve_states(origin, |p| {
+            StateId::default_for(voxels(p)).expect("registered block")
+        })
+    }
+
+    pub fn solve_states(
+        &mut self,
+        origin: [i32; 3],
+        voxels: impl Fn([i32; 3]) -> StateId,
+    ) -> LightBuildStats {
         let (w, h, d) = (self.width, self.height, self.depth);
         let count = w * h * d;
         let mut attenuation = vec![0u8; count];
@@ -195,11 +205,22 @@ impl LightField {
                         origin[1] + y as i32,
                         origin[2] + z as i32,
                     ];
-                    let id = voxels(world);
-                    let info = block::info(id);
+                    let model = voxels(world).resolve().model;
                     let index = (y * d + z) * w + x;
-                    attenuation[index] = info.light_attenuation.min(LIGHT_LEVEL_MAX);
-                    emission[index] = info.light_emission.min(LIGHT_LEVEL_MAX);
+                    attenuation[index] = match model.medium {
+                        Medium::Clear => 0,
+                        Medium::Foliage => 1,
+                        Medium::Ice | Medium::Water => 2,
+                        Medium::Solid => LIGHT_LEVEL_MAX,
+                    };
+                    // This 4-bit field resolves only the brightest source per cell.
+                    let intensity = model
+                        .lights
+                        .iter()
+                        .map(|light| light.intensity)
+                        .fold(0.0, f32::max);
+                    emission[index] =
+                        (intensity.min(1.0) * f32::from(LIGHT_LEVEL_MAX)).round() as u8;
                 }
             }
         }
