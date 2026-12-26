@@ -8,7 +8,7 @@
 
 | 主题 | 已落地 | 待办与依据 |
 | --- | --- | --- |
-| 世界持久化 | 命名游玩已接入 [SQLite 存档](persistence.md)、[活动区加载与体素段修改](section-persistence.md)，可用 `/setblock` 验证 | 离线转换、正式备份恢复入口和主线程提交耗时仍待处理 |
+| 世界持久化 | 命名游玩已接入 [SQLite 存档](persistence.md)、[活动区加载与体素段修改](section-persistence.md)，可用 `/setblock` 验证 | 新区块和定时进度已接入[后台写入](../../src/world/streaming/writer.rs)，待接正式备份恢复入口 |
 | 逐级 LOD | [地表页与远景瓦片](lod-storage.md)已接入正式游戏，按来源版本和距离逐级复用，未知区域仍由算法采样 | 现阶段使用原有瓦片网格，跨区块网格简化仍在[实验阶段](lod-storage.md#网格对照实验) |
 | 地形生成 | [生成库](mc-terrain.md)按地貌归集精细与简化规则，水域先塑形再填水 | 粗格点漏采与摘要层数仍限制远景覆盖。回归范围见[提交台账](../agent-changes.md) |
 | 天空与云层 | [增强天空](cloud-system.md)绘制二维远云。已移除停用的近景云和云影 | 按固定机位复核天气与光照。云类分布见[候选方向](future.md#天气与云系) |

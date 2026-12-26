@@ -11,14 +11,25 @@ use std::{
 
 pub(in crate::world) struct Runtime {
     storage: Arc<Mutex<Storage>>,
+    region: Arc<Mutex<Region>>,
     pub(in crate::world) baked: Option<Arc<crate::world::ChunkStore>>,
 }
 #[derive(Clone)]
-pub(in crate::world) struct ReaderHandle(Weak<Mutex<Storage>>);
+pub(in crate::world) struct ReaderHandle {
+    storage: Weak<Mutex<Storage>>,
+    region: Arc<Mutex<Region>>,
+}
+
+pub(in crate::world) struct CommitHandle(Arc<Mutex<Storage>>);
 
 pub(super) struct Storage {
     pub(super) session: Session,
     pub(super) cache: Option<rusqlite::Connection>,
+}
+
+// The scheduler must not wait for a database transaction to move the activity window.
+#[derive(Default)]
+struct Region {
     active: HashSet<ChunkPos>,
     live: HashMap<ChunkPos, Arc<SurfaceChunk>>,
     changed: HashSet<ChunkPos>,
@@ -27,25 +38,28 @@ pub(super) struct Storage {
 
 impl Runtime {
     pub(in crate::world) fn reader(&self) -> ReaderHandle {
-        ReaderHandle(Arc::downgrade(&self.storage))
+        ReaderHandle {
+            storage: Arc::downgrade(&self.storage),
+            region: self.region.clone(),
+        }
     }
 
-    pub(in crate::world) fn publish(&self, batch: &[(ChunkPos, &Chunk)]) -> Result<()> {
-        let mut storage = self.storage.lock().map_err(|_| "世界会话锁损坏")?;
-        let session = &mut storage.session;
-        let mut chunks = batch
-            .iter()
-            .map(|&(p, c)| Voxels::generated(&session.header, p, c))
-            .collect::<Result<Vec<_>>>()?;
-        session.save_chunks(session.header.progress, &mut chunks)?;
-        storage.changed.extend(batch.iter().map(|(p, _)| *p));
-        Ok(())
+    pub(in crate::world) fn writer(&self) -> CommitHandle {
+        CommitHandle(self.storage.clone())
+    }
+
+    pub(in crate::world) fn mark_changed(&self, pos: ChunkPos) {
+        self.region
+            .lock()
+            .expect("活动区锁损坏")
+            .changed
+            .insert(pos);
     }
 
     pub(in crate::world) fn share(&self, p: ChunkPos, chunk: &Chunk) {
-        self.storage
+        self.region
             .lock()
-            .expect("世界会话锁损坏")
+            .expect("活动区锁损坏")
             .live
             .insert(p, chunk.shared_surface());
     }
@@ -55,17 +69,38 @@ impl Runtime {
         active: HashSet<ChunkPos>,
         view: (ChunkPos, i32, i32, bool),
     ) -> Vec<(ChunkPos, bool)> {
-        let mut storage = self.storage.lock().expect("世界会话锁损坏");
-        let old = std::mem::replace(&mut storage.active, active);
-        storage.view = Some(view);
+        let mut region = self.region.lock().expect("活动区锁损坏");
+        let old = std::mem::replace(&mut region.active, active);
+        region.view = Some(view);
         let mut departed = Vec::new();
         for p in old {
-            if !storage.active.contains(&p) {
-                storage.live.remove(&p);
-                departed.push((p, storage.changed.remove(&p)));
+            if !region.active.contains(&p) {
+                region.live.remove(&p);
+                departed.push((p, region.changed.remove(&p)));
             }
         }
         departed
+    }
+}
+
+impl CommitHandle {
+    pub(in crate::world) fn save_progress(&self, state: WorldState) -> Result<()> {
+        self.0
+            .lock()
+            .map_err(|_| "世界会话锁损坏")?
+            .session
+            .save(state)
+    }
+
+    pub(in crate::world) fn publish(&self, batch: &[(ChunkPos, &Chunk)]) -> Result<()> {
+        let mut storage = self.0.lock().map_err(|_| "世界会话锁损坏")?;
+        let session = &mut storage.session;
+        let mut chunks = batch
+            .iter()
+            .map(|&(p, c)| Voxels::generated(&session.header, p, c))
+            .collect::<Result<Vec<_>>>()?;
+        session.save_chunks(session.header.progress, &mut chunks)?;
+        Ok(())
     }
 }
 
@@ -75,7 +110,7 @@ impl ReaderHandle {
         p: ChunkPos,
         target: GenerationTarget,
     ) -> Result<Option<ChunkSlot>> {
-        let owner = self.0.upgrade().ok_or("世界会话已关闭")?;
+        let owner = self.storage.upgrade().ok_or("世界会话已关闭")?;
         let storage = owner.lock().map_err(|_| "世界会话锁损坏")?;
         match target {
             GenerationTarget::Full => {
@@ -95,23 +130,26 @@ impl ReaderHandle {
         &self,
         key: TileKey,
     ) -> Result<HashMap<ChunkPos, Arc<SurfaceChunk>>> {
-        let owner = self.0.upgrade().ok_or("世界会话已关闭")?;
+        let owner = self.storage.upgrade().ok_or("世界会话已关闭")?;
         let storage = owner.lock().map_err(|_| "世界会话锁损坏")?;
         let positions = storage.samples(key)?;
         drop(storage);
         drop(owner);
         let mut pages = HashMap::new();
         for p in positions {
-            let owner = self.0.upgrade().ok_or("世界会话已关闭")?;
-            let storage = owner.lock().map_err(|_| "世界会话锁损坏")?;
-            if let Some(surface) = storage.live.get(&p) {
+            let region = self.region.lock().map_err(|_| "活动区锁损坏")?;
+            if let Some(surface) = region.live.get(&p) {
                 pages.insert(p, surface.clone());
                 continue;
             }
+            let view = region.view;
+            drop(region);
             let mut step = surfaces::tile_step(key);
-            if let Some((center, detail, load, approximate)) = storage.view {
+            if let Some((center, detail, load, approximate)) = view {
                 step = World::limit_tile_step(p, center, detail, load, approximate, step);
             }
+            let owner = self.storage.upgrade().ok_or("世界会话已关闭")?;
+            let storage = owner.lock().map_err(|_| "世界会话锁损坏")?;
             if let Some(surface) = storage.surface(p, step)? {
                 pages.insert(p, Arc::new(surface));
             }
@@ -141,13 +179,6 @@ impl World {
         std::fs::create_dir_all(dir)?;
         let path = dir.join("world.sqlite");
         let create = !path.try_exists()?;
-        if create && dir.join("state.bin").try_exists()? {
-            return Err(format!(
-                "{} 是旧版时间存档，请先备份并移走 state.bin 后再创建新世界库",
-                dir.display()
-            )
-            .into());
-        }
         let session = Session::open(&path, create.then(|| definition.clone()))?;
         if session.header.definition != definition {
             return Err("世界生成参数与数据库不一致，请恢复原参数或另建世界".into());
@@ -166,29 +197,15 @@ impl World {
             })
             .map(Arc::new);
         let runtime = Runtime {
-            storage: Arc::new(Mutex::new(Storage {
-                session,
-                cache,
-                active: HashSet::new(),
-                live: HashMap::new(),
-                changed: HashSet::new(),
-                view: None,
-            })),
+            storage: Arc::new(Mutex::new(Storage { session, cache })),
+            region: Default::default(),
             baked,
         };
         let mut world = Self::with_map(config, kind);
+        world.stream.start_writer(runtime.writer())?;
         world.tiles.database = Some(runtime.reader());
         world.database = Some(runtime);
         Ok((world, elapsed))
-    }
-
-    pub(crate) fn save_progress(&self, state: WorldState) -> Result<()> {
-        let db = self.database.as_ref().ok_or("临时世界不存档")?;
-        db.storage
-            .lock()
-            .map_err(|_| "世界会话锁损坏")?
-            .session
-            .save(state)
     }
 
     pub(crate) fn set_block(&mut self, point: [i32; 3], id: block::BlockId) -> Result<bool> {
@@ -196,10 +213,16 @@ impl World {
         let pos = ChunkPos::from_block(x, z);
         let db = self.database.as_ref().ok_or("TEMPORARY WORLD")?;
         let old = self.chunk(pos).ok_or("CHUNK NOT ACTIVE")?;
-        let mut storage = db.storage.lock().map_err(|_| "世界会话锁损坏")?;
-        if !storage.active.contains(&pos) {
+        if !db
+            .region
+            .lock()
+            .map_err(|_| "活动区锁损坏")?
+            .active
+            .contains(&pos)
+        {
             return Err("CHUNK NOT ACTIVE".into());
         }
+        let mut storage = db.storage.lock().map_err(|_| "世界会话锁损坏")?;
         let session = &mut storage.session;
         let mut data = session.load(pos)?.ok_or("活动区块缺失")?;
         if !data.set(point, id)? {
@@ -210,8 +233,8 @@ impl World {
             .collect();
         let chunk = data.clone().into_chunk(Some((old, &columns)))?;
         session.save_chunks(session.header.progress, std::slice::from_mut(&mut data))?;
-        storage.changed.insert(pos);
         drop(storage);
+        db.mark_changed(pos);
         self.install_slot(pos, ChunkSlot::Full(Box::new(chunk)));
         self.edited.push(pos);
         Ok(true)
@@ -405,15 +428,155 @@ mod tests {
         Ok(())
     }
 
+    fn prepare_batch(world: &mut World, p: ChunkPos) {
+        world.use_manual_stream();
+        world.advance_stream(p, 0, 0, 5, 0, Instant::now() + Duration::from_secs(2));
+        for _ in 0..5 {
+            let result = World::execute_manual_compute(world.take_manual_compute().unwrap());
+            world.deliver_manual_compute(result);
+        }
+    }
+
     #[test]
-    fn legacy_progress_and_wrong_world_definition_are_preserved() -> Result<()> {
+    fn blocked_writer_does_not_block_movement_or_publish_stale_chunks() -> Result<()> {
         let dir = Temp::new();
-        let legacy = dir.0.join("state.bin");
-        std::fs::write(&legacy, b"old")?;
-        assert!(open(&dir.0).is_err());
-        assert_eq!(std::fs::read(&legacy)?, b"old");
-        assert!(!dir.0.join("world.sqlite").exists());
-        std::fs::remove_file(legacy)?;
+        let (mut world, _) = open(&dir.0)?;
+        let p = ChunkPos::new(0, 0);
+        prepare_batch(&mut world, p);
+        let db = world.database.as_ref().unwrap().storage.clone();
+        let guard = db.lock().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let runner = std::thread::spawn(move || {
+            world.advance_stream(p, 0, 0, 0, 0, Instant::now());
+            world
+                .autosave_progress(WorldState {
+                    elapsed_seconds: 41.0,
+                })
+                .unwrap();
+            world.advance_stream(ChunkPos::new(20, 20), 0, 0, 0, 0, Instant::now());
+            world.advance_stream(p, 0, 0, 5, 0, Instant::now() + Duration::from_secs(1));
+            tx.send(world).ok();
+        });
+        let outcome = rx.recv_timeout(Duration::from_secs(3));
+        drop(guard);
+        runner.join().unwrap();
+        let mut world = outcome.expect("移动或自动保存阻塞在世界库上");
+        assert_eq!(world.stream_stats().io_in_flight, 5);
+        assert!(world.stream_stats().reserved_bytes > 0);
+        assert_eq!(world.manual_compute_job_count(), 0);
+        assert_eq!(world.loaded_count(), 0);
+        world.save_progress(WorldState {
+            elapsed_seconds: 42.0,
+        })?;
+        world.advance_stream(p, 0, 0, 0, 0, Instant::now());
+        assert_eq!(world.stream_stats().reserved_bytes, 0);
+        assert_eq!(world.stream_stats().io_in_flight, 0);
+        assert_eq!(world.loaded_count(), 0);
+        assert_eq!(count(&world, false), 5);
+        assert_eq!(
+            db.lock().unwrap().session.header.progress.elapsed_seconds,
+            42.0
+        );
+        world.advance_stream(p, 0, 0, 5, 0, Instant::now() + Duration::from_secs(1));
+        assert_eq!(world.manual_compute_job_count(), 5);
+        Ok(())
+    }
+
+    #[test]
+    fn shutdown_drains_accepted_chunks_and_progress_without_polling() -> Result<()> {
+        let dir = Temp::new();
+        let (mut world, _) = open(&dir.0)?;
+        let p = ChunkPos::new(0, 0);
+        prepare_batch(&mut world, p);
+        world.advance_stream(p, 0, 0, 0, 0, Instant::now());
+        assert_eq!(world.loaded_count(), 0);
+        world.autosave_progress(WorldState {
+            elapsed_seconds: 123.0,
+        })?;
+        drop(world);
+        let (world, time) = open(&dir.0)?;
+        assert_eq!(time, 123.0);
+        assert_eq!(count(&world, false), 5);
+        Ok(())
+    }
+
+    #[test]
+    fn failed_world_batch_releases_reservations_without_publication() -> Result<()> {
+        let dir = Temp::new();
+        let (mut world, _) = open(&dir.0)?;
+        let p = ChunkPos::new(0, 0);
+        prepare_batch(&mut world, p);
+        world
+            .database
+            .as_ref()
+            .unwrap()
+            .storage
+            .lock()
+            .unwrap()
+            .session
+            .db
+            .execute_batch("PRAGMA query_only=ON")?;
+        world.advance_stream(p, 0, 0, 0, 0, Instant::now());
+        assert!(
+            world
+                .save_progress(WorldState {
+                    elapsed_seconds: 1.0
+                })
+                .is_err()
+        );
+        world.advance_stream(p, 0, 0, 0, 0, Instant::now());
+        assert!(world.storage_error.is_some());
+        assert_eq!(world.stream_stats().reserved_bytes, 0);
+        assert_eq!(world.stream_stats().io_in_flight, 0);
+        assert_eq!(world.stream_stats().io_errors, 5);
+        assert_eq!(world.loaded_count(), 0);
+        assert_eq!(count(&world, false), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn autosave_failure_is_reported_and_does_not_replace_last_good_time() -> Result<()> {
+        let dir = Temp::new();
+        let (mut world, _) = open(&dir.0)?;
+        world.save_progress(WorldState {
+            elapsed_seconds: 32.0,
+        })?;
+        world
+            .database
+            .as_ref()
+            .unwrap()
+            .storage
+            .lock()
+            .unwrap()
+            .session
+            .db
+            .execute_batch("PRAGMA query_only=ON")?;
+        world.autosave_progress(WorldState {
+            elapsed_seconds: 33.0,
+        })?;
+        assert!(
+            world
+                .save_progress(WorldState {
+                    elapsed_seconds: 34.0
+                })
+                .is_err()
+        );
+        world.advance_stream(ChunkPos::new(0, 0), 0, 0, 0, 0, Instant::now());
+        assert!(
+            world
+                .storage_error
+                .as_deref()
+                .unwrap()
+                .contains("自动保存进度失败")
+        );
+        drop(world);
+        assert_eq!(open(&dir.0)?.1, 32.0);
+        Ok(())
+    }
+
+    #[test]
+    fn wrong_world_definition_is_rejected() -> Result<()> {
+        let dir = Temp::new();
         drop(open(&dir.0)?);
         assert!(
             World::open_saved(

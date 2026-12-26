@@ -1637,11 +1637,7 @@ fn truncate(text: &str, max_chars: usize) -> String {
 
 /// HUD 字模只有 ASCII；把核心格式错误翻译成可读英文，避免中文在界面上消失成空白。
 fn display_error(error: &str) -> String {
-    const KNOWN: [(&str, &str); 17] = [
-        (
-            "旧版时间存档",
-            "LEGACY SAVE - BACK UP AND MOVE STATE.BIN FIRST",
-        ),
+    const KNOWN: [(&str, &str); 16] = [
         ("世界写锁", "WORLD ALREADY IN USE OR LOCK UNAVAILABLE"),
         (
             "世界生成参数与数据库不一致",

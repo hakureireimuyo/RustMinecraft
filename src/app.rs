@@ -565,6 +565,10 @@ impl App {
 
     /// 把当前累计游戏时间写入当前存档。临时世界、预览和标题界面不产生状态文件。
     fn persist_time(&mut self) {
+        self.save_time(true);
+    }
+
+    fn save_time(&mut self, wait: bool) {
         let Some(name) = self.save_name.as_deref() else {
             return;
         };
@@ -578,7 +582,12 @@ impl App {
         let state = crate::world::state::WorldState {
             elapsed_seconds: renderer.elapsed_time(),
         };
-        if let Err(error) = self.world.save_progress(state) {
+        let result = if wait {
+            self.world.save_progress(state)
+        } else {
+            self.world.autosave_progress(state)
+        };
+        if let Err(error) = result {
             log::warn!("保存游戏时间失败（{name}）: {error}");
         }
         self.last_time_save = Instant::now();
@@ -1883,7 +1892,7 @@ impl ApplicationHandler for App {
                     && self.save_name.is_some()
                     && self.last_time_save.elapsed() >= Duration::from_secs(5)
                 {
-                    self.persist_time();
+                    self.save_time(false);
                 }
                 self.input.end_frame();
             }

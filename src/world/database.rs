@@ -10,7 +10,7 @@ use std::{
 mod active;
 mod runtime;
 mod surfaces;
-pub(super) use runtime::{ReaderHandle, Runtime};
+pub(super) use runtime::{CommitHandle, ReaderHandle, Runtime};
 mod chunks;
 mod section;
 mod voxels;

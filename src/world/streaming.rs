@@ -1,8 +1,10 @@
 //! 流式加载：增量需求集合、优先级调度、有界 I/O 队列和异步生成结果发布。
 //!
 //! 同步 `stream` 与预览/预生成仍可一次等待结果；游戏循环和离屏 capture 使用
-//! `advance_stream`，每帧只派发/收取有限数量，命名世界在发布新块前按批提交。
+//! `advance_stream`，每帧只派发/收取有限数量，命名世界在后台批量提交新块，收到成功回执后才发布。
 
+mod writer;
+use writer::CommitWorker;
 use rayon::prelude::*;
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BinaryHeap, HashMap, VecDeque};
@@ -15,6 +17,7 @@ use std::time::{Duration, Instant};
 use crate::lod::{LodLayout, chunk_cluster_distance_blocks};
 
 use super::source::TerrainSource;
+use super::state::WorldState;
 use super::store::ChunkStore;
 use super::surface::SurfaceChunk;
 use super::{
@@ -297,6 +300,8 @@ pub(super) struct StreamState {
     compute_tx: Sender<ComputeResult>,
     compute_rx: Mutex<Receiver<ComputeResult>>,
     io_worker: Option<IoWorker>,
+    writer: Option<CommitWorker>,
+    committing: HashMap<ChunkPos, TaskToken>,
     manual_compute: VecDeque<ComputeJob>,
     manual_compute_results: VecDeque<ComputeResult>,
     manual_io: VecDeque<IoRequest>,
@@ -339,6 +344,8 @@ impl StreamState {
             compute_tx,
             compute_rx: Mutex::new(compute_rx),
             io_worker: None,
+            writer: None,
+            committing: HashMap::new(),
             manual_compute: VecDeque::new(),
             manual_compute_results: VecDeque::new(),
             manual_io: VecDeque::new(),
@@ -424,6 +431,9 @@ fn interval_difference(a: (i64, i64), b: Option<(i64, i64)>, mut visit: impl FnM
 
 impl World {
     fn chunk_satisfies(&self, pos: ChunkPos, target: GenerationTarget) -> bool {
+        if self.stream.committing.contains_key(&pos) {
+            return false;
+        }
         match (self.chunks.get(&pos), target) {
             (Some(ChunkSlot::Full(_)), GenerationTarget::Surface(_)) if self.database.is_some() => {
                 false
@@ -613,7 +623,7 @@ impl World {
             cache_hits: self.stream.cache_hits,
             cache_misses: self.stream.cache_misses,
             in_flight: self.active_task_count(),
-            io_in_flight: self.stream.io_in_flight,
+            io_in_flight: self.stream.io_in_flight + self.stream.committing.len(),
             reserved_bytes: self.stream.reserved_bytes,
             max_reserved_bytes_seen: self.stream.max_reserved_bytes_seen,
             dropped_stale: self.stream.dropped_stale,
@@ -905,7 +915,9 @@ impl World {
             if self.chunk_satisfies(entry.pos, demand.target) {
                 continue;
             }
-            if self.stream.active.contains_key(&entry.pos) {
+            if self.stream.active.contains_key(&entry.pos)
+                || self.stream.committing.contains_key(&entry.pos)
+            {
                 continue;
             }
             return Some(entry);
@@ -1063,13 +1075,19 @@ impl World {
 
     fn next_compute_result(&mut self) -> Option<ComputeResult> {
         if self.stream.mode == BackendMode::Manual {
-            self.stream.manual_compute_results.pop_front()
+            self.stream
+                .manual_compute_results
+                .pop_front()
+                .or_else(|| self.stream.compute_rx.lock().ok()?.try_recv().ok())
         } else {
             self.stream.compute_rx.lock().ok()?.try_recv().ok()
         }
     }
 
     fn drain_completions(&mut self, refined: &mut Vec<ChunkPos>, limit: usize) {
+        if let Some(error) = self.stream.writer.as_ref().and_then(CommitWorker::poll_error) {
+            self.storage_error = Some(error);
+        }
         let mut fresh = Vec::new();
         let mut processed = 0usize;
         while processed < limit {
@@ -1090,22 +1108,17 @@ impl World {
             break;
         }
         if !fresh.is_empty() {
-            // Validate cancellation before creating any authoritative records.
-            let batch: Vec<_> = fresh
-                .iter()
-                .map(|r| {
-                    let Ok(ChunkSlot::Full(chunk)) = &r.slot else {
-                        unreachable!()
-                    };
-                    (r.token.pos, chunk.as_ref())
-                })
-                .collect();
-            let saved = self.database.as_ref().unwrap().publish(&batch);
-            for mut result in fresh {
-                if let Err(e) = &saved {
-                    result.slot = Err(e.to_string());
+            for result in &fresh {
+                self.stream
+                    .committing
+                    .insert(result.token.pos, result.token);
+            }
+            let writer = self.stream.writer.as_ref().expect("命名世界已启动写入线程");
+            if let Err(failed) = writer.submit(fresh) {
+                for mut result in failed {
+                    result.slot = Err("世界写入线程已关闭".into());
+                    self.handle_compute_result(result, refined);
                 }
-                self.handle_compute_result(result, refined);
             }
         }
     }
@@ -1210,7 +1223,26 @@ impl World {
 
     fn handle_compute_result(&mut self, result: ComputeResult, refined: &mut Vec<ChunkPos>) {
         let token = result.token;
-        if !self.current_compute(token) {
+        let current = self.current_compute(token);
+        if self.stream.committing.get(&token.pos) == Some(&token) {
+            self.stream.committing.remove(&token.pos);
+            if !current {
+                // The accepted write may have completed after departure. An old algorithmic
+                // surface must not satisfy the replacement demand, even at the same step.
+                self.remove_slot(token.pos);
+                match &result.slot {
+                    Ok(_) => self.tiles.invalidate_chunk(token.pos),
+                    Err(error) => {
+                        self.stream.io_errors += 1;
+                        self.storage_error =
+                            Some(format!("区块 {:?} 读写失败: {error}", token.pos));
+                    }
+                }
+            } else if result.slot.is_ok() {
+                self.database.as_ref().unwrap().mark_changed(token.pos);
+            }
+        }
+        if !current {
             self.discard_stale_result(token);
             return;
         }
