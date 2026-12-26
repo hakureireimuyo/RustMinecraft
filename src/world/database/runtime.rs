@@ -310,6 +310,8 @@ mod tests {
         world.tile_summary(tile)?;
         assert_eq!(count(&world, false), 0);
         advance(&mut world, pos);
+        let stats = world.stream_stats();
+        assert_eq!((stats.cache_hits, stats.cache_misses), (0, 5));
         assert!(world.set_block(point, block::GLOWSTONE)?);
         assert!(!world.set_block(point, block::GLOWSTONE)?);
         assert_eq!(world.block_at(0, 511, 0), block::GLOWSTONE);
@@ -342,6 +344,8 @@ mod tests {
         assert_eq!(time, 123.0);
         assert_eq!(world.tile_summary(tile)?.height_grid[0], 512);
         advance(&mut world, pos);
+        let stats = world.stream_stats();
+        assert_eq!((stats.cache_hits, stats.cache_misses), (5, 0));
         assert_eq!(world.block_at(0, 511, 0), block::GLOWSTONE);
         assert!(world.set_block(point, block::AIR)?);
         advance(&mut world, far);

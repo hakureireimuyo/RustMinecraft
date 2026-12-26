@@ -1229,7 +1229,8 @@ impl World {
     fn handle_compute_result(&mut self, result: ComputeResult, refined: &mut Vec<ChunkPos>) {
         let token = result.token;
         let current = self.current_compute(token);
-        if self.stream.committing.get(&token.pos) == Some(&token) {
+        let committed = self.stream.committing.get(&token.pos) == Some(&token);
+        if committed {
             self.stream.committing.remove(&token.pos);
             if !current {
                 // The accepted write may have completed after departure. An old algorithmic
@@ -1261,6 +1262,14 @@ impl World {
                 return;
             }
         };
+        // New full chunks arrive via the writer. Stored chunks finish directly on read.
+        if self.database.is_some() && token.target == GenerationTarget::Full {
+            if committed {
+                self.stream.cache_misses += 1;
+            } else {
+                self.stream.cache_hits += 1;
+            }
+        }
         let cached_step = result.cached_step;
         let surface_for_save = self.store.as_ref().and_then(|_| {
             let surface = slot.surface();

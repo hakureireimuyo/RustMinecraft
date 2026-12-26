@@ -6,6 +6,12 @@
 
 ## 2026-12-26
 
+### 修正命名世界加载提示并离屏验证出生、编辑和重开
+
+- 加载界面和日志按成功交付的完整区块区分读库与新建。离屏测试与游戏共用出生就绪条件，使用临时命名世界和正式渲染器。
+- `cargo test -p minecraft saved_play_spawn_edit_move_reopen -- --ignored --nocapture` 在软件 Vulkan 下通过。默认出生区首次新建 1257 个完整区块，重开全部读库。缩小视距后移动 384 格再返回，检查萤石体素和中心像素，重开后再次检查并确认时间恢复到 123 秒。未启动窗口。
+- `cargo test --workspace --offline --locked` 通过 386 项，忽略 32 项。`cargo check -p minecraft`、`cargo build -p minecraft` 和 `python3 tools/check_docs.py` 通过。
+
 ### 接入命名世界备份、恢复、空间查询与缓存清理命令
 
 - `backup` 发布前逐区块校验，`restore` 先保留当前快照再事务恢复同一世界。`storage` 列出快照编号与磁盘占用，`clear-cache` 预检路径后只清理缓存库及日志。写操作与游玩共用世界锁。

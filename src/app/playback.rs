@@ -1,0 +1,191 @@
+//! Exercise the play session and GPU upload path without creating a window.
+use super::*;
+use crate::world::{block, state::WorldState};
+
+struct TestWorld(String);
+impl Drop for TestWorld {
+    fn drop(&mut self) {
+        let _ = WorldSpec::delete(&self.0);
+    }
+}
+
+#[test]
+#[ignore = "requires a headless graphics adapter, builds the default spawn region"]
+fn saved_play_spawn_edit_move_reopen() -> Result<(), Box<dyn std::error::Error>> {
+    let name = format!("play-smoke-{:016x}", getrandom::u64()?);
+    let spec = WorldSpec {
+        seed: Some(42),
+        ..Default::default()
+    };
+    spec.save(&name, false)?;
+    let _cleanup = TestWorld(name.clone());
+    let mut gpu = GpuContext::headless(256, 144);
+    let materials = crate::texture::MaterialLibrary::load(
+        &crate::world::block::names().collect::<Vec<_>>(),
+        &crate::assets::root(),
+        None,
+    )?;
+    let point = [0, i32::from(spec.height) - 8, 206];
+    let mut expected_pixel = None;
+    for reopen in [false, true] {
+        let mut settings = Settings::default();
+        let launch = launch_for_world(name.clone(), WorldSpec::load(&name)?)?;
+        let session = prepare_session(&launch, &mut settings)?;
+        assert_eq!(session.save_name.as_ref(), Some(&name));
+        assert_eq!(session.resume_elapsed, Some(if reopen { 123. } else { 0. }));
+        let mut world = session.world;
+        let mut camera = session.camera;
+        let mut renderer = Renderer::new(
+            &gpu,
+            materials.clone(),
+            &settings,
+            crate::render::RendererOptions {
+                preview: false,
+                greedy: true,
+                post: false,
+                terrain_seed: 42,
+                show_clouds: false,
+            },
+        );
+        renderer.enable_capture(&gpu, 256, 144);
+        renderer.freeze_time(true);
+        let start = Instant::now();
+        let center = chunk_of(&camera);
+        let budget = FrameBudget::for_loading();
+        loop {
+            let refined = world.advance_stream(
+                center,
+                settings.detail_blocks(),
+                settings.distance_blocks(),
+                budget.full,
+                budget.surface,
+                Instant::now() + LOADING_STREAM_TIME_BUDGET,
+            );
+            assert_eq!(world.storage_error, None);
+            renderer.update(
+                &gpu,
+                &world,
+                &refined,
+                center,
+                budget.mesh,
+                settings.detail_blocks(),
+                settings.distance_blocks(),
+            );
+            let elapsed = start.elapsed().as_secs_f32();
+            let (progress, terrain, mesh) = spawn_progress(
+                &world,
+                Some(&renderer),
+                center,
+                settings.detail_blocks(),
+                elapsed,
+            );
+            assert!(
+                elapsed < 90.,
+                "{progress:?} {terrain:?} {mesh:?} {:?}",
+                world.stream_stats()
+            );
+            if progress.ready {
+                break;
+            }
+            renderer.render(
+                &mut gpu,
+                &camera,
+                crate::ui::UiFrame {
+                    loading: Some(crate::ui::loading::LoadingView {
+                        title: &name,
+                        status: progress.status,
+                        progress: progress.fraction,
+                        elapsed,
+                    }),
+                    ..Default::default()
+                },
+            );
+        }
+        eprintln!(
+            "reopen={reopen} spawn={:?} full={} clusters={}",
+            start.elapsed(),
+            world.full_count(),
+            renderer.geometry_totals().clusters
+        );
+        assert!(renderer.geometry_totals().vertices > 0);
+        let stats = world.stream_stats();
+        let full = world.full_count() as u64;
+        assert_eq!(
+            (stats.cache_hits, stats.cache_misses),
+            if reopen { (full, 0) } else { (0, full) }
+        );
+        camera = Camera::new(glam::Vec3::new(0.5, point[1] as f32 + 0.5, 210.5), 0., 0.);
+        let pixel = |renderer: &Renderer, gpu: &GpuContext| -> Result<[u8; 4], String> {
+            let (w, h, rgba) = renderer.read_capture(gpu)?;
+            let i = ((h / 2 * w + w / 2) * 4) as usize;
+            Ok(rgba[i..i + 4].try_into().unwrap())
+        };
+        renderer.render(&mut gpu, &camera, Default::default());
+        let before = pixel(&renderer, &gpu)?;
+        if reopen {
+            assert_eq!(
+                world.block_at(point[0], point[1], point[2]),
+                block::GLOWSTONE
+            );
+            assert_eq!(Some(before), expected_pixel);
+            break;
+        }
+        assert_eq!(world.block_at(0, point[1], 206), block::AIR);
+        assert!(world.set_block(point, block::GLOWSTONE)?);
+        // Stop at the edited block, fly past the full-resolution radius and return.
+        for x in [0., 384., 0.] {
+            camera.position.x = x + 0.5;
+            let center = chunk_of(&camera);
+            let start = Instant::now();
+            loop {
+                let refined = world.advance_stream(
+                    center,
+                    32,
+                    256,
+                    32,
+                    64,
+                    Instant::now() + STREAM_TIME_BUDGET,
+                );
+                assert_eq!(world.storage_error, None);
+                renderer.update(&gpu, &world, &refined, center, 16, 32, 256);
+                renderer.update_tiles(&gpu, &mut world, &camera, 1024.);
+                assert_eq!(world.tile_scheduler().storage_error, None);
+                renderer.render(&mut gpu, &camera, Default::default());
+                assert!(
+                    start.elapsed() < Duration::from_secs(60),
+                    "x={x} {:?}",
+                    world.stream_stats()
+                );
+                if world.pending_count() == 0
+                    && renderer.cluster_region_progress(center, 0) == (1, 1)
+                    && world.tile_scheduler().published_len() > 0
+                {
+                    break;
+                }
+            }
+            if x == 0. {
+                let after = pixel(&renderer, &gpu)?;
+                assert_eq!(
+                    world.block_at(point[0], point[1], point[2]),
+                    block::GLOWSTONE
+                );
+                assert_ne!(before, after);
+                assert_eq!(*expected_pixel.get_or_insert(after), after);
+            } else {
+                assert!(
+                    world
+                        .chunk(ChunkPos::from_block(point[0], point[2]))
+                        .is_none()
+                );
+            }
+            eprintln!(
+                "x={x} elapsed={:?} pixel={expected_pixel:?}",
+                start.elapsed()
+            );
+        }
+        world.save_progress(WorldState {
+            elapsed_seconds: 123.,
+        })?;
+    }
+    Ok(())
+}

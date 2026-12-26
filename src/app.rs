@@ -113,14 +113,14 @@ fn evaluate_loading(
     let fraction = (terrain * 0.65 + meshes * 0.35).clamp(0.0, 1.0);
     let status = if terrain_ready < terrain_total {
         if cache_hits > 0 && cache_hits >= cache_misses {
-            "READING SAVED TERRAIN CACHE"
+            "READING SAVED TERRAIN"
         } else {
             "GENERATING SPAWN TERRAIN"
         }
     } else if mesh_ready < mesh_total {
         "BUILDING SPAWN MESHES"
     } else if io_in_flight > 0 {
-        "SAVING TERRAIN CACHE"
+        "SAVING TERRAIN"
     } else {
         "FINALIZING"
     };
@@ -134,6 +134,28 @@ fn evaluate_loading(
             && elapsed >= MIN_LOADING_DURATION,
         status,
     }
+}
+
+#[cfg(test)]
+mod playback;
+
+fn spawn_progress(
+    world: &World,
+    renderer: Option<&Renderer>,
+    center: ChunkPos,
+    detail: i32,
+    elapsed: f32,
+) -> (LoadingProgress, (usize, usize), (usize, usize)) {
+    // Only wait for clusters whose neighbours fit inside the full-resolution area.
+    let radius = (detail - crate::units::RENDER_CLUSTER_BLOCKS as i32).max(0);
+    let terrain = world.full_region_progress(center, detail);
+    let mesh = renderer.map_or((0, 1), |r| r.cluster_region_progress(center, radius));
+    let stream = world.stream_stats();
+    let progress = evaluate_loading(
+        terrain.0, terrain.1, mesh.0, mesh.1, stream.io_in_flight,
+        stream.cache_hits, stream.cache_misses, elapsed,
+    );
+    (progress, terrain, mesh)
 }
 
 struct LoadingState {
@@ -704,27 +726,14 @@ impl App {
         };
         let center = chunk_of(&self.camera);
         let detail = self.settings.detail_blocks();
-        // 最外圈聚簇的角邻居可能超出圆形全精度生成范围；加载条只等待留出一圈安全边距的网格。
-        let ready_mesh_radius = detail.saturating_sub(crate::units::RENDER_CLUSTER_BLOCKS as i32);
-        let (terrain_ready, terrain_total) = self.world.full_region_progress(center, detail);
-        let (mesh_ready, mesh_total) = self
-            .graphics
-            .as_ref()
-            .and_then(|graphics| graphics.renderer.as_ref())
-            .map_or((0, 1), |renderer| {
-                renderer.cluster_region_progress(center, ready_mesh_radius)
-            });
-        let stream = self.world.stream_stats();
-        let progress = evaluate_loading(
-            terrain_ready,
-            terrain_total,
-            mesh_ready,
-            mesh_total,
-            stream.io_in_flight,
-            stream.cache_hits,
-            stream.cache_misses,
+        let (progress, (terrain_ready, terrain_total), (mesh_ready, mesh_total)) = spawn_progress(
+            &self.world,
+            self.graphics.as_ref().and_then(|g| g.renderer.as_ref()),
+            center,
+            detail,
             elapsed,
         );
+        let stream = self.world.stream_stats();
         if let Some(loading) = &mut self.loading
             && loading.last_report.elapsed() >= Duration::from_secs(1)
         {
@@ -747,7 +756,7 @@ impl App {
                 graphics.window.set_title(&self.window_title());
             }
             log::info!(
-                "世界加载完成：{} | {:.2}s | 缓存命中 {} / 未命中 {}",
+                "世界加载完成：{} | {:.2}s | 读取地形 {} / 新建地形 {}",
                 loading.title,
                 elapsed,
                 stream.cache_hits,
@@ -1965,14 +1974,14 @@ mod tests {
         assert!((terrain.fraction - 0.675).abs() < 1e-5);
 
         let cached = evaluate_loading(50, 100, 49, 49, 0, 50, 0, 0.5);
-        assert_eq!(cached.status, "READING SAVED TERRAIN CACHE");
+        assert_eq!(cached.status, "READING SAVED TERRAIN");
 
         let meshing = evaluate_loading(100, 100, 25, 49, 0, 0, 0, 0.5);
         assert_eq!(meshing.status, "BUILDING SPAWN MESHES");
         assert!(!meshing.ready);
 
         let saving = evaluate_loading(100, 100, 49, 49, 2, 100, 0, 0.5);
-        assert_eq!(saving.status, "SAVING TERRAIN CACHE");
+        assert_eq!(saving.status, "SAVING TERRAIN");
         assert!(!saving.ready);
 
         let early = evaluate_loading(100, 100, 49, 49, 0, 100, 0, 0.1);
