@@ -136,11 +136,7 @@ impl CreateForm {
     fn cycle(&mut self, kind: ParamKind, direction: i32) {
         match kind {
             ParamKind::Algorithm => {
-                self.algorithm = if direction > 0 {
-                    Algorithm::GenerationLod
-                } else {
-                    Algorithm::Natural
-                };
+                self.algorithm = cycle_value(&Algorithm::ALL, self.algorithm, direction);
             }
             ParamKind::Mode => {
                 self.mode = if self.mode == WorldMode::Play {
@@ -152,6 +148,7 @@ impl CreateForm {
             ParamKind::Height => {
                 self.height = cycle_value(&HEIGHTS, self.height, direction);
             }
+            ParamKind::Biome if self.algorithm == Algorithm::Superflat => {}
             ParamKind::Biome => {
                 let len = Biome::ALL.len() as i32;
                 // -1 表示自动气候分布，0.. 对应 Biome::ALL。
@@ -173,6 +170,7 @@ impl CreateForm {
             ParamKind::Algorithm => self.algorithm.name().to_ascii_uppercase(),
             ParamKind::Mode => self.mode.name().to_ascii_uppercase(),
             ParamKind::Height => format!("{} BLOCKS", self.height),
+            ParamKind::Biome if self.algorithm == Algorithm::Superflat => "FLAT".into(),
             ParamKind::Biome => self.biome.map_or_else(
                 || "AUTO / CLIMATE".into(),
                 |biome| biome.name().to_ascii_uppercase(),
@@ -210,7 +208,9 @@ impl CreateForm {
             size,
             generation_step: self.generation_step,
             height: self.height,
-            biome: self.biome,
+            biome: self
+                .biome
+                .filter(|_| self.algorithm != Algorithm::Superflat),
         })
     }
 }

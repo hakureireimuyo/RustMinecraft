@@ -153,6 +153,13 @@ fn create_widget_clicks_focus_inputs_cycle_values_and_load_rows() {
     );
     assert_eq!(frontend.form.algorithm, Algorithm::GenerationLod);
     assert_eq!(frontend.focused, None);
+    frontend.form.cycle(ParamKind::Algorithm, 1);
+    assert_eq!(
+        frontend.form.build_spec().unwrap().algorithm,
+        Algorithm::Superflat
+    );
+    frontend.form.cycle(ParamKind::Algorithm, 1);
+    assert_eq!(frontend.form.algorithm, Algorithm::Natural);
 
     frontend.tab = Tab::Load;
     frontend.worlds = vec![LoadEntry {

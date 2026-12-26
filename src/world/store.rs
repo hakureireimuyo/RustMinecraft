@@ -91,6 +91,7 @@ impl CacheKey {
         match self.algorithm {
             Algorithm::Natural => 0,
             Algorithm::GenerationLod => 1,
+            Algorithm::Superflat => 2,
         }
     }
 
@@ -98,6 +99,7 @@ impl CacheKey {
         match code {
             0 => Some(Algorithm::Natural),
             1 => Some(Algorithm::GenerationLod),
+            2 => Some(Algorithm::Superflat),
             _ => None,
         }
     }

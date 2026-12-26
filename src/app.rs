@@ -227,7 +227,7 @@ fn prepare_session(launch: &Launch, settings: &mut Settings) -> Result<SessionSt
     } else {
         MapKind::Natural
     });
-    let natural = kind.scene().is_none();
+    let natural = kind.supports_generation_lod();
     if natural {
         settings.generation_lod = kind == MapKind::GenerationLod;
     }
@@ -988,7 +988,7 @@ impl App {
                     s.mode.prev()
                 }
             }
-            Action::Generation if self.map_kind.scene().is_none() => {
+            Action::Generation if self.map_kind.supports_generation_lod() => {
                 s.generation_lod = !s.generation_lod;
                 self.world.set_generation_lod(s.generation_lod);
             }
@@ -1042,7 +1042,10 @@ pub(crate) fn initial_camera(
     preview: Option<crate::preview::Preview>,
     world: &World,
 ) -> Camera {
-    if let Some(scene) = kind.scene() {
+    if *kind == MapKind::Superflat && preview.is_none() {
+        let floor = f32::from(crate::world::FLAT_FLOOR);
+        Camera::new(glam::Vec3::new(0.5, floor + 1.62, 0.5), 0., -0.5)
+    } else if let Some(scene) = kind.scene() {
         let [x, y, z, yaw, pitch] = scene.camera;
         Camera::new(glam::Vec3::new(x, y, z), yaw, pitch)
     } else {
@@ -1434,7 +1437,7 @@ impl ApplicationHandler for App {
                     self.show_trends = !self.show_trends;
                 }
                 let preview = self.movement.is_none();
-                if self.map_kind.scene().is_none()
+                if self.map_kind.supports_generation_lod()
                     && self.input.just_pressed(KeyCode::KeyR)
                     && let Some(graphics) = &mut self.graphics
                     && let Some(session) = &mut self.preview
@@ -1748,7 +1751,7 @@ impl ApplicationHandler for App {
                     trends: self.show_trends.then_some(&self.trends),
                     menu: self.menu_open.then_some(crate::ui::menu::MenuView {
                         settings: &self.settings,
-                        natural: self.map_kind.scene().is_none(),
+                        natural: self.map_kind.supports_generation_lod(),
                         hover,
                     }),
                     loading,

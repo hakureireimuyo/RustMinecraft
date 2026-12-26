@@ -10,7 +10,7 @@
 //! 0..4   魔数 "MCWL"
 //! 4..6   格式版本 u16（当前 3）
 //! 6      标志 u8：bit0 = 有种子，bit1 = 有固定地图
-//! 7      生成算法 u8：0 = natural，1 = generation-lod
+//! 7      生成算法 u8：0 = natural，1 = generation-lod，2 = superflat
 //! 8      默认模式 u8：0 = play，1 = preview
 //! 9      采样步长 u8：1、2、4、8
 //! 10..12 预览边长倍数 u16
@@ -85,6 +85,7 @@ fn algorithm_code(algorithm: Algorithm) -> u8 {
     match algorithm {
         Algorithm::Natural => 0,
         Algorithm::GenerationLod => 1,
+        Algorithm::Superflat => 2,
     }
 }
 
@@ -92,6 +93,7 @@ fn decode_algorithm(code: u8) -> Result<Algorithm, String> {
     match code {
         0 => Ok(Algorithm::Natural),
         1 => Ok(Algorithm::GenerationLod),
+        2 => Ok(Algorithm::Superflat),
         other => Err(format!("未知的生成算法编号: {other}")),
     }
 }

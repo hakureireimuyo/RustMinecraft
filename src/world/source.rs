@@ -14,23 +14,26 @@ pub enum Algorithm {
     #[default]
     Natural,
     GenerationLod,
+    Superflat,
 }
 
 impl Algorithm {
-    pub const ALL: [Self; 2] = [Self::Natural, Self::GenerationLod];
+    pub const ALL: [Self; 3] = [Self::Natural, Self::GenerationLod, Self::Superflat];
 
     pub fn named(name: &str) -> Result<Self, String> {
         match name {
+            "superflat" => Ok(Self::Superflat),
             "natural" => Ok(Self::Natural),
             "generation-lod" => Ok(Self::GenerationLod),
             _ => Err(format!(
-                "未知的生成算法: {name}；可用：natural、generation-lod"
+                "未知的生成算法: {name}；可用：natural、generation-lod、superflat"
             )),
         }
     }
 
     pub fn name(self) -> &'static str {
         match self {
+            Self::Superflat => "superflat",
             Self::Natural => "natural",
             Self::GenerationLod => "generation-lod",
         }
@@ -38,6 +41,7 @@ impl Algorithm {
 
     pub fn description(self) -> &'static str {
         match self {
+            Self::Superflat => "超平坦测试世界，无洞穴、树木和植被",
             Self::Natural => "自然地形：高度场、洞穴、空岛和树木",
             Self::GenerationLod => "远景按稀疏列生成，走近后恢复完整细节",
         }
@@ -45,6 +49,7 @@ impl Algorithm {
 
     pub fn map_kind(self) -> MapKind {
         match self {
+            Self::Superflat => MapKind::Superflat,
             Self::Natural => MapKind::Natural,
             Self::GenerationLod => MapKind::GenerationLod,
         }
@@ -55,10 +60,15 @@ impl Algorithm {
 pub enum MapKind {
     Natural,
     GenerationLod,
+    Superflat,
     Fixed(Arc<Scene>),
 }
 
 impl MapKind {
+    pub fn supports_generation_lod(&self) -> bool {
+        matches!(self, Self::Natural | Self::GenerationLod)
+    }
+
     /// 内置算法名或固定地图名；测试里按名字建图用。
     pub fn named(name: &str) -> Result<Self, String> {
         match Algorithm::named(name) {
@@ -79,6 +89,7 @@ impl MapKind {
 
     pub fn name(&self) -> &str {
         match self {
+            Self::Superflat => "superflat",
             Self::Natural => "natural",
             Self::GenerationLod => "generation-lod",
             Self::Fixed(scene) => &scene.name,
@@ -94,6 +105,7 @@ impl MapKind {
 
     pub fn algorithm(&self) -> Option<Algorithm> {
         match self {
+            Self::Superflat => Some(Algorithm::Superflat),
             Self::Natural => Some(Algorithm::Natural),
             Self::GenerationLod => Some(Algorithm::GenerationLod),
             Self::Fixed(_) => None,
@@ -103,6 +115,7 @@ impl MapKind {
 
 #[derive(Clone)]
 pub(crate) enum TerrainSource {
+    Superflat { height: usize },
     Generated {
         terrain: Terrain,
         sparse_far: bool,
@@ -113,10 +126,19 @@ pub(crate) enum TerrainSource {
     },
 }
 
+// Grass spans have four dirt layers under the cap. The remaining base is stone.
+pub(crate) const FLAT: super::surface::SolidSpan = super::surface::SolidSpan {
+    start: 0,
+    end: 6,
+    base: super::block::STONE,
+    surface: super::surface::Surface::Grass,
+};
+
 impl TerrainSource {
     pub fn new(config: TerrainConfig, kind: MapKind) -> Self {
         let height = config.height;
         match kind {
+            MapKind::Superflat => Self::Superflat { height },
             MapKind::Fixed(scene) => Self::Stored { scene, height },
             _ => Self::Generated {
                 terrain: Terrain::new(config),
@@ -128,17 +150,18 @@ impl TerrainSource {
     pub fn height(&self) -> usize {
         match self {
             Self::Generated { terrain, .. } => terrain.height(),
-            Self::Stored { height, .. } => *height,
+            Self::Superflat { height } | Self::Stored { height, .. } => *height,
         }
     }
 
     pub fn approximate_far(&self) -> bool {
         matches!(
             self,
-            Self::Generated {
-                sparse_far: true,
-                ..
-            }
+            Self::Superflat { .. }
+                | Self::Generated {
+                    sparse_far: true,
+                    ..
+                }
         )
     }
 
@@ -150,6 +173,7 @@ impl TerrainSource {
 
     pub fn tile_summary(&self, key: super::terrain::tile::TileKey) -> super::terrain::tile::TileSummary {
         match self {
+            Self::Superflat { height } => super::terrain::tile::summarize_flat(*height, key),
             Self::Generated { terrain, .. } => terrain.tile_summary(key),
             Self::Stored { scene, height } => {
                 super::terrain::tile::summarize_scene(scene, *height, key)
@@ -160,6 +184,14 @@ impl TerrainSource {
     pub fn generate_far_surface(&self, pos: ChunkPos, step: ColumnStep) -> SurfaceChunk {
         match self {
             Self::Generated { terrain, .. } => terrain.generate_far_surface(pos, step),
+            Self::Superflat { .. } => {
+                let mut page = SurfaceChunk::at_step(step);
+                let side = super::coords::GENERATION_PAGE_X / usize::from(step.step());
+                for _ in 0..side * side {
+                    page.push_column(&[FLAT]);
+                }
+                page
+            }
             Self::Stored { scene, .. } => scene.surface(pos, step),
         }
     }
@@ -179,6 +211,9 @@ impl TerrainSource {
             coords::{GENERATION_PAGE_X, GENERATION_PAGE_Z},
             surface::PlantVoxel,
         };
+        if matches!(self, Self::Superflat { .. }) && page.plants().is_none() {
+            page.set_plants(Vec::new());
+        }
         if page.plants().is_none()
             && let Self::Generated { terrain, .. } = self
         {

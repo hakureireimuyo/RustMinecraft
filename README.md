@@ -59,13 +59,17 @@ cargo run --release -- help
 | `capture [<名字>]` | 无窗口渲染一帧到 PNG，可指定相机、等待时间与分辨率 |
 | `export rerun [<名字>]` | 无窗口导出 Rerun，见下文 |
 
-世界参数在 `new` / `set` / `play` / `preview` / `open` / `export` 上通用：`--seed <整数|random>`、`--algorithm natural|generation-lod`、`--map <地图|none>`、`--size <倍数>x`、`--generation-step 1|2|4|8`、`--height <512|1024|2048>`、`--biome <群系|none>`；`--biome` 可强制只生成一个群系（`plains`、`desert`、`karst`、`alpine`、`volcanic`、`steppe`），`none` 恢复气候分布，也可用环境变量 `MC_BIOME`；`--mode play|preview` 只对 `new` / `set` 生效，决定 `open` 用哪种模式。远景粗覆盖默认至少 4096 方块，可用环境变量 `MC_FAR_RADIUS` 覆盖（单位方块，范围 1024–32768）。`--map` 的固定地图优先于 `--algorithm`，给 `--algorithm` 会清掉固定地图。`--height` 默认 2048 格。512 和 1024 格世界会压缩 300 格以上的山体，低地和水位沿用同一套生成规则。
+世界参数在 `new` / `set` / `play` / `preview` / `open` / `export` 上通用：`--seed <整数|random>`、`--algorithm natural|generation-lod|superflat`、`--map <地图|none>`、`--size <倍数>x`、`--generation-step 1|2|4|8`、`--height <512|1024|2048>`、`--biome <群系|none>`；`--biome` 可强制只生成一个群系（`plains`、`desert`、`karst`、`alpine`、`volcanic`、`steppe`），`none` 恢复气候分布，也可用环境变量 `MC_BIOME`；`--mode play|preview` 只对 `new` / `set` 生效，决定 `open` 用哪种模式。远景粗覆盖默认至少 4096 方块，可用环境变量 `MC_FAR_RADIUS` 覆盖（单位方块，范围 1024–32768）。`--map` 的固定地图优先于 `--algorithm`，给 `--algorithm` 会清掉固定地图。`--height` 默认 2048 格。512 和 1024 格世界会压缩 300 格以上的山体，低地和水位沿用同一套生成规则。
 
 省略世界名时不读存档，生成算法交给 `settings.json` 的 `generation_lod` 决定。旧的纯参数写法（`--preview`、`--map ...`）不再解析，会提示对应的新命令。
 
 存档是自有紧凑二进制（小端，魔数 `MCWL`，版本号 3）：定长头记录算法、默认模式、采样步长、预览倍数、世界高度和强制群系编号，后面按标志位追加种子与固定地图名。全部字段都做范围检查，截断、未知版本、非法高度、非法群系编号、多余字节都会直接报错；`show` 打印可读摘要而不是原始字节。格式不做向后兼容：旧版本世界文件会报错，需要重新创建（`new <名字> --height ...`）。
 
 ```powershell
+# 超平坦测试世界，也可在新建世界界面切换算法到 SUPERFLAT
+cargo run --release -- new lab --algorithm superflat --height 512
+cargo run --release -- play lab
+
 cargo run --release -- new hills --seed 999 --algorithm generation-lod
 cargo run --release -- bake hills --detail 16 --distance 96
 cargo run --release -- preview hills --size 4x --generation-step 1

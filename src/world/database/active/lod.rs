@@ -165,6 +165,7 @@ impl ActiveWorld {
             TerrainSource::Generated { terrain, .. } => {
                 terrain.sample_far_column(x as f32, z as f32, 1 << k.depth, &mut spans);
             }
+            TerrainSource::Superflat { .. } => spans.push(crate::world::source::FLAT),
             TerrainSource::Stored { scene, .. } => spans.extend_from_slice(scene.column(x, z)),
         }
         Ok(Some(spans))

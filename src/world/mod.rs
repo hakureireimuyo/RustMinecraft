@@ -57,6 +57,7 @@ use crate::units::WorldBounds;
 use surface::{ColumnStep, SolidSpan, SurfaceChunk};
 mod source;
 pub use source::{Algorithm, MapKind};
+pub(crate) const FLAT_FLOOR: u16 = source::FLAT.end;
 pub use store::{CacheKey, ChunkStore};
 use source::TerrainSource;
 use terrain::TerrainConfig;
@@ -194,14 +195,18 @@ impl World {
     pub(crate) fn environment(&self, x: f32, z: f32, seconds: f32) -> terrain::Environment {
         match self.terrain.as_ref() {
             TerrainSource::Generated { terrain, .. } => terrain.environment(x, z, seconds),
-            TerrainSource::Stored { .. } => terrain::Environment::default(),
+            TerrainSource::Superflat { .. } | TerrainSource::Stored { .. } => {
+                terrain::Environment::default()
+            }
         }
     }
 
     pub(crate) fn dynamic_params(&self) -> mc_nature::DynamicParams {
         match self.terrain.as_ref() {
             TerrainSource::Generated { terrain, .. } => terrain.config.dynamic,
-            TerrainSource::Stored { .. } => mc_nature::DynamicParams::default(),
+            TerrainSource::Superflat { .. } | TerrainSource::Stored { .. } => {
+                mc_nature::DynamicParams::default()
+            }
         }
     }
 
@@ -225,8 +230,12 @@ impl World {
         let world_id = vegetation_world_id(config.seed, height, &kind);
         let terrain = Arc::new(TerrainSource::new(config, kind));
         let vegetation_source: SharedVegetationSource = match terrain.as_ref() {
-            TerrainSource::Stored { .. } => Arc::new(PlantSource::empty(config.seed)),
-            TerrainSource::Generated { terrain, .. } => Arc::new(PlantSource::on_terrain(config.seed, terrain.clone())),
+            TerrainSource::Superflat { .. } | TerrainSource::Stored { .. } => {
+                Arc::new(PlantSource::empty(config.seed))
+            }
+            TerrainSource::Generated { terrain, .. } => {
+                Arc::new(PlantSource::on_terrain(config.seed, terrain.clone()))
+            }
         };
         let vegetation = VegetationScheduler::new(
             vegetation_source,

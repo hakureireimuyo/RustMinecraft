@@ -301,6 +301,64 @@ mod tests {
         }
     }
     #[test]
+    fn superflat_uses_identical_layers_and_keeps_edits_across_reopen() -> Result<()> {
+        use crate::world::{ColumnStep, FLAT_FLOOR};
+        let dir = Temp::new();
+        let flat = || {
+            World::open_saved(
+                &dir.0,
+                TerrainConfig::from_seed(42).with_height(512),
+                MapKind::Superflat,
+            )
+        };
+        let (mut world, _) = flat()?;
+        let pos = ChunkPos::new(0, 0);
+        for step in [
+            ColumnStep::Exact,
+            ColumnStep::Two,
+            ColumnStep::Four,
+            ColumnStep::Eight,
+        ] {
+            let surface = world
+                .terrain
+                .generate_far_surface(ChunkPos::new(-150, 302), step);
+            let layers = [
+                block::STONE,
+                block::DIRT,
+                block::DIRT,
+                block::DIRT,
+                block::DIRT,
+                block::GRASS,
+                block::AIR,
+            ];
+            for (y, id) in layers.into_iter().enumerate() {
+                assert_eq!(surface.get(15, y, 15), id);
+            }
+        }
+        let key = TileKey::new(0, 0, 0);
+        assert!(
+            world
+                .tile_summary(key)?
+                .height_grid
+                .iter()
+                .all(|&h| h == FLAT_FLOOR)
+        );
+        assert_eq!(count(&world, false), 0);
+        advance(&mut world, pos);
+        assert_eq!(world.chunk(pos).unwrap().surface().plants(), Some(&[][..]));
+        assert_eq!(world.block_at(0, 5, 0), block::GRASS);
+        world.set_block([0, 6, 0], block::GLASS)?;
+        drop(world);
+        let (mut world, _) = flat()?;
+        let summary = world.tile_summary(key)?;
+        assert_eq!(summary.height_grid[0], 7);
+        assert_eq!(summary.height_grid.last(), Some(&FLAT_FLOOR));
+        advance(&mut world, pos);
+        assert_eq!(world.block_at(0, 6, 0), block::GLASS);
+        Ok(())
+    }
+
+    #[test]
     fn generated_tile_reopens_repairs_and_yields_to_saved_edges() -> Result<()> {
         let dir = Temp::new();
         let key = TileKey::new(0, -1, -1);

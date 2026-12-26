@@ -504,6 +504,13 @@ fn summary_from_input(
             }
             summary
         }
+        TerrainSource::Superflat { height } => summarize(
+            &SavedSampler {
+                fallback: FlatSampler(*height),
+                pages: &pages,
+            },
+            key,
+        ),
         TerrainSource::Stored { scene, height } => summarize(
             &SavedSampler {
                 fallback: SceneSampler {
@@ -532,6 +539,22 @@ impl TileColumnSampler for GeneratedSampler<'_> {
     fn sample(&self, wx: f32, wz: f32, out: &mut Vec<SolidSpan>) {
         self.terrain.sample_far_column(wx, wz, self.step, out);
     }
+}
+
+struct FlatSampler(usize);
+
+impl TileColumnSampler for FlatSampler {
+    fn height_limit(&self) -> usize {
+        self.0
+    }
+    fn sample(&self, _: f32, _: f32, out: &mut Vec<SolidSpan>) {
+        out.clear();
+        out.push(crate::world::source::FLAT);
+    }
+}
+
+pub(crate) fn summarize_flat(height: usize, key: TileKey) -> TileSummary {
+    summarize(&FlatSampler(height), key)
 }
 
 struct SceneSampler<'a> {

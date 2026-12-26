@@ -6,6 +6,11 @@
 
 ## 2026-12-27
 
+### 新增超平坦测试世界并统一近景与远景地层
+
+- 菜单和命令行可选 `superflat`，支持预览、命名存档和编辑后重开。
+- `cargo test --workspace --offline --locked` 通过 411 项，忽略 36 项。`cargo build -p minecraft`、临时目录 `new lab --algorithm superflat --height 512`、`show lab`、`maps` 和 `python3 tools/check_docs.py` 通过。未运行窗口。
+
 ### 台阶与火把接入部件建网、独立碰撞和射线选取
 
 - 下半格石台阶支持滑翔落地与步行跨级。火把有五种安装方向，每种支持点亮和熄灭，头部与显式点光源共享变换。`/inspect` 查询第一人称视线命中的状态。部件复用现有材质和 12 字节顶点，远景瓦片略去火把并将台阶近似为石材。

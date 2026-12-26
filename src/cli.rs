@@ -39,7 +39,7 @@ const USAGE: &str = "\
 
 世界参数（play / preview / open / export / new / set 通用）：
   --seed <整数|random>        世界种子 0..4294967295；运行时指定 random 只对本次生效
-  --algorithm <算法>          世界生成算法：natural（默认）、generation-lod
+  --algorithm <算法>          世界生成算法：natural（默认）、generation-lod、superflat
   --map <地图|none>           载入固定地图，优先于 --algorithm；none 清除固定地图
   --size <倍数>x              预览边长，正整数倍数，默认 1x（256 方块）
   --generation-step <1|2|4|8> 预览采样步长，默认 4；1 保留洞穴和树木
@@ -93,6 +93,7 @@ const COMMON: &str = "\
   MC_CLOUD_DEBUG (off 默认显示 / none 仅隐藏天空盒云层，保留天气)
 
 示例：
+  minecraft new lab --algorithm superflat --height 512
   minecraft new hills --seed 999 --algorithm generation-lod
   minecraft set hills --size 4x --generation-step 1
   minecraft preview hills
@@ -1271,7 +1272,7 @@ fn print_worlds() {
     let names = WorldSpec::names();
     if names.is_empty() {
         println!("还没有世界。用 minecraft new <名字> 创建，例如：");
-        println!("  minecraft new hills --seed 999");
+        println!("  minecraft new lab --algorithm superflat --height 512");
         return;
     }
     println!("worlds/ 下的世界（共 {} 个）：", names.len());
