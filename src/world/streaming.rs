@@ -1098,7 +1098,7 @@ impl World {
         }
     }
 
-    fn install_slot(&mut self, pos: ChunkPos, slot: ChunkSlot) {
+    pub(super) fn remove_slot(&mut self, pos: ChunkPos) {
         if let Some(old) = self.chunks.remove(&pos) {
             self.memory_bytes = self.memory_bytes.saturating_sub(old.byte_size());
             match old.kind() {
@@ -1106,6 +1106,10 @@ impl World {
                 ChunkKind::Surface => self.surface_count = self.surface_count.saturating_sub(1),
             }
         }
+    }
+
+    pub(super) fn install_slot(&mut self, pos: ChunkPos, slot: ChunkSlot) {
+        self.remove_slot(pos);
         self.insert_slot(pos, slot);
     }
 

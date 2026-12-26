@@ -6,6 +6,11 @@
 
 ## 2026-12-26
 
+### 验证活动区域的体素修改、冻结与重入
+
+- [P3 同步原型](game/section-persistence.md#p3-活动区域原型)合并活动区域，直接修改当前体素，复用玩家碰撞、射线遮挡和近景建网。新增地形与待保存修改共同提交，失败后保留冻结副本。游戏存档入口未切换。
+- `cargo test -p minecraft world::database` 通过 18 项。`cargo test --workspace --offline --locked -j 3` 通过 346 项，忽略 25 项。`python3 tools/check_docs.py` 检查文档链接。未启动窗口程序。
+
 ### 剔除竖直相邻实体材质之间的内部面
 
 - [近景建网](../src/world/mesher.rs)检查上下接触段，避免按实际体素材质分段后在石头和泥土之间生成不可见的面。保留水床和岸边，对照逐方块建网的面数、材质和 AO。

@@ -93,3 +93,80 @@ impl Voxels {
         Ok(true)
     }
 }
+
+impl Voxels {
+    // Bare spans preserve exact block IDs. A one-cell grass tag retains ground
+    // queries without implicitly turning the four blocks underneath into dirt.
+    pub(super) fn into_chunk(
+        self,
+        edited: Option<(&Chunk, &BTreeSet<(usize, usize)>)>,
+    ) -> Result<Chunk> {
+        use crate::world::surface::{SolidSpan, Surface, SurfaceChunk};
+        let mut surface = SurfaceChunk::new();
+        let mut spans = Vec::<SolidSpan>::new();
+        for z in 0..SIDE {
+            for x in 0..SIDE {
+                if let Some((old, columns)) = edited
+                    && !columns.contains(&(x, z))
+                {
+                    surface.push_column(old.surface().column(x, z));
+                    continue;
+                }
+                spans.clear();
+                for (&sy, cube) in &self.cubes {
+                    for ly in 0..SIDE {
+                        let id = cube.get(SIDE, [x, ly, z])?;
+                        if id == block::AIR {
+                            continue;
+                        }
+                        let y = (sy * SIDE + ly) as u16;
+                        if let Some(last) = spans.last_mut()
+                            && last.end == y
+                            && last.base == id
+                            && last.surface == Surface::Bare
+                        {
+                            last.end += 1;
+                            continue;
+                        }
+                        // Only exposed grass should act as a ground surface.
+                        if let Some(last) = spans.last_mut()
+                            && last.end == y
+                        {
+                            last.surface = Surface::Bare;
+                        }
+                        let tag = match id {
+                            block::GRASS => Surface::Grass,
+                            block::DRY_GRASS => Surface::DryGrass,
+                            block::PRAIRIE_GRASS => Surface::PrairieGrass,
+                            _ => Surface::Bare,
+                        };
+                        spans.push(SolidSpan {
+                            start: y,
+                            end: y + 1,
+                            base: id,
+                            surface: tag,
+                        });
+                    }
+                }
+                surface.push_column(&spans);
+            }
+        }
+        let mut sections = crate::world::chunk::SectionColumn::new(SIDE, self.layers)?;
+        for sy in 0..self.layers {
+            sections.set_known(sy, false)?;
+        }
+        for (sy, mut cube) in self.cubes {
+            if self.dirty.contains(&sy)
+                && let CubeBlocks::Dense(data) = &cube
+                && data.iter().all(|&id| id == data[0])
+            {
+                cube = CubeBlocks::Uniform(data[0]);
+            }
+            if !cube.is_air() {
+                sections.set_known(sy, true)?;
+                sections.materialize(sy, cube)?;
+            }
+        }
+        Ok(Chunk::from_voxels(surface, sections))
+    }
+}

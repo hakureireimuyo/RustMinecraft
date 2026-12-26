@@ -13,13 +13,18 @@ const TICKS_PER_SECOND: f32 = 20.0;
 const TICK_SECONDS: f32 = 1.0 / TICKS_PER_SECOND;
 const FREE_TO_GLIDE_SPEED: f32 = 16.0;
 
-fn occupied(world: &World, feet: Vec3, height: f32) -> bool {
+pub(crate) fn occupancy_bounds(feet: Vec3, height: f32) -> (glam::IVec3, glam::IVec3) {
     let lo = (feet - Vec3::new(HALF_WIDTH, 0.0, HALF_WIDTH))
         .floor()
         .as_ivec3();
     let hi = (feet + Vec3::new(HALF_WIDTH, height, HALF_WIDTH))
         .ceil()
         .as_ivec3();
+    (lo, hi)
+}
+
+pub(crate) fn occupied(world: &World, feet: Vec3, height: f32) -> bool {
+    let (lo, hi) = occupancy_bounds(feet, height);
     (lo.y..hi.y).any(|y| {
         (lo.z..hi.z).any(|z| (lo.x..hi.x).any(|x| block::info(world.block_at(x, y, z)).is_opaque))
     })

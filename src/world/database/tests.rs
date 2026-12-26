@@ -1,9 +1,9 @@
 use super::*;
 use crate::world::{Algorithm, terrain::Biome};
 
-struct Temp(PathBuf);
+pub(super) struct Temp(pub(super) PathBuf);
 impl Temp {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let dir = std::env::temp_dir().join(format!("mc-world-{:016x}", getrandom::u64().unwrap()));
         fs::create_dir(&dir).unwrap();
         Self(dir)
@@ -14,7 +14,7 @@ impl Drop for Temp {
         fs::remove_dir_all(&self.0).unwrap();
     }
 }
-fn terrain() -> Definition {
+pub(super) fn terrain() -> Definition {
     Definition::Terrain {
         seed: 42,
         algorithm: Algorithm::GenerationLod,
@@ -24,7 +24,7 @@ fn terrain() -> Definition {
         wobble: true,
     }
 }
-fn state(elapsed_seconds: f32) -> WorldState {
+pub(super) fn state(elapsed_seconds: f32) -> WorldState {
     WorldState { elapsed_seconds }
 }
 

@@ -6,6 +6,7 @@ use std::{
     fs::{self, File},
     path::{Path, PathBuf},
 };
+mod active;
 mod chunks;
 mod section;
 mod voxels;

@@ -416,6 +416,11 @@ pub struct Chunk {
 }
 
 impl Chunk {
+    #[cfg(test)]
+    pub(super) fn from_voxels(surface: SurfaceChunk, sections: SectionColumn) -> Self {
+        Self { surface, sections }
+    }
+
     pub(super) fn from_surface(surface: SurfaceChunk, height: usize) -> Self {
         let layers = height.div_ceil(VOXEL_SECTION_HEIGHT);
         let mut sections = SectionColumn::new(GENERATION_PAGE_X, layers)
