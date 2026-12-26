@@ -1,6 +1,7 @@
 //! The winding and vertex order of the decoded mesh define the color coordinates.
 use super::*;
 mod experiment;
+mod shared;
 type Tri = [Vec3; 3];
 type Rgb = [u8; 3];
 fn children([a, b, c]: Tri) -> [Tri; 4] {

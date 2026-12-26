@@ -6,6 +6,11 @@
 
 ## 2026-12-26
 
+### 对比共享顶面颜色与逐三角形附图的逐级传递
+
+- [共享顶图实验](game/lod-storage.md#多个三角形共享顶面颜色)检查解码后的单层顶图过滤、简化面取色与附加字节数。三级雪线目标全部命中，背景无变色，台地存在侧面取顶图的情况。仅修改无窗口测试和文档。
+- 带 meshoptimizer 0.20 运行 `cargo test -p minecraft lod_storage::bench::transfer -- --include-ignored --nocapture` 通过 6 项。`cargo test --workspace --offline --locked -j 3` 通过 363 项，忽略 29 项。`python3 tools/check_docs.py` 检查文档链接。
+
 ### 验证斜面局部颜色随解码网格逐级传递
 
 - [三角形颜色对照](game/lod-storage.md#三角形局部颜色的逐级重采样)复用台地、雪线和逐级简化。LOD 4 保留 14/15 个雪线区域，同时有 9 个背景区域变色。仅修改无窗口实验和文档。
