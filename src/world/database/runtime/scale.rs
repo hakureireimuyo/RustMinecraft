@@ -14,6 +14,7 @@ struct Work {
 
 #[derive(Default)]
 pub(super) struct Metrics {
+    pub(super) generated_hits: AtomicU64,
     leaf_hits: AtomicU64,
     leaf_misses: AtomicU64,
     parent_hits: AtomicU64,
@@ -142,6 +143,7 @@ impl Phase {
             |c: &rusqlite::Connection, sql: &str| c.query_row(sql, [], |r| r.get::<_, i64>(0));
         let chunks = count(&storage.session.db, "SELECT count(*) FROM chunks")?;
         let nodes = count(cache, "SELECT count(*) FROM lod_patches")?;
+        let generated = count(cache, "SELECT count(*) FROM generated_tiles")?;
         let size = |name: &str| std::fs::metadata(dir.join(name)).unwrap().len();
         self.times.sort_unstable();
         let n = self.times.len();
@@ -155,7 +157,7 @@ impl Phase {
             take(&m.parent_misses),
         );
         println!(
-            "{label} stops={n} wall_ms={} p95_ms={} chunks={chunks} nodes={nodes} world_B={} cache_B={} slots={} chunk_B={} summary_B={} reserved_B={} leaf_hit={lh} leaf_miss={lm} parent_hit={ph} parent_miss={pm} stream_jobs={} stream_ms={} tile_slices={} tile_ms={} algorithm_only={} algorithm_ms={} with_saved={} with_saved_ms={} edit_us={}",
+            "{label} stops={n} wall_ms={} p95_ms={} chunks={chunks} nodes={nodes} world_B={} cache_B={} slots={} chunk_B={} summary_B={} reserved_B={} leaf_hit={lh} leaf_miss={lm} parent_hit={ph} parent_miss={pm} stream_jobs={} stream_ms={} tile_slices={} tile_ms={} algorithm_only={} algorithm_ms={} with_saved={} with_saved_ms={} edit_us={} generated={generated} generated_hits={}",
             self.times.iter().sum::<Duration>().as_millis(),
             p95.as_millis(),
             size("world.sqlite"),
@@ -173,6 +175,7 @@ impl Phase {
             take(&m.with_saved.count),
             take(&m.with_saved.nanos) / 1_000_000,
             self.edits.as_micros(),
+            take(&m.generated_hits),
         );
         Ok((chunks, lm + pm))
     }

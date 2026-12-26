@@ -1,3 +1,4 @@
+mod generated;
 mod patches;
 #[cfg(test)]
 mod scale;
@@ -270,6 +271,32 @@ mod tests {
                 .unwrap()
         }
     }
+    #[test]
+    fn generated_tile_reopens_repairs_and_yields_to_saved_edges() -> Result<()> {
+        let dir = Temp::new();
+        let key = TileKey::new(0, -1, -1);
+        let (world, _) = open(&dir.0)?;
+        let first = world.tile_summary(key)?;
+        assert_eq!(count(&world, false), 0);
+        drop(world);
+        let (mut world, _) = open(&dir.0)?;
+        let reader = world.database.as_ref().unwrap().reader();
+        assert_eq!(reader.generated_tile(key, 512), Some(first.clone()));
+        reader.access(|db| {
+            db.cache.as_ref().unwrap().execute("UPDATE generated_tiles SET checksum=-1", [])?;
+            Ok(())
+        })?;
+        assert!(reader.generated_tile(key, 512).is_none());
+        assert_eq!(world.tile_summary(key)?, first);
+        assert!(reader.generated_tile(key, 512).is_some());
+        world.set_active_chunks([ChunkPos::new(0, 0)]);
+        advance(&mut world, ChunkPos::new(40, 40));
+        assert!(world.set_block([0, 511, 0], block::GLOWSTONE)?);
+        assert_eq!(world.tile_summary(key)?.height_grid.last(), Some(&512));
+        assert_eq!(reader.generated_tile(key, 512), Some(first));
+        Ok(())
+    }
+
     #[test]
     fn runtime_edit_depart_tile_reopen() -> Result<()> {
         let dir = Temp::new();

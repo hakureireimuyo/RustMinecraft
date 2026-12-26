@@ -3,6 +3,7 @@
 //! 每块瓦片有 `33 × 33` 个共享边顶点，中央与边中点作为误差探针。
 //! 瓦片坐标使用全局整数格点，因此同级相邻瓦片在公共边上得到相同高度。
 
+mod cache;
 pub mod mesh;
 mod forest;
 mod progressive;
@@ -440,18 +441,34 @@ pub(in crate::world) fn saved_summary(
         return Ok(source.tile_summary(key));
     };
     let pages = db.tile(key).map_err(|e| e.to_string())?;
-    Ok(summary_from_input(source, key, pages))
+    Ok(summary_from_input(source, key, pages, db))
 }
 
 fn summary_from_input(
     source: &crate::world::TerrainSource,
     key: TileKey,
     pages: crate::world::database::TileInput,
+    db: &crate::world::database::ReaderHandle,
 ) -> TileSummary {
     use crate::world::TerrainSource;
+    // The world query includes shared edges. Never consult algorithm tiles for mixed input.
     if pages.known.is_empty() {
-        return source.tile_summary(key);
+        if !matches!(source, TerrainSource::Generated { .. }) {
+            return source.tile_summary(key);
+        }
+        if let Some(summary) = db.generated_tile(key, source.height()) {
+            return summary;
+        }
+        let summary = {
+            #[cfg(test)]
+            let _timer = db.time_summary(true);
+            source.tile_summary(key)
+        };
+        db.store_generated(&summary);
+        return summary;
     }
+    #[cfg(test)]
+    let _timer = db.time_summary(false);
     let mut summary = match source {
         TerrainSource::Generated { terrain, .. } => {
             let step = key.sample_step();
