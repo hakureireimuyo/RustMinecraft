@@ -179,6 +179,12 @@ fn p95(samples: &[f32]) -> f32 {
 }
 
 impl Acc {
+    pub(crate) fn log_runtime(&self) {
+        let (p50, p95, p99) = percentiles(&self.frame_samples);
+        log::info!(target: "runtime", "frames n={} fps={:.1} p50_ms={p50:.2} p95_ms={p95:.2} p99_ms={p99:.2} max_ms={:.2} gpu_avg_ms={:.2} upload_bytes={}",
+            self.frames, self.fps(), self.frame_max, self.gpu_total().unwrap_or(-1.), self.upload_bytes_sum);
+    }
+
     fn fps(&self) -> f32 {
         if self.frame_sum > 0.0 {
             (1000.0 * self.frames as f64 / self.frame_sum) as f32

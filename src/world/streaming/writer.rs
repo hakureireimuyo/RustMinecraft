@@ -44,6 +44,8 @@ impl StreamState {
                         WriteRequest::Chunks(batch) => batch,
                         WriteRequest::Progress(state, ack) => {
                             let result = writer.save_progress(state).map_err(|e| e.to_string());
+                            log::info!(target: "runtime", "save elapsed_s={:.2} explicit={} result={result:?}",
+                                state.elapsed_seconds, ack.is_some());
                             if let Some(ack) = ack {
                                 let _ = ack.send(result);
                             } else if let Err(error) = result {

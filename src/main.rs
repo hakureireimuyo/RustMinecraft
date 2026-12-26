@@ -1,8 +1,8 @@
 //! 程序入口。
 //!
 //! 这里只做三件事，保持入口文件「薄」：
-//!   1. 初始化日志（`RUST_LOG=debug` 可提高级别）
-//!   2. 解析命令行（[`cli`]），执行不需要窗口的命令
+//!   1. 解析命令行并初始化控制台与可选运行日志
+//!   2. 通过 [`cli`] 执行不需要窗口的命令
 //!   3. 把启动意图交给 winit 事件循环里的 `App`
 //!
 //! 所有实际逻辑都在下面声明的模块里。
@@ -26,6 +26,7 @@ mod player;
 mod preview;
 mod render;
 mod render_mode;
+mod runtime_log;
 mod settings;
 mod texture;
 mod ui;
@@ -34,8 +35,6 @@ mod vertex;
 mod world;
 
 fn main() {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
-
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let request = match cli::parse(&args) {
         Ok(request) => request,
@@ -45,12 +44,16 @@ fn main() {
         }
     };
 
+    let runtime = runtime_log::init(request.runtime_log());
+
     // 世界文件、列表和 Rerun 导出都不需要窗口：执行完直接退出。
     let launch = match cli::run(request) {
         Ok(Some(launch)) => launch,
         Ok(None) => return,
         Err(err) => {
+            log::error!(target: "runtime", "launch_failed {err}");
             eprintln!("错误: {err}");
+            drop(runtime);
             std::process::exit(2);
         }
     };

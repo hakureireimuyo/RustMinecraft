@@ -457,11 +457,13 @@ fn summary_from_input(
             return source.tile_summary(key);
         }
         if let Some(summary) = db.generated_tile(key, source.height()) {
+            crate::runtime_log::TILE_HIT.hit();
             return summary;
         }
         let summary = {
             #[cfg(test)]
             let _timer = db.time_summary(true);
+            let _runtime = crate::runtime_log::TILE_GEN.start();
             source.tile_summary(key)
         };
         db.store_generated(&summary);
@@ -469,6 +471,7 @@ fn summary_from_input(
     }
     #[cfg(test)]
     let _timer = db.time_summary(false);
+    let _runtime = crate::runtime_log::TILE_MIXED.start();
     let mut summary = match source {
         TerrainSource::Generated { terrain, .. } => {
             let step = key.sample_step();

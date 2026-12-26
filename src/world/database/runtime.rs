@@ -111,6 +111,7 @@ impl Runtime {
 
 impl CommitHandle {
     pub(in crate::world) fn save_progress(&self, state: WorldState) -> Result<()> {
+        let _timer = crate::runtime_log::SAVE.start();
         self.0
             .lock()
             .map_err(|_| "世界会话锁损坏")?
@@ -119,7 +120,10 @@ impl CommitHandle {
     }
 
     pub(in crate::world) fn publish(&self, batch: &[(ChunkPos, &Chunk)]) -> Result<()> {
+        let wait = crate::runtime_log::WRITE_WAIT.start();
         let mut storage = self.0.lock().map_err(|_| "世界会话锁损坏")?;
+        drop(wait);
+        let _timer = crate::runtime_log::COMMIT.start();
         let session = &mut storage.session;
         let mut chunks = batch
             .iter()
@@ -132,9 +136,12 @@ impl CommitHandle {
 
 impl ReaderHandle {
     fn access<T>(&self, f: impl FnOnce(&Storage) -> Result<T>) -> Result<T> {
+        let wait = crate::runtime_log::DB_WAIT.start();
         let gate = self.readers.lock().map_err(|_| "世界读取锁损坏")?;
         let owner = gate.upgrade().ok_or("世界会话已关闭")?;
         let db = owner.lock().map_err(|_| "世界会话锁损坏")?;
+        drop(wait);
+        let _timer = crate::runtime_log::DB_ACCESS.start();
         f(&db)
     }
 
@@ -182,9 +189,11 @@ impl World {
             return Err("世界生成参数与数据库不一致，请恢复原参数或另建世界".into());
         }
         let elapsed = session.header.progress.elapsed_seconds;
+        log::info!(target: "runtime", "database opened elapsed_s={elapsed:.2}");
         let cache = surfaces::open(&dir.join("cache.sqlite"))
             .map_err(|e| log::warn!("远景缓存不可用: {e}"))
             .ok();
+        log::info!(target: "runtime", "database cache_available={}", cache.is_some());
         let baked = kind
             .algorithm()
             .and_then(|algorithm| {
@@ -212,6 +221,7 @@ impl World {
     }
 
     pub(crate) fn set_block(&mut self, point: [i32; 3], id: block::BlockId) -> Result<bool> {
+        let _timer = crate::runtime_log::EDIT.start();
         let [x, _, z] = point;
         let pos = ChunkPos::from_block(x, z);
         let db = self.database.as_ref().ok_or("TEMPORARY WORLD")?;
@@ -240,6 +250,7 @@ impl World {
         db.mark_changed(pos);
         self.install_slot(pos, ChunkSlot::Full(Box::new(chunk)));
         self.edited.push(pos);
+        log::info!(target: "runtime", "block committed point={point:?} id={id}");
         Ok(true)
     }
 }

@@ -169,9 +169,11 @@ impl ComputeJob {
                 })
                 .unwrap_or_else(|| match self.token.target {
                     GenerationTarget::Full => {
+                        let _timer = crate::runtime_log::FULL_GEN.start();
                         ChunkSlot::Full(Box::new(self.terrain.generate_chunk(pos)))
                     }
                     GenerationTarget::Surface(step) => {
+                        let _timer = crate::runtime_log::SURFACE_GEN.start();
                         ChunkSlot::Surface(Box::new(self.terrain.generate_far_surface(pos, step)))
                     }
                 })
@@ -1331,7 +1333,9 @@ impl World {
         budget_surface: usize,
         deadline: Instant,
     ) -> Vec<ChunkPos> {
+        let demand = crate::runtime_log::DEMAND.start();
         self.update_demand_set(center, detail_radius_blocks, load_radius_blocks);
+        drop(demand);
         let mut refined = std::mem::take(&mut self.edited);
         let apply_limit = self.stream.limits.max_apply_per_frame;
         self.drain_completions(&mut refined, apply_limit);

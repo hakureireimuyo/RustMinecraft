@@ -36,6 +36,7 @@ use crate::launch::{BiomeOverride, Entry, Launch, Mode as LaunchMode};
 use crate::player::Movement;
 use crate::render::Renderer;
 use crate::render::hud::Hud;
+use crate::runtime_log as diag;
 use crate::settings::Settings;
 use crate::ui::frontend::{Frontend, FrontendAction};
 use crate::ui::menu::{Action, MenuLayout};
@@ -485,6 +486,9 @@ impl App {
             return;
         };
         let preview = self.preview.as_ref().map(|session| session.profile);
+        log::info!(target: "runtime", "session world={:?} preview={} seed={} height={} map={} settings={:?} post={} greedy={}",
+            self.save_name, preview.is_some(), self.terrain_config.seed, self.world.height(),
+            self.map_kind.name(), self.settings, crate::config::post(), crate::config::greedy());
         let mut renderer = Renderer::new(
             &graphics.gpu,
             graphics.materials.clone(),
@@ -628,6 +632,9 @@ impl App {
         if let Some(graphics) = &mut self.graphics {
             graphics.renderer = None;
             graphics.window.set_title("MINECRAFT | MAIN MENU");
+        }
+        if diag::enabled() {
+            diag::report();
         }
         self.metrics = None;
         let mut placeholder = Launch::default();
@@ -826,6 +833,7 @@ impl App {
 
     fn toggle_menu(&mut self) {
         self.menu_open = !self.menu_open;
+        log::info!(target: "runtime", "menu open={}", self.menu_open);
         self.input = InputState::default();
         if let Some(player) = &mut self.movement {
             player.clear_taps();
@@ -880,10 +888,13 @@ impl App {
             return;
         };
         let message = match crate::command::parse(&text) {
-            Ok(command) => self.run_command(command),
+            Ok(command) => {
+                log::info!(target: "runtime", "command {command:?}");
+                self.run_command(command)
+            }
             Err(error) => error,
         };
-        log::info!("指令 {text} -> {message}");
+        log::info!(target: "minecraft::app::console", "指令 {text} -> {message}");
         self.console_message = Some((message, Instant::now()));
         if self.console_regrab && !self.menu_open {
             self.set_grab(true);
@@ -1098,6 +1109,9 @@ impl ApplicationHandler for App {
 
         let gpu = GpuContext::new(window.clone(), self.settings.vsync);
         self.gpu_name = gpu.adapter_info.name.to_ascii_uppercase();
+        log::info!(target: "runtime", "device cpu={:?} rayon={} gpu={:?} backend={:?} driver={:?} info={:?} materials=[{}]",
+            self.cpu, rayon::current_num_threads(), self.gpu_name, gpu.adapter_info.backend,
+            gpu.adapter_info.driver, gpu.adapter_info.driver_info, material_summary);
         let menu_hud = Hud::new(&gpu.device, &gpu.queue, gpu.config.format);
 
         // 每秒一行的性能日志；需要显式 --metrics 启动，用 MC_STAGE 给整次运行打标签。
@@ -1210,6 +1224,7 @@ impl ApplicationHandler for App {
             }
 
             WindowEvent::Resized(size) => {
+                log::info!(target: "runtime", "resize {}x{}", size.width, size.height);
                 if let Some(graphics) = &mut self.graphics {
                     graphics.gpu.resize(size.width, size.height);
                     // 深度纹理也必须跟着改成同样的像素尺寸
@@ -1354,7 +1369,9 @@ impl ApplicationHandler for App {
             WindowEvent::CursorLeft { .. } => self.cursor = None,
 
             // 失焦：清空按键状态，否则「按住 W 切窗口」回来会一直往前走
+            WindowEvent::Focused(true) => log::info!(target: "runtime", "focus gained"),
             WindowEvent::Focused(false) => {
+                log::info!(target: "runtime", "focus lost");
                 if let Some(player) = &mut self.movement {
                     player.clear_taps();
                 }
@@ -1553,6 +1570,7 @@ impl ApplicationHandler for App {
                     && let Some(graphics) = &mut self.graphics
                 {
                     if let Some(renderer) = graphics.renderer.as_mut() {
+                        let _timer = diag::WEATHER.start();
                         renderer.update_weather(&self.world, camera.position);
                     }
                 }
@@ -1601,7 +1619,9 @@ impl ApplicationHandler for App {
                     }
                     return;
                 }
-                let stream_ms = stream_start.elapsed().as_secs_f32() * 1000.0;
+                let stream_elapsed = stream_start.elapsed();
+                diag::STREAM.record(stream_elapsed);
+                let stream_ms = stream_elapsed.as_secs_f32() * 1000.0;
                 if !preview && !self.free.active() && !loading_active {
                     let visibility = self.graphics.as_ref().map_or(f32::INFINITY, |g| {
                         g.renderer.as_ref().map_or(f32::INFINITY, |renderer| {
@@ -1615,6 +1635,7 @@ impl ApplicationHandler for App {
                         far_radius,
                         visibility,
                     );
+                    let _timer = diag::VEGETATION.start();
                     self.world.vegetation_mut().advance_view(
                         crate::world::vegetation::WorldXZ::new(
                             camera.position.x,
@@ -1625,6 +1646,7 @@ impl ApplicationHandler for App {
                         Instant::now() + Duration::from_millis(6),
                     );
                 }
+                let plan_timer = diag::PLAN.start();
                 let vegetation_plan = crate::render::vegetation::plan_view(
                     camera.position,
                     self.world
@@ -1637,8 +1659,10 @@ impl ApplicationHandler for App {
                         .map(|(_, summary)| summary),
                     |x, z| self.world.ground_height_at(x, z),
                 );
+                drop(plan_timer);
 
                 // ---- 6. 渲染 ----
+                let ui_timer = diag::UI.start();
                 let stats = self
                     .graphics
                     .as_ref()
@@ -1736,6 +1760,7 @@ impl ApplicationHandler for App {
                     loading,
                     console,
                 };
+                drop(ui_timer);
                 let (mut mesh_ms, mut render_ms) = (0.0, 0.0);
                 let (mut mesh_build_ms, mut upload_ms) = (0.0, 0.0);
                 if let Some(graphics) = &mut self.graphics {
@@ -1745,6 +1770,7 @@ impl ApplicationHandler for App {
                         if preview {
                             renderer.update_preview(gpu, world, camera.position);
                         } else if !self.free.active() {
+                            let mesh_timer = diag::MESH.start();
                             renderer.update(
                                 gpu,
                                 world,
@@ -1754,12 +1780,15 @@ impl ApplicationHandler for App {
                                 layout.detail_blocks(),
                                 layout.distance_blocks(),
                             );
+                            drop(mesh_timer);
                             if !loading_active {
+                                let _timer = diag::TILES.start();
                                 renderer.update_tiles(gpu, &mut self.world, camera, far_radius);
                             }
                         }
                         // 游离视角重放冻结提交集合，不能按观察相机重写植被实例缓冲区。
                         if !self.free.active() && !loading_active {
+                            let _timer = diag::VEG_UPLOAD.start();
                             renderer.update_vegetation(gpu, &vegetation_plan);
                         }
                         mesh_ms = mesh_start.elapsed().as_secs_f32() * 1000.0;
@@ -1767,7 +1796,9 @@ impl ApplicationHandler for App {
                         upload_ms = renderer.stats.upload_ms;
                         let render_start = Instant::now();
                         renderer.render(gpu, camera, ui);
-                        render_ms = render_start.elapsed().as_secs_f32() * 1000.0;
+                        let render_elapsed = render_start.elapsed();
+                        diag::RENDER.record(render_elapsed);
+                        render_ms = render_elapsed.as_secs_f32() * 1000.0;
                     }
                 }
 
@@ -1806,7 +1837,21 @@ impl ApplicationHandler for App {
                 };
                 let chunks = self.world.loaded_count() as u32;
                 let memory_mb = self.world.memory_bytes() as f32 / (1024.0 * 1024.0);
-                if let Some(window) = self.trends.record(now, sample, chunks, memory_mb)
+                let window = self.trends.record(now, sample, chunks, memory_mb);
+                if diag::enabled() {
+                    diag::FRAME.record(Duration::from_secs_f32(frame_time));
+                    if let Some(acc) = &window {
+                        acc.log_runtime();
+                        log::info!(target: "runtime", "view frame={} loading={} free={} menu={} player_chunk={},{} far={} vsync={}",
+                            self.frame_counter, loading_active, self.free.active(), self.menu_open,
+                            stream_chunk.x, stream_chunk.z, far_radius, vsync);
+                        if let Some(renderer) = self.graphics.as_ref().and_then(|g| g.renderer.as_ref()) {
+                            diag::snapshot(&self.world, renderer, camera);
+                        }
+                        diag::report();
+                    }
+                }
+                if let Some(window) = window
                     && let Some(m) = &mut self.metrics
                 {
                     // 几何总量每秒只统计一次，避免每帧遍历所有聚簇。

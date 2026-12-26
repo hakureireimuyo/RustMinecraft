@@ -12,6 +12,7 @@ impl Drop for TestWorld {
 #[test]
 #[ignore = "requires a headless graphics adapter, builds the default spawn region"]
 fn saved_play_spawn_edit_move_reopen() -> Result<(), Box<dyn std::error::Error>> {
+    let log = diag::init(true).ok_or("无法启动运行日志")?;
     let name = format!("play-smoke-{:016x}", getrandom::u64()?);
     let spec = WorldSpec {
         seed: Some(42),
@@ -107,6 +108,8 @@ fn saved_play_spawn_edit_move_reopen() -> Result<(), Box<dyn std::error::Error>>
             world.full_count(),
             renderer.geometry_totals().clusters
         );
+        diag::snapshot(&world, &renderer, &camera);
+        diag::report();
         assert!(renderer.geometry_totals().vertices > 0);
         let stats = world.stream_stats();
         let full = world.full_count() as u64;
@@ -163,6 +166,8 @@ fn saved_play_spawn_edit_move_reopen() -> Result<(), Box<dyn std::error::Error>>
                     break;
                 }
             }
+            diag::snapshot(&world, &renderer, &camera);
+            diag::report();
             if x == 0. {
                 let after = pixel(&renderer, &gpu)?;
                 assert_eq!(
@@ -186,6 +191,19 @@ fn saved_play_spawn_edit_move_reopen() -> Result<(), Box<dyn std::error::Error>>
         world.save_progress(WorldState {
             elapsed_seconds: 123.,
         })?;
+    }
+    let path = log.path.clone();
+    drop(log);
+    let text = std::fs::read_to_string(path)?;
+    for marker in [
+        "FULL_GEN=",
+        "DB_ACCESS=",
+        "block committed",
+        "save elapsed_s=123.00",
+        "database opened elapsed_s=123.00",
+        "end dropped=0",
+    ] {
+        assert!(text.contains(marker), "missing runtime event {marker}");
     }
     Ok(())
 }

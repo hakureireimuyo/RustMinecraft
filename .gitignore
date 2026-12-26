@@ -2,6 +2,7 @@
 /settings.json
 /settings.*.tmp
 /metrics/
+/logs/
 /worlds/
 /captures/
 .VSCodeCounter/

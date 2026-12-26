@@ -14,11 +14,12 @@ fn open(world: Option<&str>, overrides: Overrides) -> Open {
 
 #[test]
 fn bare_invocation_opens_frontend_and_play_stays_direct() {
-    assert_eq!(parse(&[]).unwrap(), Request::Menu);
+    assert_eq!(parse(&[]).unwrap(), Request::Menu { runtime_log: false });
     assert_eq!(
         parse(&["play"]).unwrap(),
         Request::Play {
             open: Open::default(),
+            runtime_log: false,
             metrics: false
         }
     );
@@ -42,6 +43,7 @@ fn play_and_preview_accept_world_parameters() {
                     ..Default::default()
                 }
             ),
+            runtime_log: false,
             metrics: false,
         }
     );
@@ -65,6 +67,7 @@ fn play_and_preview_accept_world_parameters() {
                     ..Default::default()
                 }
             ),
+            runtime_log: false,
             metrics: false,
         }
     );
@@ -486,4 +489,18 @@ fn storage_commands_require_named_world_and_explicit_snapshot_id() {
     let id = "14-0123456789abcdef";
     assert_eq!(parse(&["restore", "hills", "--snapshot", id]).unwrap(),
         Request::Maintenance("hills".into(), Maintenance::Restore(id.into())));
+}
+
+#[test]
+fn runtime_log_is_independent_of_metrics() {
+    assert!(parse(&["--runtime-log"]).unwrap().runtime_log());
+    assert!(!parse(&["play", "--metrics"]).unwrap().runtime_log());
+    for mode in ["play", "preview", "open"] {
+        assert!(parse(&[mode, "hills", "--runtime-log"]).unwrap().runtime_log());
+    }
+    let both = parse(&["play", "hills", "--runtime-log", "--metrics"]).unwrap();
+    assert!(both.runtime_log());
+    assert!(matches!(both, Request::Play { metrics: true, .. }));
+    assert!(parse(&["capture", "--runtime-log"]).is_err());
+    assert!(parse(&["new", "hills", "--runtime-log"]).is_err());
 }

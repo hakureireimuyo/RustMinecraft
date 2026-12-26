@@ -329,10 +329,14 @@ impl Renderer {
                 .surface
                 .as_ref()
                 .expect("窗口渲染缺少 surface（离屏渲染应启用 capture 目标）");
-            let frame = match surface.get_current_texture() {
+            let acquire = crate::runtime_log::ACQUIRE.start();
+            let texture = surface.get_current_texture();
+            drop(acquire);
+            let frame = match texture {
                 wgpu::CurrentSurfaceTexture::Success(frame)
                 | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
                 wgpu::CurrentSurfaceTexture::Outdated => {
+                    crate::runtime_log::OUTDATED.hit();
                     gpu.reconfigure();
                     return;
                 }
@@ -341,7 +345,12 @@ impl Renderer {
                     gpu.reconfigure();
                     return;
                 }
-                wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                wgpu::CurrentSurfaceTexture::Timeout => {
+                    crate::runtime_log::TIMEOUT.hit();
+                    return;
+                }
+                wgpu::CurrentSurfaceTexture::Occluded => {
+                    crate::runtime_log::OCCLUDED.hit();
                     return;
                 }
                 wgpu::CurrentSurfaceTexture::Validation => {
@@ -952,8 +961,11 @@ impl Renderer {
         if let Some(t) = &mut self.timers {
             t.resolve(&mut encoder, stamp_mask);
         }
+        let submit = crate::runtime_log::SUBMIT.start();
         gpu.queue.submit(std::iter::once(encoder.finish()));
+        drop(submit);
         if let Some(frame) = frame {
+            let _timer = crate::runtime_log::PRESENT.start();
             gpu.queue.present(frame);
         }
         if let Some(t) = &mut self.timers {

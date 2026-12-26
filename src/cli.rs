@@ -17,7 +17,7 @@ use crate::world::{Algorithm, CacheKey, ChunkStore, MapKind};
 
 const USAGE: &str = "\
 用法：
-  minecraft                                  打开标题主界面（创建 / 加载 / 设置存档）
+  minecraft [--runtime-log]                  打开标题主界面（创建 / 加载 / 设置存档）
   minecraft help [<命令>]                    显示帮助；给出命令名时只看该命令
   minecraft new <名字> [选项]                创建世界并写入 worlds/<名字>.world
   minecraft set <名字> [选项]                修改已有世界的参数
@@ -48,6 +48,7 @@ const USAGE: &str = "\
   --mode <play|preview>       世界默认打开方式，只对 new / set 生效
 
 运行与导出：
+  --runtime-log               写入独立的运行诊断日志 logs/runtime-*.log，可与 --metrics 同用
   --metrics                   显示性能曲线，并每秒写一行到 metrics/run-<时间戳>.csv
   --force                     覆盖已有世界文件，只对 new 生效
   --output <文件>             写入文件（export 的 .rrd、capture 的 .png 或 roster 的 .sqlite）
@@ -145,17 +146,17 @@ pub fn help(topic: Option<&str>) -> Result<String, String> {
         "play" => {
             "用法：minecraft play [<名字>] [选项]\n\n\
 流式加载、无限世界的游戏模式。省略名字时不读世界文件，交给 settings.json 决定生成算法。\n\n\
-可用选项：世界参数、--metrics。"
+可用选项：世界参数、--metrics、--runtime-log。"
         }
         "preview" => {
             "用法：minecraft preview [<名字>] [选项]\n\n\
 固定边界、无玩家的地形预览，一次生成整张地图。\n\n\
-可用选项：世界参数、--metrics。"
+可用选项：世界参数、--metrics、--runtime-log。"
         }
         "open" => {
             "用法：minecraft open <名字> [选项]\n\n\
 读世界文件，按里面保存的 mode 选择游戏或预览。\n\n\
-可用选项：世界参数、--metrics。"
+可用选项：世界参数、--metrics、--runtime-log。"
         }
         "bake" => {
             "用法：minecraft bake <名字> [--detail <区块>] [--distance <区块>]\n\n\
@@ -189,7 +190,7 @@ pub fn help(topic: Option<&str>) -> Result<String, String> {
 
 #[derive(Debug, PartialEq)]
 pub enum Request {
-    Menu,
+    Menu { runtime_log: bool },
     Help(Option<String>),
     List,
     Maps,
@@ -204,14 +205,17 @@ pub enum Request {
     Play {
         open: Open,
         metrics: bool,
+        runtime_log: bool,
     },
     Preview {
         open: Open,
         metrics: bool,
+        runtime_log: bool,
     },
     Open {
         open: Open,
         metrics: bool,
+        runtime_log: bool,
     },
     Bake {
         open: Open,
@@ -339,6 +343,7 @@ impl Overrides {
 struct Flags {
     overrides: Overrides,
     metrics: bool,
+    runtime_log: bool,
     force: bool,
     output: Option<PathBuf>,
     export_step: Option<usize>,
@@ -356,7 +361,7 @@ struct Flags {
 
 pub fn parse(args: &[OsString]) -> Result<Request, String> {
     let Some(first) = args.first() else {
-        return Ok(Request::Menu);
+        return Ok(Request::Menu { runtime_log: false });
     };
     let command = first.to_str().ok_or("命令不是 UTF-8")?;
     let rest = &args[1..];
@@ -364,6 +369,7 @@ pub fn parse(args: &[OsString]) -> Result<Request, String> {
         return Ok(Request::Help(Some(command.to_owned())));
     }
     match command {
+        "--runtime-log" if rest.is_empty() => Ok(Request::Menu { runtime_log: true }),
         "help" | "--help" | "-h" => {
             if rest.len() > 1 {
                 return Err("help 只接受一个命令名".into());
@@ -440,6 +446,7 @@ pub fn parse(args: &[OsString]) -> Result<Request, String> {
                     overrides: flags.overrides,
                 },
                 metrics: flags.metrics,
+                runtime_log: flags.runtime_log,
             })
         }
         "preview" => {
@@ -451,6 +458,7 @@ pub fn parse(args: &[OsString]) -> Result<Request, String> {
                     overrides: flags.overrides,
                 },
                 metrics: flags.metrics,
+                runtime_log: flags.runtime_log,
             })
         }
         "open" => {
@@ -462,6 +470,7 @@ pub fn parse(args: &[OsString]) -> Result<Request, String> {
                     overrides: flags.overrides,
                 },
                 metrics: flags.metrics,
+                runtime_log: flags.runtime_log,
             })
         }
         "capture" => {
@@ -546,6 +555,7 @@ fn parse_flag(rest: &[OsString], i: usize, flags: &mut Flags) -> Result<usize, S
     let value = |flag: &str| flag_value(rest, i, flag);
     let mut next = i + 1;
     match arg {
+        "--runtime-log" => flags.runtime_log = true,
         "--metrics" => flags.metrics = true,
         "--force" => flags.force = true,
         "--seed" => {
@@ -739,6 +749,12 @@ fn check(flags: &Flags, command: &str) -> Result<(), String> {
         }
     };
     only(
+        flags.runtime_log,
+        "--runtime-log",
+        "play / preview / open",
+        &["play", "preview", "open"],
+    )?;
+    only(
         flags.metrics,
         "--metrics",
         "play / preview / open",
@@ -840,10 +856,22 @@ fn unknown_argument(arg: &str) -> String {
     format!("未知参数: {arg}{hint}\n\n运行 minecraft help 查看全部命令")
 }
 
+impl Request {
+    pub fn runtime_log(&self) -> bool {
+        match self {
+            Self::Menu { runtime_log }
+            | Self::Play { runtime_log, .. }
+            | Self::Preview { runtime_log, .. }
+            | Self::Open { runtime_log, .. } => *runtime_log,
+            _ => false,
+        }
+    }
+}
+
 /// 执行不需要窗口的命令；游戏和预览返回交给 [`crate::app::App`] 的启动意图。
 pub fn run(request: Request) -> Result<Option<Launch>, String> {
     match request {
-        Request::Menu => Ok(Some(Launch::default())),
+        Request::Menu { .. } => Ok(Some(Launch::default())),
         Request::Help(topic) => {
             println!("{}", help(topic.as_deref())?);
             Ok(None)
@@ -882,11 +910,11 @@ pub fn run(request: Request) -> Result<Option<Launch>, String> {
             update(edit)?;
             Ok(None)
         }
-        Request::Play { open, metrics } => {
+        Request::Play { open, metrics, .. } => {
             let (spec, kind) = resolve_launch(&open)?;
             Ok(Some(build(&open, spec, kind, LaunchMode::Play, metrics)))
         }
-        Request::Preview { open, metrics } => {
+        Request::Preview { open, metrics, .. } => {
             let (spec, kind) = resolve_launch(&open)?;
             let profile = preview_profile(&spec, &kind, &open);
             Ok(Some(build(
@@ -897,7 +925,7 @@ pub fn run(request: Request) -> Result<Option<Launch>, String> {
                 metrics,
             )))
         }
-        Request::Open { open, metrics } => {
+        Request::Open { open, metrics, .. } => {
             let (spec, kind) = resolve_launch(&open)?;
             let mode = match spec.mode {
                 WorldMode::Play => LaunchMode::Play,

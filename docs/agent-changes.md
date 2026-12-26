@@ -6,6 +6,12 @@
 
 ## 2026-12-26
 
+### 新增独立的实机运行日志并记录存档与渲染过程
+
+- 标题界面、`play`、`open` 和 `preview` 可传 `--runtime-log`，每次启动写入一份 `logs/runtime-*.log`。记录会话事件、警告与错误，每秒汇总区块、LOD、植被、网格、存储等待与窗口呈现。后台使用有界队列，正常退出排空。原有 `--metrics` CSV 保持独立。
+- `cargo test --workspace --offline --locked` 通过 389 项，忽略 32 项。另跑 `saved_play_spawn_edit_move_reopen` 软件 Vulkan 离屏测试，检查区块生成、读库、方块修改、进度保存与重开事件，结束时丢弃 0 条。未启动窗口。
+- `cargo check -p minecraft`、`cargo build -p minecraft` 和 `python3 tools/check_docs.py` 通过。临时目录用缺失存档测试两开关的四种组合，`RUST_LOG=off` 下独立日志仍保留启动失败原因。
+
 ### 修复后台读库期间退出后立即重开的世界写锁冲突
 
 - 关闭会话时等待当前数据库读取结束，撤销旧区块和远景任务的读库入口。后台写线程仍完成已接收的存档请求。

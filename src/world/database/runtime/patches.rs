@@ -326,6 +326,7 @@ impl ReaderHandle {
         if let Some(bytes) = snapshot.bytes
             && let Ok(leaf) = Leaf::decode(&bytes, snapshot.height)
         {
+            crate::runtime_log::LEAF_HIT.hit();
             #[cfg(test)]
             self.metrics.lookup(true, true);
             return Ok(Some(leaf));
@@ -337,6 +338,7 @@ impl ReaderHandle {
                 region.active.contains(&p),
             )
         };
+        crate::runtime_log::LEAF_MISS.hit();
         #[cfg(test)]
         self.metrics.lookup(true, false);
         let leaf = if let Some(surface) = live {
@@ -365,10 +367,12 @@ impl ReaderHandle {
         if let Some(bytes) = snapshot.bytes
             && let Ok(mesh) = decode(&bytes, snapshot.height)
         {
+            crate::runtime_log::PARENT_HIT.hit();
             #[cfg(test)]
             self.metrics.lookup(false, true);
             return Ok(Some(mesh));
         }
+        crate::runtime_log::PARENT_MISS.hit();
         #[cfg(test)]
         self.metrics.lookup(false, false);
         build.parents.push(vec![vec![]; N * N]);
