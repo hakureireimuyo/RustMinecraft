@@ -1,11 +1,12 @@
 """Build a portable game ZIP with explicitly selected SQLite material packs."""
 import argparse
+from contextlib import closing
 import json
 import os
 from pathlib import Path
 import sqlite3
 import subprocess
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile
 import zlib
 
@@ -23,12 +24,29 @@ CHANNEL_COMPONENTS = {
 }
 
 
-def validate_sqlite_pack(db_path: Path) -> Path:
-    """Validate SQLite schema, referenced materials, and raw channel blobs before packaging."""
+def open_pack(db_path: Path):
     resolved = db_path.resolve()
     if not resolved.is_file() or resolved.suffix.lower() != ".sqlite":
         raise ValueError(f"{resolved}: expected a .sqlite material database file")
-    conn = sqlite3.connect(f"file:{resolved.as_posix()}?mode=ro", uri=True)
+    return sqlite3.connect(f"{resolved.as_uri()}?mode=ro", uri=True)
+
+
+def snapshot_pack(source: Path, snapshot: Path):
+    # Backup includes committed WAL pages even while the authoring tool is open.
+    with closing(open_pack(source)) as db, closing(sqlite3.connect(snapshot)) as dest:
+        db.backup(dest)
+        dest.execute("PRAGMA journal_mode=DELETE").fetchone()
+    try:
+        validate_sqlite_pack(snapshot)
+    except (ValueError, sqlite3.Error, zlib.error) as error:
+        raise ValueError(f"{source}: invalid material snapshot: {error}") from error
+    return snapshot
+
+
+def validate_sqlite_pack(db_path: Path) -> Path:
+    """Validate SQLite schema, referenced materials, and raw channel blobs before packaging."""
+    resolved = db_path.resolve()
+    conn = open_pack(resolved)
     try:
         row = conn.execute(
             "SELECT value FROM meta WHERE key = 'format_version'"
@@ -100,10 +118,15 @@ def build_game() -> Path:
 
 
 def package(packs, output):
-    entries = [
-        (validate_sqlite_pack(source), Path("assets/pbr") / f"{i:04d}.sqlite")
-        for i, source in enumerate(packs)
-    ]
+    with TemporaryDirectory(prefix="minecraft-packs-") as directory:
+        entries = []
+        for i, source in enumerate(packs):
+            snapshot = snapshot_pack(source, Path(directory) / f"{i:04d}.sqlite")
+            entries.append((snapshot, Path("assets/pbr") / snapshot.name))
+        write_archive(entries, output)
+
+
+def write_archive(entries, output):
     exe = build_game()
     entries.append((exe, Path(exe.name)))
     entries.extend((p, p.relative_to(ROOT)) for p in sorted((ROOT / "assets/scenes").glob("*.scene")))

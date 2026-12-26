@@ -6,6 +6,11 @@
 
 ## 2026-12-26
 
+### 用 SQLite 一致快照校验和打包材质库
+
+- `tools/package_release.py`、`tools/test_package_release.py`、`docs/game/materials.md`。只读备份各源库，将已提交的 WAL 数据纳入快照，校验后打包同一文件。校验失败时保留已有 ZIP。
+- `python3 -B -m unittest tools.test_package_release` 两项通过。用开发版可执行文件和 `roster` 生成的真实库验证 ZIP 解压后包含已提交的 WAL 记录。`python3 tools/check_docs.py` 通过。
+
 ### 隔离命令行临时参数与存档种子写回
 
 - `src/cli.rs`、`src/cli/tests.rs`、`README.md`。显式随机种子只在本次运行生成，首次固定种子时只更新原存档的种子字段。`bake` 先检查范围再固定种子。
