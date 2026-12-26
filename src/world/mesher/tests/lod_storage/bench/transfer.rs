@@ -2,7 +2,7 @@
 use super::*;
 use glam::Vec3;
 
-struct Face {
+pub(super) struct Face {
     p: [Vec3; 3],
     min: Vec3,
     max: Vec3,
@@ -10,7 +10,7 @@ struct Face {
 }
 
 impl Face {
-    fn new(p: [Vec3; 3], ids: [BlockId; 2]) -> Self {
+    pub(super) fn new(p: [Vec3; 3], ids: [BlockId; 2]) -> Self {
         let [a, b, c] = p;
         Self {
             p,
@@ -39,7 +39,7 @@ impl Face {
     }
 }
 
-fn nearest(faces: &[Face], q: Vec3) -> usize {
+pub(super) fn nearest(faces: &[Face], q: Vec3) -> usize {
     let mut best = f32::INFINITY;
     let mut index = None;
     for (i, f) in faces.iter().enumerate() {

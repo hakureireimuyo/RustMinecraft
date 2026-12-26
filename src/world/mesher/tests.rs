@@ -576,3 +576,4 @@ mod lod_projection;
 mod lod_edges;
 mod lod_seams;
 mod lod_storage;
+pub(in crate::world) use lod_storage::progressive;

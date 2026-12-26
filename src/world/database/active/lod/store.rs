@@ -7,7 +7,7 @@ use rusqlite::{Connection, params};
 use std::{collections::BTreeSet, path::Path};
 
 const LIMIT: usize = 1 << 18;
-fn encode(mesh: &Mesh) -> Result<Vec<u8>> {
+pub(super) fn encode(mesh: &Mesh) -> Result<Vec<u8>> {
     if mesh.len() > LIMIT {
         return Err("网格超出缓存预算".into());
     }

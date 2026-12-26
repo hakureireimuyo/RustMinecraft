@@ -4,6 +4,7 @@ use crate::world::binary::{Reader, Writer};
 use flate2::{Compression, Decompress, FlushDecompress, Status, write::ZlibEncoder};
 use std::io::Write;
 mod bench;
+pub(in crate::world) use bench::progressive;
 mod db;
 mod tests;
 

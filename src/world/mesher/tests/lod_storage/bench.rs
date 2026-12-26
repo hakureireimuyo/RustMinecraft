@@ -2,6 +2,7 @@ use super::*;
 use db::Key;
 use rusqlite::Connection;
 use std::collections::BTreeMap;
+pub(in crate::world) mod progressive;
 mod source;
 mod transfer;
 

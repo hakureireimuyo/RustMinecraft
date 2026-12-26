@@ -60,14 +60,29 @@ fn simplify(input: &[Triangle], level: u8, helper: &mut Child) -> Vec<Triangle> 
             (vertices.len() - 1) as u32
         }));
     }
+    simplify_indices(&vertices, &indices, 0.5 * (1 << (level - 2)) as f32, helper)
+        .into_iter()
+        .map(|t| t.map(|i| vertices[i]))
+        .collect()
+}
+
+pub(super) fn simplify_indices(
+    vertices: &[Point],
+    indices: &[u32],
+    error: f32,
+    helper: &mut Child,
+) -> Vec<[usize; 3]> {
+    if indices.is_empty() {
+        return Vec::new();
+    }
     let mut w = Writer::new(0);
     w.u32(vertices.len() as u32);
     w.u32(indices.len() as u32);
-    w.f32(0.5 * (1 << (level - 2)) as f32);
+    w.f32(error);
     for &v in vertices.iter().flatten() {
         w.u16(v);
     }
-    for &i in &indices {
+    for &i in indices {
         w.u32(i);
     }
     helper
@@ -85,7 +100,7 @@ fn simplify(input: &[Triangle], level: u8, helper: &mut Child) -> Vec<Triangle> 
     out.read_exact(&mut bytes).unwrap();
     let mut r = Reader::new(&bytes);
     (0..count / 3)
-        .map(|_| std::array::from_fn(|_| vertices[r.u32().unwrap() as usize]))
+        .map(|_| std::array::from_fn(|_| r.u32().unwrap() as usize))
         .collect()
 }
 

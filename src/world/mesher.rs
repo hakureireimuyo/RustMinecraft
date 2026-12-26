@@ -745,3 +745,5 @@ fn exposed_spans(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(in crate::world) use tests::progressive;

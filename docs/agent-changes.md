@@ -6,6 +6,11 @@
 
 ## 2026-12-26
 
+### 对比逐级有损简化的网格成本与上下表面错配
+
+- [P4 有损对照](game/lod-storage.md#p4-有损简化与上下表面)使用存档区块和双层台阶，保留外壁至父级裁剪，按绘制类别检查开放边。比较四种简化策略，分别记录最近面错配和俯视、仰视材质。仅新增无窗口实验和回归，不改游戏或存档入口。
+- `cargo test -p minecraft active::lod::tests::lossy -- --include-ignored --nocapture` 通过 3 项。`cargo test -p minecraft lod_storage -- --include-ignored` 通过 6 项。`cargo test --workspace --offline --locked -j 3` 通过 356 项，忽略 26 项。`python3 tools/check_docs.py` 检查文档链接。
+
 ### 验证正式体素网格的按需逐级合并与跨会话缓存
 
 - [P4 原型](game/lod-storage.md#p4-逐级网格缓存原型)连接活动区块、世界空间版本和独立 SQLite 缓存。验证已知空气、负坐标、跨界材质、逐级与跳级请求、未提交网格、写入失败和恢复。仅测试构建启用。

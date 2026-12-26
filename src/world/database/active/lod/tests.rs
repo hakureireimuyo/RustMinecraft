@@ -10,6 +10,8 @@ use crate::world::{
         tests::{Temp, state},
     },
 };
+mod lossy;
+
 fn region(x: i32, z: i32) -> Region {
     Region {
         center: ChunkPos::new(x, z),
