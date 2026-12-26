@@ -6,6 +6,11 @@
 
 ## 2026-12-26
 
+### 验证贪心网格切边、折叠来源与远景边界预算
+
+- [几何实验](game/lod-storage.md#折叠来源与边界预算)记录临时 meshoptimizer 探针结果，新增真实地形切边回归，检查跨区块分点、面积及朝向。未改运行时和存档。
+- `cargo test -p minecraft lod_edges -- --nocapture` 通过。`cargo test --workspace --offline --locked -j 3` 通过 319 项，忽略 23 项。`python3 tools/check_docs.py` 检查链接。
+
 ### 对比三维远景的投影选层和顶点颜色误差
 
 - [三维表面对照](game/lod-storage.md#三维表面取色对照)覆盖生成地形、桥、空心建筑、悬空平台和拟合斜坡。记录六向投影的错层、漏采与材质表达成本。仅新增测试和研究记录。
