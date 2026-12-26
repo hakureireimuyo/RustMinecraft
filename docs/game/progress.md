@@ -9,6 +9,7 @@
 | 主题 | 已落地 | 待办与依据 |
 | --- | --- | --- |
 | 世界持久化 | 当前仍使用 `.world`、`state.bin` 和区域缓存 | [设计提案](persistence.md) 已整理，待验证故障恢复和离线转换 |
+| 逐级 LOD | [Rust 内存原型](lod-storage.md#rust-原型验证范围)验证按需逐级聚合、混合来源和修改后的缓存复用 | 待接入存档、距离调度和网格，当前游戏行为不变 |
 | 地形生成 | [生成库](mc-terrain.md)按地貌归集精细与简化规则，水域先塑形再填水 | 粗格点漏采与摘要层数仍限制远景覆盖。回归范围见[提交台账](../agent-changes.md) |
 | 天空与云层 | [增强天空](cloud-system.md)绘制二维远云。已移除停用的近景云和云影 | 按固定机位复核天气与光照。云类分布见[候选方向](future.md#天气与云系) |
 | 自然地形 | 六个群系独立调参，已新增干草原与独立 `dry_grass` 方块材质。已删除群系专用纹理调色。新增 `--biome` / `MC_BIOME` 单群系调试参数与存档版本 3 | 验证干草原的画面与边界。[设计与资料](biomes.md) · [两轮实测](../history/refactor/results/biome-results.md) · [早期地貌](../history/refactor/results/terrain-history.md) |

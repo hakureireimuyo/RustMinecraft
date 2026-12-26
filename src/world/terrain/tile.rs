@@ -5,6 +5,7 @@
 
 pub mod mesh;
 mod forest;
+mod progressive;
 pub mod scheduler;
 
 use std::collections::{HashMap, HashSet};
