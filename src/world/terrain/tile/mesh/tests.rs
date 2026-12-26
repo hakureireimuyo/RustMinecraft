@@ -634,3 +634,75 @@ fn coarse_cliff_faces_finer_neighbor_without_duplicate_wall() {
         assert_eq!(wall[0].pos[2].abs_diff(wall[1].pos[2]), 32);
     }
 }
+
+#[test]
+fn incremental_edges_follow_splits_merges_and_late_child_summaries() {
+    let mut summaries = HashMap::new();
+    let mut selected = Vec::new();
+    for x in -5..5 {
+        for z in -5..5 {
+            let key = TileKey::new(2, x, z);
+            selected.push(key);
+            summaries.insert(key, flat_summary(key, 30));
+        }
+    }
+    let mut topology = Topology::default();
+    let mut verify = |selected: &[TileKey], summaries: &HashMap<TileKey, TileSummary>| {
+        let (next, touched) = topology.update(selected, summaries);
+        let (full, _) = enforce_2_to_1(selected.iter().copied(), summaries);
+        assert_eq!(next.leaves, full.into_iter().collect());
+        for &key in &next.leaves {
+            if !topology.leaves.contains(&key) || edge_neighbors(key, &topology.leaves, &HashSet::new()) != edge_neighbors(key, &next.leaves, &HashSet::new()) {
+                assert!(touched.contains(&key), "missed edge {key:?}");
+            }
+        }
+        topology = next;
+        touched.len()
+    };
+    assert_eq!(verify(&selected, &summaries), 100);
+    let original = selected.clone();
+    let parent = TileKey::new(2, -1, 0);
+    selected.retain(|&key| key != parent);
+    for child in parent.children().unwrap() {
+        for fine in child.children().unwrap() {
+            selected.push(fine);
+            summaries.insert(fine, flat_summary(fine, 40));
+        }
+    }
+    assert_eq!(verify(&selected, &summaries), 20);
+    assert_eq!(verify(&selected, &summaries), 0);
+    for child in TileKey::new(2, 0, 0).children().unwrap() {
+        summaries.insert(child, flat_summary(child, 20));
+    }
+    assert!(verify(&selected, &summaries) > 0);
+    assert_eq!(verify(&selected, &summaries), 0);
+    verify(&original, &summaries);
+    verify(&[], &summaries);
+}
+
+#[test]
+#[ignore = "CPU comparison for a local split in a large view"]
+fn compare_local_tile_edges() {
+    use std::time::{Duration, Instant};
+    let grid: Vec<_> = (-32..32).flat_map(|x| (-32..32).map(move |z| TileKey::new(1, x, z))).collect();
+    let mut split = grid.clone();
+    let key = split.swap_remove(2047);
+    split.extend(key.children().unwrap());
+    let summaries = HashMap::new();
+    let mut topology = Topology::default().update(&grid, &summaries).0;
+    let mut local = Duration::ZERO;
+    let mut full = Duration::ZERO;
+    for step in 0..100 {
+        let selected = if step % 2 == 0 { &split } else { &grid };
+        let start = Instant::now();
+        let (next, touched) = topology.update(selected, &summaries);
+        local += start.elapsed();
+        let start = Instant::now();
+        let (reference, _) = enforce_2_to_1(selected.iter().copied(), &summaries);
+        full += start.elapsed();
+        assert_eq!(next.leaves, reference.into_iter().collect());
+        assert!(touched.len() <= 8);
+        topology = next;
+    }
+    eprintln!("4096 tiles, full {:?}, local {:?} per step", full/100, local/100);
+}

@@ -10,6 +10,8 @@ use crate::world::block::{self, BlockId};
 use super::{TileKey, TileSelection, TileSummary};
 
 mod joins;
+mod topology;
+pub(crate) use topology::{Topology, adjacent};
 pub use joins::{TerrainJoin, terrain_joins};
 
 const GRID: usize = TILE_SAMPLE_CELLS + 1;

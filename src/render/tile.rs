@@ -1,6 +1,8 @@
 //! S5 远景水平瓦片的 GPU 提交：按帧快照替换叶瓦片，避免父子重复绘制。
 
-use std::collections::{HashMap, HashSet};
+#[cfg(test)]
+use std::collections::HashMap;
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use glam::Vec3;
@@ -33,30 +35,33 @@ fn tile_hiz_id(origin: [i32; 3], min_local: [i32; 3], max_local: [i32; 3]) -> hi
     [min_local, max_local].map(|p| std::array::from_fn(|axis| origin[axis] + p[axis]))
 }
 
-/// 邻接判定向外扩一个聚簇宽：瓦片接缝会采样外侧一格的近景状态。
-fn tile_touches_near(key: TileKey, dirty: &[(i32, i32)]) -> bool {
+// Invert the one-cluster seam margin: probe the dirty cluster and its eight
+// neighbors at each level instead of comparing every tile with every cluster.
+fn near_frontier(leaves: &HashSet<TileKey>, dirty: &HashSet<(i32, i32)>) -> HashSet<TileKey> {
     if dirty.is_empty() {
-        return true;
+        return leaves.clone();
     }
-    let [ox, oz] = key.origin();
-    let width = i64::from(key.width_blocks());
     let size = crate::units::RENDER_CLUSTER_BLOCKS as i64;
-    let (min_x, max_x) = (i64::from(ox) - size, i64::from(ox) + width + size);
-    let (min_z, max_z) = (i64::from(oz) - size, i64::from(oz) + width + size);
-    dirty.iter().any(|&(cx, cz)| {
-        let x0 = i64::from(cx) * size;
-        let z0 = i64::from(cz) * size;
-        x0 + size > min_x && x0 < max_x && z0 + size > min_z && z0 < max_z
-    })
-}
-
-/// 两个瓦片相接或重叠时，任一方的叶级拓扑变化都可能改变另一方的边界邻居。
-fn tiles_touch(a: TileKey, b: TileKey) -> bool {
-    let [ax, az] = a.origin();
-    let [bx, bz] = b.origin();
-    let (aw, bw) = (i64::from(a.width_blocks()), i64::from(b.width_blocks()));
-    let (ax, az, bx, bz) = (i64::from(ax), i64::from(az), i64::from(bx), i64::from(bz));
-    ax + aw >= bx && bx + bw >= ax && az + aw >= bz && bz + bw >= az
+    let mut result = HashSet::new();
+    for &(cx, cz) in dirty {
+        let range = |c: i32, width: i64| {
+            let lo = ((i64::from(c) - 1) * size).div_euclid(width);
+            let hi = ((i64::from(c) + 2) * size - 1).div_euclid(width);
+            lo as i32..=hi as i32
+        };
+        for level in 0..=crate::lod::TILE_MAX_LEVEL {
+            let width = i64::from(crate::lod::tile_width_blocks(level));
+            for z in range(cz, width) {
+                for x in range(cx, width) {
+                    let key = TileKey::new(level, x, z);
+                    if leaves.contains(&key) {
+                        result.insert(key);
+                    }
+                }
+            }
+        }
+    }
+    result
 }
 
 impl TileRenderMesh {
@@ -169,7 +174,7 @@ impl super::Renderer {
         config.near_clusters = self.near_clusters.clone();
         let scheduler = world.tile_scheduler_mut();
         let view_changed =
-        scheduler.advance_view(config, Instant::now() + Duration::from_millis(2));
+            scheduler.advance_view(config, Instant::now() + Duration::from_millis(2));
         let scheduler_busy = scheduler.active_count() > 0 || scheduler.pending_count() > 0;
         self.tile_far_radius = far_radius_blocks;
         self.tile_frame = self.tile_frame.wrapping_add(1);
@@ -190,86 +195,86 @@ impl super::Renderer {
         }
         let deferred_only =
             selection_unchanged && !self.near_changed && !self.tile_deferred_neighbors.is_empty();
-        let dirty_clusters: Vec<_> = if self.near_changed {
-            self.near_dirty_clusters.iter().copied().collect()
-        } else {
-            Vec::new()
-        };
-        let all_near_dirty = self.near_changed && dirty_clusters.is_empty();
-        let selection_leaves = if deferred_only {
+        if deferred_only && scheduler_busy {
+            return;
+        }
+        let start = Instant::now();
+        let scheduler = world.tile_scheduler();
+        let summaries = scheduler.summaries();
+        let mut checks = HashSet::new();
+        let mut removed = Vec::new();
+        let mut refreshed = HashSet::new();
+        let mut seam_changes = HashSet::new();
+        let staged = if deferred_only {
             None
         } else {
-            let mut selection = scheduler.visible_selection();
-            selection.leaves.sort_unstable();
-            Some(selection.leaves)
+            let mut selected = scheduler.visible_selection().leaves;
+            selected.sort_unstable();
+            let (topology, touched) = self.tile_topology.update(&selected, summaries);
+            checks = touched;
+            removed.extend(
+                self.tile_topology
+                    .leaves
+                    .difference(&topology.leaves)
+                    .copied(),
+            );
+            if !same_source {
+                checks.extend(&topology.leaves);
+            } else if revision != self.tile_revision {
+                for &key in &topology.leaves {
+                    if self.tile_meshes.contains_key(&key)
+                        && scheduler.refreshed_since(key, self.tile_revision)
+                    {
+                        refreshed.insert(key);
+                        mesh::adjacent(key, &topology.leaves, &mut seam_changes);
+                    }
+                }
+                checks.extend(&refreshed);
+                checks.extend(&seam_changes);
+            }
+            Some((selected, topology))
         };
-        let summaries = world.tile_scheduler().summaries();
-        let leaves = if let Some(selected) = &selection_leaves {
-            mesh::enforce_2_to_1(selected.iter().copied(), summaries).0
+        let leaf_set = staged
+            .as_ref()
+            .map_or(&self.tile_topology.leaves, |(_, t)| &t.leaves);
+        let near_changes = if self.near_changed {
+            near_frontier(leaf_set, &self.near_dirty_clusters)
         } else {
-            let mut current: Vec<_> = self.tile_meshes.keys().copied().collect();
-            current.sort_unstable();
-            current
+            HashSet::new()
         };
-        let leaf_set: HashSet<_> = leaves.iter().copied().collect();
-        let start = Instant::now();
-        let mut previous = std::mem::take(&mut self.tile_meshes);
-        let mut changed_keys = Vec::new();
-        if same_source {
-            changed_keys.extend(
-                previous
-                    .keys()
-                    .copied()
-                    .filter(|key| !leaf_set.contains(key)),
-            );
-            changed_keys.extend(
-                leaves
-                    .iter()
-                    .copied()
-                    .filter(|key| !previous.contains_key(key)),
-            );
-        }
+        checks.extend(&near_changes);
         let mut deferred = self.tile_deferred_neighbors.clone();
-        let mut next = HashMap::with_capacity(leaves.len());
-        let mut fresh_keys = Vec::new();
-        let mut replaced = Vec::new();
-        let mut built = 0usize;
+        for key in &removed {
+            deferred.remove(key);
+        }
+        if !scheduler_busy {
+            checks.extend(&deferred);
+        }
+        let mut checks: Vec<_> = checks.into_iter().collect();
+        checks.sort_unstable();
+        // Stage only replacements. Until the entire upload succeeds the old
+        // meshes, origin slots and topology remain the committed snapshot.
+        let mut uploads = Vec::new();
         let mut neighbor_rebuilds = 0usize;
         let mut failed = false;
         let mut upload_encoder = None;
-        for key in leaves {
-            let near_dirty =
-                self.near_changed && (all_near_dirty || tile_touches_near(key, &dirty_clusters));
-            let topology_touches = !changed_keys.is_empty()
-                && changed_keys
-                    .iter()
-                    .any(|&changed| tiles_touch(key, changed));
-            let refreshed = world
-                .tile_scheduler()
-                .refreshed_since(key, self.tile_revision);
-            let needs_neighbor_check = refreshed
-                || !same_source
-                || near_dirty
-                || topology_touches
-                || (deferred.contains(&key) && !scheduler_busy);
-            if same_source
-                && !needs_neighbor_check
-                && let Some(existing) = previous.remove(&key)
-            {
-                next.insert(key, existing);
-                continue;
+        for key in checks {
+            if deferred_only && neighbor_rebuilds >= TILE_NEIGHBOR_REBUILDS_PER_FRAME {
+                break;
             }
-            let neighbors = mesh::edge_neighbors(key, &leaf_set, &self.near_clusters);
+            let near_dirty = near_changes.contains(&key);
+            let seam_dirty = seam_changes.contains(&key);
+            let neighbors = mesh::edge_neighbors(key, leaf_set, &self.near_clusters);
             let summary = &summaries[&key];
-            let existing = (same_source && !refreshed)
-                .then(|| previous.get(&key))
+            let existing = (same_source && !refreshed.contains(&key))
+                .then(|| self.tile_meshes.get(&key))
                 .flatten();
             if let Some(existing) = existing
                 && !near_dirty
+                && !seam_dirty
                 && existing.neighbors == neighbors
             {
                 deferred.remove(&key);
-                next.insert(key, previous.remove(&key).unwrap());
                 continue;
             }
             // 未受近景变化影响的瓦片保留原来的遮罩和接缝世界样本，避免每帧重查边界列。
@@ -281,22 +286,21 @@ impl super::Renderer {
             let joins = stored_joins
                 .unwrap_or_else(|| mesh::terrain_joins(summary, &self.near_clusters, &mask, world));
             if let Some(existing) = existing {
-                if existing.mask == mask
+                if !seam_dirty
+                    && existing.mask == mask
                     && existing.neighbors == neighbors
                     && existing.joins == joins
                 {
                     deferred.remove(&key);
-                next.insert(key, previous.remove(&key).unwrap());
-                continue;
-            }
+                    continue;
+                }
                 // 摘要仍在大批生成时，现有瓦片的旧接缝继续覆盖；等收敛后再补齐，
                 // 避免每出一个父级细分就重建周围一整圈瓦片。
-                let neighbor_only = !near_dirty && existing.mask == mask && existing.joins == joins;
+                let neighbor_only = !near_dirty && !seam_dirty;
                 if neighbor_only
                     && (scheduler_busy || neighbor_rebuilds >= TILE_NEIGHBOR_REBUILDS_PER_FRAME)
                 {
                     deferred.insert(key);
-                    next.insert(key, previous.remove(&key).unwrap());
                     continue;
                 }
                 if neighbor_only {
@@ -311,7 +315,7 @@ impl super::Renderer {
                         label: Some("tile-upload-encoder"),
                     })
             });
-            let existing_slot = previous.get(&key).map(|mesh| mesh.origin_slot);
+            let existing_slot = self.tile_meshes.get(&key).map(|mesh| mesh.origin_slot);
             let Some((uploaded, bytes)) = TileRenderMesh::upload_staged(
                 gpu,
                 &mut self.tile_pool,
@@ -328,52 +332,40 @@ impl super::Renderer {
                 failed = true;
                 break;
             };
-            if let Some(existing) = previous.remove(&key) {
-                replaced.push((key, existing));
-            } else {
-                fresh_keys.push(key);
-            }
             self.upload_bytes += bytes as usize;
-            next.insert(key, uploaded);
+            uploads.push((key, uploaded));
             deferred.remove(&key);
-            built += 1;
         }
-        deferred.retain(|key| leaf_set.contains(key));
         if let Some(encoder) = upload_encoder {
             self.mesh_upload_belt.finish_and_recall_on_submit(&encoder);
             gpu.queue.submit(std::iter::once(encoder.finish()));
         }
         if failed {
-            for key in fresh_keys {
-                if let Some(tile) = next.remove(&key) {
-                    self.tile_pool.retire_mesh(tile.mesh, self.tile_frame);
+            for (key, tile) in uploads {
+                self.tile_pool.retire_mesh(tile.mesh, self.tile_frame);
+                if !self.tile_meshes.contains_key(&key) {
                     self.origin_slots.free(tile.origin_slot);
                 }
             }
-            for (key, old) in replaced {
-                if let Some(updated) = next.remove(&key) {
-                    self.tile_pool.retire_mesh(updated.mesh, self.tile_frame);
-                }
-                previous.insert(key, old);
-            }
-            previous.extend(next);
-            self.tile_meshes = previous;
-            // 保留已提交的键和版本，给共享池留出回收时间后重试。
             self.tile_retry_at = Some(Instant::now() + Duration::from_millis(250));
         } else {
-            for (_, old) in replaced {
-                self.tile_pool.retire_mesh(old.mesh, self.tile_frame);
-            }
-            let changed = built > 0 || !previous.is_empty();
-            for (_, tile) in previous {
+            let built = uploads.len();
+            let changed = built > 0 || !removed.is_empty();
+            for key in removed {
+                let tile = self.tile_meshes.remove(&key).unwrap();
                 self.tile_pool.retire_mesh(tile.mesh, self.tile_frame);
                 self.origin_slots.free(tile.origin_slot);
             }
-            self.tile_meshes = next;
+            for (key, tile) in uploads {
+                if let Some(old) = self.tile_meshes.insert(key, tile) {
+                    self.tile_pool.retire_mesh(old.mesh, self.tile_frame);
+                }
+            }
             self.near_changed = false;
             self.near_dirty_clusters.clear();
-            if let Some(selected) = selection_leaves {
+            if let Some((selected, topology)) = staged {
                 self.tile_keys = selected;
+                self.tile_topology = topology;
             }
             self.tile_revision = revision;
             self.tile_selection_revision = selection_revision;
@@ -409,6 +401,35 @@ mod tests {
     use crate::settings::Settings;
     use crate::texture::MaterialLibrary;
     use std::path::Path;
+
+    #[test]
+    fn dirty_cluster_lookup_matches_expanded_tile_bounds() {
+        let mut leaves = HashSet::new();
+        for level in 0..=crate::lod::TILE_MAX_LEVEL {
+            for x in -9..=9 {
+                for z in -9..=9 {
+                    leaves.insert(TileKey::new(level, x, z));
+                }
+            }
+        }
+        let dirty = HashSet::from([(-3, 2), (2, -1)]);
+        let size = crate::units::RENDER_CLUSTER_BLOCKS as i32;
+        let expected = leaves
+            .iter()
+            .copied()
+            .filter(|key| {
+                let [x, z] = key.origin();
+                let w = key.width_blocks();
+                dirty.iter().any(|&(cx, cz)| {
+                    (cx + 1) * size > x - size
+                        && cx * size < x + w + size
+                        && (cz + 1) * size > z - size
+                        && cz * size < z + w + size
+                })
+            })
+            .collect::<HashSet<_>>();
+        assert_eq!(near_frontier(&leaves, &dirty), expected);
+    }
 
     #[test]
     fn tile_hiz_id_uses_world_bounds() {
@@ -496,6 +517,10 @@ mod tests {
         renderer.update_tiles(&gpu, &mut world, &camera, 96.0);
         assert!(renderer.tile_retry_at.is_some());
         assert_eq!(renderer.tile_keys(), committed);
+        assert_eq!(
+            renderer.tile_topology.leaves,
+            before.keys().copied().collect()
+        );
         assert_eq!(snapshot(&renderer), before);
         renderer.tile_retry_at = Some(Instant::now());
         settle(&mut renderer, &mut world, &camera);
