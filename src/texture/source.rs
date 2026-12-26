@@ -163,6 +163,33 @@ impl Tile {
         }
     }
 
+    fn transparent_fallback(id: crate::world::block::BlockId) -> Self {
+        use crate::world::block;
+        let [r, g, b] = block::info(id).color;
+        let color = RgbaImage::from_fn(16, 16, |x, y| {
+            let alpha = match id {
+                block::OAK_LEAVES => {
+                    // A repeatable 16x16 cutout shared by the colour and shadow passes.
+                    let hash = (x + 16 * y).wrapping_mul(0x9e37_79b9);
+                    if (hash ^ hash.rotate_left(13)) >> 30 == 0 {
+                        0
+                    } else {
+                        255
+                    }
+                }
+                block::GLASS if x == 0 || y == 0 || x == 15 || y == 15 => 108,
+                block::GLASS => 40,
+                block::ICE => 116,
+                _ => unreachable!(),
+            };
+            Rgba([r, g, b, alpha])
+        });
+        Self {
+            color,
+            ..Self::missing()
+        }
+    }
+
     fn decode(name: &str, record: &MaterialRecord) -> Result<Self> {
         let n = record.resolution;
         if !matches!(n, 16 | 32 | 64 | 128) {
@@ -425,6 +452,7 @@ impl MaterialLibrary {
         }
 
         let mut tiles = vec![Tile::missing()];
+        let mut defaults = HashMap::new();
         let mut cache: HashMap<(usize, String), Option<usize>> = HashMap::new();
         let mut faces = Vec::new();
         let mut missing_bindings = 0usize;
@@ -461,6 +489,16 @@ impl MaterialLibrary {
             } else {
                 missing_bindings += 1;
             }
+            use crate::world::block;
+            let layer = match (layer, block::id_named(blocks[slot / 6])) {
+                (0, Some(id @ (block::OAK_LEAVES | block::GLASS | block::ICE))) => {
+                    *defaults.entry(id).or_insert_with(|| {
+                        tiles.push(Tile::transparent_fallback(id));
+                        tiles.len() - 1
+                    })
+                }
+                _ => layer,
+            };
             let tile = &tiles[layer];
             height_faces += usize::from(tile.has_height);
             normal_ao_faces += usize::from(tile.has_normal_ao);

@@ -172,8 +172,10 @@ pub fn info(id: BlockId) -> &'static BlockInfo {
     INFO.get(id as usize).unwrap_or(&INFO[STONE as usize])
 }
 
-pub fn is_translucent(id: BlockId) -> bool {
-    info(id).model.uses_translucent_pass()
+/// Material authors may supply opacity for both cutout and blended cubes.
+pub fn accepts_opacity(id: BlockId) -> bool {
+    let model = info(id).model;
+    model.geometry == Geometry::Cube && model.alpha != AlphaMode::Opaque
 }
 
 pub fn is_grass(id: BlockId) -> bool {
@@ -225,7 +227,8 @@ mod tests {
                 b.name
             );
             assert_eq!(b.replaceable, passable && id != TORCH, "{}", b.name);
-            assert_eq!(is_translucent(id), matches!(id, GLASS | ICE | OAK_LEAVES));
+            assert_eq!(accepts_opacity(id), matches!(id, GLASS | ICE | OAK_LEAVES));
+            assert_eq!(b.model.uses_translucent_pass(), matches!(id, GLASS | ICE));
         }
         for id in [GLASS, ICE, OAK_LEAVES] {
             assert!(!info(id).is_opaque && !info(id).blocks_sight);

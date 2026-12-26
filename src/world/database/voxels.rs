@@ -94,13 +94,13 @@ impl Voxels {
             data[(y * SIDE + z) * SIDE + x] = id;
         }
         self.dirty.insert(sy);
-        // Removing support and its plant is one edit, even across a section boundary.
-        if previous.resolve().model.collision == block::Shape::FullCube
-            && id.resolve().model.collision != block::Shape::FullCube
+        // Removing support and its floor attachment is one edit, even across a section boundary.
+        if previous.resolve().model.supports_attachment()
+            && !id.resolve().model.supports_attachment()
             && (p[1] + 1) < (self.layers * SIDE) as i32
         {
             let above = [p[0], p[1] + 1, p[2]];
-            if block::is_plant(self.get(above)?) {
+            if self.state(above)?.resolve().model.support_offset == Some([0, -1, 0]) {
                 self.set(above, block::AIR)?;
             }
         }

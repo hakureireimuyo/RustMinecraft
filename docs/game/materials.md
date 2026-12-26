@@ -4,7 +4,7 @@
 
 台阶和火把按部件复用 `stone`、`jungle_log`、`glowstone` 和 `ash` 材质槽，不额外要求外部材质绑定。萤石的两种状态共享 `glowstone` 材质。PBR 自发光贴图只改变表面亮度，替换贴图不会修改模型的光源列表。世界光源和光学属性的归属见[方块状态、模型与光照](block-architecture.md)。
 
-游戏默认在 `assets/pbr/materials.sqlite` 查找本地材质资源库（代码仓库不携带任何 `.sqlite` 数据库、`.blend` 工程或 `.zip` 打包文件；材质数据仅在本地制作期生成，并在构建发行版时随压缩包分发）。[资源定位器](../../src/assets.rs)统一从 `assets/` 查找场景（`assets/scenes/`）和材质（`assets/pbr/`）。无本地材质库、未绑定或解码失败的面使用无高度回退材质，着色器按方块 ID 显示纯色。
+游戏默认在 `assets/pbr/materials.sqlite` 查找本地材质资源库（代码仓库不携带任何 `.sqlite` 数据库、`.blend` 工程或 `.zip` 打包文件；材质数据仅在本地制作期生成，并在构建发行版时随压缩包分发）。[资源定位器](../../src/assets.rs)统一从 `assets/` 查找场景（`assets/scenes/`）和材质（`assets/pbr/`）。无本地材质库、未绑定或解码失败的面使用无高度回退材质，树叶、玻璃和冰各共享一层内置 16 × 16 贴图，其余方块按 ID 显示纯色。
 
 程序和外部绘制插件唯一共享的方块标识是**稳定字符串方块 ID**，例如 `grass` 或干草原的 `dry_grass`。它来自[方块注册表](../../src/world/block.rs)，不是内部整数、文件名、材质名或 GPU 层号。`dry_grass` 未绑定时按顶面/侧面显示不同的纯色回退。
 
@@ -13,10 +13,10 @@
 Blender 插件（`tools/mc_pbr_manager` 独立子仓库，四层模块化架构 `mc_pbr_manager/{domain,storage,studio,ui}`）与游戏运行时共用**完全相同的 SQLite 表结构（[`src/texture/schema.rs`](../../src/texture/schema.rs)，`format_version = 1`）与 9 通道原始二进制像素协议**，全链路不经过任何 PNG 编码器、色彩空间转换或 JSON 清单文件：
 
 1. **游戏资源库 `assets/pbr/materials.sqlite`**（Git 忽略，本地生成并随发行包校验分发）：
-   - **游戏侧维护方块名单与半透明声明**：运行 `cargo run -- roster`（或 `--output <文件.sqlite>`）会将所有已注册的非空气方块 ID 及其是否走透明渲染管线的声明（`translucent`，如 `glass`、`oak_leaves`、`ice`）增量同步进 `block_roster` 表（见 [`src/texture/roster.rs`](../../src/texture/roster.rs)）。库中已有的面材质配对、保留方块条目及已发布的材质二进制数据原样不动。
+   - **游戏侧维护方块名单与半透明声明**：运行 `cargo run -- roster`（或 `--output <文件.sqlite>`）会将所有已注册的非空气方块 ID 及其是否可绑定透明度贴图的声明（`translucent`，如 `glass`、`oak_leaves`、`ice`）增量同步进 `block_roster` 表（见 [`src/texture/roster.rs`](../../src/texture/roster.rs)）。库中已有的面材质配对、保留方块条目及已发布的材质二进制数据原样不动。
    - **游戏运行时直接读取**：启动时 [`src/texture/source.rs`](../../src/texture/source.rs) 通过内置静态编译的 `rusqlite` 只读打开 `.sqlite` 库，直接解压原始通道字节构建 GPU 纹理数组；多面共用同一材质时（如草方块的四个侧面共用 `grass_side_2`）自动共享同一个 GPU 纹理数组层。
 2. **制作资产母库 `assets/blender/library.sqlite`**（位于 Git 忽略的 `assets/blender/` 下，亦可指向任意跨项目路径）：
-   - **插件放弃自定义方块并校验半透明资格**：插件侧从 `materials.sqlite` 只读同步 `block_roster` 中的真实方块 ID 与 `translucent` 声明，不再提供自定义增删改虚拟方块的能力；只有游戏中声明为半透明管线的方块才允许绑定启用了 `opacity` 半透明通道的材质，普通不透明方块严格禁止绑定半透明材质。
+   - **插件放弃自定义方块并校验半透明资格**：插件侧从 `materials.sqlite` 只读同步 `block_roster` 中的真实方块 ID 与 `translucent` 声明，不再提供自定义增删改虚拟方块的能力；只有游戏中声明允许透明度的方块才允许绑定启用了 `opacity` 半透明通道的材质，普通不透明方块严格禁止绑定半透明材质。
    - **纯内存绘制与同构持久化**：Blender 绘制时仅操作内存 `bpy.types.Image`；所有已完成、未完成草稿及未分配材质的通道数据按同一套底层表结构存入 `library.sqlite`。点击「发布到游戏库」时，插件在单个 SQLite 事务内把当前方块面绑定及实际被引用的材质二进制行同步写入 `materials.sqlite`，未绑定的半成品留在 `library.sqlite` 内。
 
 ## 9 个独立逻辑通道与底层二进制布局
@@ -29,7 +29,7 @@ Blender 插件（`tools/mc_pbr_manager` 独立子仓库，四层模块化架构 
 | `channel` | 字节宽 | `default` 中性值 | 运行时加载与着色用途 |
 | --- | ---: | --- | --- |
 | `color` | 3 | `[128, 128, 128]` | sRGB 基础色，写入颜色数组 `RGB` |
-| `opacity` | 1 | `[255]` | 线性不透明度，写入颜色数组 `A`（半透明声明方块在透明渲染管线按 Alpha 混合绘制，阴影按 0.5 阈值裁切） |
+| `opacity` | 1 | `[255]` | 线性不透明度，写入颜色数组 `A`（树叶按 0.5 裁剪，玻璃和冰按 Alpha 混合，阴影按 0.5 阈值裁切） |
 | `normal_xy` | 2 | `[128, 128]` | 切线空间法线 XY（+X 右、+Y 上，128 为零偏转；上传顶行优先 UV 时翻转为 +V 向下并由着色器重建正 Z） |
 | `ao` | 1 | `[255]` | 环境光遮蔽（255 无遮蔽，0 全遮蔽），写入法线高度数组 `B` |
 | `height` | 1 | `[128]` | 有符号像素高度（程序与插件固定共同基准：128 原位，0/255 对应向内/向外各 1/64 方块），写入法线高度数组 `A` |
@@ -40,10 +40,10 @@ Blender 插件（`tools/mc_pbr_manager` 独立子仓库，四层模块化架构 
 
 ## 多库叠加与发行打包
 
-开发时可用 `MC_RESOURCE_PACK` 指向任意外部 `.sqlite` 资源库。游戏会自动发现 `assets/pbr/` 下的 `.sqlite` 文件，按 `base.sqlite` → `local.sqlite` → `materials.sqlite` → 其余按文件名排序叠加，环境变量指定的库最后覆盖。未绑定任何面的方块以及 `faces` 模式下未声明的面均保留低优先级库的绑定；在已启用多面模式的方块上显式存入空材质名的面则清除绑定并回退纯色。
+开发时可用 `MC_RESOURCE_PACK` 指向任意外部 `.sqlite` 资源库。游戏会自动发现 `assets/pbr/` 下的 `.sqlite` 文件，按 `base.sqlite` → `local.sqlite` → `materials.sqlite` → 其余按文件名排序叠加，环境变量指定的库最后覆盖。未绑定任何面的方块以及 `faces` 模式下未声明的面均保留低优先级库的绑定；在已启用多面模式的方块上显式存入空材质名的面则清除绑定并使用内置回退材质。
 
 [发行脚本](../../tools/package_release.py)通过 SQLite 备份接口为每个只读源库创建独立快照，包含已提交但仍在 WAL 中的修改。脚本校验快照的版本号、表结构、材质引用与压缩通道字节长度，再将同一批快照按顺序写入发行 ZIP 的 `assets/pbr/0000.sqlite` 等路径，不携带任何制作期工程或草稿库。
 
 - **P：高度视差**。使用线性的法线高度纹理 `A` 分量；128 为零，0/255 是向内/向外各 1/64 方块（固定物理基准，不可调强度）。没有高度变化的面不追踪。此效果不改变轮廓、碰撞和阴影贴图几何。
-- **O：表面光照**。解码切线法线、材质 AO、粗糙度、金属/F0 和自发光。关闭不会关掉地形日照、阴影或顶点 AO。声明为半透明的方块（`glass`、`oak_leaves`、`ice`）与水体共用透明渲染通道按距离由远到近做 Alpha 混合，不透明方块禁止绑定半透明材质；金属高光来自太阳，没有环境反射探针。
+- **O：表面光照**。解码切线法线、材质 AO、粗糙度、金属/F0 和自发光。关闭不会关掉地形日照、阴影或顶点 AO。`oak_leaves` 裁剪透明像素，其余像素写深度。`glass`、`ice` 走 Alpha 混合通道，水体使用专用着色器。金属高光来自太阳，没有环境反射探针。
 - **宏观色差与各向异性过滤**：近景和远景共用绝对世界坐标与地形种子，4～32 方块轻微色差，64～512 方块按海拔与坡度在湿润绿、干燥暖色和裸岩色之间过渡。16/32/64/128 的材质可混用，近景保持最近邻像素边缘，远处混入三线性各向异性采样（`MC_ANISOTROPY=1|4|8|16`，默认 4）。

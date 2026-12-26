@@ -127,12 +127,25 @@ fn overlay_resolves_face_materials_from_sqlite_without_duplicating_shared_layers
 fn clean_checkout_needs_no_material_pack() {
     let library = MaterialLibrary::from_roots(&block_names(), Vec::new());
     assert_eq!(library.faces.len(), block::INFO.len() * 6);
-    assert!(
-        library
-            .faces
-            .iter()
-            .all(|face| face.layer == 0 && face.height == 0)
-    );
+    for (id, faces) in library.faces.chunks_exact(6).enumerate() {
+        let special = matches!(
+            id as block::BlockId,
+            block::OAK_LEAVES | block::GLASS | block::ICE
+        );
+        assert!(
+            faces
+                .iter()
+                .all(|face| (face.layer != 0) == special && face.height == 0)
+        );
+    }
+    let pixels =
+        |id: block::BlockId| &library.colors[library.faces[id as usize * 6].layer as usize];
+    let leaves = pixels(block::OAK_LEAVES);
+    assert!(leaves.pixels().any(|p| p[3] == 0));
+    assert!(leaves.pixels().any(|p| p[3] == 255));
+    for id in [block::GLASS, block::ICE] {
+        assert!(pixels(id).pixels().all(|p| (1..255).contains(&p[3])));
+    }
     let report = library.report();
     assert_eq!(report.total_faces, block::INFO.len() * 6);
     assert_eq!(report.bound_faces, 0);
@@ -140,7 +153,7 @@ fn clean_checkout_needs_no_material_pack() {
     assert_eq!(report.missing_bindings, report.total_faces);
     assert_eq!(
         (report.failed_decodes, report.layers, report.tile_size),
-        (0, 1, 1)
+        (0, 4, 16)
     );
     assert!(report.packs.is_empty());
 }

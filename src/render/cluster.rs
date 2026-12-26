@@ -822,13 +822,13 @@ mod tests {
             p.append_section(0, 0, base, &[0, 1, 2]);
         }
         let (indices, sections, opaque_count, translucent_count) = p.pack_cells([0, 0, 0]);
-        assert_eq!(indices, [9, 10, 11, 3, 4, 5, 15, 16, 17, 0, 1, 2]);
-        assert_eq!(opaque_count, 3);
-        assert_eq!(translucent_count, 6);
+        assert_eq!(indices, [9, 10, 11, 15, 16, 17, 3, 4, 5, 0, 1, 2]);
+        assert_eq!(opaque_count, 6);
+        assert_eq!(translucent_count, 3);
         assert_eq!(sections.len(), 1);
         let sec = &sections[0];
-        assert_eq!((sec.index_start, sec.index_count), (0, 3));
-        assert_eq!((sec.translucent_start, sec.translucent_count), (3, 6));
+        assert_eq!((sec.index_start, sec.index_count), (0, 6));
+        assert_eq!((sec.translucent_start, sec.translucent_count), (6, 3));
         assert_eq!((sec.water_start, sec.water_count), (9, 3));
     }
 }

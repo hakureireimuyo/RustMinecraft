@@ -240,31 +240,60 @@ impl World {
         let [x, _, z] = point;
         let pos = ChunkPos::from_block(x, z);
         let db = self.database.as_ref().ok_or("TEMPORARY WORLD")?;
-        let old = self.chunk(pos).ok_or("CHUNK NOT ACTIVE")?;
-        if !db
-            .region
-            .lock()
-            .map_err(|_| "活动区锁损坏")?
-            .active
-            .contains(&pos)
-        {
+        let region = db.region.lock().map_err(|_| "活动区锁损坏")?;
+        if !region.active.contains(&pos) || self.chunk(pos).is_none() {
             return Err("CHUNK NOT ACTIVE".into());
         }
-        let mut storage = db.storage.lock().map_err(|_| "世界会话锁损坏")?;
-        let session = &mut storage.session;
-        let mut data = session.load(pos)?.ok_or("活动区块缺失")?;
-        if !data.set_state(point, id)? {
+        let previous = self.state_at(x, point[1], z).ok_or("体素坐标越界")?;
+        if previous == id {
             return Ok(false);
         }
-        let columns = [(ChunkPos::local_x(x), ChunkPos::local_z(z))]
-            .into_iter()
-            .collect();
-        let chunk = data.clone().into_chunk(Some((old, &columns)))?;
-        session.save_chunks(session.header.progress, std::slice::from_mut(&mut data))?;
+        let mut edits = HashMap::from([(pos, vec![(point, id)])]);
+        // Vertical attachments share the edited column and are handled by Voxels.
+        if previous.resolve().model.supports_attachment()
+            && !id.resolve().model.supports_attachment()
+        {
+            for [dx, dz] in [[1, 0], [-1, 0], [0, 1], [0, -1]] {
+                let (Some(nx), Some(nz)) = (x.checked_add(dx), z.checked_add(dz)) else {
+                    continue;
+                };
+                let neighbor = ChunkPos::from_block(nx, nz);
+                if region.active.contains(&neighbor)
+                    && let Some(state) = self.state_at(nx, point[1], nz)
+                    && state.resolve().model.support_offset == Some([-dx, 0, -dz])
+                {
+                    edits
+                        .entry(neighbor)
+                        .or_default()
+                        .push(([nx, point[1], nz], block::StateId::AIR));
+                }
+            }
+        }
+        drop(region);
+        let mut storage = db.storage.lock().map_err(|_| "世界会话锁损坏")?;
+        let session = &mut storage.session;
+        let mut batch = Vec::with_capacity(edits.len());
+        let mut ready = Vec::with_capacity(edits.len());
+        for (pos, changes) in edits {
+            let old = self.chunk(pos).ok_or("CHUNK NOT ACTIVE")?;
+            let mut data = session.load(pos)?.ok_or("活动区块缺失")?;
+            let mut columns = std::collections::BTreeSet::new();
+            for (p, state) in changes {
+                data.set_state(p, state)?;
+                columns.insert((ChunkPos::local_x(p[0]), ChunkPos::local_z(p[2])));
+            }
+            ready.push((pos, data.clone().into_chunk(Some((old, &columns)))?));
+            batch.push(data);
+        }
+        session.save_chunks(session.header.progress, &mut batch)?;
         drop(storage);
-        db.mark_changed(pos);
-        self.install_slot(pos, ChunkSlot::Full(Box::new(chunk)));
-        self.edited.push(pos);
+        for (pos, _) in &ready {
+            db.mark_changed(*pos);
+        }
+        for (pos, chunk) in ready {
+            self.install_slot(pos, ChunkSlot::Full(Box::new(chunk)));
+            self.edited.push(pos);
+        }
         log::info!(target: "runtime", "block committed point={point:?} state={}", id.resolve().key);
         Ok(true)
     }
@@ -436,6 +465,75 @@ mod tests {
     }
 
     #[test]
+    fn support_loss_commits_only_attached_neighbors_across_boundaries() -> Result<()> {
+        let dir = Temp::new();
+        let center = ChunkPos::new(0, 0);
+        let (mut world, _) = open(&dir.0)?;
+        advance(&mut world, center);
+        let base = [0, 495, 0];
+        world.set_block(base, block::STONE)?;
+        let attachments = [
+            ([0, 496, 0], "floor"),
+            ([-1, 495, 0], "east"),
+            ([1, 495, 0], "west"),
+            ([0, 495, -1], "south"),
+            ([0, 495, 1], "north"),
+        ];
+        for (p, mount) in attachments {
+            let lit = p[0] >= 0;
+            world.set_state(
+                p,
+                block::StateId::from_key(&format!("torch[lit={lit},mount={mount}]")).unwrap(),
+            )?;
+        }
+        world.set_block(base, block::GLASS)?;
+        for ([x, y, z], _) in attachments {
+            assert_eq!(world.block_at(x, y, z), block::TORCH);
+        }
+        world.set_block([2, 495, 0], block::STONE)?;
+        let other = block::StateId::from_key("torch[lit=true,mount=east]").unwrap();
+        world.set_state([1, 495, 0], other)?;
+        world.edited.clear();
+        let sql = |w: &World, query| -> Result<()> {
+            w.database
+                .as_ref()
+                .unwrap()
+                .storage
+                .lock()
+                .unwrap()
+                .session
+                .db
+                .execute_batch(query)?;
+            Ok(())
+        };
+        sql(&world, "PRAGMA query_only=ON;")?;
+        assert!(world.set_block(base, block::STONE_SLAB).is_err());
+        assert!(world.edited.is_empty());
+        assert_eq!(world.block_at(0, 495, 0), block::GLASS);
+        for ([x, y, z], _) in attachments {
+            assert_eq!(world.block_at(x, y, z), block::TORCH);
+        }
+        sql(&world, "PRAGMA query_only=OFF;")?;
+        world.set_block(base, block::STONE_SLAB)?;
+        assert_eq!(world.edited.len(), 3);
+        let check = |world: &World| {
+            assert_eq!(world.block_at(0, 495, 0), block::STONE_SLAB);
+            for ([x, y, z], _) in attachments {
+                assert_eq!(
+                    world.state_at(x, y, z),
+                    Some(if x == 1 { other } else { block::StateId::AIR })
+                );
+            }
+        };
+        check(&world);
+        drop(world);
+        let (mut reopened, _) = open(&dir.0)?;
+        advance(&mut reopened, center);
+        check(&reopened);
+        Ok(())
+    }
+
+    #[test]
     fn special_shapes_survive_reload_and_mesh_with_fractional_vertices() -> Result<()> {
         use crate::world::mesher::{YRange, build_loaded_mesh_range};
         use glam::Vec3;
@@ -507,7 +605,8 @@ mod tests {
                 .iter()
                 .filter(|v| v.pos[3] & 0x8000 != 0)
                 .collect();
-            assert_eq!(special.len(), (6 + 18) * 4);
+            // The stone hides the west half-face of the lower slab.
+            assert_eq!(special.len(), (5 + 18) * 4);
             let coord = |v: &crate::vertex::Vertex, i: usize| {
                 u32::from(v.pos[i]) * 16 + u32::from((v.pos[3] >> (4 * i)) & 15)
             };

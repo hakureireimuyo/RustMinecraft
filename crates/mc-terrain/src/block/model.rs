@@ -1,5 +1,5 @@
 //! Game-owned model properties. Texture packs supply surface appearance only.
-use super::{Part, Shape};
+use super::{Bounds, Part, Shape};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Geometry {
     Invisible,
@@ -44,13 +44,42 @@ pub struct Model {
     pub selection: Shape,
     pub alpha: AlphaMode,
     pub medium: Medium,
+    /// Offset from an attached block to the cell supporting it.
+    pub support_offset: Option<[i32; 3]>,
     pub lights: &'static [PointLight],
 }
 
 impl Model {
-    // Mask and Blend still share the existing translucent terrain pass.
+    /// Does an opaque boundary face cover the entire target rectangle?
+    pub fn covers_face(&self, axis: usize, positive: bool, target: Bounds) -> bool {
+        if self.alpha != AlphaMode::Opaque {
+            return false;
+        }
+        match self.geometry {
+            Geometry::Cube => true,
+            Geometry::Parts(parts) => parts.iter().any(|part| {
+                let b = part.bounds;
+                let touches = if positive {
+                    b.max[axis] == 16
+                } else {
+                    b.min[axis] == 0
+                };
+                touches
+                    && (0..3).all(|i| {
+                        i == axis || (b.min[i] <= target.min[i] && b.max[i] >= target.max[i])
+                    })
+            }),
+            _ => false,
+        }
+    }
+
+    pub fn supports_attachment(&self) -> bool {
+        self.geometry == Geometry::Cube
+    }
+
+    // Masked fragments use the depth-writing terrain pass and its alpha cutoff.
     pub fn uses_translucent_pass(&self) -> bool {
-        self.geometry == Geometry::Cube && self.alpha != AlphaMode::Opaque
+        self.geometry == Geometry::Cube && self.alpha == AlphaMode::Blend
     }
 }
 
@@ -67,6 +96,7 @@ const fn model(geometry: Geometry, alpha: AlphaMode, medium: Medium) -> Model {
         },
         alpha,
         medium,
+        support_offset: None,
         lights: &[],
     }
 }
@@ -77,7 +107,10 @@ pub(super) const LEAVES: Model = model(Geometry::Cube, AlphaMode::Mask, Medium::
 pub(super) const GLASS: Model = model(Geometry::Cube, AlphaMode::Blend, Medium::Clear);
 pub(super) const ICE: Model = model(Geometry::Cube, AlphaMode::Blend, Medium::Ice);
 pub(super) const WATER: Model = model(Geometry::Fluid, AlphaMode::Blend, Medium::Water);
-pub(super) const PLANT: Model = model(Geometry::PlantInstance, AlphaMode::Mask, Medium::Clear);
+pub(super) const PLANT: Model = Model {
+    support_offset: Some([0, -1, 0]),
+    ..model(Geometry::PlantInstance, AlphaMode::Mask, Medium::Clear)
+};
 pub(super) const LIT_GLOWSTONE: Model = Model {
     lights: &[PointLight {
         position: [0.5; 3],

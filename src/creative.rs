@@ -131,18 +131,18 @@ impl Inventory {
         let full = |p: IVec3| {
             world
                 .state_at(p.x, p.y, p.z)
-                .is_some_and(|s| s.resolve().model.collision == block::Shape::FullCube)
+                .is_some_and(|s| s.resolve().model.supports_attachment())
         };
         if held.block() == block::TORCH {
             let normal = if replace { IVec3::Y } else { hit.normal };
             let Some(torch) = mounted(held, normal) else {
                 return Ok(false);
             };
-            if !full(cell - normal) {
-                return Ok(false);
-            }
             state = torch;
-        } else if block::is_plant(held.block()) && !full(cell - IVec3::Y) {
+        }
+        if let Some(offset) = state.resolve().model.support_offset
+            && !full(cell + IVec3::from_array(offset))
+        {
             return Ok(false);
         }
         if player.overlaps(world, eye, cell, state.resolve().model.collision) {

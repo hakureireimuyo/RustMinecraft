@@ -451,7 +451,7 @@ fn build_mesh_input<T: MeshInput + ?Sized>(
     } else {
         mesh_spans_range(&mut mesh, pos, surface, step, column, None, range);
     }
-    mesh.emit_parts(input.chunk(pos));
+    mesh.emit_parts(input.chunk(pos), step == 1);
     Some(mesh.finish())
 }
 
@@ -543,7 +543,7 @@ fn lod_column<'a>(
 pub(super) fn isolated_mesh(chunk: &Chunk, height: usize) -> MeshData {
     let mut builder = MeshBuilder::new([0; 3], true, height);
     mesh_spans(&mut builder, chunk.surface(), 1, |_, _| &[], None);
-    builder.emit_parts(Some(chunk));
+    builder.emit_parts(Some(chunk), true);
     builder.finish()
 }
 

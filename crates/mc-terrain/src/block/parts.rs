@@ -100,7 +100,7 @@ const FIXTURE: Model = Model {
 
 // A fixture shares its transformed boxes across its lit and cold variants.
 macro_rules! fixture {
-    ($lit:ident, $cold:ident, $stem:expr, $head:expr $(, $arm:expr)?) => {
+    ($lit:ident, $cold:ident, $support:expr, $stem:expr, $head:expr $(, $arm:expr)?) => {
         pub(super) const $lit: Model = Model {
             geometry: Geometry::Parts(&[
                 Part { bounds: $stem, material: JUNGLE_LOG },
@@ -108,6 +108,7 @@ macro_rules! fixture {
                 $(Part { bounds: $arm, material: JUNGLE_LOG },)?
             ]),
             selection: Shape::Compound(&[$stem, $head, $($arm,)?]),
+            support_offset: Some($support),
             lights: &[flame($head)],
             ..FIXTURE
         };
@@ -118,6 +119,7 @@ macro_rules! fixture {
                 $(Part { bounds: $arm, material: JUNGLE_LOG },)?
             ]),
             selection: $lit.selection,
+            support_offset: $lit.support_offset,
             ..FIXTURE
         };
     };
@@ -125,6 +127,7 @@ macro_rules! fixture {
 fixture!(
     TORCH,
     COLD,
+    [0, -1, 0],
     Bounds::new([7, 0, 7], [9, 11, 9]),
     Bounds::new([6, 11, 6], [10, 14, 10])
 );
@@ -133,6 +136,7 @@ macro_rules! wall {
         fixture!(
             $lit,
             $cold,
+            [[0, 0, -1], [1, 0, 0], [0, 0, 1], [-1, 0, 0]][$turns],
             rotate(Bounds::new([7, 4, 4], [9, 11, 6]), $turns),
             rotate(Bounds::new([6, 11, 3], [10, 14, 7]), $turns),
             rotate(Bounds::new([7, 4, 0], [9, 6, 4]), $turns)
@@ -148,6 +152,23 @@ wall!(WEST, COLD_WEST, 3);
 mod tests {
     use super::*;
     use crate::block::StateId;
+
+    #[test]
+    fn only_opaque_faces_cover_matching_rectangles() {
+        assert!(SLAB.covers_face(1, false, Bounds::FULL));
+        assert!(!SLAB.covers_face(1, true, Bounds::FULL));
+        assert!(UPPER_SLAB.covers_face(1, true, Bounds::FULL));
+        let lower = SLAB.selection.boxes()[0];
+        for axis in [0, 2] {
+            for positive in [false, true] {
+                assert!(SLAB.covers_face(axis, positive, lower));
+                assert!(!SLAB.covers_face(axis, positive, Bounds::FULL));
+                assert!(!UPPER_SLAB.covers_face(axis, positive, lower));
+                assert!(!GLASS.covers_face(axis, positive, lower));
+                assert!(!LEAVES.covers_face(axis, positive, lower));
+            }
+        }
+    }
 
     #[test]
     fn torch_head_selection_and_emitter_rotate_together() {

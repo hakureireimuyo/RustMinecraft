@@ -83,7 +83,7 @@ pub fn sync(path: &Path, registered_ids: &[&str]) -> Result<RosterReport, String
             continue;
         }
         let is_trans = i64::from(
-            crate::world::block::id_named(id).is_some_and(crate::world::block::is_translucent),
+            crate::world::block::id_named(id).is_some_and(crate::world::block::accepts_opacity),
         );
         if !seen.insert(id.to_owned()) {
             tx.execute(

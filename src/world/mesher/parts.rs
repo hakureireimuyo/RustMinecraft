@@ -1,7 +1,28 @@
 use super::{Chunk, FACES, MeshBuilder, SECTION_HEIGHT, Vertex, block};
 
+fn covered(chunk: &Chunk, cell: [usize; 3], face: &super::Face, bounds: block::Bounds) -> bool {
+    let axis = face.normal_axis;
+    let positive = face.dir[axis] > 0;
+    if (positive && bounds.max[axis] != 16) || (!positive && bounds.min[axis] != 0) {
+        return false;
+    }
+    let mut other = cell;
+    let Some(n) = other[axis].checked_add_signed(face.dir[axis] as isize) else {
+        return false;
+    };
+    other[axis] = n;
+    let [x, y, z] = other;
+    let sections = chunk.sections();
+    // Neighbour snapshots only carry surface IDs, not the orientation of a slab.
+    x < sections.side()
+        && z < sections.side()
+        && sections
+            .voxel_state(y / SECTION_HEIGHT, [x, y % SECTION_HEIGHT, z])
+            .is_some_and(|state| state.resolve().model.covers_face(axis, !positive, bounds))
+}
+
 impl MeshBuilder {
-    pub(super) fn emit_parts(&mut self, chunk: Option<&Chunk>) {
+    pub(super) fn emit_parts(&mut self, chunk: Option<&Chunk>, exact: bool) {
         for ([x, y, z], id) in std::mem::take(&mut self.special) {
             let model = chunk
                 .and_then(|c| {
@@ -15,6 +36,9 @@ impl MeshBuilder {
             let cell = [x, y, z];
             for part in parts {
                 for (face_index, face) in FACES.iter().enumerate() {
+                    if exact && chunk.is_some_and(|c| covered(c, cell, face, part.bounds)) {
+                        continue;
+                    }
                     let start = self.data.vertices.len() as u32;
                     for corner in face.corners {
                         let mut offset = [0; 3];
