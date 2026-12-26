@@ -217,15 +217,16 @@ fn prepare_session(launch: &Launch, settings: &mut Settings) -> SessionState {
     } else {
         None
     };
-    let resume_elapsed = save_name.as_ref().and_then(|name| {
-        match crate::world::state::WorldState::load(name) {
-            Ok(state) => state.map(|state| state.elapsed_seconds),
-            Err(error) => {
-                log::warn!("忽略不可用的游戏时间存档: {error}");
-                None
-            }
-        }
-    });
+    let resume_elapsed =
+        save_name
+            .as_ref()
+            .and_then(|name| match crate::world::state::WorldState::load(name) {
+                Ok(state) => state.map(|state| state.elapsed_seconds),
+                Err(error) => {
+                    log::warn!("忽略不可用的游戏时间存档: {error}");
+                    None
+                }
+            });
     // 显式种子优先；预览没给种子时随机，游戏模式沿用固定种子。
     let seed = launch
         .seed
@@ -325,7 +326,7 @@ impl FreeCamera {
 
     fn camera_mut(&mut self) -> Option<&mut Camera> {
         self.camera.as_mut()
-        }
+    }
 
     /// 所有渲染、视锥与 Hi-Z 都只走这一个入口。
     fn render_camera<'a>(&'a self, first_person: &'a Camera) -> &'a Camera {
@@ -984,12 +985,12 @@ pub(crate) fn initial_camera(
     } else {
         preview.map_or_else(
             || {
-            let mut camera = Camera::default();
+                let mut camera = Camera::default();
                 let ground = world
                     .environment(camera.position.x, camera.position.z, 0.0)
                     .elevation;
-            camera.position.y = camera.position.y.max(ground + 100.0);
-            camera
+                camera.position.y = camera.position.y.max(ground + 100.0);
+                camera
             },
             |p| p.size.camera(world),
         )
@@ -1026,10 +1027,10 @@ impl ApplicationHandler for App {
         let blocks: Vec<&'static str> = crate::world::block::names().collect();
         let materials = crate::texture::MaterialLibrary::load(
             &blocks,
-            &crate::assets::root_for("pbr"),
+            &crate::assets::root(),
             crate::config::resource_pack().as_deref(),
         )
-        .expect("加载 PBR v2 材质失败");
+        .expect("加载 SQLite 材质库失败");
         let material_summary = {
             let r = materials.report();
             format!(
@@ -1632,10 +1633,10 @@ impl ApplicationHandler for App {
                 }
                 let overlay =
                     if self.show_debug && !loading_active && !self.show_trends && !self.menu_open {
-                    Some(self.overlay.as_str())
-                } else {
-                    None
-                };
+                        Some(self.overlay.as_str())
+                    } else {
+                        None
+                    };
 
                 let world = &self.world;
                 let hover = self.hovered().map(|(action, _)| action);
@@ -1690,12 +1691,12 @@ impl ApplicationHandler for App {
                                 layout.distance_blocks(),
                             );
                             if !loading_active {
-                            renderer.update_tiles(gpu, &mut self.world, camera, far_radius);
-                        }
+                                renderer.update_tiles(gpu, &mut self.world, camera, far_radius);
+                            }
                         }
                         // 游离视角重放冻结提交集合，不能按观察相机重写植被实例缓冲区。
                         if !self.free.active() && !loading_active {
-                        renderer.update_vegetation(gpu, &vegetation_plan);
+                            renderer.update_vegetation(gpu, &vegetation_plan);
                         }
                         mesh_ms = mesh_start.elapsed().as_secs_f32() * 1000.0;
                         mesh_build_ms = renderer.stats.mesh_build_ms;
@@ -1746,20 +1747,20 @@ impl ApplicationHandler for App {
                 {
                     // 几何总量每秒只统计一次，避免每帧遍历所有聚簇。
                     let (stats, totals, memory) = self.graphics.as_ref().map_or(
-                            (Default::default(), Default::default(), Default::default()),
-                            |g| {
-                                g.renderer.as_ref().map_or(
-                                    (Default::default(), Default::default(), Default::default()),
-                                    |renderer| {
-                                        (
-                                            renderer.stats,
-                                            renderer.geometry_totals(),
-                                            renderer.memory_usage(),
-                                        )
-                                    },
-                                )
-                            },
-                        );
+                        (Default::default(), Default::default(), Default::default()),
+                        |g| {
+                            g.renderer.as_ref().map_or(
+                                (Default::default(), Default::default(), Default::default()),
+                                |renderer| {
+                                    (
+                                        renderer.stats,
+                                        renderer.geometry_totals(),
+                                        renderer.memory_usage(),
+                                    )
+                                },
+                            )
+                        },
+                    );
                     let row = crate::metrics::Row::capture(crate::metrics::RowInput {
                         totals,
                         stats,

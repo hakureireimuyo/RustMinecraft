@@ -23,6 +23,7 @@ const USAGE: &str = "\
   minecraft show <名字>                      查看世界存档（二进制）和地形缓存状态
   minecraft list                             列出 worlds/ 里的世界
   minecraft maps                             列出生成算法和可加载的固定地图
+  minecraft roster [选项]                    同步游戏资源库方块名单（默认 assets/pbr/materials.sqlite）
   minecraft delete <名字>                    删除世界文件
   minecraft play [<名字>] [选项]             以游戏模式打开；省略名字表示临时世界
   minecraft preview [<名字>] [选项]          以预览模式打开；省略名字表示临时世界
@@ -44,7 +45,7 @@ const USAGE: &str = "\
 运行与导出：
   --metrics                   显示性能曲线，并每秒写一行到 metrics/run-<时间戳>.csv
   --force                     覆盖已有世界文件，只对 new 生效
-  --output <文件>             写入文件（export 的 .rrd 或 capture 的 .png）
+  --output <文件>             写入文件（export 的 .rrd、capture 的 .png 或 roster 的 .sqlite）
   --export-step <1..16>       导出网格采样步长，默认跟随 --generation-step
 
 预生成（bake）：
@@ -94,8 +95,8 @@ const COMMON: &str = "\
 ";
 
 const COMMANDS: &[&str] = &[
-    "help", "new", "set", "show", "list", "maps", "delete", "play", "preview", "open", "bake",
-    "capture", "export",
+    "help", "new", "set", "show", "list", "maps", "roster", "delete", "play", "preview", "open",
+    "bake", "capture", "export",
 ];
 
 pub fn overview() -> String {
@@ -125,6 +126,12 @@ pub fn help(topic: Option<&str>) -> Result<String, String> {
             "用法：minecraft list\n\n列出 worlds/ 里每个世界的默认模式、生成来源、种子和预览参数。"
         }
         "maps" => "用法：minecraft maps\n\n列出可用的世界生成算法和 assets/scenes 里的固定地图。",
+        "roster" => {
+            "用法：minecraft roster [--output <文件.sqlite>]\n\n\
+把游戏内已注册的非空气方块增量写入 SQLite 游戏资源库的 block_roster 表，默认维护 assets/pbr/materials.sqlite。\n\
+已有条目的面材质配对、附加方块及已发布的材质二进制数据原样保留，只追加尚未记录的新方块。\n\n\
+示例：\n  minecraft roster\n  minecraft roster --output assets/pbr/materials.sqlite"
+        }
         "delete" => "用法：minecraft delete <名字>\n\n删除 worlds/<名字>.world。",
         "play" => {
             "用法：minecraft play [<名字>] [选项]\n\n\
@@ -177,6 +184,9 @@ pub enum Request {
     Help(Option<String>),
     List,
     Maps,
+    Roster {
+        output: Option<PathBuf>,
+    },
     Show(String),
     Delete(String),
     New(Edit),
@@ -359,6 +369,21 @@ pub fn parse(args: &[OsString]) -> Result<Request, String> {
         "maps" => {
             no_arguments(rest, "maps")?;
             Ok(Request::Maps)
+        }
+        "roster" => {
+            let (world, flags) = parse_flags(rest)?;
+            if let Some(extra) = world {
+                return Err(format!(
+                    "roster 不接受位置参数: {extra}；指定名单路径请用 --output <文件>"
+                ));
+            }
+            if flags.overrides != Overrides::default() {
+                return Err("roster 不接受世界生成参数".into());
+            }
+            check(&flags, command)?;
+            Ok(Request::Roster {
+                output: flags.output,
+            })
         }
         "show" => Ok(Request::Show(single_name(rest, "show")?)),
         "delete" => Ok(Request::Delete(single_name(rest, "delete")?)),
@@ -697,8 +722,8 @@ fn check(flags: &Flags, command: &str) -> Result<(), String> {
     only(
         flags.output.is_some(),
         "--output",
-        "export rerun / capture",
-        &["export", "capture"],
+        "export rerun / capture / roster",
+        &["export", "capture", "roster"],
     )?;
     only(
         flags.export_step.is_some(),
@@ -803,6 +828,10 @@ pub fn run(request: Request) -> Result<Option<Launch>, String> {
         }
         Request::Maps => {
             print_maps();
+            Ok(None)
+        }
+        Request::Roster { output } => {
+            sync_roster(output)?;
             Ok(None)
         }
         Request::Show(name) => {
@@ -1200,6 +1229,36 @@ fn print_maps() {
         println!("  {name:<16}assets/scenes/{name}.scene");
     }
     println!("\n固定地图由 tools/scenes 下的脚本生成，格式见 README。");
+}
+
+fn sync_roster(output: Option<PathBuf>) -> Result<(), String> {
+    let path = output.unwrap_or_else(crate::texture::roster::default_path);
+    let ids: Vec<&str> = crate::world::block::material_names().collect();
+    let report = crate::texture::roster::sync(&path, &ids)?;
+    let action = if report.created {
+        "已新建方块材质名单"
+    } else if report.added.is_empty() {
+        "方块材质名单已是最新"
+    } else {
+        "已同步方块材质名单"
+    };
+    println!(
+        "{action}: {}（共 {} 个方块，已配对 {} 个，本次新增 {} 个）",
+        report.path.display(),
+        report.total,
+        report.bound,
+        report.added.len()
+    );
+    if !report.added.is_empty() {
+        println!("  新增方块: {}", report.added.join(", "));
+    }
+    if !report.preserved_unknown.is_empty() {
+        println!(
+            "  保留未注册条目（未删改）: {}",
+            report.preserved_unknown.join(", ")
+        );
+    }
+    Ok(())
 }
 
 #[cfg(feature = "rerun")]

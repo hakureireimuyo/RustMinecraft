@@ -188,6 +188,8 @@ pub(super) struct ClusterMesh {
 
 /// 涓€涓潪绌哄墧闄ゅ崟鍏冨湪鏈皣鍗犱竴娈佃繛缁储寮曪紝鍙笌鐩搁偦鍙娈靛悎骞舵彁浜ゃ€?
 pub(super) struct SectionDraw {
+    pub(super) translucent_start: u32,
+    pub(super) translucent_count: u32,
     pub(super) water_start: u32,
     pub(super) water_count: u32,
     pub(super) index_start: u32,
@@ -309,9 +311,10 @@ impl PartialCluster {
         self.cell_indices[cell].extend(indices.iter().map(|i| i + base));
     }
 
-    fn pack_cells(&mut self, origin: [i32; 3]) -> (Vec<u32>, Vec<SectionDraw>) {
+    fn pack_cells(&mut self, origin: [i32; 3]) -> (Vec<u32>, Vec<SectionDraw>, u32, u32) {
         let mut indices = Vec::with_capacity(self.cell_indices.iter().map(Vec::len).sum());
         let mut sections = Vec::new();
+        let mut translucent = Vec::new();
         let mut water = Vec::new();
         for mut cell in self.cell_indices.drain(..).filter(|v| !v.is_empty()) {
             let id = section_bounds(&self.vertices, &cell, origin);
@@ -320,9 +323,17 @@ impl PartialCluster {
             });
             self.min_local = self.min_local.min(min_local);
             self.max_local = self.max_local.max(max_local);
+            let translucent_start = translucent.len() as u32;
             let water_start = water.len() as u32;
-            super::mesh::split_water(&self.vertices, &mut cell, &mut water);
+            super::mesh::split_transparent(
+                &self.vertices,
+                &mut cell,
+                &mut translucent,
+                &mut water,
+            );
             sections.push(SectionDraw {
+                translucent_start,
+                translucent_count: translucent.len() as u32 - translucent_start,
                 water_start,
                 water_count: water.len() as u32 - water_start,
                 index_start: indices.len() as u32,
@@ -333,11 +344,15 @@ impl PartialCluster {
             });
             indices.append(&mut cell);
         }
+        let opaque_count = indices.len() as u32;
+        let translucent_count = translucent.len() as u32;
         for section in &mut sections {
-            section.water_start += indices.len() as u32;
+            section.translucent_start += opaque_count;
+            section.water_start += opaque_count + translucent_count;
         }
+        indices.append(&mut translucent);
         indices.append(&mut water);
-        (indices, sections)
+        (indices, sections, opaque_count, translucent_count)
     }
 }
 
@@ -630,13 +645,14 @@ impl Renderer {
         let uploaded = if p.vertices.is_empty() {
             None
         } else {
-            let (indices, sections) = p.pack_cells(cp.origin());
+            let (indices, sections, opaque_count, translucent_count) = p.pack_cells(cp.origin());
             let mesh = self.cluster_pool.allocate_mesh(
                 &gpu.device,
                 &gpu.queue,
                 &p.vertices,
                 &indices,
-                sections.first().map_or(0, |section| section.water_start),
+                opaque_count,
+                translucent_count,
             );
             let Some(mesh) = mesh else {
                 self.mesh_candidates.enqueue(cp);
@@ -658,14 +674,15 @@ impl Renderer {
         let uploaded = if p.vertices.is_empty() {
             None
         } else {
-            let (indices, sections) = p.pack_cells(cp.origin());
+            let (indices, sections, opaque_count, translucent_count) = p.pack_cells(cp.origin());
             let Some(mesh) = self.cluster_pool.allocate_mesh_staged(
                 &gpu.device,
                 &mut self.mesh_upload_belt,
                 encoder,
                 &p.vertices,
                 &indices,
-                sections.first().map_or(0, |section| section.water_start),
+                opaque_count,
+                translucent_count,
             ) else {
                 self.mesh_candidates.enqueue(cp);
                 log::warn!("聚簇 {cp:?} 超出共享页大小，跳过上传");
@@ -784,7 +801,7 @@ mod tests {
                             p.append_section(chunk, layer, base, &[0,1,2]);
                         }
                     }
-                    let (mut indices, cells) = p.pack_cells(origin);
+                    let (mut indices, cells, _, _) = p.pack_cells(origin);
                     let mut cursor = 0;
                     for cell in cells {
                         ids.insert(cell.id);
@@ -804,5 +821,31 @@ mod tests {
             }
             assert_eq!(ids.len(), expected);
         }
+    }
+
+    #[test]
+    fn pack_cells_partitions_opaque_translucent_and_water_in_contiguous_order() {
+        use crate::world::block;
+        let mut p = PartialCluster::new(1, crate::units::DEFAULT_WORLD_HEIGHT, 0);
+        for (i, id) in [block::WATER, block::GLASS, block::STONE, block::OAK_LEAVES]
+            .into_iter()
+            .enumerate()
+        {
+            let base = p.vertices.len() as u32;
+            let x = (i * 2) as u16;
+            p.vertices.extend(
+                [[x, 4, 0], [x + 1, 4, 0], [x, 4, 1]].map(|pos| Vertex::new(pos, 2, 4, id, 1)),
+            );
+            p.append_section(0, 0, base, &[0, 1, 2]);
+        }
+        let (indices, sections, opaque_count, translucent_count) = p.pack_cells([0, 0, 0]);
+        assert_eq!(indices.len(), 12);
+        assert_eq!(opaque_count, 3);
+        assert_eq!(translucent_count, 6);
+        assert_eq!(sections.len(), 1);
+        let sec = &sections[0];
+        assert_eq!((sec.index_start, sec.index_count), (0, 3));
+        assert_eq!((sec.translucent_start, sec.translucent_count), (3, 6));
+        assert_eq!((sec.water_start, sec.water_count), (9, 3));
     }
 }

@@ -1,6 +1,8 @@
 //! One material library shared by every terrain source and render mode.
 pub mod gpu;
 pub mod mipmap;
+pub mod roster;
+pub(crate) mod schema;
 mod source;
 
 use bytemuck::{Pod, Zeroable};
@@ -28,20 +30,20 @@ pub enum PackStatus {
 pub struct PackReport {
     pub root: std::path::PathBuf,
     pub status: PackStatus,
-    /// 这个包实际改动的已注册方块面数。
+    /// 这个资源库实际改动的已注册方块面数。
     pub bound_faces: usize,
 }
 
-/// 记录实际生效的材质包、绑定面和回退原因，供日志与验收核对。
+/// 记录实际生效的材质资源库、绑定面和回退原因，供日志与验收核对。
 #[derive(Clone, Debug, Default)]
 pub struct MaterialReport {
     pub packs: Vec<PackReport>,
     pub total_faces: usize,
     pub bound_faces: usize,
     pub fallback_faces: usize,
-    /// 没有任何包为这个面声明绑定。
+    /// 没有任何资源库为这个面声明绑定。
     pub missing_bindings: usize,
-    /// 有声明但最高优先级的可用贴图全部解码失败。
+    /// 有声明但最高优先级的可用材质全部解码失败。
     pub failed_decodes: usize,
     pub layers: usize,
     pub tile_size: u32,

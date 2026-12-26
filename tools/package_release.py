@@ -1,45 +1,92 @@
-"""Build a portable game ZIP with explicitly selected, unpacked MC PBR packs."""
+"""Build a portable game ZIP with explicitly selected SQLite material packs."""
 import argparse
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 from tempfile import NamedTemporaryFile
 from zipfile import ZIP_DEFLATED, ZipFile
+import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
+CHANNEL_COMPONENTS = {
+    "color": 3,
+    "opacity": 1,
+    "normal_xy": 2,
+    "ao": 1,
+    "height": 1,
+    "roughness": 1,
+    "metallic": 1,
+    "f0": 1,
+    "emissive": 1,
+}
 
 
-def pack_files(root):
-    """Use manifest paths, not a recursive copy of an artist's working directory."""
-    root = root.resolve()
-    blocks = json.loads((root / "blocks.json").read_text(encoding="utf-8"))
-    manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
-    if blocks["format_version"] != 2 or manifest["format_version"] != 2:
-        raise ValueError(f"{root}: expected MC PBR v2 file layout")
-    materials = {item["name"] for item in manifest["texture_sets"]}
-    exports = {item["file"] for item in manifest["exports"]}
-    for block in blocks["blocks"]:
-        key = block.get("id", block.get("name"))
-        if not isinstance(key, str) or not key:
-            raise ValueError(f"{root}: block has no string ID")
-        for face, group in block["face_exports"].items():
-            if group is not None and (group not in exports or block["faces"].get(face) not in materials):
-                raise ValueError(f"{root}: unresolved material for {key}.{face}")
+def validate_sqlite_pack(db_path: Path) -> Path:
+    """Validate SQLite schema, referenced materials, and raw channel blobs before packaging."""
+    resolved = db_path.resolve()
+    if not resolved.is_file() or resolved.suffix.lower() != ".sqlite":
+        raise ValueError(f"{resolved}: expected a .sqlite material database file")
+    conn = sqlite3.connect(f"file:{resolved.as_posix()}?mode=ro", uri=True)
+    try:
+        row = conn.execute(
+            "SELECT value FROM meta WHERE key = 'format_version'"
+        ).fetchone()
+        if not row or row[0] != "1":
+            raise ValueError(f"{resolved}: expected SQLite material format_version = 1")
 
-    paths = {Path("blocks.json"), Path("manifest.json")}
-    for item in manifest["exports"]:
-        for filename in item["files"].values():
-            relative = Path(filename)
-            source = (root / relative).resolve()
-            if (relative.anchor or ".." in relative.parts or not source.is_relative_to(root)
-                    or relative.suffix.lower() != ".png" or not source.is_file()):
-                raise ValueError(f"{root}: invalid or missing PNG: {filename}")
-            paths.add(relative)
-    return sorted(paths)
+        materials = {}
+        for name, resolution in conn.execute("SELECT name, resolution FROM materials"):
+            if resolution not in (16, 32, 64, 128):
+                raise ValueError(f"{resolved}: invalid resolution {resolution} for {name}")
+            materials[name] = resolution
+
+        for mat_name, res in materials.items():
+            channels = conn.execute(
+                "SELECT channel, state, const_value, data_blob FROM material_channels WHERE material = ?",
+                (mat_name,),
+            ).fetchall()
+            seen = set()
+            for ch_name, state, const_val, blob in channels:
+                if ch_name not in CHANNEL_COMPONENTS:
+                    raise ValueError(f"{resolved}: unknown channel {mat_name}.{ch_name}")
+                seen.add(ch_name)
+                k = CHANNEL_COMPONENTS[ch_name]
+                if len(const_val or b"") != k:
+                    raise ValueError(f"{resolved}: invalid const_value length on {mat_name}.{ch_name}")
+                if state == "texture":
+                    if blob is None:
+                        raise ValueError(f"{resolved}: missing data_blob on {mat_name}.{ch_name}")
+                    raw = zlib.decompress(blob)
+                    if len(raw) != res * res * k:
+                        raise ValueError(f"{resolved}: size mismatch on {mat_name}.{ch_name}")
+            missing = set(CHANNEL_COMPONENTS) - seen
+            if missing:
+                raise ValueError(f"{resolved}: material {mat_name} missing channels {sorted(missing)}")
+
+        for block_id, mode, all_mat in conn.execute(
+            "SELECT block_id, mode, all_material FROM block_roster"
+        ):
+            if mode == "all":
+                mat = (all_mat or "").strip()
+                if mat and mat not in materials:
+                    raise ValueError(f"{resolved}: unresolved material `{mat}` for {block_id}")
+            elif mode == "faces":
+                for (mat,) in conn.execute(
+                    "SELECT material FROM block_faces WHERE block_id = ?", (block_id,)
+                ):
+                    mat = (mat or "").strip()
+                    if mat and mat not in materials:
+                        raise ValueError(f"{resolved}: unresolved material `{mat}` for {block_id}")
+            else:
+                raise ValueError(f"{resolved}: invalid mode `{mode}` on {block_id}")
+    finally:
+        conn.close()
+    return resolved
 
 
-def build_game():
+def build_game() -> Path:
     run = subprocess.run(
         ["cargo", "build", "--locked", "--release", "--bin", "minecraft",
          "--message-format=json-render-diagnostics"],
@@ -53,8 +100,10 @@ def build_game():
 
 
 def package(packs, output):
-    entries = [(source / path, Path("assets/pbr") / f"{i:04d}" / path)
-               for i, source in enumerate(packs) for path in pack_files(source)]
+    entries = [
+        (validate_sqlite_pack(source), Path("assets/pbr") / f"{i:04d}.sqlite")
+        for i, source in enumerate(packs)
+    ]
     exe = build_game()
     entries.append((exe, Path(exe.name)))
     entries.extend((p, p.relative_to(ROOT)) for p in sorted((ROOT / "assets/scenes").glob("*.scene")))
@@ -74,10 +123,10 @@ def package(packs, output):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pack", type=Path, required=True, action="append",
-                        help="PBR directory; repeat to overlay packs in the order given")
+                        help="SQLite material DB path; repeat to overlay packs in the order given")
     parser.add_argument("--output", type=Path, default=ROOT / "dist/minecraft.zip")
     args = parser.parse_args()
     try:
         package(args.pack, args.output)
-    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, sqlite3.Error, zlib.error, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Packaging failed: {error}\n")

@@ -6,7 +6,19 @@
 /captures/
 .VSCodeCounter/
 .serena/
-/assets/textures/
+/assets/blender/
 /assets/pbr/
+/assets/textures/
 /dist/
+/tools/__pycache__/
 /tools/scenes/__pycache__/
+/tools/mc_pbr_manager/
+
+# Authoring projects, databases & packaged archives (never carried in code repo)
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.db
+*.blend
+*.blend[0-9]*
+*.zip

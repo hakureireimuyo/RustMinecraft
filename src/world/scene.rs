@@ -1,4 +1,4 @@
-﻿//! 固定场景：一次性从二进制存档读入的不可变列调色板，没有每个夹具的特判。
+//! 固定场景：一次性从二进制存档读入的不可变列调色板，没有每个夹具的特判。
 //!
 //! # 场景存档（`assets/scenes/<名字>.scene`）
 //!
@@ -25,7 +25,7 @@
 use super::{
     binary::{Reader, Writer},
     block,
-    coords::{GENERATION_PAGE_X, GENERATION_PAGE_Z, ChunkPos},
+    coords::{ChunkPos, GENERATION_PAGE_X, GENERATION_PAGE_Z},
     surface::{ColumnStep, SolidSpan, Surface, SurfaceChunk},
 };
 use crate::units::DEFAULT_WORLD_HEIGHT;
@@ -51,7 +51,7 @@ pub struct Scene {
 impl Scene {
     /// `assets/scenes` 里可加载的场景名；目录不存在时返回空列表。
     pub fn names() -> Vec<String> {
-        let Ok(entries) = std::fs::read_dir(crate::assets::root_for("scenes").join("scenes")) else {
+        let Ok(entries) = std::fs::read_dir(crate::assets::root().join("scenes")) else {
             return Vec::new();
         };
         let mut names: Vec<String> = entries
@@ -72,7 +72,7 @@ impl Scene {
         if !valid_name(name) {
             return Err(format!("非法场景名: {name}"));
         }
-        let path = crate::assets::root_for("scenes")
+        let path = crate::assets::root()
             .join("scenes")
             .join(format!("{name}.scene"));
         let bytes = std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
@@ -126,8 +126,7 @@ impl Scene {
                 }
                 let name = std::str::from_utf8(reader.take(name_len)?)
                     .map_err(|_| "方块名不是 UTF-8".to_string())?;
-                let base =
-                    block::id_named(name).ok_or_else(|| format!("未知方块: {name}"))?;
+                let base = block::id_named(name).ok_or_else(|| format!("未知方块: {name}"))?;
                 if start < previous_end
                     || start >= end
                     || usize::from(end) > DEFAULT_WORLD_HEIGHT

@@ -165,7 +165,7 @@ impl Renderer {
                     material: 0,
                     mesh: cluster.mesh,
                     start: 0,
-                    count: cluster.mesh.opaque_count,
+                    count: cluster.mesh.opaque_count + cluster.mesh.translucent_count,
                     instance: cluster.origin_slot,
                 });
             }
@@ -179,7 +179,7 @@ impl Renderer {
                     material: 0,
                     mesh: tile.mesh,
                     start: 0,
-                    count: tile.mesh.opaque_count,
+                    count: tile.mesh.opaque_count + tile.mesh.translucent_count,
                     instance: tile.origin_slot,
                 });
             }
@@ -484,10 +484,39 @@ impl Renderer {
                             in_frustum && hidden.is_some_and(|s| s.hides(&c.id, displacement));
                         occluded_cells += usize::from(occluded);
                         if in_frustum && !occluded {
+                            let distance = (c.water_count > 0 || c.translucent_count > 0)
+                                .then(|| camera_local.distance_squared((min + max) * 0.5));
+                            if c.translucent_count > 0 {
+                                if self.settings.mode == RenderMode::Textured {
+                                    water.push((
+                                        distance.unwrap_or(0.0),
+                                        DrawRun {
+                                            pool: 0,
+                                            pipeline: 3,
+                                            material: 0,
+                                            mesh: cluster.mesh,
+                                            start: c.translucent_start,
+                                            count: c.translucent_count,
+                                            instance: cluster.origin_slot,
+                                        },
+                                    ));
+                                } else {
+                                    draw_list.push(DrawRun {
+                                        pool: 0,
+                                        pipeline: 0,
+                                        material: 0,
+                                        mesh: cluster.mesh,
+                                        start: c.translucent_start,
+                                        count: c.translucent_count,
+                                        instance: cluster.origin_slot,
+                                    });
+                                    cluster_draws += 1;
+                                }
+                                triangles += c.translucent_count as usize / 3;
+                            }
                             if c.water_count > 0 {
-                                let distance = camera_local.distance_squared((min + max) * 0.5);
                                 water.push((
-                                    distance,
+                                    distance.unwrap_or(0.0),
                                     DrawRun {
                                         pool: 0,
                                         pipeline: 2,
@@ -556,16 +585,38 @@ impl Renderer {
                         occluded_cells += 1;
                         continue;
                     }
+                    let main_tile_count = if self.settings.mode == RenderMode::Textured {
+                        tile.mesh.opaque_count
+                    } else {
+                        tile.mesh.opaque_count + tile.mesh.translucent_count
+                    };
                     draw_list.push(DrawRun {
                         pool: 1,
                         pipeline: 0,
                         material: 0,
                         mesh: tile.mesh,
                         start: 0,
-                        count: tile.mesh.opaque_count,
+                        count: main_tile_count,
                         instance: tile.origin_slot,
                     });
-                    if tile.mesh.index_count > tile.mesh.opaque_count {
+                    if self.settings.mode == RenderMode::Textured && tile.mesh.translucent_count > 0
+                    {
+                        let distance = camera_local.distance_squared((min + max) * 0.5);
+                        water.push((
+                            distance,
+                            DrawRun {
+                                pool: 1,
+                                pipeline: 3,
+                                material: 0,
+                                mesh: tile.mesh,
+                                start: tile.mesh.opaque_count,
+                                count: tile.mesh.translucent_count,
+                                instance: tile.origin_slot,
+                            },
+                        ));
+                    }
+                    let water_offset = tile.mesh.opaque_count + tile.mesh.translucent_count;
+                    if tile.mesh.index_count > water_offset {
                         let distance = camera_local.distance_squared((min + max) * 0.5);
                         water.push((
                             distance,
@@ -574,8 +625,8 @@ impl Renderer {
                                 pipeline: 2,
                                 material: 0,
                                 mesh: tile.mesh,
-                                start: tile.mesh.opaque_count,
-                                count: tile.mesh.index_count - tile.mesh.opaque_count,
+                                start: water_offset,
+                                count: tile.mesh.index_count - water_offset,
                                 instance: tile.origin_slot,
                             },
                         ));
@@ -715,13 +766,57 @@ impl Renderer {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
-                pass.set_pipeline(&self.pipelines.water_pipeline);
                 pass.set_bind_group(0, &self.globals_bind_group, &[]);
                 pass.set_bind_group(1, &self.atlas_bind_group, &[]);
                 pass.set_bind_group(2, &self.origin_bind_group, &[]);
-                pass.set_bind_group(3, &self.water_depth, &[]);
-                draws += water_runs.len();
-                page_binds += self.draw_runs(&mut pass, &water_runs);
+                let mut active_pipe: Option<u8> = None;
+                let mut bound_pages: Option<(u8, u32, u32)> = None;
+                for run in &water_runs {
+                    if run.count == 0 {
+                        continue;
+                    }
+                    if active_pipe != Some(run.pipeline) {
+                        if run.pipeline == 3 {
+                            if let Some(enhanced) = &self.enhanced {
+                                pass.set_pipeline(if frozen {
+                                    &self.pipelines.translucent_snapshot_pipeline
+                                } else {
+                                    &self.pipelines.translucent_pipeline
+                                });
+                                pass.set_bind_group(3, &enhanced.shadow_bind_group, &[]);
+                            } else {
+                                pass.set_pipeline(if frozen {
+                                    &self.pipelines.classic_translucent_snapshot
+                                } else {
+                                    &self.pipelines.classic_translucent
+                                });
+                            }
+                        } else {
+                            pass.set_pipeline(&self.pipelines.water_pipeline);
+                            pass.set_bind_group(3, &self.water_depth, &[]);
+                        }
+                        active_pipe = Some(run.pipeline);
+                    }
+                    let pages = (run.pool, run.mesh.vertex.page, run.mesh.index.page);
+                    let pool = if run.pool == 0 {
+                        &self.cluster_pool
+                    } else {
+                        &self.tile_pool
+                    };
+                    if bound_pages != Some(pages) {
+                        pool.bind_pages(&mut pass, run.mesh.vertex.page, run.mesh.index.page);
+                        bound_pages = Some(pages);
+                        page_binds += 1;
+                    }
+                    pool.draw_range_on_pages(
+                        &mut pass,
+                        &run.mesh,
+                        run.start,
+                        run.count,
+                        run.instance,
+                    );
+                    draws += 1;
+                }
             }
             binds = page_binds;
         }

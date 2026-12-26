@@ -12,13 +12,22 @@ use wgpu::util::DeviceExt;
 use crate::gpu::buffer::{PoolAlloc, PoolStats, RangePool};
 use crate::vertex::Vertex;
 
-// Keep opaque indices contiguous for shadow draws. Each triangle uses one block ID.
-pub(super) fn split_water(vertices: &[Vertex], indices: &mut Vec<u32>, water: &mut Vec<u32>) {
+// Keep opaque indices first, followed by PBR translucent blocks (so shadow draws cover
+// `0..opaque_count + translucent_count` in one range), and procedural water last.
+pub(super) fn split_transparent(
+    vertices: &[Vertex],
+    indices: &mut Vec<u32>,
+    translucent: &mut Vec<u32>,
+    water: &mut Vec<u32>,
+) {
     let mut write = 0;
     for start in (0..indices.len()).step_by(3) {
         let vertex = vertices[indices[start] as usize];
-        if (vertex.packed >> 8) as u16 == crate::world::block::WATER {
+        let block_id = (vertex.packed >> 8) as u16;
+        if block_id == crate::world::block::WATER {
             water.extend_from_slice(&indices[start..start + 3]);
+        } else if crate::world::block::is_translucent(block_id) {
+            translucent.extend_from_slice(&indices[start..start + 3]);
         } else {
             if write != start {
                 indices.copy_within(start..start + 3, write);
@@ -37,6 +46,7 @@ pub const SHARED_RETIRE_DELAY_FRAMES: u64 = 2;
 #[derive(Clone, Copy, Debug)]
 pub struct SharedMesh {
     pub opaque_count: u32,
+    pub translucent_count: u32,
     pub vertex: PoolAlloc,
     pub index: PoolAlloc,
     pub index_count: u32,
@@ -107,6 +117,7 @@ impl SharedMeshPool {
         index_bytes: u64,
         index_count: u32,
         opaque_count: u32,
+        translucent_count: u32,
     ) -> Option<SharedMesh> {
         #[cfg(test)]
         if self.fail_at_write == Some(self.writes) {
@@ -125,6 +136,7 @@ impl SharedMeshPool {
                 index: empty,
                 index_count: 0,
                 opaque_count: 0,
+                translucent_count: 0,
                 byte_size: 0,
             });
         }
@@ -142,6 +154,7 @@ impl SharedMeshPool {
             index,
             index_count,
             opaque_count,
+            translucent_count,
             byte_size: vertex.len + index.len,
         })
     }
@@ -153,6 +166,7 @@ impl SharedMeshPool {
         vertices: &[Vertex],
         indices: &[u32],
         opaque_count: u32,
+        translucent_count: u32,
     ) -> Option<SharedMesh> {
         let vertex_bytes = (vertices.len() * std::mem::size_of::<Vertex>()) as u64;
         let index_bytes = (indices.len() * std::mem::size_of::<u32>()) as u64;
@@ -162,6 +176,7 @@ impl SharedMeshPool {
             index_bytes,
             indices.len() as u32,
             opaque_count,
+            translucent_count,
         )?;
         if mesh.byte_size == 0 {
             return Some(mesh);
@@ -190,6 +205,7 @@ impl SharedMeshPool {
         vertices: &[Vertex],
         indices: &[u32],
         opaque_count: u32,
+        translucent_count: u32,
     ) -> Option<SharedMesh> {
         let vertex_data = bytemuck::cast_slice(vertices);
         let index_data = bytemuck::cast_slice(indices);
@@ -199,6 +215,7 @@ impl SharedMeshPool {
             index_data.len() as u64,
             indices.len() as u32,
             opaque_count,
+            translucent_count,
         )?;
         if mesh.byte_size == 0 {
             return Some(mesh);

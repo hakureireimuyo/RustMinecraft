@@ -4,9 +4,20 @@
 
 每次独立改动对应一个提交；本文件记录提交标题、范围、行为变化和验证结果。
 
+## 2026-12-26
+
+### 迁移至 SQLite 9 通道二进制材质库与半透明方块渲染管线，隔离本地资产与工程数据
+
+- 范围：`.gitignore`、`Cargo.{toml,lock}`、`crates/mc-terrain/src/block.rs`、`shaders/material.wgsl`、`src/{app,assets,capture,cli}.rs`、`src/cli/tests.rs`、`src/render/{cluster,frame,mesh,pipeline,tile}.rs`、`src/texture/{mod,roster,schema,source}.rs`、`src/texture/source/tests.rs`、`src/world/{mesher,scene}.rs`、`tools/package_release.py`（移除 `assets/assets/**` 与 `tools/import_legacy_pack.py`）、[README](../README.md) 与 [方块身份与材质库](game/materials.md)。
+- 行为：
+  - **SQLite 9 通道原始二进制材质协议（`src/texture/{schema,roster,source}.rs`）**：弃用 LabPBR PNG 贴图集与 JSON 清单，改为通过静态内置 `rusqlite` + `flate2` 直接加载 `format_version = 1` 的 `.sqlite` 资源库；将 `color`、`opacity`、`normal_xy`、`ao`、`height`（固定 `±1/64` 方块基准）、`roughness`、`metallic`、`f0` 与 `emissive` 解耦为 9 个支持常数折叠与无损 `zlib` 压缩的独立逻辑通道。新增 `minecraft roster` 命令将非空气方块 ID 与半透明管线声明增量同步至 `block_roster` 表。
+  - **半透明材质方块渲染管线（`block.rs`、`render/*`、`shaders/material.wgsl`）**：新增 `glass` 方块并在 `BlockInfo` 声明 `translucent` 标记（`oak_leaves`、`ice`、`glass`），与水体共用透明渲染通道按由远及近顺序执行 Alpha 混合，阴影通道按 `0.5` 阈值裁切。
+  - **代码仓库零二进制数据隔离与发行校验（`.gitignore`、`tools/package_release.py`）**：彻底删除旧版 `assets/assets/` 贴图与导出包；在 `.gitignore` 中统一忽略 `/assets/blender/`、`/assets/pbr/`、`*.sqlite*`、`*.blend*` 及 `*.zip` 打包产物，使代码仓库不携带任何制作工程或材质数据库（无本地库时按方块 ID 纯色回退），仅在运行 `tools/package_release.py --pack <db.sqlite>` 构建发行包时只读校验表结构与通道字节长度并打入发行 ZIP。
+- 验证：`rustfmt --edition 2024 --check`（变更 Rust 文件全部通过）；`cargo test --locked --workspace --quiet`（307 项通过、23 项忽略，含无本地材质库回退、SQLite 多库叠加、损坏通道隔离与 `roster` 增量迁移断言）；`python tools/check_docs.py`（61 页 0 错误）与 `git diff --cached --check` 通过。补记上一提交哈希 `c1ea0c1`。
+
 ## 2026-12-23
 
-### 解耦 block-cloud 实验模块并基于层级热泡、Worley 侵蚀与元胞整块化重构云体素生成算法
+### 解耦 block-cloud 实验模块并基于层级热泡、Worley 侵蚀与元胞整块化重构云体素生成算法 — `c1ea0c1`
 
 - 范围：`labs/space-lab/src/experiments/block_cloud/{mod.rs,config.rs,voxel.rs,mesh.rs,field.rs,atlas.rs,band.rs,pipeline.rs,tests.rs}`（移除 `model.rs`）、[block-cloud 实验记录](labs/block-cloud.md)、[体素云形态资料收集](knowledge/voxel-cloud-morphology.md) 与 [资料收集库索引](knowledge/README.md)。
 - 行为：

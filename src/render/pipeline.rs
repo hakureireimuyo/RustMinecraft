@@ -66,6 +66,10 @@ pub struct ChunkPipelines {
     pub shadow_pipeline: wgpu::RenderPipeline,
     pub water_depth_layout: wgpu::BindGroupLayout,
     pub water_pipeline: wgpu::RenderPipeline,
+    pub translucent_pipeline: wgpu::RenderPipeline,
+    pub translucent_snapshot_pipeline: wgpu::RenderPipeline,
+    pub classic_translucent: wgpu::RenderPipeline,
+    pub classic_translucent_snapshot: wgpu::RenderPipeline,
     pub vegetation_pipeline: wgpu::RenderPipeline,
     pub classic_vegetation: wgpu::RenderPipeline,
     pub classic: wgpu::RenderPipeline,
@@ -461,6 +465,28 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
     };
     let classic = classic_pipeline(true);
     let classic_snapshot = classic_pipeline(false);
+    let translucent_pipeline =
+        create_mode_pipeline(&gpu.device, &shader, &layout, "fs_translucent", None, false, true);
+    let translucent_snapshot_pipeline =
+        create_mode_pipeline(&gpu.device, &shader, &layout, "fs_translucent", None, false, false);
+    let classic_translucent = create_mode_pipeline(
+        &gpu.device,
+        &shader,
+        &unlit_layout,
+        "fs_classic_translucent",
+        None,
+        false,
+        true,
+    );
+    let classic_translucent_snapshot = create_mode_pipeline(
+        &gpu.device,
+        &shader,
+        &unlit_layout,
+        "fs_classic_translucent",
+        None,
+        false,
+        false,
+    );
     let water_layout = gpu
         .device
         .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -532,6 +558,10 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
         classic_snapshot,
         water_depth_layout,
         water_pipeline,
+        translucent_pipeline,
+        translucent_snapshot_pipeline,
+        classic_translucent,
+        classic_translucent_snapshot,
         pipelines,
         snapshot_pipelines,
     }

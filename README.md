@@ -10,7 +10,7 @@
 
 默认使用经典光照，按方块朝向和昼夜亮度显示材质原色，使用方形日月与透明水面。云层、雾、大气透视、实时阴影、视差、PBR 和泛光仅在增强模式下生效。按 **F7** 或在 Esc 暂停菜单的 **LIGHTING** 一行切换 `CLASSIC` / `ENHANCED`，选择会保存。截图对照可设置 `MC_LIGHTING=classic` 或 `MC_LIGHTING=enhanced`。
 
-所有地图共用 [MC PBR v2 材质](docs/game/materials.md)。草块使用 Blender 导出的颜色与高度，无绑定或缺失贴图的方块按方块 ID 显示纯色回退（石头、泥土、草、沙、玄武岩、雪、冰等），不依赖材质包。增强光影开启时，**P** 切换像素高度视差，**O** 切换表面光照（法线、材质 AO、反射、发光），菜单中可单独切换太阳阴影；后处理会叠加基于场景深度的接触遮蔽。
+所有地图共用 [SQLite 二进制材质库](docs/game/materials.md)。草块使用 Blender 发布的颜色与高度，无绑定或缺失贴图的方块按方块 ID 显示纯色回退（石头、泥土、草、沙、玄武岩、雪、冰等），不依赖材质库。增强光影开启时，**P** 切换像素高度视差，**O** 切换表面光照（法线、材质 AO、反射、发光），菜单中可单独切换太阳阴影；后处理会叠加基于场景深度的接触遮蔽。
 
 ## 快速开始
 
@@ -51,6 +51,7 @@ cargo run --release -- help
 | `set <名字>` | 修改已有世界的参数 |
 | `show <名字>` / `list` / `delete <名字>` | 查看、列出、删除世界（`delete` 连同地形缓存一起删） |
 | `maps` | 列出生成算法和 `assets/scenes` 里的固定地图 |
+| `roster` | 增量同步游戏资源库方块名单（默认 `assets/pbr/materials.sqlite`），保留已有配对与材质 |
 | `play [<名字>]` | 流式加载、无限世界的游戏模式 |
 | `preview [<名字>]` | 固定边界、无玩家的地形预览 |
 | `open <名字>` | 按世界保存的 `mode` 打开 |
@@ -133,10 +134,10 @@ cargo run --release -- capture --map grass-parallax --time noon --output capture
 
 ## 携带材质的发行包
 
-仓库附带草地示例包。运行以下命令可将它打入发行 ZIP，也可将路径换成自己的 Blender 导出目录。
+代码仓库不携带 `.sqlite` 材质数据库等二进制数据文件（纯净克隆直接编译运行时按方块 ID 显示纯色回退）。本地通过 `cargo run -- roster` 初始化方块名册并由 Blender 插件发布材质后，运行以下命令可将 `.sqlite` 资源库校验并打入发行 ZIP：
 
 ```powershell
-python tools/package_release.py --pack assets/assets/pbr/exports
+python tools/package_release.py --pack assets/pbr/materials.sqlite
 ```
 
 默认输出 `dist/minecraft.zip`。如有多个包，重复传 `--pack`：后一个只覆盖它声明的面。玩家将 ZIP 解压后直接运行，不需要 Git、Python、环境变量或联网下载。程序不记录材质版本。

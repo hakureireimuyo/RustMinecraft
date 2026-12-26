@@ -37,6 +37,7 @@ pub const PRAIRIE_GRASS: BlockId = 25;
 pub const WEATHERED_LIMESTONE: BlockId = 26;
 pub const OBSIDIAN: BlockId = 27;
 pub const SOLID_MAGMA: BlockId = 28;
+pub const GLASS: BlockId = 29;
 
 pub struct BlockInfo {
     /// sRGB base color for missing textures and map previews.
@@ -46,6 +47,8 @@ pub struct BlockInfo {
     pub is_opaque: bool,
     /// 是否能阻断从相机到目标点的视线。
     pub blocks_sight: bool,
+    /// 是否声明为走独立透明渲染管线的半透明材质方块（插件仅允许此类方块绑定半透明通道材质）。
+    pub translucent: bool,
     /// 光照穿过该方块时的额外衰减；15 视为不透光。
     pub light_attenuation: u8,
     /// 方块自身发出的光照等级 0..15。
@@ -58,12 +61,13 @@ const fn solid(name: &'static str, color: [u8; 3]) -> BlockInfo {
         color,
         is_opaque: true,
         blocks_sight: true,
+        translucent: false,
         light_attenuation: 15,
         light_emission: 0,
     }
 }
 
-pub static INFO: [BlockInfo; 29] = [
+pub static INFO: [BlockInfo; 30] = [
     BlockInfo {
         is_opaque: false,
         blocks_sight: false,
@@ -75,7 +79,9 @@ pub static INFO: [BlockInfo; 29] = [
     solid("grass", [70, 115, 55]),
     solid("jungle_log", [121, 87, 54]),
     BlockInfo {
+        is_opaque: false,
         blocks_sight: false,
+        translucent: true,
         light_attenuation: 1,
         ..solid("oak_leaves", [46, 106, 38])
     },
@@ -86,7 +92,13 @@ pub static INFO: [BlockInfo; 29] = [
     solid("sand", [181, 160, 124]),
     solid("basalt", [66, 66, 71]),
     solid("snow", [221, 223, 230]),
-    solid("ice", [149, 188, 206]),
+    BlockInfo {
+        is_opaque: false,
+        blocks_sight: false,
+        translucent: true,
+        light_attenuation: 2,
+        ..solid("ice", [149, 188, 206])
+    },
     solid("dry_grass", [162, 152, 93]),
     solid("limestone", [196, 193, 170]),
     solid("sandstone", [198, 158, 104]),
@@ -110,11 +122,22 @@ pub static INFO: [BlockInfo; 29] = [
     solid("weathered_limestone", [159, 148, 124]),
     solid("obsidian", [39, 30, 56]),
     solid("solid_magma", [171, 61, 26]),
+    BlockInfo {
+        is_opaque: false,
+        blocks_sight: false,
+        translucent: true,
+        light_attenuation: 0,
+        ..solid("glass", [200, 224, 232])
+    },
 ];
 
 /// 查表。未知 ID 一律按石头处理，避免越界 panic。
 pub fn info(id: BlockId) -> &'static BlockInfo {
     INFO.get(id as usize).unwrap_or(&INFO[STONE as usize])
+}
+
+pub fn is_translucent(id: BlockId) -> bool {
+    info(id).translucent
 }
 
 pub fn is_grass(id: BlockId) -> bool {
@@ -131,8 +154,16 @@ pub fn id_named(name: &str) -> Option<BlockId> {
         .map(|i| i as BlockId)
 }
 
-/// 按 ID 顺序排列的法方块名。材质层用它建立「ID → 贴图槽位」映射，
+/// 按 ID 顺序排列的方块名。材质层用它建立「ID → 贴图槽位」映射，
 /// 从而不需要反过来依赖本模块。
 pub fn names() -> impl Iterator<Item = &'static str> {
     INFO.iter().map(|b| b.name)
+}
+
+/// 需要参与外部材质名单配对的方块名（排除空气）。
+pub fn material_names() -> impl Iterator<Item = &'static str> {
+    INFO.iter()
+        .enumerate()
+        .filter(|&(id, _)| !is_air(id as BlockId))
+        .map(|(_, b)| b.name)
 }

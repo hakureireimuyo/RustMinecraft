@@ -444,10 +444,10 @@ fn load_materials() -> Result<crate::texture::MaterialLibrary, String> {
     let blocks: Vec<&'static str> = crate::world::block::names().collect();
     crate::texture::MaterialLibrary::load(
         &blocks,
-        &crate::assets::root_for("pbr"),
+        &crate::assets::root(),
         config::resource_pack().as_deref(),
     )
-    .map_err(|err| format!("加载 PBR v2 材质失败: {err}"))
+    .map_err(|err| format!("加载 SQLite 材质库失败: {err}"))
 }
 
 fn chunk_at(camera: &Camera) -> ChunkPos {

@@ -1,83 +1,135 @@
-//! Read the v2 block/face bindings first, then decode only the packed images they use.
+//! Read SQLite material databases directly into GPU texture array layers without PNG transcoding.
 //!
-//! The loader receives the block-name table from the caller instead of importing the
-//! world module: 材质层只负责"名字 → 槽位"的映射，方块定义归世界层。
+//! 材质层只负责"方块名 → 槽位"与原始二进制通道解码，方块定义归世界层。
 
-use super::{FaceBinding, MaterialLibrary, MaterialReport, PackReport, PackStatus};
+use super::{FaceBinding, MaterialLibrary, MaterialReport, PackReport, PackStatus, schema};
 use image::{Rgba, RgbaImage, imageops};
-use serde::Deserialize;
+use rusqlite::{Connection, OpenFlags};
 use std::{
     collections::HashMap,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+/// Indexed in WGSL face order: 0=+X(right), 1=-X(left), 2=+Y_mc/+Z_bl(top), 3=bottom, 4=front, 5=back.
 const FACE_NAMES: [&str; 6] = ["right", "left", "top", "bottom", "front", "back"];
 
-#[derive(Deserialize)]
-struct Blocks {
-    format_version: u32,
-    blocks: Vec<Block>,
+enum ChannelGrid<const K: usize> {
+    Constant([u8; K]),
+    Texture(Vec<u8>),
 }
-#[derive(Deserialize)]
-struct Block {
-    // Blender v2 originally used name as its stable key, before a separate display name.
-    id: Option<String>,
-    #[serde(default)]
-    name: String,
-    faces: HashMap<String, Option<String>>,
-    face_exports: HashMap<String, Option<String>>,
-}
-#[derive(Deserialize)]
-struct Manifest {
-    format_version: u32,
-    texture_sets: Vec<Material>,
-    exports: Vec<Export>,
-}
-#[derive(Deserialize)]
-struct Export {
-    file: String,
-    files: HashMap<String, PathBuf>,
-}
-#[derive(Deserialize)]
-struct Material {
-    name: String,
-    resolution: u32,
-    channel_data: Channels,
-}
-#[derive(Deserialize)]
-struct Channels {
-    color: Channel<[u8; 3]>,
-    opacity: Channel<u8>,
-    normal_xy: Channel<[u8; 2]>,
-    ao: Channel<u8>,
-    height: Channel<u8>,
-    smoothness: Channel<u8>,
-    metallic: Channel<u8>,
-    f0: Channel<u8>,
-    emissive: Channel<u8>,
-}
-#[derive(Deserialize)]
-#[serde(tag = "state", rename_all = "lowercase")]
-enum Channel<T> {
-    Texture,
-    #[serde(alias = "default")]
-    Constant {
-        value: T,
-    },
-}
-impl<T: Copy + PartialEq> Channel<T> {
-    fn textured(&self) -> bool {
-        matches!(self, Self::Texture)
-    }
-    fn value(&self, sample: T) -> T {
+
+impl<const K: usize> ChannelGrid<K> {
+    fn at(&self, texel: usize) -> [u8; K] {
         match self {
-            Self::Texture => sample,
-            Self::Constant { value } => *value,
+            Self::Constant(value) => *value,
+            Self::Texture(bytes) => bytes[texel * K..(texel + 1) * K]
+                .try_into()
+                .expect("validated channel byte slice"),
         }
     }
-    fn differs(&self, neutral: T) -> bool {
-        self.textured() || self.value(neutral) != neutral
+
+    fn differs(&self, neutral: [u8; K]) -> bool {
+        match self {
+            Self::Constant(value) => *value != neutral,
+            Self::Texture(_) => true,
+        }
+    }
+
+    fn decode(
+        material: &str,
+        channel: &str,
+        resolution: u32,
+        raw: Option<&RawChannel>,
+        neutral: [u8; K],
+    ) -> Result<Self> {
+        let Some(raw) = raw else {
+            return Err(format!("material `{material}` missing channel `{channel}`").into());
+        };
+        match raw.state.as_str() {
+            "default" | "constant" => {
+                let value: [u8; K] = raw.const_value.as_slice().try_into().map_err(|_| {
+                    format!(
+                        "{material}.{channel}: expected {K} const_value bytes, got {}",
+                        raw.const_value.len()
+                    )
+                })?;
+                if raw.state == "default" && value != neutral {
+                    return Err(format!(
+                        "{material}.{channel}: default state value {:?} != neutral {:?}",
+                        value, neutral
+                    )
+                    .into());
+                }
+                Ok(Self::Constant(value))
+            }
+            "texture" => {
+                let blob = raw
+                    .data_blob
+                    .as_deref()
+                    .ok_or_else(|| format!("{material}.{channel}: missing texture data_blob"))?;
+                let expected = (resolution as usize)
+                    .saturating_mul(resolution as usize)
+                    .saturating_mul(K);
+                let bytes = schema::decompress_grid(blob, expected)
+                    .map_err(|err| format!("{material}.{channel}: {err}"))?;
+                Ok(Self::Texture(bytes))
+            }
+            other => Err(format!("{material}.{channel}: unknown state `{other}`").into()),
+        }
+    }
+}
+
+struct RawChannel {
+    state: String,
+    const_value: Vec<u8>,
+    data_blob: Option<Vec<u8>>,
+}
+
+struct MaterialRecord {
+    resolution: u32,
+    channels: HashMap<String, RawChannel>,
+}
+
+struct BlockBindingRecord {
+    id: String,
+    mode: String,
+    all_material: String,
+    faces: HashMap<String, String>,
+}
+
+#[derive(Clone, Copy)]
+enum FaceAction<'a> {
+    Unchanged,
+    Clear,
+    Bind(&'a str),
+}
+
+impl BlockBindingRecord {
+    /// Unassigned blocks or omitted face rows preserve lower-priority packs;
+    /// an explicit empty face row in `faces` mode clears to solid fallback color.
+    fn resolved_faces(&self) -> [FaceAction<'_>; 6] {
+        if self.mode == "faces" {
+            if self.faces.is_empty() {
+                return [FaceAction::Unchanged; 6];
+            }
+            let mut out = [FaceAction::Unchanged; 6];
+            for (i, face) in FACE_NAMES.iter().enumerate() {
+                out[i] = match self.faces.get(*face).map(|s| s.trim()) {
+                    None => FaceAction::Unchanged,
+                    Some("") => FaceAction::Clear,
+                    Some(mat) => FaceAction::Bind(mat),
+                };
+            }
+            out
+        } else {
+            let mat = self.all_material.trim();
+            if mat.is_empty() {
+                [FaceAction::Unchanged; 6]
+            } else {
+                [FaceAction::Bind(mat); 6]
+            }
+        }
     }
 }
 
@@ -87,6 +139,16 @@ struct Tile {
     surface: RgbaImage,
     has_height: bool,
     has_normal_ao: bool,
+}
+
+fn roughness_byte_to_smoothness(byte: u8) -> u8 {
+    // Neutral authoring roughness 128 represents 0.5 -> smoothness 75.
+    let r = if byte == 128 {
+        0.5_f32
+    } else {
+        f32::from(byte) / 255.0
+    };
+    ((1.0 - r.sqrt()) * 255.0).round().clamp(0.0, 255.0) as u8
 }
 
 impl Tile {
@@ -100,149 +162,209 @@ impl Tile {
             has_normal_ao: false,
         }
     }
-    fn decode(root: &Path, export: &Export, material: &Material) -> Result<Self> {
-        let n = material.resolution;
+
+    fn decode(name: &str, record: &MaterialRecord) -> Result<Self> {
+        let n = record.resolution;
         if !matches!(n, 16 | 32 | 64 | 128) {
-            return Err(format!("unsupported tile resolution: {n}").into());
+            return Err(format!("{name}: unsupported tile resolution {n}").into());
         }
-        let c = &material.channel_data;
-        let read = |key: &str, needed: bool| -> Result<RgbaImage> {
-            if !needed {
-                return Ok(RgbaImage::new(n, n));
-            }
-            let rel = export
-                .files
-                .get(key)
-                .ok_or_else(|| format!("{}: missing {key}", export.file))?;
-            if rel
-                .components()
-                .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
-            {
-                return Err(format!("invalid pack path: {}", rel.display()).into());
-            }
-            let path = root.join(rel);
-            let img = image::open(&path)
-                .map_err(|e| format!("{}: {e}", path.display()))?
-                .to_rgba8();
-            if img.dimensions() != (n, n) {
-                return Err(format!("{}: expected {n}x{n}", path.display()).into());
-            }
-            Ok(img)
-        };
-        let mut color = read("color", c.color.textured() || c.opacity.textured())?;
-        let mut normal = read(
-            "normal",
-            c.normal_xy.textured() || c.ao.textured() || c.height.textured(),
-        )?;
-        let mut surface = read(
-            "pbr",
-            c.smoothness.textured()
-                || c.metallic.textured()
-                || c.f0.textured()
-                || c.emissive.textured(),
-        )?;
-        for p in color.pixels_mut() {
-            let [r, g, b] = c.color.value([p[0], p[1], p[2]]);
-            *p = Rgba([r, g, b, c.opacity.value(p[3])]);
+        let get = |key: &str| record.channels.get(key);
+        let color_ch = ChannelGrid::<3>::decode(name, "color", n, get("color"), [128, 128, 128])?;
+        let opacity_ch = ChannelGrid::<1>::decode(name, "opacity", n, get("opacity"), [255])?;
+        let normal_ch =
+            ChannelGrid::<2>::decode(name, "normal_xy", n, get("normal_xy"), [128, 128])?;
+        let ao_ch = ChannelGrid::<1>::decode(name, "ao", n, get("ao"), [255])?;
+        let height_ch = ChannelGrid::<1>::decode(name, "height", n, get("height"), [128])?;
+        let roughness_ch = ChannelGrid::<1>::decode(name, "roughness", n, get("roughness"), [128])?;
+        let metallic_ch = ChannelGrid::<1>::decode(name, "metallic", n, get("metallic"), [0])?;
+        let f0_ch = ChannelGrid::<1>::decode(name, "f0", n, get("f0"), [10])?;
+        let emissive_ch = ChannelGrid::<1>::decode(name, "emissive", n, get("emissive"), [0])?;
+
+        let mut color = RgbaImage::new(n, n);
+        let mut normal = RgbaImage::new(n, n);
+        let mut surface = RgbaImage::new(n, n);
+
+        for (idx, ((cp, np), sp)) in color
+            .pixels_mut()
+            .zip(normal.pixels_mut())
+            .zip(surface.pixels_mut())
+            .enumerate()
+        {
+            let [r, g, b] = color_ch.at(idx);
+            let [a] = opacity_ch.at(idx);
+            *cp = Rgba([r, g, b, a]);
+
+            let [nx, ny_up] = normal_ch.at(idx);
+            // Canonical SQLite normal_xy stores authoring +Y up (128 neutral); wgpu UV +V goes down rows.
+            let ny_wgpu = if ny_up == 128 { 128 } else { 255 - ny_up };
+            let [ao] = ao_ch.at(idx);
+            let [h] = height_ch.at(idx);
+            *np = Rgba([nx, ny_wgpu, ao, h]);
+
+            let [rough] = roughness_ch.at(idx);
+            let [f0] = f0_ch.at(idx);
+            let [metal] = metallic_ch.at(idx);
+            let [emissive] = emissive_ch.at(idx);
+            *sp = Rgba([roughness_byte_to_smoothness(rough), f0, metal, emissive]);
         }
-        for p in normal.pixels_mut() {
-            let [x, y] = c.normal_xy.value([p[0], p[1]]);
-            *p = Rgba([x, y, c.ao.value(p[2]), c.height.value(p[3])]);
-        }
-        for p in surface.pixels_mut() {
-            let metal = c.metallic.value(if p[1] == 255 { 255 } else { 0 }) == 255;
-            // Separate the categorical metal flag before filtering or building mipmaps.
-            let dielectric = if metal { 10 } else { c.f0.value(p[1]) };
-            *p = Rgba([
-                c.smoothness.value(p[0]),
-                dielectric,
-                if metal { 255 } else { 0 },
-                c.emissive.value(p[3]),
-            ]);
-        }
+
         Ok(Self {
             color,
             normal,
             surface,
-            has_height: c.height.differs(128),
-            has_normal_ao: c.normal_xy.differs([128, 128]) || c.ao.differs(255),
+            has_height: height_ch.differs([128]),
+            has_normal_ao: normal_ch.differs([128, 128]) || ao_ch.differs([255]),
         })
     }
 }
 
 struct Pack {
     root: PathBuf,
-    blocks: Vec<Block>,
-    materials: HashMap<String, Material>,
-    exports: HashMap<String, Export>,
+    blocks: Vec<BlockBindingRecord>,
+    materials: HashMap<String, MaterialRecord>,
 }
+
 impl Pack {
-    fn decode(&self, export: &str, material: &str) -> Result<Tile> {
-        let export = self
-            .exports
-            .get(export)
-            .ok_or_else(|| format!("missing export {export}"))?;
-        let material = self
+    fn decode(&self, material: &str) -> Result<Tile> {
+        let record = self
             .materials
             .get(material)
-            .ok_or_else(|| format!("missing material {material}"))?;
-        Tile::decode(&self.root, export, material)
+            .ok_or_else(|| format!("missing material `{material}`"))?;
+        Tile::decode(material, record)
     }
 
     fn open(root: PathBuf) -> Result<Self> {
-        let blocks: Blocks = serde_json::from_slice(&std::fs::read(root.join("blocks.json"))?)?;
-        let manifest: Manifest =
-            serde_json::from_slice(&std::fs::read(root.join("manifest.json"))?)?;
-        if (blocks.format_version, manifest.format_version) != (2, 2) {
-            return Err("expected MC PBR v2".into());
+        if !root.is_file() {
+            return Err(
+                format!("expected SQLite material database file: {}", root.display()).into(),
+            );
         }
+        let conn = Connection::open_with_flags(
+            &root,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        schema::verify_version(&conn, &root)?;
+
+        let mut materials = HashMap::new();
+        {
+            let mut stmt = conn.prepare("SELECT name, resolution FROM materials")?;
+            let rows = stmt.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, u32>(1)?))
+            })?;
+            for row in rows {
+                let (name, resolution) = row?;
+                materials.insert(
+                    name,
+                    MaterialRecord {
+                        resolution,
+                        channels: HashMap::with_capacity(9),
+                    },
+                );
+            }
+        }
+        {
+            let mut stmt = conn.prepare(
+                "SELECT material, channel, state, const_value, data_blob FROM material_channels",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Vec<u8>>(3)?,
+                    row.get::<_, Option<Vec<u8>>>(4)?,
+                ))
+            })?;
+            for row in rows {
+                let (mat_name, channel, state, const_value, data_blob) = row?;
+                if let Some(mat) = materials.get_mut(&mat_name) {
+                    mat.channels.insert(
+                        channel,
+                        RawChannel {
+                            state,
+                            const_value,
+                            data_blob,
+                        },
+                    );
+                }
+            }
+        }
+
+        let mut faces_by_block: HashMap<String, HashMap<String, String>> = HashMap::new();
+        {
+            let mut stmt = conn.prepare("SELECT block_id, face, material FROM block_faces")?;
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?;
+            for row in rows {
+                let (block_id, face, material) = row?;
+                faces_by_block
+                    .entry(block_id)
+                    .or_default()
+                    .insert(face, material);
+            }
+        }
+
+        let mut blocks = Vec::new();
+        {
+            let mut stmt = conn.prepare(
+                "SELECT block_id, mode, all_material FROM block_roster ORDER BY sort_order, block_id",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?;
+            for row in rows {
+                let (id, mode, all_material) = row?;
+                let faces = faces_by_block.remove(&id).unwrap_or_default();
+                blocks.push(BlockBindingRecord {
+                    id,
+                    mode,
+                    all_material,
+                    faces,
+                });
+            }
+        }
+
         Ok(Self {
             root,
-            blocks: blocks.blocks,
-            materials: manifest
-                .texture_sets
-                .into_iter()
-                .map(|m| (m.name.clone(), m))
-                .collect(),
-            exports: manifest
-                .exports
-                .into_iter()
-                .map(|e| (e.file.clone(), e))
-                .collect(),
+            blocks,
+            materials,
         })
     }
 }
 
 impl MaterialLibrary {
-    /// `blocks` 是按方块 ID 排序的名字表；`extra` 是最高优先级的额外材质包。
-    pub fn load(
-        blocks: &[&'static str],
-        assets_root: &Path,
-        extra: Option<&Path>,
-    ) -> Result<Self> {
+    /// `blocks` 是按方块 ID 排序的名字表；`extra` 是最高优先级的额外 `.sqlite` 资源库。
+    pub fn load(blocks: &[&'static str], assets_root: &Path, extra: Option<&Path>) -> Result<Self> {
         log::info!("材质资源根目录: {}", assets_root.display());
         let directory = assets_root.join("pbr");
         let mut roots = Vec::new();
         if directory.is_dir() {
             for entry in std::fs::read_dir(directory)? {
                 let path = entry?.path();
-                if path.join("blocks.json").is_file() {
+                if path.is_file() && path.extension().and_then(|s| s.to_str()) == Some("sqlite") {
                     roots.push(path);
                 }
             }
-            // Preserve the existing dev overlay order; arbitrary pack directories follow by name.
             roots.sort_by_cached_key(|p| {
                 let priority = match p.file_name().and_then(|s| s.to_str()) {
-                    Some("base") => 0,
-                    Some("local") => 1,
-                    Some("exports") => 2,
+                    Some("base.sqlite") => 0,
+                    Some("local.sqlite") => 1,
+                    Some("materials.sqlite") => 2,
                     _ => 3,
                 };
                 (priority, p.clone())
             });
         }
         if let Some(root) = extra {
-            // 显式指定默认包时仅加载一次，并保留最高优先级。
             roots.retain(|path| path != root);
             roots.push(root.to_path_buf());
         }
@@ -250,15 +372,15 @@ impl MaterialLibrary {
     }
 
     pub(super) fn from_roots(blocks: &[&'static str], roots: Vec<PathBuf>) -> Self {
-        // First resolve overrides; a replaced material is never opened or uploaded.
         let mut packs = Vec::new();
         let mut reports = Vec::new();
-        let mut slots = vec![Vec::new(); blocks.len() * 6];
+        let mut slots: Vec<Vec<(usize, String)>> = vec![Vec::new(); blocks.len() * 6];
+
         for root in roots {
             let pack = match Pack::open(root.clone()) {
                 Ok(pack) => pack,
                 Err(err) => {
-                    log::warn!("Skipping material pack {}: {err}", root.display());
+                    log::warn!("Skipping material DB {}: {err}", root.display());
                     reports.push(PackReport {
                         root,
                         status: PackStatus::Skipped(err.to_string()),
@@ -269,30 +391,27 @@ impl MaterialLibrary {
             };
             let mut pack_bound_faces = 0usize;
             for b in &pack.blocks {
-                let key = b.id.as_deref().unwrap_or(&b.name);
-                let Some(id) = blocks.iter().position(|name| *name == key) else {
+                let resolved = b.resolved_faces();
+                if resolved.iter().all(|a| matches!(a, FaceAction::Unchanged)) {
+                    continue;
+                }
+                let Some(id) = blocks.iter().position(|name| *name == b.id) else {
                     continue;
                 };
-                for (face, name) in FACE_NAMES.iter().enumerate() {
-                    let Some(binding) = b.face_exports.get(*name) else {
-                        continue;
-                    };
-                    let slot = &mut slots[id as usize * 6 + face];
-                    match binding {
-                        None => slot.clear(),
-                        Some(export) => {
-                            if let Some(Some(material)) = b.faces.get(*name) {
-                                slot.push((packs.len(), export.clone(), material.clone()));
-                                pack_bound_faces += 1;
-                            } else {
-                                log::warn!("{}.{}: no material name", key, name);
-                            }
+                for (face, action) in resolved.into_iter().enumerate() {
+                    let slot = &mut slots[id * 6 + face];
+                    match action {
+                        FaceAction::Unchanged => {}
+                        FaceAction::Clear => slot.clear(),
+                        FaceAction::Bind(material) => {
+                            slot.push((packs.len(), material.to_owned()));
+                            pack_bound_faces += 1;
                         }
                     }
                 }
             }
             log::info!(
-                "材质包已加载: {} ({} 个方块声明, {} 个面绑定)",
+                "SQLite 材质库已加载: {} ({} 个名单方块, {} 个面绑定)",
                 root.display(),
                 pack.blocks.len(),
                 pack_bound_faces
@@ -306,23 +425,23 @@ impl MaterialLibrary {
         }
 
         let mut tiles = vec![Tile::missing()];
-        let mut cache = HashMap::new();
+        let mut cache: HashMap<(usize, String), Option<usize>> = HashMap::new();
         let mut faces = Vec::new();
         let mut missing_bindings = 0usize;
         let mut failed_decodes = 0usize;
         let mut bound_faces = 0usize;
         let mut height_faces = 0usize;
         let mut normal_ao_faces = 0usize;
+
         for (slot, candidates) in slots.into_iter().enumerate() {
             let had_binding = !candidates.is_empty();
-            // Try the highest-priority binding first; keep a lower layer if an optional PNG is broken.
             let layer = candidates
                 .into_iter()
                 .rev()
                 .find_map(|key| {
                     *cache.entry(key.clone()).or_insert_with(|| {
                         let pack = &packs[key.0];
-                        match pack.decode(&key.1, &key.2) {
+                        match pack.decode(&key.1) {
                             Ok(tile) => {
                                 tiles.push(tile);
                                 Some(tiles.len() - 1)
@@ -354,6 +473,7 @@ impl MaterialLibrary {
                 normal_ao: tile.has_normal_ao as u32,
             });
         }
+
         let total_faces = faces.len();
         let size = tiles.iter().map(|t| t.color.width()).max().unwrap();
         let fit = |img: RgbaImage| {
@@ -412,9 +532,8 @@ fn fallback_color(name: &str, face: usize) -> u32 {
     } else {
         block::info(id).color
     };
-    let [r, g, b] = rgb.map(|channel| {
-        (super::mipmap::srgb_to_linear(channel) * 255.0).round() as u8
-    });
+    let [r, g, b] =
+        rgb.map(|channel| (super::mipmap::srgb_to_linear(channel) * 255.0).round() as u8);
     u32::from_le_bytes([r, g, b, 255])
 }
 

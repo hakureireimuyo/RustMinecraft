@@ -70,23 +70,32 @@ impl TileRenderMesh {
 }
 
 fn stage_tile_mesh(
-        gpu: &GpuContext,
-        pool: &mut SharedMeshPool,
+    gpu: &GpuContext,
+    pool: &mut SharedMeshPool,
     belt: &mut wgpu::util::StagingBelt,
     encoder: &mut wgpu::CommandEncoder,
-        mut mesh: mesh::TileMesh,
+    mut mesh: mesh::TileMesh,
 ) -> Option<SharedMesh> {
-        let mut water = Vec::new();
-        super::mesh::split_water(&mesh.vertices, &mut mesh.indices, &mut water);
-        let opaque_count = mesh.indices.len() as u32;
-        mesh.indices.append(&mut water);
+    let mut translucent = Vec::new();
+    let mut water = Vec::new();
+    super::mesh::split_transparent(
+        &mesh.vertices,
+        &mut mesh.indices,
+        &mut translucent,
+        &mut water,
+    );
+    let opaque_count = mesh.indices.len() as u32;
+    let translucent_count = translucent.len() as u32;
+    mesh.indices.append(&mut translucent);
+    mesh.indices.append(&mut water);
     pool.allocate_mesh_staged(
-            &gpu.device,
+        &gpu.device,
         belt,
         encoder,
-            &mesh.vertices,
-            &mesh.indices,
-            opaque_count,
+        &mesh.vertices,
+        &mesh.indices,
+        opaque_count,
+        translucent_count,
     )
 }
 

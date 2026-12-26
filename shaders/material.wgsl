@@ -1,3 +1,5 @@
+const HEIGHT_HALF_RANGE: f32 = 1.0 / 64.0;
+
 // Intersect the view ray with nearest-neighbor height columns. Visiting texel boundaries
 // rather than fixed depth layers keeps the 16px steps sharp at oblique angles.
 fn parallax_hit(in: VertexOutput, footprint: f32, dist: f32) -> vec4<f32> {
@@ -8,7 +10,7 @@ fn parallax_hit(in: VertexOutput, footprint: f32, dist: f32) -> vec4<f32> {
     let strength = smoothstep(0.06, 0.20, facing)
         * (1.0 - smoothstep(0.4, 1.0, footprint * size.x))
         * (1.0 - smoothstep(60.0, 140.0, dist));
-    let half_range = strength / 16.0;
+    let half_range = strength * HEIGHT_HALF_RANGE;
     if half_range == 0.0 { return vec4<f32>(in.uv, 0, 0); }
     let offset = face_uv(in.face_info.x, view) * half_range / max(facing, 0.12);
     let start = (in.uv + offset) * size;
@@ -149,13 +151,25 @@ fn fs_classic(in: VertexOutput) -> @location(0) vec4<f32> {
 }
 
 @fragment
-fn fs_textured(in: VertexOutput) -> @location(0) vec4<f32> {
+fn fs_classic_translucent(in: VertexOutput) -> @location(0) vec4<f32> {
+    let color = textureSample(block_textures, block_sampler, in.uv, in.layer);
+    if color.a <= 1.0 / 255.0 {
+        discard;
+    }
+    let light = face_shade(in.normal) * classic_brightness();
+    return vec4<f32>(block_color(in, color.rgb) * light, color.a);
+}
+
+fn shade_textured_surface(in: VertexOutput, alpha_blend: bool) -> vec4<f32> {
     // 梯度必须在视差偏移前取得，高度读取保持独立且不参与颜色/法线的采样器过渡。
     let dx = dpdx(in.uv);
     let dy = dpdy(in.uv);
     let dist = distance(globals.camera_pos_far.xyz, in.world_pos);
     // 跨越能见度边界的网格也跳过雾后的材质、视差和阴影采样。
     if globals.weather.y >= 1.0 && dist >= globals.fog.y {
+        if alpha_blend {
+            discard;
+        }
         return vec4<f32>(haze_color(globals.horizon_color.rgb), 1.0);
     }
     let world_abs = in.world_pos + vec3<f32>(globals.camera_anchor.xyz);
@@ -184,7 +198,11 @@ fn fs_textured(in: VertexOutput) -> @location(0) vec4<f32> {
         }
     }
     let texel = sample_color_blended(uv, in.layer, dx, dy, linear_weight);
-    if texel.a < ALPHA_CUTOFF {
+    if alpha_blend {
+        if texel.a <= 1.0 / 255.0 {
+            discard;
+        }
+    } else if texel.a < ALPHA_CUTOFF {
         discard;
     }
     let albedo = block_color(in, texel.rgb) * macro_color;
@@ -203,7 +221,9 @@ fn fs_textured(in: VertexOutput) -> @location(0) vec4<f32> {
     }
     let ambient = sky_light * (1.0 - 0.68 * occlusion) * material_ao;
     let direct = sun_light * (1.0 - 0.32 * occlusion) * visibility;
-    var lit_color = albedo * (ambient + direct);
+    let diffuse = albedo * (ambient + direct);
+    var lit_color = diffuse;
+    var out_alpha = select(1.0, texel.a, alpha_blend);
     if globals.material_flags.y != 0u {
         let p = sample_surface_blended(uv, in.layer, dx, dy, linear_weight);
         let roughness = (1.0 - p.r) * (1.0 - p.r);
@@ -211,11 +231,28 @@ fn fs_textured(in: VertexOutput) -> @location(0) vec4<f32> {
         let view = normalize(globals.camera_pos_far.xyz - in.world_pos);
         let specular = specular_sun(surface_normal, view, roughness, f0)
             * visibility * (1.0 - smoothstep(80.0, 220.0, dist));
-        lit_color = lit_color * (1.0 - p.b) * (1.0 - f0)
-            + specular + albedo * p.a;
+        let base_lit = diffuse * (1.0 - p.b) * (1.0 - f0);
+        let additive = specular + albedo * p.a;
+        if alpha_blend {
+            let add_peak = max(additive.r, max(additive.g, additive.b));
+            out_alpha = clamp(texel.a + add_peak, 0.0, 1.0);
+            lit_color = (base_lit * texel.a + additive) / max(out_alpha, 0.0001);
+        } else {
+            lit_color = base_lit + additive;
+        }
     }
 
-    return vec4<f32>(atmosphere(lit_color, in.world_pos, dist), 1.0);
+    return vec4<f32>(atmosphere(lit_color, in.world_pos, dist), out_alpha);
+}
+
+@fragment
+fn fs_textured(in: VertexOutput) -> @location(0) vec4<f32> {
+    return shade_textured_surface(in, false);
+}
+
+@fragment
+fn fs_translucent(in: VertexOutput) -> @location(0) vec4<f32> {
+    return shade_textured_surface(in, true);
 }
 
 @group(3) @binding(2) var opaque_depth: SceneDepth;
