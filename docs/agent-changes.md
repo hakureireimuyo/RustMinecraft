@@ -6,6 +6,11 @@
 
 ## 2026-12-26
 
+### 实测多级 LOD 网格编码与 SQLite 缓存成本
+
+- [存储实验](game/lod-storage.md#网格编码与数据库占用)对比三级真实地形网格的两种编码、两档压缩、两种合成材质输入和 SQLite 表布局及页大小。增加损坏记录和重开回归。仅使用临时数据库，未改游戏运行时或存档。
+- `cargo test -p minecraft lod_storage -- --include-ignored --nocapture` 通过 3 项。`cargo test --workspace --offline --locked -j 3` 通过 325 项，忽略 24 项。`python3 tools/check_docs.py` 检查链接。
+
 ### 验证相邻区块独立简化边界和跨级过渡带
 
 - [边界实验](game/lod-storage.md#逐级边界和跨级过渡带)用 16 个区块检查角点释放、三轮轮廓一致性和过渡带边配对，增加薄层交叉反例。仅改测试和文档，未改存档或运行时。

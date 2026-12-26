@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 type Point = [u16; 3];
 type Triangle = [Point; 3];
 
-fn split_edges(triangles: &[Triangle], points: &BTreeSet<Point>) -> Vec<Triangle> {
+pub(super) fn split_edges(triangles: &[Triangle], points: &BTreeSet<Point>) -> Vec<Triangle> {
     let mut pending = triangles.to_vec();
     let mut result = Vec::new();
     'triangle: while let Some(t) = pending.pop() {
