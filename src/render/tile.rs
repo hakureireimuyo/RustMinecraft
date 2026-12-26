@@ -205,38 +205,61 @@ impl super::Renderer {
         let mut removed = Vec::new();
         let mut refreshed = HashSet::new();
         let mut seam_changes = HashSet::new();
-        let staged = if deferred_only {
-            None
-        } else {
-            let mut selected = scheduler.visible_selection().leaves;
-            selected.sort_unstable();
-            let (topology, touched) = self.tile_topology.update(&selected, summaries);
-            checks = touched;
-            removed.extend(
-                self.tile_topology
-                    .leaves
-                    .difference(&topology.leaves)
-                    .copied(),
-            );
-            if !same_source {
-                checks.extend(&topology.leaves);
-            } else if revision != self.tile_revision {
-                for &key in &topology.leaves {
-                    if self.tile_meshes.contains_key(&key)
-                        && scheduler.refreshed_since(key, self.tile_revision)
-                    {
-                        refreshed.insert(key);
-                        mesh::adjacent(key, &topology.leaves, &mut seam_changes);
+        let mut patch = None;
+        let mut staged = None;
+        if !deferred_only {
+            if same_source
+                && !self.near_changed
+                && let Some(delta) = self.tile_selection.patch(
+                    scheduler,
+                    self.tile_selection_revision,
+                    self.tile_revision,
+                )
+                && let Some((touched, waiting)) =
+                    self.tile_topology
+                        .stage_edges(&delta.added, &delta.removed, summaries)
+            {
+                checks = touched;
+                removed.extend(&delta.removed);
+                refreshed.extend(&delta.refreshed);
+                patch = Some((delta, waiting));
+            } else {
+                let selected = scheduler.visible_selection();
+                let (topology, touched) = self.tile_topology.update(&selected.leaves, summaries);
+                checks = touched;
+                removed.extend(
+                    self.tile_topology
+                        .leaves
+                        .difference(&topology.leaves)
+                        .copied(),
+                );
+                if !same_source {
+                    checks.extend(&topology.leaves);
+                } else if revision != self.tile_revision {
+                    for &key in &topology.leaves {
+                        if self.tile_meshes.contains_key(&key)
+                            && scheduler.refreshed_since(key, self.tile_revision)
+                        {
+                            refreshed.insert(key);
+                        }
                     }
                 }
-                checks.extend(&refreshed);
-                checks.extend(&seam_changes);
+                let cache = crate::world::terrain::tile::scheduler::SelectionCache::snapshot(
+                    scheduler,
+                    selected,
+                    topology.leaves.len(),
+                );
+                staged = Some((cache, topology));
             }
-            Some((selected, topology))
-        };
+        }
         let leaf_set = staged
             .as_ref()
             .map_or(&self.tile_topology.leaves, |(_, t)| &t.leaves);
+        for &key in &refreshed {
+            mesh::adjacent(key, leaf_set, &mut seam_changes);
+        }
+        checks.extend(&refreshed);
+        checks.extend(&seam_changes);
         let near_changes = if self.near_changed {
             near_frontier(leaf_set, &self.near_dirty_clusters)
         } else {
@@ -341,6 +364,9 @@ impl super::Renderer {
             gpu.queue.submit(std::iter::once(encoder.finish()));
         }
         if failed {
+            if let Some((delta, _)) = patch {
+                self.tile_topology.replace(&delta.removed, &delta.added);
+            }
             for (key, tile) in uploads {
                 self.tile_pool.retire_mesh(tile.mesh, self.tile_frame);
                 if !self.tile_meshes.contains_key(&key) {
@@ -364,8 +390,11 @@ impl super::Renderer {
             self.near_changed = false;
             self.near_dirty_clusters.clear();
             if let Some((selected, topology)) = staged {
-                self.tile_keys = selected;
+                self.tile_selection = selected;
                 self.tile_topology = topology;
+            } else if let Some((delta, waiting)) = patch {
+                self.tile_topology.commit_edges(waiting);
+                self.tile_selection.commit(delta);
             }
             self.tile_revision = revision;
             self.tile_selection_revision = selection_revision;
@@ -385,8 +414,9 @@ impl super::Renderer {
         self.upload_ms += start.elapsed().as_secs_f32() * 1000.0;
     }
 
+    #[cfg(test)]
     pub(super) fn tile_keys(&self) -> Vec<TileKey> {
-        self.tile_keys.clone()
+        self.tile_selection.keys()
     }
 
     pub fn tile_neighbors_settled(&self) -> bool {

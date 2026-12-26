@@ -41,7 +41,14 @@ impl TileScheduler {
         self.config = Some(next.clone());
         // When priorities can affect which nodes fit, rerun the budgeted selection.
         let changed = !changes.is_empty() || leaves > next.max_tiles;
+        if changed {
+            self.selection_revision = self.selection_revision.wrapping_add(1);
+        }
+        if leaves > next.max_tiles {
+            self.reset_changes();
+        }
         for (key, split) in changes {
+            self.mark_root(key);
             self.invalidate_guards(key);
             if split {
                 self.expand_published(key);
@@ -50,9 +57,6 @@ impl TileScheduler {
                     self.remove_branch(child);
                 }
             }
-        }
-        if changed {
-            self.selection_revision = self.selection_revision.wrapping_add(1);
         }
         Some(changed)
     }

@@ -105,3 +105,55 @@ impl Topology {
         (Self { leaves, waiting }, touched)
     }
 }
+
+impl Topology {
+    // Temporarily expose the proposed leaves to the mesh builder. Keep waiting
+    // edges separate until upload succeeds, and fall back if balancing cascades.
+    pub fn stage_edges(
+        &mut self,
+        added: &[TileKey],
+        removed: &[TileKey],
+        summaries: &HashMap<TileKey, TileSummary>,
+    ) -> Option<(HashSet<TileKey>, HashSet<TileKey>)> {
+        self.replace(added, removed);
+        let mut touched: HashSet<_> = added.iter().copied().collect();
+        for &key in added.iter().chain(removed) {
+            adjacent(key, &self.leaves, &mut touched);
+        }
+        let mut waiting = HashSet::new();
+        for &key in touched.union(&self.waiting) {
+            if !self.leaves.contains(&key) {
+                continue;
+            }
+            let Some(coarse) = edge_neighbor(key, &self.leaves, TILE_MAX_LEVEL) else {
+                continue;
+            };
+            if coarse.level <= key.level + 1 {
+                continue;
+            }
+            if coarse
+                .children()
+                .unwrap()
+                .iter()
+                .all(|c| summaries.contains_key(c))
+            {
+                self.replace(removed, added);
+                return None;
+            }
+            waiting.insert(key);
+        }
+        Some((touched, waiting))
+    }
+
+    pub fn replace(&mut self, added: &[TileKey], removed: &[TileKey]) {
+        for key in removed {
+            let existed = self.leaves.remove(key);
+            debug_assert!(existed);
+        }
+        self.leaves.extend(added.iter().copied());
+    }
+
+    pub fn commit_edges(&mut self, waiting: HashSet<TileKey>) {
+        self.waiting = waiting;
+    }
+}

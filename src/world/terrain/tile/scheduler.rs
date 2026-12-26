@@ -1,6 +1,8 @@
 //! S5 瓦片摘要的异步调度器：父级兜底、按需细化、版本校验与预算限制。
 
 mod movement;
+mod delta;
+pub(crate) use delta::SelectionCache;
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
@@ -168,6 +170,7 @@ pub struct TileScheduler {
     next_task_id: u64,
     next_seq: u64,
     config: Option<TileSelectionConfig>,
+    changes: delta::Changes,
     guards: HashMap<TileKey, movement::Guard>,
     requested: HashSet<TileKey>,
     ready: BinaryHeap<Reverse<ReadyKey>>,
@@ -208,6 +211,7 @@ impl TileScheduler {
             next_task_id: 0,
             next_seq: 0,
             config: None,
+            changes: Default::default(),
             guards: HashMap::new(),
             requested: HashSet::new(),
             ready: BinaryHeap::new(),
@@ -459,6 +463,7 @@ impl TileScheduler {
         self.published_count = 0;
         self.revision = self.revision.wrapping_add(1);
         self.selection_revision = self.selection_revision.wrapping_add(1);
+        self.reset_changes();
         self.needs_reconcile = self.config.is_some();
     }
 
@@ -523,6 +528,7 @@ impl TileScheduler {
             self.queue_ready(key);
             }
         self.selection_revision = self.selection_revision.wrapping_add(1);
+        self.reset_changes();
         self.needs_reconcile = false;
     }
 
@@ -669,6 +675,7 @@ impl TileScheduler {
             self.revision = self.revision.wrapping_add(1);
             if self.selection_may_change(result.key) {
                 self.selection_revision = self.selection_revision.wrapping_add(1);
+                self.mark_root(result.key);
             }
             self.expand_published(result.key);
         }

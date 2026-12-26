@@ -706,3 +706,20 @@ fn compare_local_tile_edges() {
     }
     eprintln!("4096 tiles, full {:?}, local {:?} per step", full/100, local/100);
 }
+
+#[test]
+fn staged_edges_rollback_on_upload_failure_and_balance_cascade() {
+    let parent = TileKey::new(1, -1, 0);
+    let coarse = TileKey::new(2, 0, 0);
+    let mut summaries = HashMap::new();
+    let mut topology = Topology::default().update(&[parent, coarse], &summaries).0;
+    let original = topology.leaves.clone();
+    let children = parent.children().unwrap();
+    let (touched, _) = topology.stage_edges(&children, &[parent], &summaries).unwrap();
+    assert!(touched.contains(&coarse));
+    topology.replace(&[parent], &children);
+    assert_eq!(topology.leaves, original);
+    for key in coarse.children().unwrap() { summaries.insert(key, flat_summary(key, 8)); }
+    assert!(topology.stage_edges(&children, &[parent], &summaries).is_none());
+    assert_eq!(topology.leaves, original);
+}

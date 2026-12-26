@@ -108,6 +108,10 @@ fn selection_revision_only_advances_when_a_tile_group_becomes_drawable() {
         .filter(|job| children.contains(&job.key))
         .collect();
     assert!(child_jobs.len() >= 4);
+    let initial = scheduler.visible_selection();
+    let count = initial.leaves.len();
+    let mut cache = SelectionCache::snapshot(&scheduler, initial, count);
+    let published = scheduler.revision();
     let before = scheduler.selection_revision();
     for child in &children[..3] {
         let index = child_jobs
@@ -126,6 +130,25 @@ fn selection_revision_only_advances_when_a_tile_group_becomes_drawable() {
     scheduler.deliver_manual_result(execute_result(last));
     scheduler.advance(deadline());
     assert_eq!(scheduler.selection_revision(), before + 1);
+    // A newly drawable group can push the whole view over budget even when
+    // the individual root fits. Only the full selection may decide priority.
+    let previous_budget = scheduler.config.as_ref().unwrap().max_tiles;
+    scheduler.config.as_mut().unwrap().max_tiles = count;
+    assert!(cache.patch(&scheduler, before, published).is_none());
+    scheduler.config.as_mut().unwrap().max_tiles = previous_budget;
+    // A failed upload can ask for exactly the same delta again.
+    for _ in 0..2 {
+        let delta = cache.patch(&scheduler, before, published).unwrap();
+        assert_eq!(delta.removed, [TileKey::new(1, 0, 0)]);
+        assert_eq!(delta.added.len(), 4);
+        assert!(delta.added.iter().all(|key| children.contains(key)));
+    }
+    cache.commit(cache.patch(&scheduler, before, published).unwrap());
+    let mut expected = scheduler.visible_selection().leaves;
+    expected.sort_unstable();
+    assert_eq!(cache.keys(), expected);
+    scheduler.reconcile();
+    assert!(cache.patch(&scheduler, before, published).is_none());
 }
 
 #[test]
@@ -391,6 +414,9 @@ fn section_motion_matches_full_quadtree_after_every_split_and_merge() {
         scheduler.ready.clear();
         scheduler.queued.clear();
     };
+    let mut cache = SelectionCache::default();
+    let mut cursor = 0;
+    let mut patches = 0;
     let mut local_changes = 0;
     let mut reused = 0;
     for i in (0..36).chain((0..36).rev()) {
@@ -409,8 +435,19 @@ fn section_motion_matches_full_quadtree_after_every_split_and_merge() {
         fill(&mut reference);
         assert_eq!(incremental.requested, reference.requested, "step {i}");
         assert_eq!(incremental.visible_selection(), reference.visible_selection());
+        if i % 3 == 2 { continue; } // Simulate an upload retry spanning two views.
+        let mut expected = reference.visible_selection();
+        expected.leaves.sort_unstable();
+        if let Some(delta) = cache.patch(&incremental, cursor, 0) {
+            cache.commit(delta);
+            patches += 1;
+        } else {
+            cache = SelectionCache::snapshot(&incremental, expected.clone(), expected.leaves.len());
+        }
+        cursor = incremental.selection_revision();
+        assert_eq!(cache.keys(), expected.leaves, "committed selection at step {i}");
     }
-    assert!(local_changes > 0 && reused > 0);
+    assert!(local_changes > 0 && reused > 0 && patches > 30);
     eprintln!("72 samples, {local_changes} local updates, {reused} samples with cached subtrees");
 }
 
@@ -431,4 +468,66 @@ fn near_covered_sibling_does_not_block_edge_publication() {
         scheduler.published.insert(key, TileSummary { key, ..template.clone() });
         assert_eq!(scheduler.selection_may_change(key), key == c);
     }
+}
+
+#[test]
+#[ignore = "CPU comparison of branch updates against full visible selection and edge diff"]
+fn compare_branch_selection_updates() {
+    use crate::world::terrain::tile::mesh::Topology;
+    let mut scheduler = TileScheduler::new(source(42), identity(42));
+    let mut view = config([8., 64., 8.], 6144.);
+    view.max_tiles = 4096;
+    let mut template = scheduler.source.tile_summary(TileKey::new(0, 0, 0));
+    template.error = Default::default();
+    template.min_solid = 0;
+    template.max_solid = 80;
+    let mut cache = SelectionCache::default();
+    let mut topology = Topology::default();
+    let mut reference = Topology::default();
+    let mut cursor = 0;
+    let mut partial = Duration::ZERO;
+    let mut full = Duration::ZERO;
+    let mut samples = 0;
+    for i in 0..=100 {
+        view.camera[0] = 8. + (i % 50) as f32 * 16.;
+        scheduler.set_view(view.clone());
+        if scheduler.needs_reconcile { scheduler.reconcile(); }
+        while scheduler.pending_count() != 0 {
+            let missing: Vec<_> = scheduler.requested.iter().copied()
+                .filter(|key| !scheduler.published.contains_key(key)).collect();
+            for key in missing {
+                scheduler.invalidate_guards(key);
+                scheduler.published.insert(key, TileSummary { key, ..template.clone() });
+                if scheduler.selection_may_change(key) {
+                    scheduler.selection_revision += 1;
+                    scheduler.mark_root(key);
+                }
+                scheduler.expand_published(key);
+            }
+        }
+        scheduler.queued.clear();
+        scheduler.ready.clear();
+        let start = Instant::now();
+        let selection = scheduler.visible_selection();
+        let (next, _) = reference.update(&selection.leaves, scheduler.summaries());
+        let elapsed = start.elapsed();
+        reference = next;
+        let start = Instant::now();
+        if let Some(delta) = cache.patch(&scheduler, cursor, 0)
+            && let Some((_, waiting)) = topology.stage_edges(&delta.added, &delta.removed, scheduler.summaries())
+        {
+            cache.commit(delta);
+            topology.commit_edges(waiting);
+            partial += start.elapsed();
+            full += elapsed;
+            samples += 1;
+        } else {
+            topology = topology.update(&selection.leaves, scheduler.summaries()).0;
+            cache = SelectionCache::snapshot(&scheduler, selection, topology.leaves.len());
+        }
+        cursor = scheduler.selection_revision();
+        assert_eq!(topology.leaves, reference.leaves, "step {i}");
+    }
+    assert!(samples >= 90);
+    eprintln!("{samples} incremental updates, {} final leaves, full {:?}, delta {:?} per step", topology.leaves.len(), full/samples, partial/samples);
 }

@@ -311,7 +311,7 @@ pub(crate) fn root_tile_keys(config: &TileSelectionConfig) -> Vec<TileKey> {
     roots.into_iter().map(|(_, key)| key).collect()
 }
 
-fn visit_tile(
+fn visit_tile<const PRIORITIZE: bool>(
     key: TileKey,
     config: &TileSelectionConfig,
     focal: f32,
@@ -328,14 +328,18 @@ fn visit_tile(
         return;
     };
     let available = budget.saturating_sub(reserved);
-    if tile_needs_refine(config, focal, key, summary)
-        && key.level > 0
-        && let Some(children) = key.children()
+    if key.level > 0
+        && tile_needs_refine(config, focal, key, summary)
+        && let Some(mut children) = key.children()
     {
-        let active_children: Vec<TileKey> = children
-            .into_iter()
-            .filter(|child| !covered_by_near(config, *child))
-            .collect();
+        let mut count = 0;
+        for child in children {
+            if !covered_by_near(config, child) {
+                children[count] = child;
+                count += 1;
+            }
+        }
+        let active_children = &mut children[..count];
         if active_children.is_empty() {
             return;
         }
@@ -344,20 +348,18 @@ fn visit_tile(
             .all(|child| summaries.contains_key(child))
         {
             if available >= active_children.len() {
-                let mut ordered = active_children;
-                ordered.sort_by(|a, b| {
-                    let da = summaries
-                        .get(a)
-                        .map_or(f32::INFINITY, |s| tile_aabb_distance(config.camera, *a, s));
-                    let db = summaries
-                        .get(b)
-                        .map_or(f32::INFINITY, |s| tile_aabb_distance(config.camera, *b, s));
-                    da.total_cmp(&db).then_with(|| a.cmp(b))
-                });
-                let count = ordered.len();
-                for (index, child) in ordered.into_iter().enumerate() {
+                // A partial selection is discarded on any budget rejection, so
+                // distance priority is only needed on the full selection path.
+                if PRIORITIZE {
+                    active_children.sort_unstable_by(|a, b| {
+                        let da = tile_aabb_distance(config.camera, *a, &summaries[a]);
+                        let db = tile_aabb_distance(config.camera, *b, &summaries[b]);
+                        da.total_cmp(&db).then_with(|| a.cmp(b))
+                    });
+                }
+                for (index, &child) in active_children.iter().enumerate() {
                     let later_siblings = count - 1 - index;
-                    visit_tile(
+                    visit_tile::<PRIORITIZE>(
                         child,
                         config,
                         focal,
@@ -408,7 +410,7 @@ pub fn select_visible_tiles(
             continue;
         }
         remaining_drawable = remaining_drawable.saturating_sub(1);
-        visit_tile(
+        visit_tile::<true>(
             key,
             config,
             focal,
