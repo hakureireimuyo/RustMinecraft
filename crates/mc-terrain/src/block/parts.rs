@@ -47,16 +47,23 @@ pub struct Part {
     pub material: BlockId,
 }
 
-const LOWER: Bounds = Bounds::new([0; 3], [16, 8, 16]);
-pub(super) const SLAB: Model = Model {
-    geometry: Geometry::Parts(&[Part {
-        bounds: LOWER,
-        material: STONE,
-    }]),
-    collision: Shape::Box(LOWER),
-    selection: Shape::Box(LOWER),
-    ..CUBE
-};
+pub(super) const SLAB: Model = slab(&[Part {
+    bounds: Bounds::new([0; 3], [16, 8, 16]),
+    material: STONE,
+}]);
+pub(super) const UPPER_SLAB: Model = slab(&[Part {
+    bounds: Bounds::new([0, 8, 0], [16; 3]),
+    material: STONE,
+}]);
+
+const fn slab(parts: &'static [Part; 1]) -> Model {
+    Model {
+        geometry: Geometry::Parts(parts),
+        collision: Shape::Box(parts[0].bounds),
+        selection: Shape::Box(parts[0].bounds),
+        ..CUBE
+    }
+}
 
 // Rotate the north-wall fixture around the centre of the cell before registration.
 const fn rotate(mut b: Bounds, turns: u8) -> Bounds {

@@ -1,4 +1,4 @@
-use super::{AIR, BlockId, GLOWSTONE, INFO, Model, TORCH, id_named, model, parts};
+use super::{AIR, BlockId, GLOWSTONE, INFO, Model, STONE_SLAB, TORCH, id_named, model, parts};
 
 /// Only registered states can enter a voxel. Numeric slots are process-local.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -64,6 +64,11 @@ const EXTRA: &[BlockState] = &[
         key: "torch[lit=false,mount=west]",
         model: &parts::COLD_WEST,
     },
+    BlockState {
+        block: STONE_SLAB,
+        key: "stone_slab[half=top]",
+        model: &parts::UPPER_SLAB,
+    },
 ];
 
 impl StateId {
@@ -72,6 +77,14 @@ impl StateId {
 
     pub fn default_for(block: BlockId) -> Option<Self> {
         (usize::from(block) < INFO.len()).then_some(Self(block))
+    }
+
+    pub fn stone_slab(upper: bool) -> Self {
+        if upper {
+            Self::from_key("stone_slab[half=top]").unwrap()
+        } else {
+            Self(STONE_SLAB)
+        }
     }
 
     pub fn block(self) -> BlockId {

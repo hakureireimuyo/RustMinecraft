@@ -8,6 +8,7 @@ pub(crate) struct Hit {
     pub cell: IVec3,
     pub state: StateId,
     pub normal: IVec3,
+    pub local_y: f32,
 }
 
 const REACH: f32 = 6.;
@@ -75,7 +76,7 @@ impl World {
                 } else {
                     state.resolve().model.selection
                 };
-                if let Some((_, normal)) = shape
+                if let Some((distance, normal)) = shape
                     .boxes()
                     .iter()
                     .filter_map(|&b| intersection(b, origin - cell.as_vec3(), dir))
@@ -85,6 +86,7 @@ impl World {
                         cell,
                         state,
                         normal,
+                        local_y: (origin.y - cell.y as f32) + distance * dir.y,
                     });
                 }
             }
