@@ -413,6 +413,82 @@ trait TileColumnSampler {
     fn sample(&self, wx: f32, wz: f32, out: &mut Vec<SolidSpan>);
 }
 
+struct SavedSampler<'a, S> {
+    fallback: S,
+    pages: &'a HashMap<crate::world::ChunkPos, Arc<crate::world::SurfaceChunk>>,
+}
+
+impl<S: TileColumnSampler> TileColumnSampler for SavedSampler<'_, S> {
+    fn height_limit(&self) -> usize {
+        self.fallback.height_limit()
+    }
+    fn sample(&self, wx: f32, wz: f32, out: &mut Vec<SolidSpan>) {
+        use crate::world::ChunkPos;
+        let (x, z) = (wx.floor() as i32, wz.floor() as i32);
+        let Some(page) = self.pages.get(&ChunkPos::from_block(x, z)) else {
+            return self.fallback.sample(wx, wz, out);
+        };
+        out.clear();
+        // Material boundaries inside one solid do not consume extra render layers.
+        for span in page.column(ChunkPos::local_x(x), ChunkPos::local_z(z)) {
+            if let Some(last) = out.last_mut()
+                && last.end == span.start
+            {
+                *last = SolidSpan {
+                    start: last.start,
+                    ..*span
+                };
+            } else {
+                out.push(*span);
+            }
+        }
+    }
+}
+
+pub(in crate::world) fn saved_summary(
+    source: &crate::world::TerrainSource,
+    key: TileKey,
+    db: Option<&crate::world::database::ReaderHandle>,
+) -> Result<TileSummary, String> {
+    use crate::world::TerrainSource;
+    let Some(db) = db else {
+        return Ok(source.tile_summary(key));
+    };
+    let pages = db.tile(key).map_err(|e| e.to_string())?;
+    if pages.is_empty() {
+        return Ok(source.tile_summary(key));
+    }
+    Ok(match source {
+        TerrainSource::Generated { terrain, .. } => {
+            let step = key.sample_step();
+            let mut summary = summarize(
+                &SavedSampler {
+                    fallback: GeneratedSampler { terrain, step },
+                    pages: &pages,
+                },
+                key,
+            );
+            summary.sample_unknown_forest(terrain, |x, z| {
+                !pages.contains_key(&crate::world::ChunkPos::from_block(x, z))
+            });
+            if step > 1 && terrain.misses_entrance(key) {
+                summary.error.entrance_error = step.min(2 * features::ENTRANCE_RADIUS) as u16;
+            }
+            summary
+        }
+        TerrainSource::Stored { scene, height } => summarize(
+            &SavedSampler {
+                fallback: SceneSampler {
+                    scene,
+                    height: *height,
+                },
+                pages: &pages,
+            },
+            key,
+        ),
+    })
+}
+
 struct GeneratedSampler<'a> {
     terrain: &'a Terrain,
     step: i32,

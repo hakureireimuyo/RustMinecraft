@@ -1,7 +1,6 @@
 //! 世界存档：`worlds/<名字>.world`，自有紧凑二进制。
 //!
-//! 存档只保存「怎么生成」，不保存方块改动：地形生成是纯函数，
-//! 同一份存档在 play、preview 和 export 里得到的是同一张地图。
+//! 规格文件定义基础地形和启动方式。命名游玩的实际体素和进度另存于同名目录的 world.sqlite。
 //!
 //! # 布局
 //!
@@ -157,7 +156,7 @@ impl WorldSpec {
         Ok(Path::new(DIR).join(format!("{name}.{EXTENSION}")))
     }
 
-    /// 世界的数据目录（地形缓存）；与世界文件同名、同目录。
+    /// 世界的数据目录（含正式体素和进度）；与世界文件同名、同目录。
     pub fn dir(name: &str) -> Result<PathBuf, String> {
         Ok(Self::path(name)?.with_extension(""))
     }
@@ -174,6 +173,21 @@ impl WorldSpec {
     /// `force` 为假时拒绝覆盖已有存档。
     pub fn save(&self, name: &str, force: bool) -> Result<PathBuf, String> {
         let path = Self::path(name)?;
+        if Self::dir(name)?
+            .join("world.sqlite")
+            .try_exists()
+            .map_err(|e| e.to_string())?
+        {
+            let old = Self::load(name)?;
+            if self.seed != old.seed
+                || self.height != old.height
+                || self.map != old.map
+                || self.algorithm != old.algorithm
+                || self.biome != old.biome
+            {
+                return Err(format!("{name} 已有体素存档，修改生成参数请另建世界"));
+            }
+        }
         if path.exists() && !force {
             return Err(format!(
                 "世界已存在: {}；用 minecraft set {name} 修改，或加 --force 覆盖",
@@ -192,12 +206,26 @@ impl WorldSpec {
 
     pub fn delete(name: &str) -> Result<PathBuf, String> {
         let path = Self::path(name)?;
+        let dir = Self::dir(name)?;
+        let _lock = if dir.is_dir() {
+            let lock = std::fs::File::options()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(dir.join("world.lock"))
+                .map_err(|e| e.to_string())?;
+            lock.try_lock()
+                .map_err(|e| format!("无法删除正在使用的世界 {name}: {e}"))?;
+            Some(lock)
+        } else {
+            None
+        };
         std::fs::remove_file(&path).map_err(|err| match err.kind() {
             std::io::ErrorKind::NotFound => format!("世界不存在: {name}"),
             _ => format!("{}: {err}", path.display()),
         })?;
-        // 地形缓存是派生数据，跟着世界一起删除。
-        let dir = Self::dir(name)?;
+
         if dir.exists() {
             std::fs::remove_dir_all(&dir).map_err(|err| format!("{}: {err}", dir.display()))?;
         }

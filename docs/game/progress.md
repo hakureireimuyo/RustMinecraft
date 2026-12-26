@@ -8,8 +8,8 @@
 
 | 主题 | 已落地 | 待办与依据 |
 | --- | --- | --- |
-| 世界持久化 | 当前仍使用 `.world`、`state.bin` 和区域缓存 | [P1 世界头原型](persistence.md#p1-世界头原型)已验证事务、锁与进度恢复，[P2 区块事务](section-persistence.md#p2-区块事务原型)已验证增量保存与恢复，[P3 活动区域](section-persistence.md#p3-活动区域原型)已验证同步加载、修改与冻结，待接异步调度和离线转换 |
-| 逐级 LOD | [P4 逐级网格缓存](lod-storage.md#p4-逐级网格缓存原型)已验证真实区块按需合并、跨会话复用和缓存失败恢复，[有损对照](lod-storage.md#p4-有损简化与上下表面)已测单节点成本，[三角形追踪](lod-storage.md#追踪侧面倾斜与表面自交)已区分侧面倾斜、共面重叠与顶底面相交 | [逐级网格实验](lod-storage.md#网格对照实验)已测锁边代价，[材质实验](lod-storage.md#远景表面材质实验)对比逐面与烘焙，[三维对照](lod-storage.md#三维表面取色对照)已检查错层和颜色误差，[折叠实验](lod-storage.md#折叠来源与边界预算)已测来源和锁边下限，[边界实验](lod-storage.md#逐级边界和跨级过渡带)已测逐级轮廓与独立过渡带，[存储实验](lod-storage.md#网格编码与数据库占用)已测三级网格编码与 SQLite 页开销，[材质传递](lod-storage.md#逐级传递真实材质)已测逐面错配和细线丢失，[局部附图](lod-storage.md#三维表面的局部附图)已验证轴向分离，[混合材质成本](lod-storage.md#保留材质边界与附图的合计成本)已对比网格和附图总量，[合面前估算](lod-storage.md#合面前估算附图收益)已测 32 组样本，[三角形重采样](lod-storage.md#三角形局部颜色的逐级重采样)已测斜面成本与细线扩散，[共享顶图](lod-storage.md#多个三角形共享顶面颜色)已测单层表面，[斜面 UV](lod-storage.md#斜面纹理投影对照)已测拉伸与共享边连续性，[接缝色差](lod-storage.md#接缝色差与平均色)已测合成纹理，待测本地材质和运行时调度 |
+| 世界持久化 | 命名游玩已接入 [SQLite 存档](persistence.md)、[活动区加载与体素段修改](section-persistence.md)，可用 `/setblock` 验证 | 离线转换、正式备份恢复入口和主线程提交耗时仍待处理 |
+| 逐级 LOD | [地表页与远景瓦片](lod-storage.md)已接入正式游戏，按来源版本和距离逐级复用，未知区域仍由算法采样 | 现阶段使用原有瓦片网格，跨区块网格简化仍在[实验阶段](lod-storage.md#网格对照实验) |
 | 地形生成 | [生成库](mc-terrain.md)按地貌归集精细与简化规则，水域先塑形再填水 | 粗格点漏采与摘要层数仍限制远景覆盖。回归范围见[提交台账](../agent-changes.md) |
 | 天空与云层 | [增强天空](cloud-system.md)绘制二维远云。已移除停用的近景云和云影 | 按固定机位复核天气与光照。云类分布见[候选方向](future.md#天气与云系) |
 | 自然地形 | 六个群系独立调参，已新增干草原与独立 `dry_grass` 方块材质。已删除群系专用纹理调色。新增 `--biome` / `MC_BIOME` 单群系调试参数与存档版本 3 | 验证干草原的画面与边界。[设计与资料](biomes.md) · [两轮实测](../history/refactor/results/biome-results.md) · [早期地貌](../history/refactor/results/terrain-history.md) |

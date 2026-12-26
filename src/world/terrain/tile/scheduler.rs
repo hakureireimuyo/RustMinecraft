@@ -68,6 +68,7 @@ struct ReadyKey {
 }
 
 pub(super) struct TileJob {
+    database: Option<crate::world::database::ReaderHandle>,
     token: TileToken,
     key: TileKey,
     source: Arc<TerrainSource>,
@@ -76,7 +77,7 @@ pub(super) struct TileJob {
 pub(super) struct TileResult {
     token: TileToken,
     key: TileKey,
-    summary: TileSummary,
+    summary: Result<TileSummary, String>,
 }
 
 impl TileJob {
@@ -84,7 +85,7 @@ impl TileJob {
         TileResult {
             token: self.token,
             key: self.key,
-            summary: self.source.tile_summary(self.key),
+            summary: super::saved_summary(&self.source, self.key, self.database.as_ref()),
         }
     }
 }
@@ -106,6 +107,10 @@ pub struct TileConvergence {
 }
 
 pub struct TileScheduler {
+    pub(in crate::world) database: Option<crate::world::database::ReaderHandle>,
+    pub(crate) storage_error: Option<String>,
+    refreshed: HashMap<TileKey, u64>,
+    stale: HashSet<TileKey>,
     source: Arc<TerrainSource>,
     identity: TileIdentity,
     limits: TileLimits,
@@ -140,6 +145,10 @@ impl TileScheduler {
         let (tx, rx) = mpsc::channel();
         Self {
             source,
+            database: None,
+            storage_error: None,
+            refreshed: HashMap::new(),
+            stale: HashSet::new(),
             identity,
             limits: TileLimits::default(),
             mode: BackendMode::Async,
@@ -212,7 +221,7 @@ impl TileScheduler {
     pub fn pending_count(&self) -> usize {
         self.requested
             .iter()
-            .filter(|key| !self.published.contains_key(key))
+            .filter(|key| !self.published.contains_key(key) || self.stale.contains(key))
             .count()
     }
 
@@ -289,7 +298,7 @@ impl TileScheduler {
         let mut unfinished: Vec<TileKey> = self
             .requested
             .iter()
-            .filter(|key| !self.published.contains_key(key))
+            .filter(|key| !self.published.contains_key(key) || self.stale.contains(key))
             .copied()
             .collect();
         unfinished.sort_unstable();
@@ -333,6 +342,35 @@ impl TileScheduler {
         self.invalidate_all();
     }
 
+    pub(crate) fn refreshed_since(&self, key: TileKey, revision: u64) -> bool {
+        self.refreshed.get(&key).is_some_and(|&r| r > revision)
+    }
+
+    pub(in crate::world) fn invalidate_chunk(&mut self, p: crate::world::ChunkPos) {
+        let (x, z) = p.origin();
+        // A sample on a shared edge belongs to both adjacent tiles.
+        for level in 0..=crate::lod::TILE_MAX_LEVEL {
+            let width = crate::lod::tile_width_blocks(level);
+            for tx in x.saturating_sub(1).div_euclid(width)..=x.div_euclid(width) {
+                for tz in z.saturating_sub(1).div_euclid(width)..=z.div_euclid(width) {
+                    let key = TileKey::new(level, tx, tz);
+                    let stale = self.published.contains_key(&key);
+                    if stale {
+                        self.stale.insert(key);
+                    }
+                    let active = self.active.remove(&key);
+                    if stale || active.is_some() {
+                        self.needs_reconcile = self.config.is_some();
+                        self.selection_revision = self.selection_revision.wrapping_add(1);
+                    }
+                    if let Some(job) = active {
+                        self.retiring.insert(job.token.task_id, job.reserved_bytes);
+                    }
+                }
+            }
+        }
+    }
+
     pub fn invalidate_all(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
         self.requested.clear();
@@ -348,6 +386,8 @@ impl TileScheduler {
             }
         }
         self.published.clear();
+        self.refreshed.clear();
+        self.stale.clear();
         self.published_count = 0;
         self.revision = self.revision.wrapping_add(1);
         self.selection_revision = self.selection_revision.wrapping_add(1);
@@ -393,12 +433,14 @@ impl TileScheduler {
             }
         }
         for key in &desired {
-            if !self.published.contains_key(key) {
+            if !self.published.contains_key(key) || self.stale.contains(key) {
                 self.requested.insert(*key);
             }
         }
         self.requested.retain(|key| desired.contains(key));
         self.published.retain(|key, _| desired.contains(key));
+        self.stale.retain(|key| desired.contains(key));
+        self.refreshed.retain(|key, _| desired.contains(key));
 
         self.ready.clear();
         self.queued.clear();
@@ -406,7 +448,10 @@ impl TileScheduler {
             .requested
             .iter()
             .copied()
-            .filter(|key| !self.published.contains_key(key) && !self.active.contains_key(key))
+            .filter(|key| {
+                (!self.published.contains_key(key) || self.stale.contains(key))
+                    && !self.active.contains_key(key)
+            })
             .collect();
         for key in missing {
             self.queue_ready(key);
@@ -416,7 +461,7 @@ impl TileScheduler {
     }
 
     fn queue_ready(&mut self, key: TileKey) {
-        if self.published.contains_key(&key)
+        if (self.published.contains_key(&key) && !self.stale.contains(&key))
             || self.active.contains_key(&key)
             || !self.queued.insert(key)
         {
@@ -492,7 +537,7 @@ impl TileScheduler {
             let Reverse(entry) = self.ready.pop()?;
             self.queued.remove(&entry.key);
             if !self.requested.contains(&entry.key)
-                || self.published.contains_key(&entry.key)
+                || (self.published.contains_key(&entry.key) && !self.stale.contains(&entry.key))
                 || self.active.contains_key(&entry.key)
             {
                 continue;
@@ -534,7 +579,19 @@ impl TileScheduler {
                 self.dropped_stale += 1;
                 continue;
             }
-            self.published.insert(result.key, result.summary);
+            let summary = match result.summary {
+                Ok(summary) => summary,
+                Err(error) => {
+                    self.storage_error = Some(format!("读取远景 {:?} 失败: {error}", result.key));
+                    continue;
+                }
+            };
+            if self.stale.remove(&result.key) {
+                self.needs_reconcile = true;
+            }
+            self.published.insert(result.key, summary);
+            self.refreshed
+                .insert(result.key, self.revision.wrapping_add(1));
             self.published_count += 1;
             self.revision = self.revision.wrapping_add(1);
             if self.selection_may_change(result.key) {
@@ -583,6 +640,7 @@ impl TileScheduler {
                 token,
                 key,
                 source: self.source.clone(),
+                database: self.database.clone(),
             };
             if self.mode == BackendMode::Manual {
                 self.manual_jobs.push_back(job);

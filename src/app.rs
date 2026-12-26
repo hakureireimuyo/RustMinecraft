@@ -198,7 +198,7 @@ struct SessionState {
     resume_elapsed: Option<f32>,
 }
 
-fn prepare_session(launch: &Launch, settings: &mut Settings) -> SessionState {
+fn prepare_session(launch: &Launch, settings: &mut Settings) -> Result<SessionState, String> {
     let kind = launch.map.clone().unwrap_or(if settings.generation_lod {
         MapKind::GenerationLod
     } else {
@@ -212,21 +212,11 @@ fn prepare_session(launch: &Launch, settings: &mut Settings) -> SessionState {
         LaunchMode::Play => None,
         LaunchMode::Preview(profile) => Some(*profile),
     };
-    let save_name = if preview.is_none() {
+    let mut save_name = if preview.is_none() {
         launch.world.clone()
     } else {
         None
     };
-    let resume_elapsed =
-        save_name
-            .as_ref()
-            .and_then(|name| match crate::world::state::WorldState::load(name) {
-                Ok(state) => state.map(|state| state.elapsed_seconds),
-                Err(error) => {
-                    log::warn!("忽略不可用的游戏时间存档: {error}");
-                    None
-                }
-            });
     // 显式种子优先；预览没给种子时随机，游戏模式沿用固定种子。
     let seed = launch
         .seed
@@ -250,25 +240,29 @@ fn prepare_session(launch: &Launch, settings: &mut Settings) -> SessionState {
         BiomeOverride::Clear => terrain_config = terrain_config.with_biome(None),
         BiomeOverride::Force(biome) => terrain_config = terrain_config.with_biome(Some(biome)),
     }
-    let world = if let Some(profile) = preview {
-        World::preview(terrain_config, kind.clone(), profile)
-    } else if let Some(name) = &launch.world {
-        match kind.algorithm().map(|algorithm| {
-            let key = crate::world::CacheKey::from_terrain(&terrain_config, algorithm);
-            crate::world::ChunkStore::open(name, key)
-        }) {
-            Some(Ok(store)) => World::with_store(terrain_config, kind.clone(), store),
-            Some(Err(err)) => {
-                log::warn!("地形缓存不可用，改为每次重新生成: {err}");
-                World::with_map(terrain_config, kind.clone())
-            }
-            None => World::with_map(terrain_config, kind.clone()),
+    if let Some(name) = &save_name {
+        let spec = WorldSpec::load(name)?;
+        if spec.seed != Some(seed)
+            || spec.height != launch.height
+            || spec.biome != terrain_config.biome
+            || spec.map_kind()?.name() != kind.name()
+        {
+            log::warn!("本次生成参数覆盖了 {name} 的定义，使用临时世界，进度不会写回");
+            save_name = None;
         }
+    }
+    let (world, resume_elapsed) = if let Some(profile) = preview {
+        (World::preview(terrain_config, kind.clone(), profile), None)
+    } else if let Some(name) = &save_name {
+        let (world, elapsed) =
+            World::open_saved(&WorldSpec::dir(name)?, terrain_config, kind.clone())
+                .map_err(|error| format!("打开世界 {name} 失败: {error}"))?;
+        (world, Some(elapsed))
     } else {
-        World::with_map(terrain_config, kind.clone())
+        (World::with_map(terrain_config, kind.clone()), None)
     };
     let camera = initial_camera(&kind, preview, &world);
-    SessionState {
+    Ok(SessionState {
         world,
         camera,
         movement: preview.is_none().then_some(Movement::Free),
@@ -280,7 +274,7 @@ fn prepare_session(launch: &Launch, settings: &mut Settings) -> SessionState {
         map_kind: kind,
         save_name,
         resume_elapsed,
-    }
+    })
 }
 
 fn launch_for_world(name: String, mut spec: WorldSpec) -> Result<Launch, String> {
@@ -410,12 +404,15 @@ impl App {
                 "UNKNOWN"
             })
             .to_ascii_uppercase();
-        let show_frontend = launch.entry == Entry::Frontend;
-        let session = prepare_session(&launch, &mut settings);
+        let mut frontend = (launch.entry == Entry::Frontend).then(Frontend::new);
+        let session = prepare_session(&launch, &mut settings).unwrap_or_else(|error| {
+            log::error!("{error}");
+            frontend.get_or_insert_with(Frontend::new).set_error(error);
+            prepare_session(&Launch::default(), &mut settings).expect("标题页无需存档")
+        });
         let natural = session.map_kind.scene().is_none();
         let preview_is_some = session.preview.is_some();
-        let frontend = show_frontend.then(Frontend::new);
-        let loading = (!show_frontend && !preview_is_some).then(|| {
+        let loading = (frontend.is_none() && !preview_is_some).then(|| {
             LoadingState::new(
                 launch
                     .world
@@ -508,7 +505,16 @@ impl App {
     /// 用一份完整的启动意图替换当前世界会话，并立即进入游戏。
     fn enter_world(&mut self, launch: Launch) {
         self.persist_time();
-        let session = prepare_session(&launch, &mut self.settings);
+        let session = match prepare_session(&launch, &mut self.settings) {
+            Ok(session) => session,
+            Err(error) => {
+                log::error!("{error}");
+                if let Some(frontend) = &mut self.frontend {
+                    frontend.set_error(error);
+                }
+                return;
+            }
+        };
         let show_debug = session.map_kind.scene().is_none() || session.preview.is_none();
         let loading = session.preview.is_none().then(|| {
             LoadingState::new(
@@ -572,7 +578,7 @@ impl App {
         let state = crate::world::state::WorldState {
             elapsed_seconds: renderer.elapsed_time(),
         };
-        if let Err(error) = state.save(name) {
+        if let Err(error) = self.world.save_progress(state) {
             log::warn!("保存游戏时间失败（{name}）: {error}");
         }
         self.last_time_save = Instant::now();
@@ -588,7 +594,7 @@ impl App {
         self.metrics = None;
         let mut placeholder = Launch::default();
         placeholder.entry = Entry::Frontend;
-        let session = prepare_session(&placeholder, &mut self.settings);
+        let session = prepare_session(&placeholder, &mut self.settings).expect("标题页无需存档");
         self.world = session.world;
         self.camera = session.camera;
         self.movement = session.movement;
@@ -873,6 +879,18 @@ impl App {
         );
         let status = match command {
             Command::Help => crate::command::HELP.into(),
+            Command::SetBlock(point, id) => match self.world.set_block(point, id) {
+                Ok(true) => "BLOCK SAVED".into(),
+                Ok(false) => "BLOCK UNCHANGED".into(),
+                Err(error) => {
+                    log::warn!("方块写入失败: {error}");
+                    if error.to_string().is_ascii() {
+                        error.to_string()
+                    } else {
+                        "BLOCK WRITE FAILED - SEE LOG".into()
+                    }
+                }
+            },
             Command::TimeSet(seconds) => {
                 renderer.set_time(seconds);
                 time_status(renderer)
@@ -1537,6 +1555,20 @@ impl ApplicationHandler for App {
                 } else {
                     Vec::new()
                 };
+                if let Some(error) = self
+                    .world
+                    .storage_error
+                    .take()
+                    .or_else(|| self.world.tile_scheduler_mut().storage_error.take())
+                {
+                    log::error!("{error}");
+                    self.save_name = None; // Avoid autosaving into a failed session.
+                    self.return_to_title();
+                    if let Some(frontend) = &mut self.frontend {
+                        frontend.set_error(error);
+                    }
+                    return;
+                }
                 let stream_ms = stream_start.elapsed().as_secs_f32() * 1000.0;
                 if !preview && !self.free.active() && !loading_active {
                     let visibility = self.graphics.as_ref().map_or(f32::INFINITY, |g| {
@@ -1998,6 +2030,15 @@ mod tests {
         assert_eq!(app.world.height(), 512);
         assert_eq!(app.terrain_config.seed, 4242);
         assert_eq!(WorldSpec::load(&name).unwrap(), spec);
+        let dir = WorldSpec::dir(&name).unwrap();
+        assert!(dir.join("world.sqlite").is_file());
+        assert!(WorldSpec::delete(&name).is_err());
+        let mut changed = spec.clone();
+        changed.seed = Some(42);
+        assert!(changed.save(&name, true).is_err());
+        let override_launch = launch_for_world(name.clone(), changed).unwrap();
+        let temporary = prepare_session(&override_launch, &mut app.settings).unwrap();
+        assert!(temporary.save_name.is_none());
 
         app.return_to_title();
         assert!(app.frontend.is_some(), "保存并返回后回到标题页");

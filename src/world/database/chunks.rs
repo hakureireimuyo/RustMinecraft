@@ -178,6 +178,7 @@ pub(super) fn write(
 
 // Rebuild derived indices from validated sections, one chunk at a time. The caller
 // pins the source snapshot and rolls back all destination changes on any error.
+#[cfg(test)]
 pub(super) fn restore(
     source: &Connection,
     snapshot: &Header,

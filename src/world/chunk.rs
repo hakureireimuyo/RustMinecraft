@@ -1,4 +1,4 @@
-//! 完整区块：精确列是近景真值，体素立方块是可回收的查询加速数据。
+//! 完整区块：命名世界以体素段存档，精确列供网格和地表查询共享。
 //!
 //! `Uniform(BlockId)` 不分配堆内存，空层只记录在已知/非空位图里；
 //! `Dense(Box<[BlockId]>)` 只用于真正需要物化的非均匀区段。
@@ -411,14 +411,16 @@ impl SectionColumn {
 
 #[derive(Clone)]
 pub struct Chunk {
-    surface: SurfaceChunk,
+    surface: std::sync::Arc<SurfaceChunk>,
     sections: SectionColumn,
 }
 
 impl Chunk {
-    #[cfg(test)]
     pub(super) fn from_voxels(surface: SurfaceChunk, sections: SectionColumn) -> Self {
-        Self { surface, sections }
+        Self {
+            surface: surface.into(),
+            sections,
+        }
     }
 
     pub(super) fn from_surface(surface: SurfaceChunk, height: usize) -> Self {
@@ -444,7 +446,10 @@ impl Chunk {
                 sections.set_known(layer, false).expect("层号有效");
             }
         }
-        Self { surface, sections }
+        Self {
+            surface: surface.into(),
+            sections,
+        }
     }
 
     /// 近景工作集使用的完整区块：已知非空层立即物化，空层与均匀层仍不分配稠密数组。
@@ -543,6 +548,10 @@ impl Chunk {
 
     pub fn sections(&self) -> &SectionColumn {
         &self.sections
+    }
+
+    pub(super) fn shared_surface(&self) -> std::sync::Arc<SurfaceChunk> {
+        self.surface.clone()
     }
 
     pub(super) fn surface(&self) -> &SurfaceChunk {

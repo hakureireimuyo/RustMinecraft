@@ -141,6 +141,17 @@ pub struct ChunkStore {
 }
 
 impl ChunkStore {
+    /// Named games only consume an existing bake after an authoritative miss.
+    pub(super) fn baked(dir: &Path, key: CacheKey) -> Option<Self> {
+        let dir = dir.join(key.directory_name());
+        let regions = dir.join(REGION_DIR);
+        (regions.is_dir() && read_meta(&dir.join(META_FILE)).as_ref() == Some(&key)).then(|| Self {
+            regions,
+            key,
+            open: Mutex::new(HashMap::new()),
+        })
+    }
+
     /// 打开（或创建）某个缓存身份的目录。
     pub fn open(name: &str, key: CacheKey) -> Result<Self, String> {
         let dir = key_dir(name, &key)?;

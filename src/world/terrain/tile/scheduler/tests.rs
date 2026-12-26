@@ -238,3 +238,42 @@ fn repeated_view_jumps_keep_queues_reservations_and_cache_bounded() {
     assert_eq!(scheduler.reserved_bytes(), 0);
     assert_eq!(scheduler.active_count(), 0);
 }
+
+#[test]
+fn changed_chunk_keeps_coverage_and_rejects_late_tiles() {
+    let mut scheduler = TileScheduler::new(source(42), identity(42));
+    scheduler.use_manual();
+    scheduler.advance_view(config([0.0, 64.0, 0.0], 64.0), deadline());
+    let job = scheduler.take_manual_job().unwrap();
+    let key = job.key;
+    let [x, z] = key.origin();
+    let pos = crate::world::ChunkPos::from_block(x, z);
+    scheduler.deliver_manual_result(execute_result(job));
+    scheduler.drain_results(1);
+    let revision = scheduler.revision();
+    scheduler.invalidate_chunk(pos);
+    assert!(scheduler.published(key).is_some());
+    scheduler.reconcile();
+    scheduler.set_limits(TileLimits {
+        max_tasks_per_frame: 128,
+        max_in_flight: 128,
+        ..TileLimits::default()
+    });
+    scheduler.dispatch(deadline());
+    let replacement = std::iter::from_fn(|| scheduler.take_manual_job())
+        .find(|job| job.key == key)
+        .unwrap();
+    scheduler.invalidate_chunk(pos);
+    scheduler.deliver_manual_result(execute_result(replacement));
+    scheduler.drain_results(1);
+    assert_eq!(scheduler.revision(), revision);
+    assert_eq!(scheduler.dropped_stale(), 1);
+    scheduler.advance(deadline());
+    let latest = std::iter::from_fn(|| scheduler.take_manual_job())
+        .find(|job| job.key == key)
+        .unwrap();
+    scheduler.deliver_manual_result(execute_result(latest));
+    scheduler.drain_results(1);
+    assert!(scheduler.refreshed_since(key, revision));
+    assert!(!scheduler.stale.contains(&key));
+}

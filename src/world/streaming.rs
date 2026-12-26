@@ -1,7 +1,7 @@
 //! 流式加载：增量需求集合、优先级调度、有界 I/O 队列和异步生成结果发布。
 //!
 //! 同步 `stream` 与预览/预生成仍可一次等待结果；游戏循环和离屏 capture 使用
-//! `advance_stream`，每帧只派发/收取有限数量，不在主线程同步读盘或等待整个批次。
+//! `advance_stream`，每帧只派发/收取有限数量，命名世界在发布新块前按批提交。
 
 use rayon::prelude::*;
 use std::cmp::{Ordering, Reverse};
@@ -132,22 +132,49 @@ impl PartialOrd for ReadyEntry {
 pub(super) struct ComputeJob {
     token: TaskToken,
     terrain: Arc<TerrainSource>,
-    height: usize,
+    database: Option<super::database::ReaderHandle>,
+    baked: Option<Arc<ChunkStore>>,
     cached_step: Option<ColumnStep>,
 }
 
 impl ComputeJob {
     fn execute(self) -> ComputeResult {
         let pos = self.token.pos;
-        let slot = match self.token.target {
-            GenerationTarget::Full => ChunkSlot::Full(Box::new(self.terrain.generate_chunk(pos))),
-            GenerationTarget::Surface(step) => {
-                ChunkSlot::Surface(Box::new(self.terrain.generate_far_surface(pos, step)))
-            }
-        };
+        let stored = self
+            .database
+            .as_ref()
+            .map(|db| db.load(pos, self.token.target))
+            .transpose()
+            .map(Option::flatten)
+            .map_err(|e| e.to_string());
+        let generated = self.database.is_some()
+            && self.token.target == GenerationTarget::Full
+            && matches!(stored, Ok(None));
+        let slot = stored.map(|existing| {
+            existing
+                .or_else(|| {
+                    let store = self.baked.as_ref()?;
+                    let surface = store.load(pos).ok()??;
+                    if let GenerationTarget::Surface(step) = self.token.target
+                        && surface.step() != step
+                    {
+                        return None;
+                    }
+                    slot_for(surface, self.token.target, store.key().height())
+                })
+                .unwrap_or_else(|| match self.token.target {
+                    GenerationTarget::Full => {
+                        ChunkSlot::Full(Box::new(self.terrain.generate_chunk(pos)))
+                    }
+                    GenerationTarget::Surface(step) => {
+                        ChunkSlot::Surface(Box::new(self.terrain.generate_far_surface(pos, step)))
+                    }
+                })
+        });
         ComputeResult {
             token: self.token,
             slot,
+            generated,
             cached_step: self.cached_step,
         }
     }
@@ -155,7 +182,8 @@ impl ComputeJob {
 
 pub(super) struct ComputeResult {
     token: TaskToken,
-    slot: ChunkSlot,
+    slot: Result<ChunkSlot, String>,
+    generated: bool,
     cached_step: Option<ColumnStep>,
 }
 
@@ -397,11 +425,37 @@ fn interval_difference(a: (i64, i64), b: Option<(i64, i64)>, mut visit: impl FnM
 impl World {
     fn chunk_satisfies(&self, pos: ChunkPos, target: GenerationTarget) -> bool {
         match (self.chunks.get(&pos), target) {
+            (Some(ChunkSlot::Full(_)), GenerationTarget::Surface(_)) if self.database.is_some() => {
+                false
+            }
             (Some(ChunkSlot::Full(_)), _) => true,
             (Some(ChunkSlot::Surface(surface)), GenerationTarget::Surface(step)) => {
-                surface.step() as u8 <= step as u8
+                surface.step() == step
+                    || (self.database.is_none() && surface.step() as u8 <= step as u8)
             }
             (Some(ChunkSlot::Surface(_)), GenerationTarget::Full) | (None, _) => false,
+        }
+    }
+
+    // A coarse parent covering the near field must not force every coarser page to build.
+    pub(super) fn limit_tile_step(
+        pos: ChunkPos,
+        center: ChunkPos,
+        detail: i32,
+        load: i32,
+        approximate: bool,
+        requested: ColumnStep,
+    ) -> ColumnStep {
+        let dx = i64::from(pos.x) - i64::from(center.x);
+        let dz = i64::from(pos.z) - i64::from(center.z);
+        if dx * dx + dz * dz > outer_limit_sq(load) {
+            return requested;
+        }
+        let layout = LodLayout::from_block_radii(detail, load);
+        match Self::target_for(pos, center, detail, &layout, approximate) {
+            GenerationTarget::Full => ColumnStep::Exact,
+            GenerationTarget::Surface(step) if (step as u8) < requested as u8 => step,
+            _ => requested,
         }
     }
 
@@ -626,7 +680,74 @@ impl World {
         }
     }
 
-    fn update_demand_set(
+    /// System requests join the player demand on the next stream update.
+    pub fn set_active_chunks(&mut self, requested: impl IntoIterator<Item = ChunkPos>) {
+        let requested = requested.into_iter().collect();
+        if self.pinned != requested {
+            self.pinned = requested;
+            self.invalidate_stream();
+        }
+    }
+
+    fn update_demand_set(&mut self, center: ChunkPos, detail: i32, load: i32) {
+        if self.stream.center == Some(center)
+            && self.stream.detail_blocks == detail
+            && self.stream.load_blocks == load
+            && self.stream.approximate_far == self.terrain.approximate_far()
+        {
+            return;
+        }
+        self.update_player_demand(center, detail, load);
+        if self.database.is_none() && self.pinned.is_empty() {
+            return;
+        }
+        let layout = LodLayout::from_block_radii(detail, load);
+        let mut changes = Vec::new();
+        for (&pos, demand) in &self.stream.demands {
+            if self.pinned.contains(&pos) {
+                continue;
+            }
+            let target =
+                Self::target_for(pos, center, detail, &layout, self.stream.approximate_far);
+            if demand.target != target {
+                changes.push((pos, target));
+            }
+        }
+        for &pos in &self.pinned {
+            if !self
+                .stream
+                .demands
+                .get(&pos)
+                .is_some_and(|d| d.target == GenerationTarget::Full)
+            {
+                changes.push((pos, GenerationTarget::Full));
+            }
+        }
+        for (pos, target) in changes {
+            self.remove_demand_at(pos, false);
+            self.add_demand_at(pos, target);
+        }
+        if let Some(db) = &self.database {
+            let active = self
+                .stream
+                .demands
+                .iter()
+                .filter_map(|(&p, d)| (d.target == GenerationTarget::Full).then_some(p))
+                .collect();
+            for (p, changed) in
+                db.update_active(active, (center, detail, load, self.stream.approximate_far))
+            {
+                if changed {
+                    self.tiles.invalidate_chunk(p);
+                }
+                if !self.stream.demands.contains_key(&p) {
+                    self.remove_slot(p);
+                }
+            }
+        }
+    }
+
+    fn update_player_demand(
         &mut self,
         center: ChunkPos,
         detail_radius_blocks: i32,
@@ -746,7 +867,8 @@ impl World {
         let job = ComputeJob {
             token,
             terrain: self.terrain.clone(),
-            height: self.height,
+            database: self.database.as_ref().map(|db| db.reader()),
+            baked: self.database.as_ref().and_then(|db| db.baked.clone()),
             cached_step,
         };
         if self.stream.mode == BackendMode::Manual {
@@ -860,10 +982,11 @@ impl World {
                 pos,
                 target,
             };
-            let needs_refine_notice = matches!(
-                self.chunks.get(&pos),
-                Some(ChunkSlot::Surface(surface)) if !surface_satisfies(surface, target)
-            );
+            let needs_refine_notice = (self.database.is_some() && self.chunks.contains_key(&pos))
+                || matches!(
+                    self.chunks.get(&pos),
+                    Some(ChunkSlot::Surface(surface)) if !surface_satisfies(surface, target)
+                );
             let cached_step = match self.chunks.get(&pos) {
                 Some(ChunkSlot::Surface(surface)) => Some(surface.step()),
                 _ => None,
@@ -947,6 +1070,7 @@ impl World {
     }
 
     fn drain_completions(&mut self, refined: &mut Vec<ChunkPos>, limit: usize) {
+        let mut fresh = Vec::new();
         let mut processed = 0usize;
         while processed < limit {
             if let Some(outcome) = self.next_io_outcome() {
@@ -955,11 +1079,34 @@ impl World {
                 continue;
             }
             if let Some(result) = self.next_compute_result() {
-                self.handle_compute_result(result, refined);
+                if result.generated && self.current_compute(result.token) {
+                    fresh.push(result);
+                } else {
+                    self.handle_compute_result(result, refined);
+                }
                 processed += 1;
                 continue;
             }
             break;
+        }
+        if !fresh.is_empty() {
+            // Validate cancellation before creating any authoritative records.
+            let batch: Vec<_> = fresh
+                .iter()
+                .map(|r| {
+                    let Ok(ChunkSlot::Full(chunk)) = &r.slot else {
+                        unreachable!()
+                    };
+                    (r.token.pos, chunk.as_ref())
+                })
+                .collect();
+            let saved = self.database.as_ref().unwrap().publish(&batch);
+            for mut result in fresh {
+                if let Err(e) = &saved {
+                    result.slot = Err(e.to_string());
+                }
+                self.handle_compute_result(result, refined);
+            }
         }
     }
 
@@ -1052,24 +1199,39 @@ impl World {
         }
     }
 
+    fn current_compute(&self, token: TaskToken) -> bool {
+        token.world_generation == self.stream.world_generation
+            && self
+                .stream
+                .active
+                .get(&token.pos)
+                .is_some_and(|active| active.token == token && active.stage == TaskStage::Computing)
+    }
+
     fn handle_compute_result(&mut self, result: ComputeResult, refined: &mut Vec<ChunkPos>) {
         let token = result.token;
-        let valid = token.world_generation == self.stream.world_generation
-            && self.stream.active.get(&token.pos).is_some_and(|active| {
-                active.token == token && active.stage == TaskStage::Computing
-            });
-        if !valid {
+        if !self.current_compute(token) {
             self.discard_stale_result(token);
             return;
         }
+        let slot = match result.slot {
+            Ok(slot) => slot,
+            Err(error) => {
+                self.remove_demand_at(token.pos, false);
+                self.discard_stale_result(token);
+                self.stream.io_errors += 1;
+                self.storage_error = Some(format!("区块 {:?} 读写失败: {error}", token.pos));
+                return;
+            }
+        };
         let cached_step = result.cached_step;
         let surface_for_save = self.store.as_ref().and_then(|_| {
-            let surface = result.slot.surface();
+            let surface = slot.surface();
             let keep = cached_step.map_or(true, |step| surface.step() as u8 <= step as u8);
             keep.then(|| surface.clone())
         });
         let pos = token.pos;
-        self.finish_task(token, result.slot, refined);
+        self.finish_task(token, slot, refined);
         if let Some(surface) = surface_for_save {
             self.enqueue_save(pos, surface);
         }
@@ -1124,7 +1286,7 @@ impl World {
         deadline: Instant,
     ) -> Vec<ChunkPos> {
         self.update_demand_set(center, detail_radius_blocks, load_radius_blocks);
-        let mut refined = Vec::new();
+        let mut refined = std::mem::take(&mut self.edited);
         let apply_limit = self.stream.limits.max_apply_per_frame;
         self.drain_completions(&mut refined, apply_limit);
         let _ = self.dispatch_tasks(budget_full, budget_surface, deadline);
@@ -1169,7 +1331,7 @@ impl World {
         deadline: Instant,
     ) -> Vec<ChunkPos> {
         self.update_demand_set(center, detail_radius_blocks, load_radius_blocks);
-        let mut refined = Vec::new();
+        let mut refined = std::mem::take(&mut self.edited);
         if self.stream.mode == BackendMode::Manual {
             self.drain_completions(&mut refined, usize::MAX);
             let _ = self.dispatch_tasks(budget_full, budget_surface, deadline);
@@ -1234,6 +1396,9 @@ impl World {
         match slot.kind() {
             ChunkKind::Full => self.full_count += 1,
             ChunkKind::Surface => self.surface_count += 1,
+        }
+        if let (Some(db), ChunkSlot::Full(chunk)) = (&self.database, &slot) {
+            db.share(pos, chunk);
         }
         self.chunks.insert(pos, slot);
         if self.stream.published.len() == 1024 {
@@ -1408,7 +1573,7 @@ impl World {
             let d2_blocks = (dx * dx + dz * dz)
                 .checked_mul(page * page)
                 .expect("卸载半径平方溢出");
-            let keep = d2_blocks <= r2;
+            let keep = self.pinned.contains(pos) || d2_blocks <= r2;
             if !keep {
                 match slot.kind() {
                     ChunkKind::Full => removed_full += 1,

@@ -1,7 +1,4 @@
-//! 存档的可变运行状态：`worlds/<名字>/state.bin`。
-//!
-//! 世界文件只记录生成参数，地形缓存是可重建的派生数据；已经流逝的游戏时间属于玩家进度，
-//! 单独保存在存档目录里。布局为小端定长头：
+//! 世界库 progress 字段的版本化二进制记录。
 //!
 //! ```text
 //! 0..4   魔数 "MCST"
@@ -9,15 +6,10 @@
 //! 6..10  累计游戏时间 f32 秒（从创世起连续累加，不按昼夜周期回绕）
 //! ```
 
-use std::io::ErrorKind;
-use std::path::PathBuf;
-
 use super::binary::{Reader, Writer};
-use super::spec::WorldSpec;
 
 const MAGIC: &[u8; 4] = b"MCST";
 const VERSION: u16 = 1;
-const FILE_NAME: &str = "state.bin";
 const BYTE_LEN: usize = 10;
 const MAX_ELAPSED_SECONDS: f32 = 1.0e9;
 
@@ -34,10 +26,6 @@ impl Default for WorldState {
 }
 
 impl WorldState {
-    pub fn path(name: &str) -> Result<PathBuf, String> {
-        Ok(WorldSpec::dir(name)?.join(FILE_NAME))
-    }
-
     pub fn to_bytes(self) -> Result<Vec<u8>, String> {
         if !self.elapsed_seconds.is_finite()
             || self.elapsed_seconds < 0.0
@@ -59,9 +47,7 @@ impl WorldState {
         }
         let version = reader.u16()?;
         if version != VERSION {
-            return Err(format!(
-                "不支持的运行状态版本: {version}（当前 {VERSION}）；请删除旧的状态文件后重新进入世界"
-            ));
+            return Err(format!("不支持的运行状态版本: {version}（当前 {VERSION}）"));
         }
         let elapsed_seconds = reader.f32()?;
         reader.finish()?;
@@ -72,30 +58,6 @@ impl WorldState {
             return Err(format!("非法游戏时间: {elapsed_seconds}"));
         }
         Ok(Self { elapsed_seconds })
-    }
-
-    /// 读取存档时间；尚未写入过状态的新世界返回 `None`。损坏或未知版本必须显式报错。
-    pub fn load(name: &str) -> Result<Option<Self>, String> {
-        let path = Self::path(name)?;
-        let bytes = match std::fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(err) => return Err(format!("{}: {err}", path.display())),
-        };
-        Self::from_bytes(&bytes)
-            .map(Some)
-            .map_err(|err| format!("{}: {err}", path.display()))
-    }
-
-    /// 同目录临时文件写完再替换，避免退出时留下半截状态。
-    pub fn save(self, name: &str) -> Result<(), String> {
-        let path = Self::path(name)?;
-        let dir = path.parent().ok_or_else(|| format!("{} 没有父目录", path.display()))?;
-        std::fs::create_dir_all(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
-        let bytes = self.to_bytes()?;
-        let temp = dir.join(format!("{FILE_NAME}.{}.tmp", std::process::id()));
-        std::fs::write(&temp, bytes).map_err(|err| format!("{}: {err}", temp.display()))?;
-        std::fs::rename(&temp, &path).map_err(|err| format!("{}: {err}", path.display()))
     }
 }
 
@@ -123,19 +85,5 @@ mod tests {
         for bad in [f32::NAN, f32::INFINITY, -1.0, MAX_ELAPSED_SECONDS * 2.0] {
             assert!(WorldState { elapsed_seconds: bad }.to_bytes().is_err());
         }
-    }
-
-    #[test]
-    fn state_file_is_isolated_per_world_and_removed_with_world_data() {
-        let name = format!("state-test-{}", std::process::id());
-        let dir = WorldSpec::dir(&name).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(WorldState::load(&name).unwrap(), None);
-        let state = WorldState { elapsed_seconds: 12_345.75 };
-        state.save(&name).unwrap();
-        assert_eq!(WorldState::load(&name).unwrap(), Some(state));
-        state.save(&name).unwrap();
-        assert_eq!(WorldState::from_bytes(&std::fs::read(WorldState::path(&name).unwrap()).unwrap()).unwrap(), state);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

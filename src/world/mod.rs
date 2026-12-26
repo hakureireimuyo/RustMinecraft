@@ -27,7 +27,6 @@
 
 mod bake;
 mod binary;
-#[cfg(test)]
 mod database;
 pub mod block;
 pub mod chunk;
@@ -176,6 +175,10 @@ pub struct World {
     height: usize,
     /// 地形缓存；预览、导出和匿名的临时世界没有。
     store: Option<Arc<ChunkStore>>,
+    database: Option<database::Runtime>,
+    pub(crate) storage_error: Option<String>,
+    edited: Vec<ChunkPos>,
+    pinned: std::collections::HashSet<ChunkPos>,
     memory_bytes: usize,
     stream: StreamState,
     tiles: TileScheduler,
@@ -243,6 +246,10 @@ impl World {
             terrain,
             height,
             store: None,
+            database: None,
+            storage_error: None,
+            edited: Vec::new(),
+            pinned: Default::default(),
             memory_bytes: 0,
             stream: StreamState::new(),
             tiles,
@@ -299,8 +306,11 @@ impl World {
         self.height
     }
 
-    pub fn tile_summary(&self, key: terrain::tile::TileKey) -> terrain::tile::TileSummary {
-        self.terrain.tile_summary(key)
+    pub fn tile_summary(
+        &self,
+        key: terrain::tile::TileKey,
+    ) -> Result<terrain::tile::TileSummary, String> {
+        terrain::tile::saved_summary(&self.terrain, key, self.tiles.database.as_ref())
     }
 
     pub fn slot(&self, pos: ChunkPos) -> Option<&ChunkSlot> {

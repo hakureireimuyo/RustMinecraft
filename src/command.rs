@@ -4,11 +4,12 @@
 
 use crate::render::{DAY_CYCLE_SECONDS, time_at_elevation};
 
-pub const HELP: &str = "/TIME SET <DAY|NOON|SUNSET|NIGHT|MIDNIGHT|SUNRISE|SECONDS>\n/TIME ADD <SECONDS>\n/TIME FREEZE [ON|OFF]\n/TIME QUERY";
+pub const HELP: &str = "/TIME SET <DAY|NOON|SUNSET|NIGHT|MIDNIGHT|SUNRISE|SECONDS>\n/TIME ADD <SECONDS>\n/TIME FREEZE [ON|OFF]\n/TIME QUERY\n/SETBLOCK X Y Z BLOCK";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Command {
     Help,
+    SetBlock([i32; 3], crate::world::block::BlockId),
     TimeSet(f32),
     TimeAdd(f32),
     TimeFreeze(bool),
@@ -24,6 +25,15 @@ pub fn parse(input: &str) -> Result<Command, String> {
     match name.to_ascii_lowercase().as_str() {
         "help" => Ok(Command::Help),
         "time" => parse_time(&parts[1..]),
+        "setblock" => {
+            let [_, x, y, z, block] = parts.as_slice() else {
+                return Err("USAGE: /SETBLOCK X Y Z BLOCK".into());
+            };
+            let coord = |s: &str| s.parse::<i32>().map_err(|_| "INVALID COORDINATE");
+            let id = crate::world::block::id_named(&block.to_ascii_lowercase())
+                .ok_or("UNKNOWN BLOCK")?;
+            Ok(Command::SetBlock([coord(x)?, coord(y)?, coord(z)?], id))
+        }
         other => Err(format!("UNKNOWN COMMAND: {}", other.to_ascii_uppercase())),
     }
 }
@@ -83,6 +93,16 @@ pub fn time_value(text: &str) -> Result<f32, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_absolute_block_edit() {
+        assert_eq!(
+            parse("/setblock -1 20 3 STONE"),
+            Ok(Command::SetBlock([-1, 20, 3], crate::world::block::STONE))
+        );
+        assert!(parse("/setblock 1 2 3 missing").is_err());
+        assert!(parse("/setblock 1 2 3 air extra").is_err());
+    }
 
     #[test]
     fn parses_time_aliases_and_numeric_seconds() {

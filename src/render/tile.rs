@@ -244,7 +244,11 @@ impl super::Renderer {
                 && changed_keys
                     .iter()
                     .any(|&changed| tiles_touch(key, changed));
-            let needs_neighbor_check = !same_source
+            let refreshed = world
+                .tile_scheduler()
+                .refreshed_since(key, self.tile_revision);
+            let needs_neighbor_check = refreshed
+                || !same_source
                 || near_dirty
                 || topology_touches
                 || (deferred.contains(&key) && !scheduler_busy);
@@ -257,7 +261,9 @@ impl super::Renderer {
             }
             let neighbors = mesh::edge_neighbors(key, &leaf_set, &self.near_clusters);
             let summary = &summaries[&key];
-            let existing = same_source.then(|| previous.get(&key)).flatten();
+            let existing = (same_source && !refreshed)
+                .then(|| previous.get(&key))
+                .flatten();
             if let Some(existing) = existing
                 && !near_dirty
                 && existing.neighbors == neighbors

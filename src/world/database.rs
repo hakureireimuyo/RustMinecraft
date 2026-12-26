@@ -1,4 +1,4 @@
-//! World and voxel storage prototype. No game or CLI entry point writes this format yet.
+//! Named worlds own one locked session. Derived surfaces live in a separate database.
 use super::state::WorldState;
 use definition::Definition;
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
@@ -6,12 +6,17 @@ use std::{
     fs::{self, File},
     path::{Path, PathBuf},
 };
+#[cfg(test)]
 mod active;
+mod runtime;
+mod surfaces;
+pub(super) use runtime::{ReaderHandle, Runtime};
 mod chunks;
 mod section;
 mod voxels;
 use voxels::Voxels;
 mod definition;
+#[cfg(test)]
 mod tests;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const APP: i64 = 0x4d435744;
@@ -214,6 +219,7 @@ impl Session {
             Ok(())
         })
     }
+    #[cfg(test)]
     fn backup(&self, path: &Path) -> Result<()> {
         at(path, || {
             publish(path, |temp| {
@@ -225,6 +231,7 @@ impl Session {
             })
         })
     }
+    #[cfg(test)]
     fn restore(&mut self, source: &Path, before: &Path) -> Result<()> {
         let mut reader = Connection::open_with_flags(source, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let snapshot_tx = reader.transaction()?;

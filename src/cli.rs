@@ -24,7 +24,7 @@ const USAGE: &str = "\
   minecraft list                             列出 worlds/ 里的世界
   minecraft maps                             列出生成算法和可加载的固定地图
   minecraft roster [选项]                    同步游戏资源库方块名单（默认 assets/pbr/materials.sqlite）
-  minecraft delete <名字>                    删除世界文件
+  minecraft delete <名字>                    删除世界参数、体素、进度和缓存
   minecraft play [<名字>] [选项]             以游戏模式打开；省略名字表示临时世界
   minecraft preview [<名字>] [选项]          以预览模式打开；省略名字表示临时世界
   minecraft open <名字>                      按世界保存的默认模式打开
@@ -1167,6 +1167,12 @@ fn describe(name: &str, spec: &WorldSpec) -> Result<String, String> {
     let seed = spec
         .seed
         .map_or_else(|| "random".into(), |seed| seed.to_string());
+    let database = WorldSpec::dir(name)?.join("world.sqlite");
+    let storage = if database.is_file() {
+        database.display().to_string()
+    } else {
+        "尚未创建".into()
+    };
     let cache = if spec.map_kind()?.scene().is_some() {
         "固定地图，无需地形缓存".to_string()
     } else {
@@ -1183,7 +1189,7 @@ fn describe(name: &str, spec: &WorldSpec) -> Result<String, String> {
                 if ChunkStore::exists(name, &key) {
                     format!("已预生成（{}）", ChunkStore::dir(name, &key)?.display())
                 } else {
-                    "未预生成（play 时边跑边写）".to_string()
+                    "未预生成".to_string()
                 }
             }
             None => "未预生成（还没有固定种子）".to_string(),
@@ -1194,7 +1200,7 @@ fn describe(name: &str, spec: &WorldSpec) -> Result<String, String> {
         |biome| biome.name().to_string(),
     );
     Ok(format!(
-        "世界 {name}\n  文件: {}（{bytes} 字节，二进制）\n  打开: {}\n  生成: {source}\n  种子: {seed}\n  高度: {}\n  群系: {biome}\n  预览: {}，采样步长 {}\n  地形缓存: {cache}\n",
+        "世界 {name}\n  文件: {}（{bytes} 字节，二进制）\n  打开: {}\n  生成: {source}\n  种子: {seed}\n  高度: {}\n  群系: {biome}\n  预览: {}，采样步长 {}\n  体素与进度: {storage}\n  预生成缓存: {cache}\n",
         path.display(),
         spec.mode.name(),
         spec.height,

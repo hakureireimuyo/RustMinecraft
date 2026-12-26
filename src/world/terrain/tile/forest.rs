@@ -23,6 +23,14 @@ impl Forest {
 
 impl TileSummary {
     pub(super) fn sample_forest(&mut self, terrain: &Terrain) {
+        self.sample_unknown_forest(terrain, |_, _| true);
+    }
+
+    pub(super) fn sample_unknown_forest(
+        &mut self,
+        terrain: &Terrain,
+        unknown: impl Fn(i32, i32) -> bool,
+    ) {
         let step = self.key.sample_step();
         let coarse = step > 8;
         if coarse {
@@ -47,6 +55,9 @@ impl TileSummary {
                 // The tile containing the trunk owns the proxy, even at negative coordinates.
                 let (x, z) = (tree.x - ox, tree.z - oz);
                 if !(0..width).contains(&x) || !(0..width).contains(&z) {
+                    continue;
+                }
+                if !unknown(tree.x, tree.z) {
                     continue;
                 }
                 let index = (z / step) as usize * GRID + (x / step) as usize;
