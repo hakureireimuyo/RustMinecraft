@@ -6,6 +6,11 @@
 
 ## 2026-12-26
 
+### 隔离命令行临时参数与存档种子写回
+
+- `src/cli.rs`、`src/cli/tests.rs`、`README.md`。显式随机种子只在本次运行生成，首次固定种子时只更新原存档的种子字段。`bake` 先检查范围再固定种子。
+- `cargo test --workspace --locked --offline` 通过 309 项，忽略 23 项。无窗口运行 `new`、`bake`、`show`，确认失败和成功的临时预生成都保持原存档字节不变。`rustfmt --edition 2024 --check src/cli.rs` 通过。
+
 ### 迁移至 SQLite 9 通道二进制材质库与半透明方块渲染管线，隔离本地资产与工程数据
 
 - 范围：`.gitignore`、`Cargo.{toml,lock}`、`crates/mc-terrain/src/block.rs`、`shaders/material.wgsl`、`src/{app,assets,capture,cli}.rs`、`src/cli/tests.rs`、`src/render/{cluster,frame,mesh,pipeline,tile}.rs`、`src/texture/{mod,roster,schema,source}.rs`、`src/texture/source/tests.rs`、`src/world/{mesher,scene}.rs`、`tools/package_release.py`（移除 `assets/assets/**` 与 `tools/import_legacy_pack.py`）、[README](../README.md) 与 [方块身份与材质库](game/materials.md)。

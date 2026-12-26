@@ -419,3 +419,58 @@ fn previewing_a_handmade_scene_keeps_exact_columns() {
         "显式步长优先"
     );
 }
+
+#[test]
+fn runtime_overrides_never_replace_saved_world_parameters() {
+    let name = format!("cli-overrides-{}", std::process::id());
+    let original = WorldSpec {
+        seed: Some(123),
+        ..WorldSpec::default()
+    };
+    let path = original.save(&name, false).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    for command in ["play", "preview", "open"] {
+        let request = parse(&[command, &name, "--seed", "random", "--height", "512"]).unwrap();
+        let launch = run(request).unwrap().unwrap();
+        assert!(launch.seed.is_some());
+        assert_eq!(launch.height, 512);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+    let request = parse(&[
+        "bake",
+        &name,
+        "--seed",
+        "random",
+        "--height",
+        "512",
+        "--detail",
+        "2",
+        "--distance",
+        "2",
+    ])
+    .unwrap();
+    assert!(run(request).unwrap_err().contains("预生成范围无效"));
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn only_an_inherited_missing_seed_is_pinned_after_validation() {
+    let name = format!("cli-pin-{}", std::process::id());
+    let mut saved = WorldSpec::default();
+    let path = saved.save(&name, false).unwrap();
+    for seed in ["random", "42"] {
+        let request = parse(&["play", &name, "--seed", seed]).unwrap();
+        assert!(run(request).unwrap().unwrap().seed.is_some());
+        assert_eq!(WorldSpec::load(&name).unwrap(), saved);
+    }
+    let invalid = parse(&["bake", &name, "--detail", "2", "--distance", "2"]).unwrap();
+    assert!(run(invalid).is_err());
+    assert_eq!(WorldSpec::load(&name).unwrap(), saved);
+    let request = parse(&["preview", &name, "--height", "512"]).unwrap();
+    let launch = run(request).unwrap().unwrap();
+    assert!(launch.seed.is_some());
+    saved.seed = launch.seed;
+    assert_eq!(WorldSpec::load(&name).unwrap(), saved);
+    std::fs::remove_file(path).unwrap();
+}

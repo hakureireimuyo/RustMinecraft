@@ -33,7 +33,7 @@ const USAGE: &str = "\
   minecraft export rerun [<名字>] [选项]     把地形导出到 Rerun，不打开窗口
 
 世界参数（play / preview / open / export / new / set 通用）：
-  --seed <整数|random>        世界种子 0..4294967295；random = 每次启动随机（默认）
+  --seed <整数|random>        世界种子 0..4294967295；运行时指定 random 只对本次生效
   --algorithm <算法>          世界生成算法：natural（默认）、generation-lod
   --map <地图|none>           载入固定地图，优先于 --algorithm；none 清除固定地图
   --size <倍数>x              预览边长，正整数倍数，默认 1x（256 方块）
@@ -152,7 +152,7 @@ pub fn help(topic: Option<&str>) -> Result<String, String> {
             "用法：minecraft bake <名字> [--detail <区块>] [--distance <区块>]\n\n\
 按游戏内流式加载的精度分层预生成地形：近处是完整区块的精确列数据，远处按世界算法的精度，\n\
 写进 worlds/<名字>/<缓存身份>/regions/。完成后再 play 直接读缓存，不再重新计算地形。\n\
-第一次 bake 会把随机种子固定写回世界文件；缓存按种子、高度、算法和有效噪声参数隔离。\n\n\
+仅存档没有种子且未传 --seed 时，才会固定并写回种子；缓存按种子、高度、算法和有效噪声参数隔离。\n\n\
 可用选项：世界参数、--detail、--distance。"
         }
         "export" => {
@@ -853,11 +853,11 @@ pub fn run(request: Request) -> Result<Option<Launch>, String> {
             Ok(None)
         }
         Request::Play { open, metrics } => {
-            let (spec, kind) = resolve(&open)?;
+            let (spec, kind) = resolve_launch(&open)?;
             Ok(Some(build(&open, spec, kind, LaunchMode::Play, metrics)))
         }
         Request::Preview { open, metrics } => {
-            let (spec, kind) = resolve(&open)?;
+            let (spec, kind) = resolve_launch(&open)?;
             let profile = preview_profile(&spec, &kind, &open);
             Ok(Some(build(
                 &open,
@@ -868,7 +868,7 @@ pub fn run(request: Request) -> Result<Option<Launch>, String> {
             )))
         }
         Request::Open { open, metrics } => {
-            let (spec, kind) = resolve(&open)?;
+            let (spec, kind) = resolve_launch(&open)?;
             let mode = match spec.mode {
                 WorldMode::Play => LaunchMode::Play,
                 WorldMode::Preview => LaunchMode::Preview(spec.preview()),
@@ -895,7 +895,7 @@ pub fn run(request: Request) -> Result<Option<Launch>, String> {
             converge_frame,
             flight_x,
         } => {
-            let (mut spec, kind) = resolve(&open)?;
+            let (mut spec, kind) = resolve_launch(&open)?;
             if open.overrides.mode.is_none() && kind.scene().is_some() {
                 spec.mode = WorldSpec::default_mode(&kind);
             }
@@ -934,6 +934,32 @@ fn resolve(open: &Open) -> Result<(WorldSpec, MapKind), String> {
     };
     open.overrides.apply(&mut spec);
     let kind = spec.map_kind()?;
+    if open.overrides.seed == Seed::Random {
+        spec.seed = Some(random_seed()?);
+    }
+    Ok((spec, kind))
+}
+
+// 仅在未指定种子、存档本身也没有种子时固定。写回对象必须来自原始存档。
+fn pin_missing_seed(name: &str) -> Result<u32, String> {
+    let mut saved = WorldSpec::load(name)?;
+    if let Some(seed) = saved.seed {
+        return Ok(seed);
+    }
+    let seed = random_seed()?;
+    saved.seed = Some(seed);
+    saved.save(name, true)?;
+    log::info!("世界 {name} 固定随机种子 {seed}");
+    Ok(seed)
+}
+
+fn resolve_launch(open: &Open) -> Result<(WorldSpec, MapKind), String> {
+    let (mut spec, kind) = resolve(open)?;
+    if let Some(name) = &open.world
+        && spec.seed.is_none()
+    {
+        spec.seed = Some(pin_missing_seed(name)?);
+    }
     Ok((spec, kind))
 }
 
@@ -951,24 +977,7 @@ fn preview_profile(spec: &WorldSpec, kind: &MapKind, open: &Open) -> crate::prev
     profile
 }
 
-fn build(
-    open: &Open,
-    mut spec: WorldSpec,
-    kind: MapKind,
-    mode: LaunchMode,
-    metrics: bool,
-) -> Launch {
-    // 有名字的世界第一次被打开时固定随机种子：否则每次启动都是另一张地图，缓存也无从复用。
-    if let Some(name) = &open.world
-        && spec.seed.is_none()
-        && let Ok(seed) = random_seed()
-    {
-        spec.seed = Some(seed);
-        match spec.save(name, true) {
-            Ok(_) => log::info!("世界 {name} 固定随机种子 {seed}"),
-            Err(err) => log::warn!("无法把随机种子写回世界文件: {err}"),
-        }
-    }
+fn build(open: &Open, spec: WorldSpec, kind: MapKind, mode: LaunchMode, metrics: bool) -> Launch {
     let biome = match open.overrides.biome {
         BiomeChoice::Auto => BiomeOverride::Clear,
         BiomeChoice::Forced(biome) => BiomeOverride::Force(biome),
@@ -1036,21 +1045,12 @@ fn bake(open: Open, detail: Option<i32>, distance: Option<i32>) -> Result<(), St
     use std::time::Instant;
 
     let name = required_name(open.world.clone(), "bake")?;
-    let (mut spec, kind) = resolve(&open)?;
+    let (spec, kind) = resolve(&open)?;
     if kind.scene().is_some() {
         return Err(format!(
             "{name} 使用固定地图 {}，场景数据已经在 assets/scenes，不需要预生成",
             kind.name()
         ));
-    }
-    let seed = match spec.seed {
-        Some(seed) => seed,
-        None => random_seed()?,
-    };
-    if spec.seed != Some(seed) {
-        spec.seed = Some(seed);
-        spec.save(&name, true)?;
-        println!("已把随机种子固定为 {seed} 并写回世界文件");
     }
     let settings = crate::config::load_settings(crate::config::SETTINGS_FILE.as_ref());
     let detail = detail.unwrap_or(settings.detail);
@@ -1060,6 +1060,10 @@ fn bake(open: Open, detail: Option<i32>, distance: Option<i32>) -> Result<(), St
             "预生成范围无效：detail={detail}, distance={distance}（需要 1 ≤ detail < distance ≤ 256）"
         ));
     }
+    let seed = match spec.seed {
+        Some(seed) => seed,
+        None => pin_missing_seed(&name)?,
+    };
     let layout = crate::lod::LodLayout::from_chunk_radii(detail, distance);
     let biome = match open.overrides.biome {
         BiomeChoice::Auto => BiomeOverride::Clear,
