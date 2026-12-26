@@ -14,12 +14,14 @@ use std::{
 pub(in crate::world) struct Runtime {
     storage: Arc<Mutex<Storage>>,
     region: Arc<Mutex<Region>>,
+    leaf_locks: Arc<[Mutex<()>; 32]>,
     pub(in crate::world) baked: Option<Arc<crate::world::ChunkStore>>,
 }
 #[derive(Clone)]
 pub(in crate::world) struct ReaderHandle {
     storage: Weak<Mutex<Storage>>,
     region: Arc<Mutex<Region>>,
+    leaf_locks: Arc<[Mutex<()>; 32]>,
 }
 
 pub(in crate::world) struct CommitHandle(Arc<Mutex<Storage>>);
@@ -33,7 +35,7 @@ pub(super) struct Storage {
 #[derive(Default)]
 struct Region {
     active: HashSet<ChunkPos>,
-    live: HashMap<ChunkPos, Arc<SurfaceChunk>>,
+    live: HashMap<ChunkPos, Weak<SurfaceChunk>>,
     changed: HashSet<ChunkPos>,
     view: Option<(ChunkPos, i32, i32, bool)>,
 }
@@ -43,6 +45,7 @@ impl Runtime {
         ReaderHandle {
             storage: Arc::downgrade(&self.storage),
             region: self.region.clone(),
+            leaf_locks: self.leaf_locks.clone(),
         }
     }
 
@@ -63,7 +66,7 @@ impl Runtime {
             .lock()
             .expect("活动区锁损坏")
             .live
-            .insert(p, chunk.shared_surface());
+            .insert(p, chunk.weak_surface());
     }
 
     pub(in crate::world) fn update_active(
@@ -74,10 +77,11 @@ impl Runtime {
         let mut region = self.region.lock().expect("活动区锁损坏");
         let old = std::mem::replace(&mut region.active, active);
         region.view = Some(view);
+        // A retiring full slot can feed the leaf builder until the slot is replaced.
+        region.live.retain(|_, surface| surface.strong_count() > 0);
         let mut departed = Vec::new();
         for p in old {
             if !region.active.contains(&p) {
-                region.live.remove(&p);
                 departed.push((p, region.changed.remove(&p)));
             }
         }
@@ -107,23 +111,25 @@ impl CommitHandle {
 }
 
 impl ReaderHandle {
+    fn access<T>(&self, f: impl FnOnce(&Storage) -> Result<T>) -> Result<T> {
+        let owner = self.storage.upgrade().ok_or("世界会话已关闭")?;
+        let db = owner.lock().map_err(|_| "世界会话锁损坏")?;
+        f(&db)
+    }
+
     pub(in crate::world) fn load(
         &self,
         p: ChunkPos,
         target: GenerationTarget,
     ) -> Result<Option<ChunkSlot>> {
-        let owner = self.storage.upgrade().ok_or("世界会话已关闭")?;
-        let storage = owner.lock().map_err(|_| "世界会话锁损坏")?;
         match target {
             GenerationTarget::Full => {
-                let data = storage.session.load(p)?;
-                drop(storage);
-                drop(owner);
+                let data = self.access(|db| db.session.load(p))?;
                 data.map(|v| Ok(ChunkSlot::Full(Box::new(v.into_chunk(None)?))))
                     .transpose()
             }
-            GenerationTarget::Surface(step) => Ok(storage
-                .surface(p, step)?
+            GenerationTarget::Surface(step) => Ok(self
+                .sample_leaf(p, step)?
                 .map(|s| ChunkSlot::Surface(Box::new(s)))),
         }
     }
@@ -170,6 +176,7 @@ impl World {
         let runtime = Runtime {
             storage: Arc::new(Mutex::new(Storage { session, cache })),
             region: Default::default(),
+            leaf_locks: Default::default(),
             baked,
         };
         let mut world = Self::with_map(config, kind);
@@ -336,6 +343,73 @@ mod tests {
         assert!(world.set_block([0, 511, 0], block::STONE).is_err());
         assert_eq!(world.block_at(0, 511, 0), block::AIR);
         assert!(world.edited.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn demotion_and_tile_share_one_leaf_without_rereading_sections() -> Result<()> {
+        use crate::world::ColumnStep;
+        let dir = Temp::new();
+        let (mut world, _) = open(&dir.0)?;
+        let p = ChunkPos::new(0, 0);
+        advance(&mut world, p);
+        world.set_block([0, 511, 0], block::GLOWSTONE)?;
+        let runtime = world.database.as_ref().unwrap();
+        let reader = runtime.reader();
+        runtime.update_active(HashSet::new(), (ChunkPos::new(40, 40), 0, 0, true));
+        {
+            let db = runtime.storage.lock().unwrap();
+            // Shadow only this temporary world's section table. Metadata remains readable.
+            db.session
+                .db
+                .execute_batch("CREATE TEMP TABLE sections(unavailable INTEGER)")?;
+            assert!(db.session.load(p).is_err());
+            db.cache.as_ref().unwrap().execute_batch(
+                "CREATE TEMP TABLE writes(cx INTEGER,cz INTEGER);
+                 CREATE TEMP TRIGGER track AFTER INSERT ON lod_patches BEGIN
+                 INSERT INTO writes VALUES(new.cx,new.cz); END;",
+            )?;
+        }
+        let key = TileKey::new(0, 0, 0);
+        std::thread::scope(|scope| {
+            let near = scope.spawn(|| {
+                reader
+                    .load(p, GenerationTarget::Surface(ColumnStep::Four))
+                    .unwrap()
+                    .unwrap()
+            });
+            let far = scope.spawn(|| reader.tile(key).unwrap());
+            let page = near.join().unwrap();
+            assert_eq!(page.get(0, 511, 0), block::GLOWSTONE);
+            let mut spans = Vec::new();
+            assert!(far.join().unwrap().sample(0, 0, &mut spans));
+            assert_eq!(spans.last().unwrap().end, 512);
+        });
+        world.remove_slot(p);
+        assert!(reader.region.lock().unwrap().live[&p].upgrade().is_none());
+        for step in [
+            ColumnStep::Exact,
+            ColumnStep::Two,
+            ColumnStep::Four,
+            ColumnStep::Eight,
+        ] {
+            let slot = reader.load(p, GenerationTarget::Surface(step))?.unwrap();
+            assert_eq!(slot.surface().step(), step);
+            assert_eq!(slot.get(0, 511, 0), block::GLOWSTONE);
+        }
+        let db = world.database.as_ref().unwrap().storage.lock().unwrap();
+        let cache = db.cache.as_ref().unwrap();
+        let writes: i64 =
+            cache.query_row("SELECT count(*) FROM writes WHERE cx=0 AND cz=0", [], |r| {
+                r.get(0)
+            })?;
+        assert_eq!(writes, 1);
+        let old_pages: bool = cache.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='surface_pages')",
+            [],
+            |r| r.get(0),
+        )?;
+        assert!(!old_pages);
         Ok(())
     }
 

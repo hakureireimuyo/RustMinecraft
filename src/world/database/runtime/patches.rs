@@ -1,12 +1,15 @@
 //! Horizontal faces in node-local sample units. Walls depend on the visible neighbours.
+mod leaf;
 use super::{
     ChunkPos, HashMap, HashSet, ReaderHandle, Result, Storage, SurfaceChunk, TileKey, World, block,
 };
 use crate::world::{
+    ColumnStep,
     binary::{Reader, Writer},
     block::BlockId,
     surface::{SolidSpan, Surface},
 };
+use leaf::Leaf;
 use rusqlite::params;
 
 const N: usize = crate::world::coords::GENERATION_PAGE_X;
@@ -34,33 +37,6 @@ impl Patch {
     }
 }
 type Grid = Vec<Vec<Faces>>;
-fn extract(surface: &SurfaceChunk) -> Vec<Patch> {
-    let mut grid: Grid = vec![vec![]; N * N];
-    for (i, column) in grid.iter_mut().enumerate() {
-        for s in surface.column(i % N, i / N) {
-            let top = s.material(s.end - 1);
-            if let Some(last) = column.last_mut()
-                && last.hi == s.start
-            {
-                last.hi = s.end;
-                last.top = top;
-            } else {
-                column.push(Faces {
-                    lo: s.start,
-                    hi: s.end,
-                    top,
-                    bottom: s.material(s.start),
-                });
-            }
-        }
-        // Keep the visible roof even when a column contains many caves.
-        if column.len() > LAYERS {
-            column.drain(..column.len() - LAYERS);
-        }
-    }
-    merge(grid)
-}
-
 fn merge(mut grid: Grid) -> Vec<Patch> {
     let mut out = vec![];
     for i in 0..N * N {
@@ -275,46 +251,120 @@ fn decode(bytes: &[u8], height: usize) -> Result<Vec<Patch>> {
 
 fn read_cache(db: &rusqlite::Connection, k: Node, s: Source) -> Option<(Vec<u8>, u32)> {
     // Eight header bytes and at most two length-prefixed names per pair of faces.
-    const LIMIT: usize = 8 + N * N * LAYERS * (8 + 2 * 256);
+    const MESH_LIMIT: usize = 8 + N * N * LAYERS * (8 + 2 * 256);
+    let limit = if k.depth == 0 {
+        16 * 1024 * 1024
+    } else {
+        MESH_LIMIT
+    };
     db.query_row(
         "SELECT payload,checksum FROM lod_patches WHERE cx=? AND cz=? AND depth=?
          AND world=? AND epoch=? AND revision=? AND length(payload)<=?",
-        params![k.p.x, k.p.z, k.depth, s.world, s.epoch, s.revision, LIMIT],
+        params![k.p.x, k.p.z, k.depth, s.world, s.epoch, s.revision, limit],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )
     .ok()
 }
 
+struct Snapshot {
+    source: Source,
+    height: usize,
+    bytes: Option<Vec<u8>>,
+}
+
 impl ReaderHandle {
-    fn access<T>(&self, f: impl FnOnce(&Storage) -> Result<T>) -> Result<T> {
-        let owner = self.storage.upgrade().ok_or("世界会话已关闭")?;
-        let db = owner.lock().map_err(|_| "世界会话锁损坏")?;
-        f(&db)
-    }
-    fn visit(&self, k: Node, build: &mut TileBuild) -> Result<Option<Vec<Patch>>> {
-        let snapshot = self.access(|db| {
-            let Some(s) = db.source(k)? else {
+    fn snapshot(&self, k: Node) -> Result<Option<Snapshot>> {
+        let Some((source, height, cached)) = self.access(|db| {
+            let Some(source) = db.source(k)? else {
                 return Ok(None);
             };
-            let cached = db.cache.as_ref().and_then(|c| read_cache(c, k, s));
-            Ok(Some((s, db.session.header.definition.layers() * N, cached)))
-        })?;
-        let Some((s, height, cached)) = snapshot else {
+            let cached = db.cache.as_ref().and_then(|c| read_cache(c, k, source));
+            Ok(Some((
+                source,
+                db.session.header.definition.layers() * N,
+                cached,
+            )))
+        })?
+        else {
+            return Ok(None);
+        };
+        let bytes =
+            cached.and_then(|(bytes, crc)| (crc == checksum(k, source, &bytes)).then_some(bytes));
+        Ok(Some(Snapshot {
+            source,
+            height,
+            bytes,
+        }))
+    }
+
+    pub(super) fn sample_leaf(
+        &self,
+        p: ChunkPos,
+        step: ColumnStep,
+    ) -> Result<Option<SurfaceChunk>> {
+        Ok(self.leaf(p)?.map(|leaf| leaf.sample(step)))
+    }
+
+    fn leaf(&self, p: ChunkPos) -> Result<Option<Leaf>> {
+        {
+            let region = self.region.lock().map_err(|_| "活动区锁损坏")?;
+            if region.active.contains(&p)
+                && let Some(surface) = region.live.get(&p).and_then(|s| s.upgrade())
+            {
+                drop(region);
+                return Leaf::from_surface(&surface).map(Some);
+            }
+        }
+        // Coalesce concurrent near and far misses without holding the session mutex.
+        let stripe =
+            (p.x as usize).wrapping_add((p.z as usize).wrapping_mul(17)) % self.leaf_locks.len();
+        let _guard = self.leaf_locks[stripe].lock().map_err(|_| "叶节点锁损坏")?;
+        let k = Node::at(p, 0);
+        let Some(snapshot) = self.snapshot(k)? else {
+            return Ok(None);
+        };
+        if let Some(bytes) = snapshot.bytes
+            && let Ok(leaf) = Leaf::decode(&bytes, snapshot.height)
+        {
+            return Ok(Some(leaf));
+        }
+        let (live, active) = {
+            let region = self.region.lock().map_err(|_| "活动区锁损坏")?;
+            (
+                region.live.get(&p).and_then(|surface| surface.upgrade()),
+                region.active.contains(&p),
+            )
+        };
+        let leaf = if let Some(surface) = live {
+            Leaf::from_surface(&surface)?
+        } else {
+            let v = self
+                .access(|db| db.session.load(p))?
+                .ok_or("表面来源缺失")?;
+            Leaf::from_surface(&v.surface(None)?)?
+        };
+        if !active {
+            self.store(k, snapshot.source, leaf.encode()?)?;
+        }
+        Ok(Some(leaf))
+    }
+
+    fn visit(&self, k: Node, build: &mut TileBuild) -> Result<Option<Vec<Patch>>> {
+        if k.depth == 0 {
+            return Ok(Some(
+                self.leaf(k.p)?.map_or_else(Vec::new, |leaf| leaf.mesh()),
+            ));
+        }
+        let Some(snapshot) = self.snapshot(k)? else {
             return Ok(Some(vec![]));
         };
-        if let Some((bytes, crc)) = cached
-            && crc == checksum(k, s, &bytes)
-            && let Ok(mesh) = decode(&bytes, height)
+        if let Some(bytes) = snapshot.bytes
+            && let Ok(mesh) = decode(&bytes, snapshot.height)
         {
             return Ok(Some(mesh));
         }
-        if k.depth == 0 {
-            let mesh = self.extract_saved(k.p)?;
-            self.store(k, s, &mesh)?;
-            return Ok(Some(mesh));
-        }
         build.parents.push(vec![vec![]; N * N]);
-        build.pending.push(Task::Merge(k, s));
+        build.pending.push(Task::Merge(k, snapshot.source));
         let depth = k.depth - 1;
         for child in (0..4).rev() {
             let p = ChunkPos::new(
@@ -326,15 +376,7 @@ impl ReaderHandle {
         Ok(None)
     }
 
-    fn extract_saved(&self, p: ChunkPos) -> Result<Vec<Patch>> {
-        let v = self
-            .access(|db| db.session.load(p))?
-            .ok_or("表面来源缺失")?;
-        Ok(extract(v.into_chunk(None)?.surface()))
-    }
-
-    fn store(&self, k: Node, s: Source, mesh: &[Patch]) -> Result<()> {
-        let bytes = encode(mesh)?;
+    fn store(&self, k: Node, s: Source, bytes: Vec<u8>) -> Result<()> {
         let crc = checksum(k, s, &bytes);
         self.access(|db| {
             if db.source(k)? == Some(s)
@@ -367,7 +409,7 @@ impl ReaderHandle {
         for &p in &region.active {
             let (x, z) = p.origin();
             if (ox..=ox + width).contains(&x) && (oz..=oz + width).contains(&z) {
-                for d in 0..=depth {
+                for d in 1..=depth {
                     active.insert(Node::at(p, d));
                 }
             }
@@ -376,10 +418,6 @@ impl ReaderHandle {
         let mut visited = HashSet::new();
         for p in positions {
             build.input.known.insert(p);
-            if active.contains(&Node::at(p, 0)) {
-                build.pending.push(Task::Live(p));
-                continue;
-            }
             // Shared edges need one line, never build an adjacent subtree for that line.
             let (x, z) = p.origin();
             let mut d = if x >= ox + width || z >= oz + width {
@@ -427,7 +465,6 @@ impl ReaderHandle {
 // A depth-first traversal holds one partly reduced grid per ancestor. No session
 // lock, connection or live chunk is retained while waiting for another frame.
 enum Task {
-    Live(ChunkPos),
     Visit(Node),
     Merge(Node, Source),
 }
@@ -452,24 +489,10 @@ impl TileBuild {
                 return Ok(true);
             };
             let result = match task {
-                Task::Live(p) => {
-                    let live = db
-                        .region
-                        .lock()
-                        .map_err(|_| "活动区锁损坏")?
-                        .live
-                        .get(&p)
-                        .cloned();
-                    let mesh = match live {
-                        Some(surface) => extract(&surface),
-                        None => db.extract_saved(p)?,
-                    };
-                    Some((Node::at(p, 0), mesh))
-                }
                 Task::Visit(k) => db.visit(k, self)?.map(|mesh| (k, mesh)),
                 Task::Merge(k, source) => {
                     let mesh = merge(self.parents.pop().expect("父网格与合并任务成对创建"));
-                    db.store(k, source, &mesh)?;
+                    db.store(k, source, encode(&mesh)?)?;
                     Some((k, mesh))
                 }
             };

@@ -550,8 +550,8 @@ impl Chunk {
         &self.sections
     }
 
-    pub(super) fn shared_surface(&self) -> std::sync::Arc<SurfaceChunk> {
-        self.surface.clone()
+    pub(super) fn weak_surface(&self) -> std::sync::Weak<SurfaceChunk> {
+        std::sync::Arc::downgrade(&self.surface)
     }
 
     pub(super) fn surface(&self) -> &SurfaceChunk {

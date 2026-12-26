@@ -97,10 +97,10 @@ impl Voxels {
 impl Voxels {
     // Bare spans preserve exact block IDs. A one-cell grass tag retains ground
     // queries without implicitly turning the four blocks underneath into dirt.
-    pub(super) fn into_chunk(
-        self,
+    pub(super) fn surface(
+        &self,
         edited: Option<(&Chunk, &BTreeSet<(usize, usize)>)>,
-    ) -> Result<Chunk> {
+    ) -> Result<crate::world::SurfaceChunk> {
         use crate::world::surface::{SolidSpan, Surface, SurfaceChunk};
         let mut surface = SurfaceChunk::new();
         let mut spans = Vec::<SolidSpan>::new();
@@ -151,6 +151,14 @@ impl Voxels {
                 surface.push_column(&spans);
             }
         }
+        Ok(surface)
+    }
+
+    pub(super) fn into_chunk(
+        self,
+        edited: Option<(&Chunk, &BTreeSet<(usize, usize)>)>,
+    ) -> Result<Chunk> {
+        let surface = self.surface(edited)?;
         let mut sections = crate::world::chunk::SectionColumn::new(SIDE, self.layers)?;
         for sy in 0..self.layers {
             sections.set_known(sy, false)?;
