@@ -1086,8 +1086,12 @@ impl World {
     }
 
     fn drain_completions(&mut self, refined: &mut Vec<ChunkPos>, limit: usize) {
-        if let Some(error) = self.stream.writer.as_ref().and_then(CommitWorker::poll_error) {
-            self.storage_error = Some(error);
+        if let Some(writer) = &self.stream.writer {
+            match writer.poll_error() {
+                Ok(Some(error)) => self.autosave_error = Some(error),
+                Err(error) => self.storage_error = Some(error),
+                Ok(None) => {}
+            }
         }
         let mut fresh = Vec::new();
         let mut processed = 0usize;

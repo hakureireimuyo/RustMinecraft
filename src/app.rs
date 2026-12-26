@@ -504,7 +504,9 @@ impl App {
 
     /// 用一份完整的启动意图替换当前世界会话，并立即进入游戏。
     fn enter_world(&mut self, launch: Launch) {
-        self.persist_time();
+        if !self.persist_time() {
+            return;
+        }
         let session = match prepare_session(&launch, &mut self.settings) {
             Ok(session) => session,
             Err(error) => {
@@ -564,20 +566,20 @@ impl App {
     }
 
     /// 把当前累计游戏时间写入当前存档。临时世界、预览和标题界面不产生状态文件。
-    fn persist_time(&mut self) {
-        self.save_time(true);
+    fn persist_time(&mut self) -> bool {
+        self.save_time(true)
     }
 
-    fn save_time(&mut self, wait: bool) {
+    fn save_time(&mut self, wait: bool) -> bool {
         let Some(name) = self.save_name.as_deref() else {
-            return;
+            return true;
         };
         let Some(renderer) = self
             .graphics
             .as_ref()
             .and_then(|graphics| graphics.renderer.as_ref())
         else {
-            return;
+            return true;
         };
         let state = crate::world::state::WorldState {
             elapsed_seconds: renderer.elapsed_time(),
@@ -587,14 +589,19 @@ impl App {
         } else {
             self.world.autosave_progress(state)
         };
+        self.last_time_save = Instant::now();
         if let Err(error) = result {
             log::warn!("保存游戏时间失败（{name}）: {error}");
+            self.console_message = Some(("SAVE FAILED - RETRY OR CHECK LOG".into(), Instant::now()));
+            return false;
         }
-        self.last_time_save = Instant::now();
+        true
     }
 
     fn return_to_title(&mut self) {
-        self.persist_time();
+        if !self.persist_time() {
+            return;
+        }
         self.set_grab(false);
         if let Some(graphics) = &mut self.graphics {
             graphics.renderer = None;
@@ -914,8 +921,8 @@ impl App {
             }
             Command::TimeQuery => time_status(renderer),
         };
-        if persist {
-            self.persist_time();
+        if persist && !self.persist_time() {
+            return "SAVE FAILED - RETRY OR CHECK LOG".into();
         }
         status
     }
@@ -1185,7 +1192,10 @@ impl ApplicationHandler for App {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => {
-                self.persist_time();
+                if !self.persist_time() {
+                    return;
+                }
+                self.save_name = None;
                 log::info!("window closed, exit");
                 event_loop.exit();
             }
@@ -1564,6 +1574,10 @@ impl ApplicationHandler for App {
                 } else {
                     Vec::new()
                 };
+                if let Some(error) = self.world.autosave_error.take() {
+                    log::warn!("{error}");
+                    self.console_message = Some(("AUTOSAVE FAILED - WILL RETRY".into(), Instant::now()));
+                }
                 if let Some(error) = self
                     .world
                     .storage_error

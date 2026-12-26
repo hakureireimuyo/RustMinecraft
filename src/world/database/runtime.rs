@@ -844,13 +844,20 @@ mod tests {
         world.advance_stream(ChunkPos::new(0, 0), 0, 0, 0, 0, Instant::now());
         assert!(
             world
-                .storage_error
+                .autosave_error
                 .as_deref()
                 .unwrap()
                 .contains("自动保存进度失败")
         );
+        assert!(world.storage_error.is_none());
+        {
+            let db = world.database.as_ref().unwrap().storage.lock().unwrap();
+            assert_eq!(db.session.header.progress.elapsed_seconds, 32.0);
+            db.session.db.execute_batch("PRAGMA query_only=OFF")?;
+        }
+        world.save_progress(WorldState { elapsed_seconds: 35.0 })?;
         drop(world);
-        assert_eq!(open(&dir.0)?.1, 32.0);
+        assert_eq!(open(&dir.0)?.1, 35.0);
         Ok(())
     }
 

@@ -113,11 +113,11 @@ impl World {
 }
 
 impl CommitWorker {
-    pub(super) fn poll_error(&self) -> Option<String> {
+    pub(super) fn poll_error(&self) -> Result<Option<String>, String> {
         match self.errors.lock().unwrap().try_recv() {
-            Ok(error) => Some(format!("自动保存进度失败: {error}")),
-            Err(mpsc::TryRecvError::Disconnected) => Some("世界写入线程已关闭".into()),
-            Err(mpsc::TryRecvError::Empty) => None,
+            Ok(error) => Ok(Some(format!("自动保存进度失败: {error}"))),
+            Err(mpsc::TryRecvError::Disconnected) => Err("世界写入线程已关闭".into()),
+            Err(mpsc::TryRecvError::Empty) => Ok(None),
         }
     }
 
