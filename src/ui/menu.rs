@@ -20,13 +20,12 @@ pub enum Action {
     Detail,
     Distance,
     Mode,
-    Generation,
     SaveAndTitle,
     Resume,
 }
 
 impl Action {
-    pub const ROWS: [Self; 14] = [
+    pub const ROWS: [Self; 13] = [
         Self::Lighting,
         Self::Atmosphere,
         Self::Aerial,
@@ -38,7 +37,6 @@ impl Action {
         Self::Detail,
         Self::Distance,
         Self::Mode,
-        Self::Generation,
         Self::SaveAndTitle,
         Self::Resume,
     ];
@@ -50,7 +48,7 @@ impl Action {
         )
     }
 
-    pub fn label(self, s: &Settings, natural: bool) -> String {
+    pub fn label(self, s: &Settings) -> String {
         let on = |b| if b { "ON" } else { "OFF" };
         match self {
             Self::Atmosphere => format!("< ATMOSPHERE: {:?} >", s.atmosphere).to_uppercase(),
@@ -71,8 +69,6 @@ impl Action {
                 format!("< DIST: {}CH/{}B >", s.distance, s.distance_blocks())
             }
             Self::Mode => format!("<  MODE: {}  >", s.mode.name()),
-            Self::Generation if !natural => "GENERATION LOD: TEST MAP".into(),
-            Self::Generation => format!("GENERATION LOD: {}", on(s.generation_lod)),
             Self::SaveAndTitle => "SAVE & QUIT TO TITLE".into(),
             Self::Resume => "BACK TO GAME".into(),
         }
@@ -117,7 +113,6 @@ impl MenuLayout {
 /// 一帧菜单需要的只读视图。
 pub struct MenuView<'a> {
     pub settings: &'a Settings,
-    pub natural: bool,
     pub hover: Option<Action>,
 }
 
@@ -129,15 +124,14 @@ pub fn draw(hud: &mut Hud, screen: (u32, u32), view: MenuView<'_>) {
     hud.text(x + (width - 48.0) * s / 2.0, y + 5.0 * s, s, [1.0; 4], "PAUSED");
     for (i, action) in Action::ROWS.into_iter().enumerate() {
         let top = y + (MenuLayout::HEADER + i as f32 * MenuLayout::ROW) * s;
-        let disabled = (action == Action::Generation && !view.natural)
-            || (action.needs_enhanced_lighting() && !view.settings.enhanced_lighting);
+        let disabled = action.needs_enhanced_lighting() && !view.settings.enhanced_lighting;
         let color = if !disabled && Some(action) == view.hover {
             [0.23, 0.36, 0.46, 1.0]
         } else {
             [0.16, 0.18, 0.2, 1.0]
         };
         hud.rect(x + 4.0 * s, top, (width - 8.0) * s, (MenuLayout::ROW - 2.0) * s, color);
-        let label = action.label(view.settings, view.natural);
+        let label = action.label(view.settings);
         let ink = if disabled { [0.6, 0.6, 0.6, 1.0] } else { [1.0; 4] };
         hud.text(x + (width - 8.0 * label.len() as f32) * s / 2.0, top + 4.0 * s, s, ink, &label);
     }

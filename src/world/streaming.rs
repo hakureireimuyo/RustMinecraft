@@ -1,6 +1,6 @@
 //! 流式加载：增量需求集合、优先级调度、有界 I/O 队列和异步生成结果发布。
 //!
-//! 同步 `stream` 与预览/预生成仍可一次等待结果；游戏循环和离屏 capture 使用
+//! 同步 `stream` 与预生成仍可一次等待结果；游戏循环和离屏 capture 使用
 //! `advance_stream`，每帧只派发/收取有限数量，命名世界在后台批量提交新块，收到成功回执后才发布。
 
 mod writer;
@@ -172,7 +172,7 @@ impl ComputeJob {
                     }
                     GenerationTarget::Surface(step) => {
                         let _timer = crate::runtime_log::SURFACE_GEN.start();
-                        ChunkSlot::Surface(Box::new(self.terrain.generate_far_surface(pos, step)))
+                        ChunkSlot::Surface(Box::new(self.terrain.surface_page(pos, step)))
                     }
                 })
         });
@@ -287,7 +287,6 @@ pub(super) struct StreamState {
     center: Option<ChunkPos>,
     detail_blocks: i32,
     load_blocks: i32,
-    approximate_far: bool,
     demands: HashMap<ChunkPos, Demand>,
     ready: ReadyQueues,
     pub(super) pending: usize,
@@ -332,7 +331,6 @@ impl StreamState {
             center: None,
             detail_blocks: -1,
             load_blocks: -1,
-            approximate_far: false,
             demands: HashMap::new(),
             ready: ReadyQueues::default(),
             pending: 0,
@@ -458,7 +456,7 @@ impl World {
         center: ChunkPos,
         detail: i32,
         load: i32,
-        approximate: bool,
+        flat: bool,
         requested: u32,
     ) -> u32 {
         let dx = i64::from(pos.x) - i64::from(center.x);
@@ -467,7 +465,7 @@ impl World {
             return requested;
         }
         let layout = LodLayout::from_block_radii(detail, load);
-        match Self::target_for(pos, center, detail, &layout, approximate) {
+        match Self::target_for(pos, center, detail, &layout, flat) {
             GenerationTarget::Full => 0,
             GenerationTarget::Surface(step) => requested.min((step as u8).ilog2()),
         }
@@ -478,7 +476,7 @@ impl World {
         center: ChunkPos,
         detail_radius_blocks: i32,
         layout: &LodLayout,
-        approximate_far: bool,
+        flat: bool,
     ) -> GenerationTarget {
         let page = super::coords::GENERATION_PAGE_X as i64;
         let detail_blocks = i64::from(detail_radius_blocks.saturating_add(FULL_MARGIN_BLOCKS));
@@ -490,11 +488,12 @@ impl World {
         if d2_blocks <= detail_blocks * detail_blocks {
             GenerationTarget::Full
         } else {
-            GenerationTarget::Surface(if !approximate_far {
+            // Uniform flat layers can use the render grid without losing any columns.
+            GenerationTarget::Surface(if !flat {
                 ColumnStep::Exact
             } else {
                 let distance = chunk_cluster_distance_blocks((center.x, center.z), (pos.x, pos.z));
-                match layout.generation_step_blocks(distance) {
+                match layout.step_at_blocks(distance) {
                     1 => ColumnStep::Exact,
                     2 => ColumnStep::Two,
                     4 => ColumnStep::Four,
@@ -662,7 +661,6 @@ impl World {
         self.stream.center = Some(center);
         self.stream.detail_blocks = detail_radius_blocks;
         self.stream.load_blocks = load_radius_blocks;
-        self.stream.approximate_far = self.terrain.approximate_far();
         let layout = LodLayout::from_block_radii(detail_radius_blocks, load_radius_blocks);
         let page = super::coords::GENERATION_PAGE_X as i32;
         let outer_rings = ceil_div(load_radius_blocks.saturating_add(page), page);
@@ -681,7 +679,7 @@ impl World {
                     center,
                     detail_radius_blocks,
                     &layout,
-                    self.stream.approximate_far,
+                    self.terrain.is_flat(),
                 );
                 self.add_demand_at(pos, target);
             }
@@ -707,7 +705,6 @@ impl World {
         if self.stream.center == Some(center)
             && self.stream.detail_blocks == detail
             && self.stream.load_blocks == load
-            && self.stream.approximate_far == self.terrain.approximate_far()
         {
             return;
         }
@@ -721,8 +718,7 @@ impl World {
             if self.pinned.contains(&pos) {
                 continue;
             }
-            let target =
-                Self::target_for(pos, center, detail, &layout, self.stream.approximate_far);
+            let target = Self::target_for(pos, center, detail, &layout, self.terrain.is_flat());
             if demand.target != target {
                 changes.push((pos, target));
             }
@@ -749,7 +745,7 @@ impl World {
                 .filter_map(|(&p, d)| (d.target == GenerationTarget::Full).then_some(p))
                 .collect();
             for (p, changed) in
-                db.update_active(active, (center, detail, load, self.stream.approximate_far))
+                db.update_active(active, (center, detail, load, self.terrain.is_flat()))
             {
                 if changed {
                     self.tiles.invalidate_chunk(p);
@@ -768,7 +764,7 @@ impl World {
         load_radius_blocks: i32,
     ) {
         let layout = LodLayout::from_block_radii(detail_radius_blocks, load_radius_blocks);
-        let approximate_far = self.terrain.approximate_far();
+        let flat = self.terrain.is_flat();
         let some_center = self.stream.center;
         let previous_detail = self.stream.detail_blocks;
         let previous_load = self.stream.load_blocks;
@@ -779,7 +775,6 @@ impl World {
                     || (old.z - center.z).abs() > TELEPORT_CHUNKS
                     || previous_detail != detail_radius_blocks
                     || previous_load != load_radius_blocks
-                    || self.stream.approximate_far != approximate_far
             }
         };
         if needs_rebuild {
@@ -828,10 +823,8 @@ impl World {
         self.stream.center = Some(center);
         self.stream.detail_blocks = detail_radius_blocks;
         self.stream.load_blocks = load_radius_blocks;
-        self.stream.approximate_far = approximate_far;
         for pos in added {
-            let target =
-                Self::target_for(pos, center, detail_radius_blocks, &layout, approximate_far);
+            let target = Self::target_for(pos, center, detail_radius_blocks, &layout, flat);
             self.add_demand_at(pos, target);
         }
         // 小步移动时，加载圆内部的地表页也可能刚进入全精度范围。
@@ -1461,7 +1454,7 @@ impl World {
         self.stream.publication_count = self.stream.publication_count.wrapping_add(1);
     }
 
-    /// 同步批处理入口：预览、bake 和需要确定顺序的工具仍一次生成一批。
+    /// 同步批处理入口：bake 和需要确定顺序的工具仍一次生成一批。
     pub(super) fn generate_batch(
         &mut self,
         batch: impl IntoIterator<Item = (ChunkPos, GenerationTarget)>,
@@ -1532,7 +1525,7 @@ impl World {
                         ChunkSlot::Full(Box::new(terrain.generate_chunk(job.pos)))
                     }
                     GenerationTarget::Surface(step) => {
-                        ChunkSlot::Surface(Box::new(terrain.generate_far_surface(job.pos, step)))
+                        ChunkSlot::Surface(Box::new(terrain.surface_page(job.pos, step)))
                     }
                 };
                 (job.pos, slot, cached_step, false, cache_outcome)
@@ -1574,9 +1567,7 @@ impl World {
     ) -> Vec<(ChunkPos, GenerationTarget)> {
         let page = super::coords::GENERATION_PAGE_X as i64;
         let outer_blocks = load_radius_blocks.saturating_add(page as i32);
-        let detail_blocks = detail_radius_blocks.saturating_add(FULL_MARGIN_BLOCKS);
         let outer2 = i64::from(outer_blocks) * i64::from(outer_blocks);
-        let detail2 = i64::from(detail_blocks) * i64::from(detail_blocks);
         let layout = LodLayout::from_block_radii(detail_radius_blocks, load_radius_blocks);
         let outer_rings = ceil_div(outer_blocks, page as i32);
         let mut queue = Vec::new();
@@ -1590,22 +1581,13 @@ impl World {
                         continue;
                     }
                     let pos = ChunkPos::new(center.x + dx, center.z + dz);
-                    let target = if d2_blocks <= detail2 {
-                        GenerationTarget::Full
-                    } else {
-                        GenerationTarget::Surface(if !self.terrain.approximate_far() {
-                            ColumnStep::Exact
-                        } else {
-                            let distance =
-                                chunk_cluster_distance_blocks((center.x, center.z), (pos.x, pos.z));
-                            match layout.generation_step_blocks(distance) {
-                                1 => ColumnStep::Exact,
-                                2 => ColumnStep::Two,
-                                4 => ColumnStep::Four,
-                                _ => ColumnStep::Eight,
-                            }
-                        })
-                    };
+                    let target = Self::target_for(
+                        pos,
+                        center,
+                        detail_radius_blocks,
+                        &layout,
+                        self.terrain.is_flat(),
+                    );
                     queue.push((pos, target));
                 }
             }

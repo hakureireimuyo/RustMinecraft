@@ -137,11 +137,9 @@ impl GeometryTotals {
     }
 }
 
-/// 渲染器构造选项：把"预览/游戏"和实验开关从 env 读取搬到调用方。
+/// 渲染器构造选项：把实验开关从 env 读取搬到调用方。
 #[derive(Clone, Copy, Debug)]
 pub struct RendererOptions {
-    /// 地形预览：固定分层、不跑昼夜循环。
-    pub preview: bool,
     /// 贪心合并（`MC_NO_GREEDY` 关闭时用于几何对照）。
     pub greedy: bool,
     /// HDR 后处理（曝光/泛光/色调映射）。关闭后只做直通合成。
@@ -241,11 +239,7 @@ struct EnhancedLighting {
 }
 
 impl EnhancedLighting {
-    fn new(
-        gpu: &GpuContext,
-        pipelines: &ChunkPipelines,
-        settings: &Settings,
-    ) -> Option<Self> {
+    fn new(gpu: &GpuContext, pipelines: &ChunkPipelines, settings: &Settings) -> Option<Self> {
         if !settings.enhanced_lighting {
             return None;
         }
@@ -335,8 +329,6 @@ pub struct Renderer {
     pipelines: ChunkPipelines,
     enhanced: Option<EnhancedLighting>,
     greedy: bool,
-    /// 地形预览使用固定分层，行为与游戏内设置无关。
-    preview: bool,
     terrain_seed: u32,
     layout: LodLayout,
     clusters: HashMap<ClusterPos, Option<ClusterMesh>>,
@@ -491,13 +483,7 @@ impl Renderer {
             settings: RenderSettings::from(settings),
             size: (width, height),
             material_gpu_bytes,
-            clock: {
-                let mut clock = clock::DayClock::new((!options.preview).then(Instant::now));
-                if options.preview {
-                    clock.set(clock::PREVIEW_TIME_SECONDS);
-                }
-                clock
-            },
+            clock: clock::DayClock::new(Some(Instant::now())),
             held_time: None,
             weather: sky::Weather::default(),
             show_clouds: options.show_clouds,
@@ -505,13 +491,8 @@ impl Renderer {
             enhanced,
             pipelines,
             greedy: options.greedy,
-            preview: options.preview,
             terrain_seed: options.terrain_seed,
-            layout: if options.preview {
-                LodLayout::from_chunk_radii(8, 128)
-            } else {
-                settings.layout()
-            },
+            layout: settings.layout(),
             clusters: HashMap::new(),
             partial: HashMap::new(),
             mesh_candidates: Default::default(),
@@ -666,7 +647,7 @@ impl Renderer {
     pub fn enable_capture(&mut self, gpu: &GpuContext, width: u32, height: u32) {
         // 截图要可复现：固定从默认上午时刻开始，不随流式加载等待时间漂移。
         self.clock = clock::DayClock::new(None);
-        self.clock.set(clock::PREVIEW_TIME_SECONDS);
+        self.clock.set(clock::CAPTURE_TIME_SECONDS);
         let width = width.max(1);
         let height = height.max(1);
         let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
@@ -780,14 +761,12 @@ impl Renderer {
                 .hiz
                 .then(|| hiz::HiZ::new(&gpu.device, &self.depth_view, gpu.size()));
         }
-        if !self.preview {
-            let layout = settings.layout();
-            if layout != self.layout {
-                self.layout = layout;
-                // Hi-Z 用远裁剪面把深度还原成距离；视距变了，旧快照的容差不再成立。
-                if self.hiz.is_some() {
-                    self.hiz = Some(hiz::HiZ::new(&gpu.device, &self.depth_view, gpu.size()));
-                }
+        let layout = settings.layout();
+        if layout != self.layout {
+            self.layout = layout;
+            // Hi-Z 用远裁剪面把深度还原成距离；视距变了，旧快照的容差不再成立。
+            if self.hiz.is_some() {
+                self.hiz = Some(hiz::HiZ::new(&gpu.device, &self.depth_view, gpu.size()));
             }
         }
         if self.settings.enhanced_lighting != settings.enhanced_lighting {

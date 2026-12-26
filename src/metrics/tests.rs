@@ -62,7 +62,6 @@
                     hiz: true,
                     shadows: true,
                     vsync: false,
-                    generation_lod: false,
                     detail: 16,
                     distance: 96,
                     loaded: 500,
@@ -116,7 +115,7 @@
         let cols: Vec<_> = rows[1].split(',').collect();
         assert_eq!((cols[3], cols[4], cols[6]), ("TEXTURED", "1", "0"));
         // 3 帧 × 20 ms → FPS 50
-        assert_eq!((cols[10], cols[11]), ("50.0", "3"));
+        assert_eq!((cols[9], cols[10]), ("50.0", "3"));
         // GPU 列：六个 pass + 合计
         let gpu_start = cols.len() - 7 - 34;
         assert_eq!(

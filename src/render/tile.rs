@@ -480,7 +480,6 @@ mod tests {
             materials,
             &Settings::default(),
             crate::render::RendererOptions {
-                preview: false,
                 greedy: true,
                 post: false,
                 terrain_seed: 42,

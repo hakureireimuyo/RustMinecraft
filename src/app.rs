@@ -33,7 +33,7 @@ use winit::window::{CursorGrabMode, Window, WindowId};
 use crate::camera::Camera;
 use crate::gpu::GpuContext;
 use crate::input::InputState;
-use crate::launch::{BiomeOverride, Entry, Launch, Mode as LaunchMode};
+use crate::launch::{BiomeOverride, Entry, Launch};
 use crate::player::Movement;
 use crate::render::Renderer;
 use crate::render::hud::Hud;
@@ -43,7 +43,7 @@ use crate::ui::frontend::{Frontend, FrontendAction};
 use crate::ui::menu::{Action, MenuLayout};
 use crate::world::World;
 use crate::world::coords::ChunkPos;
-use crate::world::spec::{Mode as WorldMode, WorldSpec};
+use crate::world::spec::WorldSpec;
 use crate::world::{
     MapKind,
     terrain::{TerrainConfig, WORLD_SEED},
@@ -154,8 +154,14 @@ fn spawn_progress(
     let mesh = renderer.map_or((0, 1), |r| r.cluster_region_progress(center, radius));
     let stream = world.stream_stats();
     let progress = evaluate_loading(
-        terrain.0, terrain.1, mesh.0, mesh.1, stream.io_in_flight,
-        stream.cache_hits, stream.cache_misses, elapsed,
+        terrain.0,
+        terrain.1,
+        mesh.0,
+        mesh.1,
+        stream.io_in_flight,
+        stream.cache_hits,
+        stream.cache_misses,
+        elapsed,
     );
     (progress, terrain, mesh)
 }
@@ -202,56 +208,21 @@ struct Graphics {
     renderer: Option<Renderer>,
 }
 
-/// 地形预览会话：预览档位 + 按住加速的飞行速度。
-///
-/// 两者必须同时存在，所以绑在一起——单独的 `Flight` 没有意义。
-struct PreviewSession {
-    profile: crate::preview::Preview,
-    flight: crate::preview::Flight,
-}
-
 /// 一次世界会话的全部 CPU 状态；进入或切换世界时整体替换。
 struct SessionState {
     world: World,
     camera: Camera,
-    movement: Option<Movement>,
-    preview: Option<PreviewSession>,
+    movement: Movement,
     terrain_config: TerrainConfig,
     map_kind: MapKind,
     save_name: Option<String>,
     resume_elapsed: Option<f32>,
 }
 
-fn prepare_session(launch: &Launch, settings: &mut Settings) -> Result<SessionState, String> {
-    let kind = launch.map.clone().unwrap_or(if settings.generation_lod {
-        MapKind::GenerationLod
-    } else {
-        MapKind::Natural
-    });
-    let natural = kind.supports_generation_lod();
-    if natural {
-        settings.generation_lod = kind == MapKind::GenerationLod;
-    }
-    let preview = match &launch.mode {
-        LaunchMode::Play => None,
-        LaunchMode::Preview(profile) => Some(*profile),
-    };
-    let mut save_name = if preview.is_none() {
-        launch.world.clone()
-    } else {
-        None
-    };
-    // 显式种子优先；预览没给种子时随机，游戏模式沿用固定种子。
-    let seed = launch
-        .seed
-        .or(preview.and_then(|profile| profile.seed))
-        .unwrap_or_else(|| {
-            if preview.is_some() && natural {
-                getrandom::u32().expect("无法获取随机地图种子")
-            } else {
-                WORLD_SEED
-            }
-        });
+fn prepare_session(launch: &Launch, settings: &Settings) -> Result<SessionState, String> {
+    let kind = launch.map.clone();
+    let mut save_name = launch.world.clone();
+    let seed = launch.seed.unwrap_or(WORLD_SEED);
     log::info!(
         "地图: {} | 种子: {seed} | 高度: {} | Hi-Z: {}",
         kind.name(),
@@ -275,9 +246,7 @@ fn prepare_session(launch: &Launch, settings: &mut Settings) -> Result<SessionSt
             save_name = None;
         }
     }
-    let (world, resume_elapsed) = if let Some(profile) = preview {
-        (World::preview(terrain_config, kind.clone(), profile), None)
-    } else if let Some(name) = &save_name {
+    let (world, resume_elapsed) = if let Some(name) = &save_name {
         let (world, elapsed) =
             World::open_saved(&WorldSpec::dir(name)?, terrain_config, kind.clone())
                 .map_err(|error| format!("打开世界 {name} 失败: {error}"))?;
@@ -289,15 +258,11 @@ fn prepare_session(launch: &Launch, settings: &mut Settings) -> Result<SessionSt
     } else {
         (World::with_map(terrain_config, kind.clone()), None)
     };
-    let camera = initial_camera(&kind, preview, &world);
+    let camera = initial_camera(&kind, &world);
     Ok(SessionState {
         world,
         camera,
-        movement: preview.is_none().then_some(Movement::Free),
-        preview: preview.map(|profile| PreviewSession {
-            profile,
-            flight: Default::default(),
-        }),
+        movement: Movement::Free,
         terrain_config,
         map_kind: kind,
         save_name,
@@ -312,19 +277,14 @@ fn launch_for_world(name: String, mut spec: WorldSpec) -> Result<Launch, String>
         spec.save(&name, true)?;
     }
     let kind = spec.map_kind()?;
-    let mode = match spec.mode {
-        WorldMode::Play => LaunchMode::Play,
-        WorldMode::Preview => LaunchMode::Preview(spec.preview()),
-    };
     Ok(Launch {
         entry: Entry::World,
-        map: Some(kind),
+        map: kind,
         seed: spec.seed,
         height: spec.height,
         biome: spec
             .biome
             .map_or(BiomeOverride::Clear, BiomeOverride::Force),
-        mode,
         metrics: false,
         world: Some(name),
         capture: None,
@@ -376,11 +336,10 @@ pub struct App {
     loading: Option<LoadingState>,
     world: World,
     camera: Camera,
-    movement: Option<Movement>,
-    preview: Option<PreviewSession>,
+    movement: Movement,
     terrain_config: TerrainConfig,
     map_kind: MapKind,
-    /// 当前可写入运行状态的存档名；临时世界、预览和标题页为 None。
+    /// 当前可写入运行状态的存档名；临时世界和标题页为 None。
     save_name: Option<String>,
     /// 新渲染器创建后恢复的累计游戏时间（秒）。
     resume_elapsed: Option<f32>,
@@ -421,7 +380,7 @@ pub struct App {
 
 impl App {
     pub fn new(launch: Launch) -> Self {
-        let mut settings = crate::config::load_settings(crate::config::SETTINGS_FILE.as_ref());
+        let settings = crate::config::load_settings(crate::config::SETTINGS_FILE.as_ref());
         let mut system = sysinfo::System::new();
         system.refresh_cpu_specifics(sysinfo::CpuRefreshKind::nothing());
         let cpu = system
@@ -435,14 +394,12 @@ impl App {
             })
             .to_ascii_uppercase();
         let mut frontend = (launch.entry == Entry::Frontend).then(Frontend::new);
-        let session = prepare_session(&launch, &mut settings).unwrap_or_else(|error| {
+        let session = prepare_session(&launch, &settings).unwrap_or_else(|error| {
             log::error!("{error}");
             frontend.get_or_insert_with(Frontend::new).set_error(error);
-            prepare_session(&Launch::default(), &mut settings).expect("标题页无需存档")
+            prepare_session(&Launch::default(), &settings).expect("标题页无需存档")
         });
-        let natural = session.map_kind.scene().is_none();
-        let preview_is_some = session.preview.is_some();
-        let loading = (frontend.is_none() && !preview_is_some).then(|| {
+        let loading = frontend.is_none().then(|| {
             LoadingState::new(
                 launch
                     .world
@@ -450,7 +407,6 @@ impl App {
                     .unwrap_or_else(|| "TEMPORARY WORLD".into()),
             )
         });
-        let show_debug = natural || !preview_is_some;
         Self {
             graphics: None,
             frontend,
@@ -463,7 +419,6 @@ impl App {
             last_time_save: Instant::now(),
             world: session.world,
             free: FreeCamera::off(),
-            preview: session.preview,
             movement: session.movement,
             input: InputState::default(),
             grabbed: false,
@@ -479,7 +434,7 @@ impl App {
             wheel: 0.,
             menu_open: false,
             cursor: None,
-            show_debug,
+            show_debug: true,
             console: None,
             console_regrab: false,
             console_message: None,
@@ -494,39 +449,21 @@ impl App {
         let Some(graphics) = &mut self.graphics else {
             return;
         };
-        let preview = self.preview.as_ref().map(|session| session.profile);
-        log::info!(target: "runtime", "session world={:?} preview={} seed={} height={} map={} settings={:?} post={} greedy={}",
-            self.save_name, preview.is_some(), self.terrain_config.seed, self.world.height(),
+        log::info!(target: "runtime", "session world={:?} seed={} height={} map={} settings={:?} post={} greedy={}",
+            self.save_name, self.terrain_config.seed, self.world.height(),
             self.map_kind.name(), self.settings, crate::config::post(), crate::config::greedy());
         let mut renderer = Renderer::new(
             &graphics.gpu,
             graphics.materials.clone(),
             &self.settings,
             crate::render::RendererOptions {
-                preview: preview.is_some(),
                 greedy: crate::config::greedy(),
                 post: crate::config::post(),
                 terrain_seed: self.terrain_config.seed,
                 show_clouds: crate::config::show_clouds(),
             },
         );
-        if let Some(profile) = preview {
-            let start = Instant::now();
-            renderer.bake_preview(
-                &graphics.gpu,
-                &self.world,
-                profile.size,
-                self.camera.position,
-            );
-            log::info!(
-                "预览就绪：{} 个区块，网格烘焙耗时 {:?}",
-                self.world.loaded_count(),
-                start.elapsed()
-            );
-        }
-        if preview.is_none()
-            && let Some(elapsed) = self.resume_elapsed.take()
-        {
+        if let Some(elapsed) = self.resume_elapsed.take() {
             renderer.restore_elapsed_time(elapsed);
             log::info!("恢复游戏时间: {:.1}s", elapsed);
         }
@@ -542,7 +479,7 @@ impl App {
         if !self.persist_time() {
             return;
         }
-        let session = match prepare_session(&launch, &mut self.settings) {
+        let session = match prepare_session(&launch, &self.settings) {
             Ok(session) => session,
             Err(error) => {
                 log::error!("{error}");
@@ -552,19 +489,10 @@ impl App {
                 return;
             }
         };
-        let show_debug = session.map_kind.scene().is_none() || session.preview.is_none();
-        let loading = session.preview.is_none().then(|| {
-            LoadingState::new(
-                launch
-                    .world
-                    .clone()
-                    .unwrap_or_else(|| "TEMPORARY WORLD".into()),
-            )
-        });
+        let loading = LoadingState::new(launch.world.unwrap_or_else(|| "TEMPORARY WORLD".into()));
         self.world = session.world;
         self.camera = session.camera;
         self.movement = session.movement;
-        self.preview = session.preview;
         self.terrain_config = session.terrain_config;
         self.map_kind = session.map_kind;
         self.save_name = session.save_name;
@@ -581,12 +509,12 @@ impl App {
         self.trends = Default::default();
         self.metrics_enabled = launch.metrics;
         self.show_trends = launch.metrics;
-        self.show_debug = show_debug;
+        self.show_debug = true;
         self.overlay.clear();
         self.frame_counter = 0;
         self.fps = 0.0;
         self.frontend = None;
-        self.loading = loading;
+        self.loading = Some(loading);
         self.create_renderer();
         if let Some(loading) = &mut self.loading {
             loading.restart_timer();
@@ -598,11 +526,11 @@ impl App {
         log::info!(
             "进入世界：{} | 存档：{}",
             self.map_kind.name(),
-            launch.world.as_deref().unwrap_or("temporary")
+            self.save_name.as_deref().unwrap_or("temporary")
         );
     }
 
-    /// 把当前累计游戏时间写入当前存档。临时世界、预览和标题界面不产生状态文件。
+    /// 把当前累计游戏时间写入当前存档。临时世界和标题界面不产生状态文件。
     fn persist_time(&mut self) -> bool {
         self.save_time(true)
     }
@@ -629,7 +557,8 @@ impl App {
         self.last_time_save = Instant::now();
         if let Err(error) = result {
             log::warn!("保存游戏时间失败（{name}）: {error}");
-            self.console_message = Some(("SAVE FAILED - RETRY OR CHECK LOG".into(), Instant::now()));
+            self.console_message =
+                Some(("SAVE FAILED - RETRY OR CHECK LOG".into(), Instant::now()));
             return false;
         }
         true
@@ -650,11 +579,10 @@ impl App {
         self.metrics = None;
         let mut placeholder = Launch::default();
         placeholder.entry = Entry::Frontend;
-        let session = prepare_session(&placeholder, &mut self.settings).expect("标题页无需存档");
+        let session = prepare_session(&placeholder, &self.settings).expect("标题页无需存档");
         self.world = session.world;
         self.camera = session.camera;
         self.movement = session.movement;
-        self.preview = session.preview;
         self.terrain_config = session.terrain_config;
         self.map_kind = session.map_kind;
         self.save_name = None;
@@ -848,9 +776,7 @@ impl App {
         self.menu_open = !self.menu_open;
         log::info!(target: "runtime", "menu open={}", self.menu_open);
         self.input = InputState::default();
-        if let Some(player) = &mut self.movement {
-            player.clear_taps();
-        }
+        self.movement.clear_taps();
         self.set_grab(!self.menu_open);
     }
 
@@ -881,9 +807,7 @@ impl App {
             return;
         }
         self.input = InputState::default();
-        if let Some(player) = &mut self.movement {
-            player.clear_taps();
-        }
+        self.movement.clear_taps();
         self.console_regrab = self.grabbed;
         self.set_grab(false);
         self.console = Some("/".to_string());
@@ -1002,11 +926,6 @@ impl App {
                     s.mode.prev()
                 }
             }
-            Action::Generation if self.map_kind.supports_generation_lod() => {
-                s.generation_lod = !s.generation_lod;
-                self.world.set_generation_lod(s.generation_lod);
-            }
-            Action::Generation => return,
             Action::SaveAndTitle => unreachable!(),
             Action::Resume => {
                 self.toggle_menu();
@@ -1033,12 +952,11 @@ impl App {
         }
         // 与 CSV 里的开关列对应，便于在控制台日志里对齐「什么时候换了配置」。
         log::info!(
-            "设置变更: hi-z={} enhanced={} shadows={} vsync={} gen_lod={} detail={} distance={} mode={}",
+            "设置变更: hi-z={} enhanced={} shadows={} vsync={} detail={} distance={} mode={}",
             s.hiz,
             s.enhanced_lighting,
             s.enhanced_lighting && s.shadows,
             s.vsync,
-            s.generation_lod,
             s.detail,
             s.distance,
             s.mode.name()
@@ -1051,29 +969,20 @@ impl App {
     }
 }
 
-pub(crate) fn initial_camera(
-    kind: &MapKind,
-    preview: Option<crate::preview::Preview>,
-    world: &World,
-) -> Camera {
-    if *kind == MapKind::Superflat && preview.is_none() {
+pub(crate) fn initial_camera(kind: &MapKind, world: &World) -> Camera {
+    if *kind == MapKind::Superflat {
         let floor = f32::from(crate::world::FLAT_FLOOR);
         Camera::new(glam::Vec3::new(0.5, floor + 1.62, 0.5), 0., -0.5)
     } else if let Some(scene) = kind.scene() {
         let [x, y, z, yaw, pitch] = scene.camera;
         Camera::new(glam::Vec3::new(x, y, z), yaw, pitch)
     } else {
-        preview.map_or_else(
-            || {
-                let mut camera = Camera::default();
-                let ground = world
-                    .environment(camera.position.x, camera.position.z, 0.0)
-                    .elevation;
-                camera.position.y = camera.position.y.max(ground + 100.0);
-                camera
-            },
-            |p| p.size.camera(world),
-        )
+        let mut camera = Camera::default();
+        let ground = world
+            .environment(camera.position.x, camera.position.z, 0.0)
+            .elevation;
+        camera.position.y = camera.position.y.max(ground + 100.0);
+        camera
     }
 }
 
@@ -1182,7 +1091,6 @@ impl ApplicationHandler for App {
                     self.settings.distance_blocks().to_string(),
                 ),
                 ("mode", self.settings.mode.name().to_string()),
-                ("generation_lod", self.settings.generation_lod.to_string()),
                 ("post", crate::config::post().to_string()),
                 ("materials", material_summary.clone()),
             ];
@@ -1204,7 +1112,7 @@ impl ApplicationHandler for App {
             }
         }
 
-        if self.movement.is_some() && self.frontend.is_none() {
+        if self.frontend.is_none() {
             log::info!(
                 "操作：左键抓鼠标 | 行走：Space 跳跃，下落时单击 Space 展开鞘翅，双击 Space 自由飞行 | 自由飞行时按 Space 展开鞘翅 | 滑翔：鼠标控制方向与俯仰 | F4 当前视角游离 | Esc 暂停菜单"
             );
@@ -1355,17 +1263,11 @@ impl ApplicationHandler for App {
                     && !event.repeat
                     && event.state.is_pressed()
                     && event.physical_key == PhysicalKey::Code(KeyCode::Space)
-                    && let Some(player) = &mut self.movement
                 {
-                    player.tap_space(&mut self.camera, Instant::now());
+                    self.movement.tap_space(&mut self.camera, Instant::now());
                 }
                 self.input
                     .on_key(event.physical_key, event.state == ElementState::Pressed);
-                if let Some(session) = &mut self.preview
-                    && self.input.preview_axes() == glam::Vec3::ZERO
-                {
-                    session.flight.reset();
-                }
             }
 
             WindowEvent::MouseWheel { delta, .. }
@@ -1421,13 +1323,8 @@ impl ApplicationHandler for App {
             WindowEvent::Focused(true) => log::info!(target: "runtime", "focus gained"),
             WindowEvent::Focused(false) => {
                 log::info!(target: "runtime", "focus lost");
-                if let Some(player) = &mut self.movement {
-                    player.clear_taps();
-                }
+                self.movement.clear_taps();
                 self.input.clear_keys();
-                if let Some(session) = &mut self.preview {
-                    session.flight.reset();
-                }
                 if self.grabbed {
                     self.set_grab(false);
                 }
@@ -1473,42 +1370,8 @@ impl ApplicationHandler for App {
                 if !loading_active && self.input.just_pressed(KeyCode::F6) {
                     self.show_trends = !self.show_trends;
                 }
-                let preview = self.movement.is_none();
-                if self.map_kind.supports_generation_lod()
-                    && self.input.just_pressed(KeyCode::KeyR)
-                    && let Some(graphics) = &mut self.graphics
-                    && let Some(session) = &mut self.preview
-                {
-                    let p = session.profile;
-                    match getrandom::u32() {
-                        Ok(seed) => {
-                            self.terrain_config.seed = if seed == self.terrain_config.seed {
-                                seed.wrapping_add(1)
-                            } else {
-                                seed
-                            };
-                            self.world =
-                                World::preview(self.terrain_config, self.map_kind.clone(), p);
-                            self.camera = initial_camera(&self.map_kind, Some(p), &self.world);
-                            session.flight.reset();
-                            if let Some(renderer) = graphics.renderer.as_mut() {
-                                renderer.bake_preview(
-                                    &graphics.gpu,
-                                    &self.world,
-                                    p.size,
-                                    self.camera.position,
-                                );
-                            }
-                            log::info!("新预览种子: {}", self.terrain_config.seed);
-                        }
-                        Err(e) => log::error!("无法获取新种子，保留当前地图: {e}"),
-                    }
-                }
-                if !loading_active
-                    && self.input.just_pressed(KeyCode::F4)
-                    && let Some(player) = &mut self.movement
-                {
-                    player.clear_taps();
+                if !loading_active && self.input.just_pressed(KeyCode::F4) {
+                    self.movement.clear_taps();
                     let frozen = self.free.toggle(&self.camera);
                     if let Some(graphics) = &mut self.graphics
                         && let Some(renderer) = graphics.renderer.as_mut()
@@ -1528,7 +1391,7 @@ impl ApplicationHandler for App {
                         }
                     );
                 }
-                if !loading_active && !preview && !self.free.active() {
+                if !loading_active && !self.free.active() {
                     for (key, action, dir) in [
                         (KeyCode::Minus, Action::Detail, -1),
                         (KeyCode::Equal, Action::Detail, 1),
@@ -1544,7 +1407,7 @@ impl ApplicationHandler for App {
                         self.activate(Action::Mode, if back { -1 } else { 1 });
                     }
                 }
-                if !loading_active && !preview && self.input.just_pressed(KeyCode::KeyV) {
+                if !loading_active && self.input.just_pressed(KeyCode::KeyV) {
                     self.activate(Action::Vsync, 1);
                 }
 
@@ -1566,29 +1429,14 @@ impl ApplicationHandler for App {
                     if self.grabbed && (dx != 0.0 || dy != 0.0) {
                         self.camera.apply_look_delta(dx, dy, MOUSE_SENSITIVITY);
                     }
-                    if let Some(player) = &mut self.movement {
-                        player.advance(
-                            &mut self.camera,
-                            axes,
-                            speed,
-                            self.input.just_pressed(KeyCode::Space),
-                            dt,
-                            &self.world,
-                        );
-                    } else if let Some(session) = &mut self.preview {
-                        let p = session.profile;
-                        if self.input.just_pressed(KeyCode::Home) {
-                            self.camera = initial_camera(&self.map_kind, Some(p), &self.world);
-                            session.flight.reset();
-                        } else {
-                            let axes = self.input.preview_axes();
-                            let speed =
-                                session
-                                    .flight
-                                    .speed(axes != glam::Vec3::ZERO, FLY_SPEED, dt);
-                            self.camera.fly(axes, speed, dt);
-                        }
-                    }
+                    self.movement.advance(
+                        &mut self.camera,
+                        axes,
+                        speed,
+                        self.input.just_pressed(KeyCode::Space),
+                        dt,
+                        &self.world,
+                    );
                 }
 
                 // ---- 5. 流式加载 ----
@@ -1599,17 +1447,12 @@ impl ApplicationHandler for App {
                 let far_radius = crate::config::far_radius_blocks().unwrap_or_else(|| {
                     crate::world::terrain::tile::far_view_radius_blocks(layout.distance_blocks())
                 });
-                if !preview {
-                    let zfar = layout.zfar_blocks(self.world.height()).max(
-                        crate::world::terrain::tile::far_zfar_blocks(
-                            far_radius,
-                            self.world.height(),
-                        ),
-                    );
-                    self.camera.zfar = zfar;
-                    if let Some(free) = self.free.camera_mut() {
-                        free.zfar = zfar;
-                    }
+                let zfar = layout.zfar_blocks(self.world.height()).max(
+                    crate::world::terrain::tile::far_zfar_blocks(far_radius, self.world.height()),
+                );
+                self.camera.zfar = zfar;
+                if let Some(free) = self.free.camera_mut() {
+                    free.zfar = zfar;
                 }
                 if loading_active {
                     self.update_loading();
@@ -1639,7 +1482,7 @@ impl ApplicationHandler for App {
                         STREAM_TIME_BUDGET
                     };
                 // 自由视角检查激活时的世界与 LOD 快照，不再加载或重建几何。
-                let refined = if !preview && !self.free.active() {
+                let refined = if !self.free.active() {
                     self.world.advance_stream(
                         stream_chunk,
                         layout.detail_blocks(),
@@ -1653,7 +1496,8 @@ impl ApplicationHandler for App {
                 };
                 if let Some(error) = self.world.autosave_error.take() {
                     log::warn!("{error}");
-                    self.console_message = Some(("AUTOSAVE FAILED - WILL RETRY".into(), Instant::now()));
+                    self.console_message =
+                        Some(("AUTOSAVE FAILED - WILL RETRY".into(), Instant::now()));
                 }
                 if let Some(error) = self
                     .world
@@ -1672,7 +1516,7 @@ impl ApplicationHandler for App {
                 let stream_elapsed = stream_start.elapsed();
                 diag::STREAM.record(stream_elapsed);
                 let stream_ms = stream_elapsed.as_secs_f32() * 1000.0;
-                if !preview && !self.free.active() && !loading_active {
+                if !self.free.active() && !loading_active {
                     let visibility = self.graphics.as_ref().map_or(f32::INFINITY, |g| {
                         g.renderer.as_ref().map_or(f32::INFINITY, |renderer| {
                             renderer
@@ -1724,7 +1568,7 @@ impl ApplicationHandler for App {
                             )
                         })
                         .unwrap_or_default();
-                    self.overlay = if let Some(player) = &self.movement {
+                    self.overlay =
                         crate::ui::debug_overlay::build(crate::ui::debug_overlay::DebugInfo {
                             fps: self.fps,
                             camera,
@@ -1737,22 +1581,10 @@ impl ApplicationHandler for App {
                             mode: &mode_text,
                             sky: &self.sky_text(),
                             free_view: self.free.active(),
-                            movement: player.label(),
+                            movement: self.movement.label(),
                             cpu: &self.cpu,
                             gpu: &self.gpu_name,
-                        })
-                    } else {
-                        let p = self
-                            .preview
-                            .as_ref()
-                            .expect("observer has a preview profile")
-                            .profile;
-                        crate::ui::debug_overlay::preview_hint(
-                            self.terrain_config.seed,
-                            p.size.blocks(),
-                            p.generation as usize,
-                        )
-                    };
+                        });
                 }
                 let overlay =
                     if self.show_debug && !loading_active && !self.show_trends && !self.menu_open {
@@ -1785,8 +1617,7 @@ impl ApplicationHandler for App {
                         elapsed: state.elapsed(),
                     });
                 let ui = crate::ui::UiFrame {
-                    inventory: (!preview
-                        && !self.free.active()
+                    inventory: (!self.free.active()
                         && !loading_active
                         && !self.menu_open
                         && self.console.is_none())
@@ -1798,7 +1629,6 @@ impl ApplicationHandler for App {
                     trends: self.show_trends.then_some(&self.trends),
                     menu: self.menu_open.then_some(crate::ui::menu::MenuView {
                         settings: &self.settings,
-                        natural: self.map_kind.supports_generation_lod(),
                         hover,
                     }),
                     loading,
@@ -1818,9 +1648,7 @@ impl ApplicationHandler for App {
                             None
                         };
                         let mesh_start = Instant::now();
-                        if preview {
-                            renderer.update_preview(gpu, world, camera.position);
-                        } else if !self.free.active() {
+                        if !self.free.active() {
                             let mesh_timer = diag::MESH.start();
                             renderer.update(
                                 gpu,
@@ -1895,7 +1723,9 @@ impl ApplicationHandler for App {
                         log::info!(target: "runtime", "view frame={} loading={} free={} menu={} player_chunk={},{} far={} vsync={}",
                             self.frame_counter, loading_active, self.free.active(), self.menu_open,
                             stream_chunk.x, stream_chunk.z, far_radius, vsync);
-                        if let Some(renderer) = self.graphics.as_ref().and_then(|g| g.renderer.as_ref()) {
+                        if let Some(renderer) =
+                            self.graphics.as_ref().and_then(|g| g.renderer.as_ref())
+                        {
                             diag::snapshot(&self.world, renderer, camera);
                         }
                         diag::report();
@@ -1927,12 +1757,6 @@ impl ApplicationHandler for App {
                         hiz: self.settings.hiz,
                         shadows: self.settings.enhanced_lighting && self.settings.shadows,
                         vsync: self.settings.vsync,
-                        generation_lod: self
-                            .preview
-                            .as_ref()
-                            .map_or(self.settings.generation_lod, |s| {
-                                s.profile.generation as usize > 1
-                            }),
                         detail: self.settings.detail,
                         distance: self.settings.distance,
                         loaded: chunks,
@@ -2006,8 +1830,7 @@ impl ApplicationHandler for App {
                 }
 
                 // ---- 8. 清瞬时输入 ----
-                if !preview
-                    && self.save_name.is_some()
+                if self.save_name.is_some()
                     && self.last_time_save.elapsed() >= Duration::from_secs(5)
                 {
                     self.save_time(false);
@@ -2146,8 +1969,7 @@ mod tests {
 
         let spec = WorldSpec {
             seed: Some(4242),
-            algorithm: crate::world::Algorithm::GenerationLod,
-            mode: WorldMode::Play,
+            algorithm: crate::world::Algorithm::Natural,
             height: 512,
             biome: Some(crate::world::terrain::Biome::Alpine),
             ..Default::default()
@@ -2164,7 +1986,7 @@ mod tests {
         changed.seed = Some(42);
         assert!(changed.save(&name, true).is_err());
         let override_launch = launch_for_world(name.clone(), changed).unwrap();
-        let temporary = prepare_session(&override_launch, &mut app.settings).unwrap();
+        let temporary = prepare_session(&override_launch, &app.settings).unwrap();
         assert!(temporary.save_name.is_none());
 
         app.return_to_title();
@@ -2181,6 +2003,7 @@ mod tests {
 
         let auto_name = format!("menu-auto-{}-{stamp}", std::process::id());
         let auto_spec = WorldSpec {
+            algorithm: crate::world::Algorithm::Superflat,
             height: 512,
             ..Default::default()
         };
@@ -2188,6 +2011,13 @@ mod tests {
         let pinned = WorldSpec::load(&auto_name).unwrap().seed;
         assert!(pinned.is_some(), "空白种子应在创建时随机并固定");
         assert_eq!(app.terrain_config.seed, pinned.unwrap());
+        app.return_to_title();
+        app.load_world_from_frontend(auto_name.clone());
+        assert_eq!(app.map_kind, MapKind::Superflat);
+        assert_eq!(
+            app.camera.position.y,
+            f32::from(crate::world::FLAT_FLOOR) + 1.62
+        );
         app.return_to_title();
         WorldSpec::delete(&auto_name).unwrap();
     }

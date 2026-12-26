@@ -164,43 +164,6 @@ impl SharedMeshPool {
         })
     }
 
-    pub fn allocate_mesh(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        vertices: &[Vertex],
-        indices: &[u32],
-        opaque_count: u32,
-        translucent_count: u32,
-    ) -> Option<SharedMesh> {
-        let vertex_bytes = (vertices.len() * std::mem::size_of::<Vertex>()) as u64;
-        let index_bytes = (indices.len() * std::mem::size_of::<u32>()) as u64;
-        let mesh = self.reserve_mesh(
-            device,
-            vertex_bytes,
-            index_bytes,
-            indices.len() as u32,
-            opaque_count,
-            translucent_count,
-        )?;
-        if mesh.byte_size == 0 {
-            return Some(mesh);
-        }
-        queue.write_buffer(
-            &self.vertex_pages[mesh.vertex.page as usize],
-            mesh.vertex.offset,
-            bytemuck::cast_slice(vertices),
-        );
-        queue.write_buffer(
-            &self.index_pages[mesh.index.page as usize],
-            mesh.index.offset,
-            bytemuck::cast_slice(indices),
-        );
-        self.writes += 1;
-        self.writes_bytes += vertex_bytes + index_bytes;
-        Some(mesh)
-    }
-
     /// 实时上传走可复用暂存环：数据直接写入映射内存，再用独立传输命令缓冲拷贝到共享页。
     pub fn allocate_mesh_staged(
         &mut self,

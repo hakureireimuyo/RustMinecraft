@@ -4,11 +4,25 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 const STEPS: [i32; 6] = [1, 2, 4, 8, 16, 32];
 
 fn page_ranges(terrain: &Terrain, x: i32, z: i32, step: ColumnStep) -> Vec<std::ops::Range<u16>> {
-    let page = terrain.generate_far_surface(ChunkPos::from_block(x, z), step);
+    if step != ColumnStep::Exact {
+        return coarse_column(terrain, x, z, step)
+            .iter()
+            .map(|s| s.start..s.end)
+            .collect();
+    }
+    let page = terrain.generate_surface(ChunkPos::from_block(x, z));
     page.column(ChunkPos::local_x(x), ChunkPos::local_z(z))
         .iter()
         .map(|s| s.start..s.end)
         .collect()
+}
+
+fn coarse_column(terrain: &Terrain, x: i32, z: i32, step: ColumnStep) -> Vec<SolidSpan> {
+    let step = step as i32;
+    let center = |v: i32| (v.div_euclid(step) * step) as f32 + (step - 1) as f32 * 0.5;
+    let mut spans = Vec::new();
+    terrain.sample_far_column(center(x), center(z), step, &mut spans);
+    spans
 }
 
 fn tile_ranges(terrain: &Terrain, x: i32, z: i32) -> Vec<std::ops::Range<u16>> {
@@ -75,8 +89,7 @@ fn far_caves_match_undisturbed_ground_and_preserve_island_layers() {
         );
     }
     let (x, z) = (2311, -3888);
-    let coarse = terrain.generate_far_surface(ChunkPos::from_block(x, z), ColumnStep::Two);
-    let column = coarse.column(ChunkPos::local_x(x), ChunkPos::local_z(z));
+    let column = coarse_column(&terrain, x, z, ColumnStep::Two);
     assert_eq!(column.len(), 2);
     assert_eq!(column[0].end, 67);
     assert_eq!(column[1].start, 83);

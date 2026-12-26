@@ -446,13 +446,13 @@ impl ReaderHandle {
                     d -= 1;
                     continue;
                 }
-                if let Some((center, detail, load, approximate)) = view {
+                if let Some((center, detail, load, flat)) = view {
                     let end = (1 << d) - 1;
                     let closest = ChunkPos::new(
                         center.x.clamp(k.p.x, k.p.x + end),
                         center.z.clamp(k.p.z, k.p.z + end),
                     );
-                    if World::limit_tile_depth(closest, center, detail, load, approximate, d) < d {
+                    if World::limit_tile_depth(closest, center, detail, load, flat, d) < d {
                         d -= 1;
                         continue;
                     }

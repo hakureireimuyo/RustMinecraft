@@ -264,17 +264,6 @@ pub fn build_mesh_range(
     build_loaded_mesh_range(world, pos, greedy, origin, step, range)
 }
 
-/// In a complete finite world, missing neighbors are exterior air, not pending chunks.
-pub(crate) fn build_loaded_mesh(
-    world: &World,
-    pos: ChunkPos,
-    greedy: bool,
-    origin: [i32; 3],
-    step: i32,
-) -> Option<MeshData> {
-    build_loaded_mesh_range(world, pos, greedy, origin, step, YRange::full(world.height()))
-}
-
 pub(crate) fn build_loaded_mesh_range(
     world: &World,
     pos: ChunkPos,

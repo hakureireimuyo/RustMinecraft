@@ -1,6 +1,6 @@
 //! 昼夜时钟：可设置、可加减、可冻结。
 //!
-//! 一整天 24 小时（86,400 秒）。游戏模式从启动时刻开始走；预览和截图默认停在同一太阳高度。
+//! 一整天 24 小时（86,400 秒）。游戏模式从启动时刻开始走；截图默认停在同一太阳高度。
 //! 指令只改这个时钟，渲染、天空动画和太阳方向都共用同一个时间。
 
 use std::time::Instant;
@@ -11,9 +11,9 @@ pub const DAY_CYCLE_SECONDS: f32 = 86_400.0;
 /// 水面和植被动画仍使用连续时钟，不随天空一起跳步。
 pub const VISUAL_UPDATE_SECONDS: f32 = 60.0;
 
-/// 预览和截图的默认时刻：太阳约 48°，和以前的默认光照一致。
+/// 截图的默认时刻：太阳约 48°，和以前的默认光照一致。
 /// 0 秒本身是日出，需要明亮基线时不要用 0。
-pub const PREVIEW_TIME_SECONDS: f32 = DAY_CYCLE_SECONDS * 0.09;
+pub const CAPTURE_TIME_SECONDS: f32 = DAY_CYCLE_SECONDS * 0.09;
 
 #[derive(Clone, Copy, Debug)]
 pub struct DayClock {

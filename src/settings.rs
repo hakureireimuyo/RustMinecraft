@@ -66,7 +66,6 @@ pub struct Settings {
     pub aerial_perspective: bool,
     pub shadows: bool,
     pub vsync: bool,
-    pub generation_lod: bool,
     pub detail: i32,
     pub distance: i32,
     pub mode: RenderMode,
@@ -83,7 +82,6 @@ impl Default for Settings {
             aerial_perspective: true,
             shadows: true,
             vsync: true,
-            generation_lod: false,
             detail: DEFAULT_DETAIL_CHUNKS,
             distance: DEFAULT_DISTANCE_CHUNKS,
             mode: RenderMode::Textured,
@@ -156,7 +154,6 @@ mod tests {
             enhanced_lighting: true,
             hiz: true,
             vsync: false,
-            generation_lod: true,
             mode: RenderMode::Ao,
             ..Default::default()
         };

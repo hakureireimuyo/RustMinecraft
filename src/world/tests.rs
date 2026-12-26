@@ -16,30 +16,22 @@ fn cache_key(seed: u32) -> CacheKey {
 }
 
 #[test]
-fn finite_preview_is_complete_and_its_outer_faces_can_be_meshed() {
-    let p = crate::preview::Preview::default();
-    let world = World::preview(TerrainConfig::from_seed(0), MapKind::named("occlusion-test").unwrap(), p);
-    let start = p.size.camera(&world);
-    assert_eq!(start.position, crate::preview::Size::parse("10x").unwrap().camera(&world).position);
-    let local_top = world.slot(ChunkPos::from_block(start.position.x as i32, start.position.z as i32)).unwrap().max_y();
-    assert!((1.0..=32.0).contains(&(start.position.y - local_top as f32)));
-    let half = p.size.half_chunks();
-    assert_eq!(world.surface_count(), (2 * half).pow(2) as usize);
-    assert_eq!(world.pending_count(), 0);
-    for z in -half..half {
-        for x in -half..half {
-            let pos = ChunkPos::new(x, z);
-            let slot = world.slot(pos).unwrap();
-            assert_eq!(slot.surface().step, p.generation);
-            let exact = world.terrain.generate_surface(pos);
-            assert_eq!(slot.surface().column(0, 0), exact.column(2, 2));
-        }
-    }
-    let corner = ChunkPos::new(-half, -half);
+fn loaded_boundary_can_be_meshed_without_neighbors() {
+    let mut world = World::with_map(
+        TerrainConfig::from_seed(0),
+        MapKind::named("occlusion-test").unwrap(),
+    );
+    let corner = ChunkPos::new(-2, -2);
     let (x, z) = corner.origin();
-    assert!(world.slot(ChunkPos::new(-half - 1, -half)).is_none());
+    world.generate_batch(
+        [(corner, GenerationTarget::Surface(ColumnStep::Exact))],
+        &mut Vec::new(),
+    );
+    assert!(world.slot(ChunkPos::new(-3, -2)).is_none());
     assert!(mesher::build_mesh(&world, corner, true, [x, 0, z], 1).is_none());
-    let mesh = mesher::build_loaded_mesh(&world, corner, true, [x, 0, z], 1).unwrap();
+    let mesh = mesher::build_loaded_mesh_range(
+        &world, corner, true, [x, 0, z], 1, mesher::YRange::full(world.height()),
+    ).unwrap();
     assert!(!mesh.is_empty());
 }
 
@@ -226,14 +218,28 @@ fn terrain_parameters_are_local_to_each_world() {
 }
 
 #[test]
-fn parallel_preview_matches_single_thread_generation() {
-    let preview = |threads| {
-        rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap().install(|| {
-            World::preview(TerrainConfig::from_seed(42), MapKind::Natural, crate::preview::Preview::default())
-        })
+fn parallel_batch_matches_single_thread_generation() {
+    let batch = |threads| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| {
+                let mut world = World::new(42);
+                world.generate_batch(
+                    (-4..4).map(|x| {
+                        (
+                            ChunkPos::new(x, 0),
+                            GenerationTarget::Surface(ColumnStep::Exact),
+                        )
+                    }),
+                    &mut vec![],
+                );
+                world
+            })
     };
-    let serial = preview(1);
-    let parallel = preview(4);
+    let serial = batch(1);
+    let parallel = batch(4);
     assert_eq!(parallel.loaded_count(), serial.loaded_count());
     assert_eq!(parallel.memory_bytes(), serial.memory_bytes());
     for (pos, slot) in serial.chunks() {
@@ -244,25 +250,6 @@ fn parallel_preview_matches_single_thread_generation() {
             }
         }
     }
-}
-
-#[test]
-fn switching_generation_settings_reuses_finer_columns_without_regenerating() {
-    let center = ChunkPos::new(0, 0);
-    let far = ChunkPos::new(6, 0);
-    let mut world = World::new(20261205);
-    world.set_generation_lod(false);
-    world.stream(center, 0, 96, 200, 200, Instant::now() + std::time::Duration::from_secs(30));
-    let Some(ChunkSlot::Surface(s)) = world.slot(far) else { panic!("missing far chunk"); };
-    assert_eq!(s.step, ColumnStep::Exact);
-
-    // 切到 generation-lod：已有精确列已经比目标更细，直接复用，不重算。
-    world.set_generation_lod(true);
-    let refined = world.stream(center, 0, 96, 200, 200, Instant::now() + std::time::Duration::from_secs(30));
-    let Some(ChunkSlot::Surface(s)) = world.slot(far) else { panic!("missing far chunk"); };
-    assert_eq!(s.step, ColumnStep::Exact);
-    assert!(refined.is_empty());
-    assert!(world.chunk(center).is_some());
 }
 
 #[test]
@@ -346,64 +333,6 @@ fn full_chunks_load_from_the_cache_instead_of_regenerating() {
         "缓存里的列数据优先于重新生成"
     );
     std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[test]
-fn generation_lod_stream_refines_to_the_original_world() {
-    let seed = 20261205;
-    let pos = ChunkPos::new(-22, 0);
-    let mut world = World::with_map(TerrainConfig::from_seed(seed), MapKind::GenerationLod);
-    let exact = TerrainSource::new(TerrainConfig::from_seed(seed), MapKind::Natural).generate_chunk(pos);
-    let deadline = || Instant::now() + std::time::Duration::from_secs(30);
-    for (cx, step) in [(0, ColumnStep::Eight), (-6, ColumnStep::Four), (-13, ColumnStep::Two)] {
-        world.stream(ChunkPos::new(cx, 0), 64, 384, 200, 3000, deadline());
-        let Some(ChunkSlot::Surface(far)) = world.slot(pos) else {
-            panic!("missing distant surface");
-        };
-        assert_eq!(far.step, step);
-        assert!((0..GENERATION_PAGE_Z).any(|z| {
-            (0..GENERATION_PAGE_X).any(|x| far.column(x, z) != exact.surface().column(x, z))
-        }));
-    }
-    let refined = world.stream(pos, 64, 384, 1, 0, deadline());
-    let no_changes = world.stream(pos, 64, 384, 0, 0, deadline());
-    assert!(no_changes.is_empty());
-    assert!(refined.contains(&pos));
-    let near = world.chunk(pos).unwrap();
-    for z in 0..GENERATION_PAGE_Z {
-        for x in 0..GENERATION_PAGE_X {
-            for y in 0..DEFAULT_WORLD_HEIGHT {
-                assert_eq!(near.get(x, y, z), exact.get(x, y, z));
-            }
-        }
-    }
-}
-
-#[test]
-fn surface_steps_follow_the_render_layout_at_any_load_radius() {
-    let center = ChunkPos::new(0, 0);
-    let detail = 8;
-    let load = 40;
-    let layout = crate::lod::LodLayout::from_chunk_radii(detail, load);
-    let mut world = World::with_map(TerrainConfig::from_seed(20261205), MapKind::GenerationLod);
-    world.stream(
-        center,
-        layout.detail_blocks(),
-        layout.distance_blocks(),
-        500,
-        200_000,
-        Instant::now() + std::time::Duration::from_secs(30),
-    );
-    for pos in [ChunkPos::new(13, 0), ChunkPos::new(20, 0), ChunkPos::new(36, 0)] {
-        let Some(ChunkSlot::Surface(surface)) = world.slot(pos) else {
-            panic!("missing surface chunk {pos:?}");
-        };
-        let ring = crate::lod::chunk_cluster_distance_blocks((center.x, center.z), (pos.x, pos.z));
-        assert_eq!(surface.step as i32, layout.generation_step_blocks(ring), "chunk {pos:?}");
-    }
-    assert_eq!(layout.generation_step_blocks(12.0 * 16.0), 2);
-    assert_eq!(layout.generation_step_blocks(20.0 * 16.0), 4);
-    assert_eq!(layout.generation_step_blocks(36.0 * 16.0), 8);
 }
 
 #[test]

@@ -1,13 +1,12 @@
-﻿//! 把一次地形预览导出到 Rerun，用于快速验证生成算法。
+//! 把原点附近的地形导出到 Rerun，用于快速验证生成算法。
 //!
-//! 只在 `--features rerun` 下编译，入口是 `--preview --rerun`（见 `main.rs`）。
+//! 只在 `--features rerun` 下编译，入口是 `minecraft export rerun`（见 `main.rs`）。
 //! 导出内容：
 //! - `terrain/surface`：按列采样的地表网格，逐顶点按方块着色，相邻列高差补上断面
 //! - `terrain/caves`：洞穴与空岛暴露出的天花板/地板点云
 //! - `terrain/heightmap`：俯视高度图，便于跨种子、跨采样步长并排比较
 //! - `terrain/summary`：种子、尺寸、耗时、内存等一行摘要
 //!
-//! 网格采样步长默认跟随 `--generation-step`：生成时没采到的列，可视化也不会补出来。
 
 #![cfg(feature = "rerun")]
 
@@ -16,7 +15,6 @@ use std::time::Instant;
 
 use rerun::{Image, Mesh3D, Points3D, TextDocument, ViewCoordinates};
 
-use crate::preview::Preview;
 use crate::world::World;
 use crate::world::block::{self, BlockId};
 use crate::world::coords::GENERATION_PAGE_X;
@@ -28,13 +26,28 @@ pub(crate) enum VizOutput {
     Save(PathBuf),
 }
 
-/// 把整张预览地图导出到 Rerun。
-///
-/// `generation_ms` 是调用方统计的 `World::preview` 耗时，仅用于摘要文本。
-pub(crate) fn log_preview(
+const BLOCKS: i32 = 256;
+
+pub(crate) fn export_region(config: super::terrain::TerrainConfig, kind: super::MapKind) -> World {
+    let mut world = World::with_map(config, kind);
+    let half = BLOCKS / (2 * GENERATION_PAGE_X as i32);
+    for z in -half..half {
+        world.generate_batch(
+            (-half..half).map(|x| {
+                (
+                    super::ChunkPos::new(x, z),
+                    super::GenerationTarget::Surface(super::ColumnStep::Exact),
+                )
+            }),
+            &mut Vec::new(),
+        );
+    }
+    world
+}
+
+pub(crate) fn log_region(
     world: &World,
     seed: u32,
-    profile: Preview,
     output: VizOutput,
     mesh_step: Option<usize>,
     generation_ms: f64,
@@ -61,14 +74,10 @@ pub(crate) fn log_preview(
     };
     let export_started = Instant::now();
 
-    // 预览地图以原点为中心：方块坐标范围是 [-blocks/2, blocks/2)。
-    let blocks = profile.size.blocks();
+    let blocks = BLOCKS;
     let origin = -blocks / 2;
-    // 可视化不能比生成时的采样更细；再向上取 2 的幂，保证采样列正好落在网格单元上。
-    let generation = (profile.generation as usize).clamp(1, GENERATION_PAGE_X);
     let step = mesh_step
-        .unwrap_or(generation)
-        .max(generation)
+        .unwrap_or(1)
         .next_power_of_two()
         .min(GENERATION_PAGE_X);
     let grid = (blocks as usize).div_ceil(step);
@@ -118,7 +127,7 @@ pub(crate) fn log_preview(
 
     let missing = heights.iter().filter(|&&height| height == 0).count();
     if missing > 0 {
-        eprintln!("警告: {missing} 个网格单元没有地形数据，检查导出步长是否与生成步长对齐。");
+        eprintln!("警告: {missing} 个网格单元没有地形数据。");
     }
 
     let (positions, colors, indices) = build_surface_mesh(&heights, &tops, grid, step, origin);
@@ -153,7 +162,6 @@ pub(crate) fn log_preview(
         ),
     )?;
 
-    let blocks = profile.size.blocks();
     let summary = format!(
         "种子: {seed}\n\
          尺寸: {blocks} × {blocks} 方块（{grid} × {grid} 网格，步长 {step}）\n\

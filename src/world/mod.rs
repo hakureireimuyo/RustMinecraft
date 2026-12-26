@@ -176,7 +176,7 @@ pub struct World {
     chunks: HashMap<ChunkPos, ChunkSlot>,
     terrain: Arc<TerrainSource>,
     height: usize,
-    /// 地形缓存；预览、导出和匿名的临时世界没有。
+    /// 地形缓存；导出和匿名的临时世界没有。
     store: Option<Arc<ChunkStore>>,
     database: Option<database::Runtime>,
     pub(crate) storage_error: Option<String>,
@@ -208,17 +208,6 @@ impl World {
                 mc_nature::DynamicParams::default()
             }
         }
-    }
-
-    pub fn preview(config: TerrainConfig, kind: MapKind, profile: crate::preview::Preview) -> Self {
-        let mut world = Self::with_map(config, kind);
-        let half = profile.size.half_chunks();
-        for z in -half..half {
-            world.generate_batch((-half..half).map(|x| {
-                (ChunkPos::new(x, z), GenerationTarget::Surface(profile.generation))
-            }), &mut Vec::new());
-        }
-        world
     }
 
     pub fn new(seed: u32) -> Self {
@@ -338,7 +327,7 @@ impl World {
         }
     }
 
-    /// Exact state only. A preview cannot establish even an empty voxel.
+    /// Exact state only. A surface page cannot establish even an empty voxel.
     pub fn state_at(&self, x: i32, y: i32, z: i32) -> Option<block::StateId> {
         let y = usize::try_from(y).ok()?;
         let sections = self.chunk(ChunkPos::from_block(x, z))?.sections();
@@ -355,11 +344,6 @@ impl World {
 
     pub fn loaded_count(&self) -> usize {
         self.chunks.len()
-    }
-
-    pub fn set_generation_lod(&mut self, enabled: bool) {
-        Arc::make_mut(&mut self.terrain).set_generation_lod(enabled);
-        self.invalidate_stream();
     }
 
     pub fn full_count(&self) -> usize {

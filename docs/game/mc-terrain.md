@@ -6,7 +6,7 @@
 
 ## 依赖方向
 
-游戏层另有 `superflat` 测试源。所有精度共用固定列，Y=0 为石头，1–4 为泥土，5 为草方块，无植被和洞穴。远景直接采样固定列，已探索区域沿用存档和逐级 LOD。
+游戏层另有 `superflat` 生成模式。所有精度共用固定列，Y=0 为石头，1–4 为泥土，5 为草方块，无植被和洞穴。远景直接采样固定列，已探索区域沿用存档和逐级 LOD。
 
 ```text
 minecraft 游戏（渲染、瓦片 LOD、流式加载、缓存）
@@ -20,14 +20,13 @@ minecraft 游戏（渲染、瓦片 LOD、流式加载、缓存）
 
 - `TerrainConfig` / `Terrain`：按种子、高度和可选的强制群系创建确定性生成器。
 - `generate_surface`：生成一个完整区块的逐列实心区间，包含洞穴、水体、空岛和树木。
-- `generate_far_surface`：按 `ColumnStep` 生成整页，供预览和流式区块使用。
-- `sample_far_column`：在给定世界坐标直接生成简化列，粗生成页与远景瓦片共用。
+- `sample_far_column`：在给定世界坐标直接生成简化列，供远景瓦片使用。
 - `relief_info` / `environment`：查询主导群系、地表高度、地表材质及局部气候。
 - `SurfaceChunk` / `SolidSpan`：与 GPU 无关的列数据，可自由转换成网格、高度图或分析摘要。
 
 ## 方块属性
 
-完整体素保存[注册状态](../../crates/mc-terrain/src/block/state.rs)。`World::state_at` 只读取已物化体素或已知空层，预览、未加载和越界返回 `None`。`block_at`、地表列、植被和材质继续使用 `BlockId`。萤石的两种状态共用材质，只有完整段保存开关。详见[方块架构](block-architecture.md)。
+完整体素保存[注册状态](../../crates/mc-terrain/src/block/state.rs)。`World::state_at` 只读取已物化体素或已知空层，仅有地表、未加载和越界返回 `None`。`block_at`、地表列、植被和材质继续使用 `BlockId`。萤石的两种状态共用材质，只有完整段保存开关。详见[方块架构](block-architecture.md)。
 
 [方块表](../../crates/mc-terrain/src/block.rs)按 `BlockId` 查询。模型分别提供碰撞和选取形状。行走和滑翔共享[玩家占用检测](../../src/player.rs)，`/inspect` 使用选取形状。`replaceable` 声明普通放置能否直接覆盖。鼠标放置还没有接入，`/setblock` 仍可直接写入活动区体素。
 

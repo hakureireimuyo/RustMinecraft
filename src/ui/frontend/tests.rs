@@ -17,14 +17,9 @@ fn form_cycles_world_parameters_and_builds_a_binary_world_spec() {
         frontend.form.seed, "42",
         "non-digits are ignored in seed input"
     );
-    let first = frontend.form.clone();
     for kind in [
-        ParamKind::Algorithm,
-        ParamKind::Mode,
         ParamKind::Height,
         ParamKind::Biome,
-        ParamKind::Size,
-        ParamKind::Step,
     ] {
         let before = frontend.form.value_label(kind);
         frontend.form.cycle(kind, 1);
@@ -34,14 +29,10 @@ fn form_cycles_world_parameters_and_builds_a_binary_world_spec() {
             "{kind:?} should change"
         );
     }
-    assert_ne!(frontend.form.algorithm, first.algorithm);
     let spec = frontend.form.build_spec().unwrap();
     assert_eq!(spec.seed, Some(42));
-    assert_eq!(spec.algorithm, Algorithm::GenerationLod);
-    assert_eq!(spec.mode, WorldMode::Preview);
+    assert_eq!(spec.algorithm, Algorithm::Natural);
     assert!(spec.biome.is_some());
-    assert!(spec.size.multiplier() > 1);
-    assert!(spec.generation_step.step() > 1);
     assert_eq!(
         WorldSpec::from_bytes(&spec.to_bytes().unwrap()).unwrap(),
         spec
@@ -140,26 +131,25 @@ fn create_widget_clicks_focus_inputs_cycle_values_and_load_rows() {
     frontend.on_text("alpha_2");
     assert_eq!(frontend.form.name, "alpha_2");
 
-    let algorithm = param_rects()
-        .into_iter()
-        .find_map(|(kind, rect)| (kind == ParamKind::Algorithm).then_some(rect))
-        .unwrap();
-    assert_eq!(
-        frontend.on_click(
-            screen,
-            click(algorithm.x + algorithm.w * 0.75, algorithm.y + 11.0)
-        ),
-        FrontendAction::None
-    );
-    assert_eq!(frontend.form.algorithm, Algorithm::GenerationLod);
-    assert_eq!(frontend.focused, None);
-    frontend.form.cycle(ParamKind::Algorithm, 1);
-    assert_eq!(
-        frontend.form.build_spec().unwrap().algorithm,
-        Algorithm::Superflat
-    );
-    frontend.form.cycle(ParamKind::Algorithm, 1);
-    assert_eq!(frontend.form.algorithm, Algorithm::Natural);
+    frontend.form.biome = Some(Biome::Alpine);
+    for (algorithm, rect) in terrain_rects().into_iter().rev() {
+        frontend.on_click(screen, click(rect.x + rect.w / 2., rect.y + 11.));
+        assert_eq!(frontend.focused, None);
+        let spec = frontend.form.build_spec().unwrap();
+        assert_eq!(spec.algorithm, algorithm);
+        assert_eq!(
+            spec.biome,
+            (algorithm == Algorithm::Natural).then_some(Biome::Alpine)
+        );
+        assert_eq!(
+            WorldSpec::from_bytes(&spec.to_bytes().unwrap()).unwrap(),
+            spec
+        );
+        assert_eq!(
+            frontend.hit(screen, click(260., 218.)).is_some(),
+            algorithm == Algorithm::Natural
+        );
+    }
 
     frontend.tab = Tab::Load;
     frontend.worlds = vec![LoadEntry {

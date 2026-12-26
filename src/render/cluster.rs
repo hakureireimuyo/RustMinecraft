@@ -16,7 +16,6 @@ use crate::world::mesher;
 
 use super::{GeometryTotals, Renderer, hiz};
 
-mod preview;
 mod coverage;
 pub(crate) use coverage::FrameCoverage;
 
@@ -638,30 +637,6 @@ impl Renderer {
                 self.pending_uploads.push_back(PendingUpload { cp, partial });
             }
         }
-    }
-
-    /// 预览烘焙仍可同步直写；实时流式聚簇使用下方暂存环路径。
-    fn upload_cluster(&mut self, gpu: &GpuContext, cp: ClusterPos, mut p: PartialCluster) {
-        let uploaded = if p.vertices.is_empty() {
-            None
-        } else {
-            let (indices, sections, opaque_count, translucent_count) = p.pack_cells(cp.origin());
-            let mesh = self.cluster_pool.allocate_mesh(
-                &gpu.device,
-                &gpu.queue,
-                &p.vertices,
-                &indices,
-                opaque_count,
-                translucent_count,
-            );
-            let Some(mesh) = mesh else {
-                self.mesh_candidates.enqueue(cp);
-                log::warn!("聚簇 {cp:?} 超出共享页大小，跳过上传");
-                return;
-            };
-            Some((mesh, sections))
-        };
-        self.commit_cluster(cp, p, uploaded);
     }
 
     fn upload_cluster_staged(

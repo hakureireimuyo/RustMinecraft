@@ -165,11 +165,6 @@ impl ColumnStep {
             _ => None,
         }
     }
-
-    /// 只接受 1、2、4、8，避免写出无法复现的世界文件。
-    pub fn named(name: &str) -> Option<Self> {
-        name.parse::<u8>().ok().and_then(Self::from_step)
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

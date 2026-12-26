@@ -13,7 +13,7 @@ use crate::app::{FrameBudget, STREAM_TIME_BUDGET, initial_camera};
 use crate::camera::Camera;
 use crate::config;
 use crate::gpu::GpuContext;
-use crate::launch::{Capture, Launch, Mode as LaunchMode};
+use crate::launch::{Capture, Launch};
 use crate::render::{Renderer, RendererOptions};
 use crate::ui::UiFrame;
 use crate::world::World;
@@ -61,28 +61,8 @@ impl FrameStability {
 
 pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
     let settings = config::load_settings(config::SETTINGS_FILE.as_ref());
-    let kind = launch.map.clone().unwrap_or_else(|| {
-        if settings.generation_lod {
-            crate::world::MapKind::GenerationLod
-        } else {
-            crate::world::MapKind::Natural
-        }
-    });
-    let natural = kind.scene().is_none();
-    let preview = match launch.mode {
-        LaunchMode::Play => None,
-        LaunchMode::Preview(profile) => Some(profile),
-    };
-    let seed = launch
-        .seed
-        .or(preview.and_then(|profile| profile.seed))
-        .unwrap_or_else(|| {
-            if preview.is_some() && natural {
-                getrandom::u32().unwrap_or(WORLD_SEED)
-            } else {
-                WORLD_SEED
-            }
-        });
+    let kind = launch.map;
+    let seed = launch.seed.unwrap_or(WORLD_SEED);
 
     let mut gpu = GpuContext::headless(capture.size.0, capture.size.1);
     let materials = load_materials()?;
@@ -91,7 +71,6 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
         materials,
         &settings,
         RendererOptions {
-            preview: preview.is_some(),
             greedy: config::greedy(),
             post: capture.post && config::post(),
             terrain_seed: seed,
@@ -112,24 +91,21 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
         crate::launch::BiomeOverride::Clear => terrain = terrain.with_biome(None),
         crate::launch::BiomeOverride::Force(biome) => terrain = terrain.with_biome(Some(biome)),
     }
-    let mut world = match preview {
-        Some(profile) => World::preview(terrain, kind.clone(), profile),
-        None => match &launch.world {
-            Some(name) => match kind.algorithm().map(|algorithm| {
-                let key = crate::world::CacheKey::from_terrain(&terrain, algorithm);
-                crate::world::ChunkStore::open(name, key)
-            }) {
-                Some(Ok(store)) => World::with_store(terrain, kind.clone(), store),
-                Some(Err(err)) => {
-                    log::warn!("地形缓存不可用，改为每次重新生成: {err}");
-                    World::with_map(terrain, kind.clone())
-                }
-                None => World::with_map(terrain, kind.clone()),
-            },
+    let mut world = match &launch.world {
+        Some(name) => match kind.algorithm().map(|algorithm| {
+            let key = crate::world::CacheKey::from_terrain(&terrain, algorithm);
+            crate::world::ChunkStore::open(name, key)
+        }) {
+            Some(Ok(store)) => World::with_store(terrain, kind.clone(), store),
+            Some(Err(err)) => {
+                log::warn!("地形缓存不可用，改为每次重新生成: {err}");
+                World::with_map(terrain, kind.clone())
+            }
             None => World::with_map(terrain, kind.clone()),
         },
+        None => World::with_map(terrain, kind.clone()),
     };
-    let mut camera = initial_camera(&kind, preview, &world);
+    let mut camera = initial_camera(&kind, &world);
     if let Some(spec) = capture.camera {
         camera = Camera::new(
             Vec3::from_array(spec.position),
@@ -140,18 +116,13 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
     let far_radius = crate::config::far_radius_blocks().unwrap_or_else(|| {
         crate::world::terrain::tile::far_view_radius_blocks(renderer.layout().distance_blocks())
     });
-    if let Some(profile) = preview {
-        renderer.bake_preview(&gpu, &world, profile.size, camera.position);
-    } else {
-        camera.zfar = renderer.layout().zfar_blocks(world.height()).max(
-            crate::world::terrain::tile::far_zfar_blocks(far_radius, world.height()),
-        );
-    }
+    camera.zfar = renderer.layout().zfar_blocks(world.height()).max(
+        crate::world::terrain::tile::far_zfar_blocks(far_radius, world.height()),
+    );
 
     log::info!(
-        "capture: 地图={} 种子={seed} 模式={} {}x{} 等待={:.1}s",
+        "capture: 地图={} 种子={seed} {}x{} 等待={:.1}s",
         kind.name(),
-        if preview.is_some() { "preview" } else { "play" },
         width,
         height,
         capture.wait
@@ -165,7 +136,7 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
     let mut frames = 0u32;
     let mut stability = FrameStability::default();
     let mut frame_complete = false;
-    let mut converged = preview.is_some();
+    let mut converged = false;
     let mut submit_samples = Vec::new();
     let mut previous_frame = Instant::now();
     let start_x = camera.position.x;
@@ -177,9 +148,7 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
             camera.position.x = start_x + offset as f32 * 64.0 / FLIGHT_FPS as f32;
         }
         renderer.update_weather(&world, camera.position);
-        if preview.is_some() {
-            renderer.update_preview(&gpu, &world, camera.position);
-        } else {
+        {
             let center = chunk_at(&camera);
             let started = Instant::now();
             let budget = FrameBudget::for_elapsed((started - previous_frame).as_secs_f32());
@@ -230,15 +199,14 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
         }
         frames += 1;
         if flight_frame == 0 && capture.converge_frame {
-            let ready = preview.is_some()
-                || (world.pending_count() == 0
-                    && world.vegetation().pending_count() == 0
-                    && world.vegetation().active_count() == 0
-                    && world.tile_scheduler().convergence_status(0).converged
-                    && renderer.tile_neighbors_settled());
+            let ready = world.pending_count() == 0
+                && world.vegetation().pending_count() == 0
+                && world.vegetation().active_count() == 0
+                && world.tile_scheduler().convergence_status(0).converged
+                && renderer.tile_neighbors_settled();
             let expired = Instant::now() >= deadline;
             if ready || expired {
-                let coverage = renderer.frame_coverage(&world, chunk_at(&camera), preview);
+                let coverage = renderer.frame_coverage(&world, chunk_at(&camera));
                 frame_complete = stability.observe(&coverage, ready) && Instant::now() <= deadline;
                 if frame_complete || expired || Instant::now() >= deadline {
                     log::info!(
@@ -262,7 +230,7 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
                 stability.frames = 0;
                 continue;
             }
-        } else if flight_frame == 0 && capture.converge && preview.is_none() {
+        } else if flight_frame == 0 && capture.converge {
             if frames >= 2
                 && world.tile_scheduler().convergence_status(0).converged
                 && renderer.tile_neighbors_settled()
@@ -282,7 +250,7 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
                 let path = capture.path.with_extension(format!("{second:04}.png"));
                 save_frame(&renderer, &gpu, &path)?;
             }
-            let coverage = renderer.frame_coverage(&world, chunk_at(&camera), preview);
+            let coverage = renderer.frame_coverage(&world, chunk_at(&camera));
             log::info!(
                 "flight t={second} x={} missing_blocks={} pending_mesh={} pending_upload={}",
                 camera.position.x,
@@ -376,30 +344,25 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
         tiles.active_count(),
         tiles.dropped_stale(),
     );
-    let convergence = if preview.is_none() {
-        let status = tiles.convergence_status(16);
-        if flight_frame == 0 {
-            converged = status.converged;
-        }
-        log::info!(
-            "capture 收敛: converged={} desired={} ready={} pending={} active={} coarse={:.3} target={:.3} max_error_blocks={} missing_summary={} missing_children={} rejected_budget={} unfinished={:?}",
-            status.converged,
-            status.desired,
-            status.ready,
-            status.pending,
-            status.active,
-            status.coarse_coverage,
-            status.target_coverage,
-            status.max_error_blocks,
-            status.missing_summary,
-            status.missing_children,
-            status.rejected_budget,
-            status.unfinished,
-        );
-        Some(status)
-    } else {
-        None
-    };
+    let status = tiles.convergence_status(16);
+    if flight_frame == 0 {
+        converged = status.converged;
+    }
+    log::info!(
+        "capture 收敛: converged={} desired={} ready={} pending={} active={} coarse={:.3} target={:.3} max_error_blocks={} missing_summary={} missing_children={} rejected_budget={} unfinished={:?}",
+        status.converged,
+        status.desired,
+        status.ready,
+        status.pending,
+        status.active,
+        status.coarse_coverage,
+        status.target_coverage,
+        status.max_error_blocks,
+        status.missing_summary,
+        status.missing_children,
+        status.rejected_budget,
+        status.unfinished,
+    );
     save_frame(&renderer, &gpu, &capture.path)?;
     println!(
         "已写出 {}（{width}x{height}，{frames} 帧）",
@@ -412,18 +375,13 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
         ));
     }
     if capture.converge && !converged {
-        let summary = convergence.map_or_else(
-            || "无远景瓦片状态".to_string(),
-            |status| {
-                format!(
-                    "pending={} active={} coarse={:.3} target={:.3} unfinished={:?}",
-                    status.pending,
-                    status.active,
-                    status.coarse_coverage,
-                    status.target_coverage,
-                    status.unfinished
-                )
-            },
+        let summary = format!(
+            "pending={} active={} coarse={:.3} target={:.3} unfinished={:?}",
+            status.pending,
+            status.active,
+            status.coarse_coverage,
+            status.target_coverage,
+            status.unfinished
         );
         return Err(format!(
             "capture 在 {:.1}s 内未收敛：{summary}",

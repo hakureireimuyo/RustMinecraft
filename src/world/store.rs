@@ -90,7 +90,6 @@ impl CacheKey {
     fn algorithm_code(&self) -> u8 {
         match self.algorithm {
             Algorithm::Natural => 0,
-            Algorithm::GenerationLod => 1,
             Algorithm::Superflat => 2,
         }
     }
@@ -98,7 +97,6 @@ impl CacheKey {
     fn decode_algorithm(code: u8) -> Option<Algorithm> {
         match code {
             0 => Some(Algorithm::Natural),
-            1 => Some(Algorithm::GenerationLod),
             2 => Some(Algorithm::Superflat),
             _ => None,
         }
@@ -543,7 +541,7 @@ mod tests {
             &base_config.with_height(2048),
             Algorithm::Natural,
         );
-        let lod = CacheKey::from_terrain(&base_config, Algorithm::GenerationLod);
+        let superflat = CacheKey::from_terrain(&base_config, Algorithm::Superflat);
         let mut noisy = base_config;
         noisy.persistence = 0.9;
         let noisy = CacheKey::from_terrain(&noisy, Algorithm::Natural);
@@ -560,7 +558,7 @@ mod tests {
         );
 
         assert_ne!(base.directory_name(), tall.directory_name());
-        assert_ne!(base.directory_name(), lod.directory_name());
+        assert_ne!(base.directory_name(), superflat.directory_name());
         assert_ne!(base.directory_name(), noisy.directory_name());
         assert_ne!(base.directory_name(), flat.directory_name());
         assert_ne!(base.directory_name(), forced.directory_name());

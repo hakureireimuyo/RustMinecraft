@@ -17,7 +17,7 @@ impl Drop for Temp {
 pub(super) fn terrain() -> Definition {
     Definition::Terrain {
         seed: 42,
-        algorithm: Algorithm::GenerationLod,
+        algorithm: Algorithm::Natural,
         height: 1024,
         biome: Some(Biome::Steppe),
         persistence: 0.6,

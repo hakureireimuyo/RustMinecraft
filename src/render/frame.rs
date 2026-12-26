@@ -242,11 +242,8 @@ impl Renderer {
             .map(|radius| shadows.then(|| shadow::Cascade::new(light_eye, shadow_sun, radius)));
         let shadow_matrices = cascades.map(|c| c.map_or(Mat4::IDENTITY, |c| c.matrix(anchor_f)));
         let (width, height) = gpu.size();
-        // 预览保留原来的「按远裁剪面取比例」的雾；游戏内雾由 LOD 分层决定。
         // S5 远景瓦片启用后，雾延伸到新的粗覆盖半径，避免远瓦片被近景雾完全吞掉。
-        let (fog_start, fog_end) = if self.preview {
-            (camera.zfar * 0.12, camera.zfar * 0.88)
-        } else if self.tile_far_radius > self.layout.extent_blocks() {
+        let (fog_start, fog_end) = if self.tile_far_radius > self.layout.extent_blocks() {
             (
                 (self.tile_far_radius * 0.5).max(self.layout.fog_blocks().0),
                 self.tile_far_radius * 0.95,
@@ -1060,7 +1057,6 @@ fn lighting_toggle_restores_classic_sky_and_releases_shadow_maps() {
         ..Settings::default()
     };
     let options = super::RendererOptions {
-        preview: false,
         greedy: true,
         post: false,
         terrain_seed: 42,
@@ -1123,7 +1119,6 @@ fn snapshot_replays_frozen_submission_from_the_observer_camera() {
     let materials = MaterialLibrary::load(&names, std::path::Path::new("assets"), None).unwrap();
     let settings = Settings::default();
     let options = super::RendererOptions {
-        preview: false,
         greedy: true,
         post: false,
         terrain_seed: 42,
@@ -1164,7 +1159,6 @@ fn snapshot_replays_frozen_submission_from_the_observer_camera() {
 #[test]
 #[ignore = "需要可用的 wgpu 离屏设备"]
 fn snapshot_geometry_is_not_recullled_or_captured_for_the_observer() {
-    use crate::preview::Preview;
     use crate::settings::Settings;
     use crate::texture::MaterialLibrary;
     use crate::world::{MapKind, World, block, terrain::TerrainConfig};
@@ -1174,7 +1168,6 @@ fn snapshot_geometry_is_not_recullled_or_captured_for_the_observer() {
     let materials = MaterialLibrary::load(&names, std::path::Path::new("assets"), None).unwrap();
     let settings = Settings::default();
     let options = super::RendererOptions {
-        preview: true,
         greedy: true,
         post: false,
         terrain_seed: 0,
@@ -1182,15 +1175,27 @@ fn snapshot_geometry_is_not_recullled_or_captured_for_the_observer() {
     };
     let mut renderer = Renderer::new(&gpu, materials, &settings, options);
     let kind = MapKind::named("occlusion-test").unwrap();
-    let profile = Preview::default();
-    let world = World::preview(TerrainConfig::from_seed(0), kind.clone(), profile);
-    let camera = crate::app::initial_camera(&kind, Some(profile), &world);
-    renderer.bake_preview(&gpu, &world, profile.size, camera.position);
+    let mut world = World::with_map(TerrainConfig::from_seed(0), kind.clone());
+    let camera = crate::app::initial_camera(&kind, &world);
+    let center = crate::world::coords::ChunkPos::from_block(
+        camera.position.x as i32,
+        camera.position.z as i32,
+    );
+    let refined = world.stream(
+        center,
+        64,
+        160,
+        1024,
+        1024,
+        Instant::now() + std::time::Duration::from_secs(10),
+    );
+    renderer.update(&gpu, &world, &refined, center, 64, 64, 160);
     renderer.enable_capture(&gpu, 320, 180);
     renderer.render(&mut gpu, &camera, crate::ui::UiFrame::default());
     let deadline = Instant::now() + std::time::Duration::from_secs(2);
     while renderer.stats.occluded_cells == 0 && Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(20));
+        renderer.update(&gpu, &world, &[], center, 64, 64, 160);
         renderer.render(&mut gpu, &camera, crate::ui::UiFrame::default());
     }
     assert!(

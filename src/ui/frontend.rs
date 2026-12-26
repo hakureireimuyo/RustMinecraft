@@ -5,27 +5,18 @@
 
 use winit::keyboard::KeyCode;
 
-use crate::preview::Size;
 use crate::render::hud::Hud;
 use crate::settings::Settings;
 use crate::ui::menu::Action;
 use crate::world::Algorithm;
-use crate::world::spec::{Mode as WorldMode, WorldSpec, valid_name};
-use crate::world::surface::ColumnStep;
+use crate::world::spec::{WorldSpec, valid_name};
 use crate::world::terrain::Biome;
 
 const VW: f32 = 640.0;
 const VH: f32 = 360.0;
 const LOAD_ROWS: usize = 6;
-const PREVIEW_SIZES: [u32; 3] = [1, 2, 4];
 const HEIGHTS: [u16; 3] = [2048, 1024, 512];
-const STEPS: [ColumnStep; 4] = [
-    ColumnStep::Exact,
-    ColumnStep::Two,
-    ColumnStep::Four,
-    ColumnStep::Eight,
-];
-const SETTINGS_ROWS: [Action; 12] = [
+const SETTINGS_ROWS: [Action; 11] = [
     Action::Lighting,
     Action::Atmosphere,
     Action::Aerial,
@@ -37,7 +28,6 @@ const SETTINGS_ROWS: [Action; 12] = [
     Action::Detail,
     Action::Distance,
     Action::Mode,
-    Action::Generation,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,12 +59,8 @@ enum InputField {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ParamKind {
-    Algorithm,
-    Mode,
     Height,
     Biome,
-    Size,
-    Step,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,6 +71,7 @@ enum Widget {
     HomeLoad,
     HomeRecent(usize),
     Input(InputField),
+    Terrain(Algorithm),
     Param(ParamKind, i32),
     SubmitCreate,
     ResetCreate,
@@ -110,11 +97,8 @@ struct CreateForm {
     name: String,
     seed: String,
     algorithm: Algorithm,
-    mode: WorldMode,
     height: u16,
     biome: Option<Biome>,
-    size_multiplier: u32,
-    generation_step: ColumnStep,
 }
 
 impl Default for CreateForm {
@@ -123,11 +107,8 @@ impl Default for CreateForm {
             name: String::new(),
             seed: String::new(),
             algorithm: Algorithm::Natural,
-            mode: WorldMode::Play,
             height: crate::units::DEFAULT_WORLD_HEIGHT as u16,
             biome: None,
-            size_multiplier: 1,
-            generation_step: ColumnStep::Four,
         }
     }
 }
@@ -135,16 +116,6 @@ impl Default for CreateForm {
 impl CreateForm {
     fn cycle(&mut self, kind: ParamKind, direction: i32) {
         match kind {
-            ParamKind::Algorithm => {
-                self.algorithm = cycle_value(&Algorithm::ALL, self.algorithm, direction);
-            }
-            ParamKind::Mode => {
-                self.mode = if self.mode == WorldMode::Play {
-                    WorldMode::Preview
-                } else {
-                    WorldMode::Play
-                };
-            }
             ParamKind::Height => {
                 self.height = cycle_value(&HEIGHTS, self.height, direction);
             }
@@ -156,31 +127,16 @@ impl CreateForm {
                 index = (index + 1 + direction).rem_euclid(len + 1) - 1;
                 self.biome = (index >= 0).then(|| Biome::ALL[index as usize]);
             }
-            ParamKind::Size => {
-                self.size_multiplier = cycle_value(&PREVIEW_SIZES, self.size_multiplier, direction);
-            }
-            ParamKind::Step => {
-                self.generation_step = cycle_value(&STEPS, self.generation_step, direction);
-            }
         }
     }
 
     fn value_label(&self, kind: ParamKind) -> String {
         match kind {
-            ParamKind::Algorithm => self.algorithm.name().to_ascii_uppercase(),
-            ParamKind::Mode => self.mode.name().to_ascii_uppercase(),
             ParamKind::Height => format!("{} BLOCKS", self.height),
-            ParamKind::Biome if self.algorithm == Algorithm::Superflat => "FLAT".into(),
             ParamKind::Biome => self.biome.map_or_else(
                 || "AUTO / CLIMATE".into(),
                 |biome| biome.name().to_ascii_uppercase(),
             ),
-            ParamKind::Size => format!(
-                "{}x / {} BLOCKS",
-                self.size_multiplier,
-                self.size_multiplier * 256
-            ),
-            ParamKind::Step => format!("{}  /  SAMPLE STEP", self.generation_step.step()),
         }
     }
 
@@ -199,14 +155,10 @@ impl CreateForm {
                     .map_err(|_| "SEED: USE A NUMBER FROM 0 TO 4294967295".to_string())?,
             )
         };
-        let size = Size::from_multiplier(self.size_multiplier).map_err(str::to_owned)?;
         Ok(WorldSpec {
             seed,
             algorithm: self.algorithm,
             map: None,
-            mode: self.mode,
-            size,
-            generation_step: self.generation_step,
             height: self.height,
             biome: self
                 .biome
@@ -432,6 +384,12 @@ impl Frontend {
                 self.error = None;
                 FrontendAction::None
             }
+            Widget::Terrain(algorithm) => {
+                self.form.algorithm = algorithm;
+                self.focused = None;
+                self.error = None;
+                FrontendAction::None
+            }
             Widget::Param(kind, direction) => {
                 self.focused = None;
                 self.form.cycle(kind, direction);
@@ -548,7 +506,10 @@ impl Frontend {
                     Rect::new(40.0, 123.0, 260.0, 23.0),
                     Widget::Input(InputField::Seed),
                 ));
-                for (kind, rect) in param_rects() {
+                for (algorithm, rect) in terrain_rects() {
+                    widgets.push((rect, Widget::Terrain(algorithm)));
+                }
+                for (kind, rect) in param_rects(self.form.algorithm) {
                     let half = rect.w / 2.0;
                     widgets.push((
                         Rect::new(rect.x, rect.y, half, rect.h),
@@ -604,15 +565,20 @@ impl Default for Frontend {
     }
 }
 
-fn param_rects() -> [(ParamKind, Rect); 6] {
+fn terrain_rects() -> [(Algorithm, Rect); 2] {
     [
-        (ParamKind::Algorithm, Rect::new(160.0, 154.0, 154.0, 22.0)),
-        (ParamKind::Mode, Rect::new(160.0, 182.0, 154.0, 22.0)),
-        (ParamKind::Height, Rect::new(160.0, 210.0, 154.0, 22.0)),
-        (ParamKind::Biome, Rect::new(160.0, 238.0, 154.0, 22.0)),
-        (ParamKind::Size, Rect::new(440.0, 154.0, 154.0, 22.0)),
-        (ParamKind::Step, Rect::new(440.0, 182.0, 154.0, 22.0)),
+        (Algorithm::Natural, Rect::new(326., 84., 132., 23.)),
+        (Algorithm::Superflat, Rect::new(468., 84., 132., 23.)),
     ]
+}
+
+fn param_rects(algorithm: Algorithm) -> impl Iterator<Item = (ParamKind, Rect)> {
+    [
+        (ParamKind::Height, Rect::new(146., 176., 154., 22.)),
+        (ParamKind::Biome, Rect::new(146., 208., 154., 22.)),
+    ]
+    .into_iter()
+    .filter(move |(kind, _)| *kind != ParamKind::Biome || algorithm == Algorithm::Natural)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -687,7 +653,7 @@ pub fn draw(hud: &mut Hud, screen: (u32, u32), view: FrontendView<'_>) {
     draw_nav(hud, canvas, state, hovered);
     match state.tab {
         Tab::Play => draw_play(hud, canvas, state, hovered),
-        Tab::Create => draw_create(hud, canvas, state, view.settings, hovered),
+        Tab::Create => draw_create(hud, canvas, state, hovered),
         Tab::Load => draw_load(hud, canvas, state, hovered),
         Tab::Settings => draw_settings(hud, canvas, view.settings, hovered),
     }
@@ -1011,14 +977,7 @@ fn draw_play(hud: &mut Hud, c: Canvas, state: &Frontend, hovered: Option<Widget>
     }
 }
 
-fn draw_create(
-    hud: &mut Hud,
-    c: Canvas,
-    state: &Frontend,
-    settings: &Settings,
-    hovered: Option<Widget>,
-) {
-    let _ = settings;
+fn draw_create(hud: &mut Hud, c: Canvas, state: &Frontend, hovered: Option<Widget>) {
     panel(hud, c, Rect::new(24.0, 42.0, 592.0, 292.0));
     vtext_shadow(
         hud,
@@ -1074,20 +1033,54 @@ fn draw_create(
         "RANDOM SEED",
     );
 
-    let labels = [
-        (ParamKind::Algorithm, "GENERATION", 40.0, 154.0),
-        (ParamKind::Mode, "DEFAULT MODE", 40.0, 182.0),
-        (ParamKind::Height, "WORLD HEIGHT", 40.0, 210.0),
-        (ParamKind::Biome, "BIOME", 40.0, 238.0),
-        (ParamKind::Size, "PREVIEW SIZE", 320.0, 154.0),
-        (ParamKind::Step, "PREVIEW LOD", 320.0, 182.0),
-    ];
-    for (kind, label, x, y) in labels {
-        vtext(hud, c, x, y + 7.0, 0.68, [0.68, 0.77, 0.79, 1.0], label);
-        let rect = param_rects()
-            .into_iter()
-            .find_map(|(candidate, rect)| (candidate == kind).then_some(rect))
-            .unwrap();
+    vtext(hud, c, 326., 73., 0.72, [0.75, 0.82, 0.84, 1.0], "TERRAIN");
+    for (algorithm, rect) in terrain_rects() {
+        button(
+            hud,
+            c,
+            rect,
+            &algorithm.name().to_ascii_uppercase(),
+            hovered == Some(Widget::Terrain(algorithm)),
+            state.form.algorithm == algorithm,
+            false,
+            0.82,
+        );
+    }
+    let notes = match state.form.algorithm {
+        Algorithm::Natural => [
+            "Climate shapes the terrain and biomes.",
+            "Explore caves, forests and floating islands.",
+        ],
+        Algorithm::Superflat => [
+            "Six layers of grass, dirt and stone.",
+            "Open ground without caves or vegetation.",
+        ],
+    };
+    for (i, note) in notes.iter().enumerate() {
+        vtext(
+            hud,
+            c,
+            326.,
+            123. + i as f32 * 14.,
+            0.66,
+            [0.68, 0.77, 0.79, 1.0],
+            &note.to_ascii_uppercase(),
+        );
+    }
+    for (kind, rect) in param_rects(state.form.algorithm) {
+        let label = match kind {
+            ParamKind::Height => "WORLD HEIGHT",
+            ParamKind::Biome => "BIOME",
+        };
+        vtext(
+            hud,
+            c,
+            40.,
+            rect.y + 7.,
+            0.68,
+            [0.68, 0.77, 0.79, 1.],
+            label,
+        );
         let left_hover = hovered == Some(Widget::Param(kind, -1));
         let right_hover = hovered == Some(Widget::Param(kind, 1));
         vrect(
@@ -1134,59 +1127,6 @@ fn draw_create(
         );
     }
 
-    vrect(
-        hud,
-        c,
-        Rect::new(320.0, 216.0, 274.0, 68.0),
-        [0.035, 0.06, 0.075, 0.78],
-    );
-    vtext(
-        hud,
-        c,
-        331.0,
-        225.0,
-        0.7,
-        [0.76, 0.82, 0.82, 1.0],
-        "WORLD PROFILE",
-    );
-    let seed_note = if state.form.seed.is_empty() {
-        "RANDOM, PINNED AT CREATION"
-    } else {
-        "FIXED BY YOU"
-    };
-    vtext(
-        hud,
-        c,
-        331.0,
-        242.0,
-        0.65,
-        [0.58, 0.69, 0.72, 1.0],
-        &format!("SEED: {seed_note}"),
-    );
-    let mode_note = if state.form.mode == WorldMode::Preview {
-        "PREVIEW LIMITS THE MAP TO A FIXED AREA"
-    } else {
-        "PLAY STREAMS TERRAIN AROUND THE PLAYER"
-    };
-    vtext(
-        hud,
-        c,
-        331.0,
-        257.0,
-        0.62,
-        [0.58, 0.69, 0.72, 1.0],
-        mode_note,
-    );
-    vtext(
-        hud,
-        c,
-        331.0,
-        271.0,
-        0.6,
-        [0.45, 0.58, 0.6, 0.95],
-        "ARCHIVE: MCWL V3 BINARY",
-    );
-
     if let Some(error) = &state.error {
         vtext(
             hud,
@@ -1198,13 +1138,15 @@ fn draw_create(
             &truncate(error, 92),
         );
     } else {
-        let biome = state.form.value_label(ParamKind::Biome);
+        let biome = if state.form.algorithm == Algorithm::Natural {
+            format!(" | {}", state.form.value_label(ParamKind::Biome))
+        } else {
+            String::new()
+        };
         let summary = format!(
-            "{} | {} | {} | {} | SEED: {}",
+            "{} | {} BLOCKS{biome} | SEED: {}",
             state.form.algorithm.name(),
-            state.form.mode.name(),
             state.form.height,
-            biome,
             if state.form.seed.is_empty() {
                 "RANDOM"
             } else {
@@ -1439,7 +1381,7 @@ fn draw_settings(hud: &mut Hud, c: Canvas, settings: &Settings, hovered: Option<
             Rect::new(154.0, y, 3.0, 19.0),
             [0.85, 0.63, 0.25, if disabled { 0.25 } else { 0.9 }],
         );
-        let label = action.label(settings, true);
+        let label = action.label(settings);
         let ink = if disabled {
             [0.46, 0.49, 0.5, 1.0]
         } else {
@@ -1495,7 +1437,7 @@ fn draw_footer(hud: &mut Hud, c: Canvas, state: &Frontend) {
         345.0,
         0.62,
         [0.51, 0.61, 0.64, 1.0],
-        "MCWL V3",
+        "MCWL V4",
     );
 }
 
@@ -1615,16 +1557,12 @@ fn world_summary(spec: &WorldSpec) -> String {
     let seed = spec
         .seed
         .map_or_else(|| "random".into(), |seed| seed.to_string());
-    let biome = if spec.algorithm == Algorithm::Superflat {
-        "flat"
+    let biome = if spec.algorithm == Algorithm::Natural && spec.map.is_none() {
+        format!(" | {}", spec.biome.map_or("auto", Biome::name))
     } else {
-        spec.biome.map_or("auto", Biome::name)
+        String::new()
     };
-    format!(
-        "SEED {seed} | {source} | {} | {}B | {biome}",
-        spec.mode.name().to_ascii_uppercase(),
-        spec.height
-    )
+    format!("SEED {seed} | {source} | {}B{biome}", spec.height)
 }
 
 fn truncate(text: &str, max_chars: usize) -> String {
@@ -1638,7 +1576,7 @@ fn truncate(text: &str, max_chars: usize) -> String {
 
 /// HUD 字模只有 ASCII；把核心格式错误翻译成可读英文，避免中文在界面上消失成空白。
 fn display_error(error: &str) -> String {
-    const KNOWN: [(&str, &str); 16] = [
+    const KNOWN: [(&str, &str); 14] = [
         ("世界写锁", "WORLD ALREADY IN USE OR LOCK UNAVAILABLE"),
         (
             "世界生成参数与数据库不一致",
@@ -1655,8 +1593,6 @@ fn display_error(error: &str) -> String {
         ("多余字节", "TRAILING BYTES IN SAVE ARCHIVE"),
         ("无法识别的存档标志", "UNSUPPORTED ARCHIVE FLAGS"),
         ("未知的生成算法编号", "UNKNOWN ALGORITHM IN ARCHIVE"),
-        ("未知的打开方式编号", "UNKNOWN MODE IN ARCHIVE"),
-        ("非法采样步长", "INVALID SAMPLE STEP IN ARCHIVE"),
         ("非法的世界高度", "INVALID WORLD HEIGHT IN ARCHIVE"),
         ("未知群系编号", "UNKNOWN BIOME IN ARCHIVE"),
         ("非法固定地图名", "INVALID FIXED MAP NAME IN ARCHIVE"),

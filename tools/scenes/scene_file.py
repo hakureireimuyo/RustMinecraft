@@ -4,9 +4,8 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 MAGIC = b"MCSN"
-VERSION = 1
+VERSION = 2
 FLAG_REPEAT = 1
-FLAG_PREVIEW = 2
 MAX_PALETTE = 255
 
 
@@ -14,7 +13,7 @@ def _spans(columns, x, z):
     return tuple(tuple(span) for span in columns(x, z))
 
 
-def save(name, columns, width, depth, camera, *, repeat=False, preview=False, origin=(0, 0)):
+def save(name, columns, width, depth, camera, *, repeat=False, origin=(0, 0)):
     """Write assets/scenes/<name>.scene in the runtime's binary layout."""
     if width <= 0 or depth <= 0:
         raise ValueError("scene width and depth must be positive")
@@ -31,7 +30,7 @@ def save(name, columns, width, depth, camera, *, repeat=False, preview=False, or
             row.append(indices[spans])
         grid.append(row)
 
-    flags = (FLAG_REPEAT if repeat else 0) | (FLAG_PREVIEW if preview else 0)
+    flags = (FLAG_REPEAT if repeat else 0)
     out = bytearray(MAGIC)
     out += struct.pack("<HHHiiB5fH", VERSION, width, depth, origin[0], origin[1],
                        flags, *camera, len(palette))

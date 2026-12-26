@@ -187,7 +187,7 @@ fn route(extent: i32, radius: f32) -> Result<()> {
         World::open_saved(
             &dir.0,
             TerrainConfig::from_seed(42).with_height(512),
-            MapKind::GenerationLod,
+            MapKind::Natural,
         )
     };
     let (mut world, _) = open()?;

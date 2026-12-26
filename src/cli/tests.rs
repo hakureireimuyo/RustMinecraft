@@ -25,13 +25,13 @@ fn bare_invocation_opens_frontend_and_play_stays_direct() {
     );
     let open = open(None, Overrides::default());
     let (spec, kind) = resolve(&open).unwrap();
-    let launch = build(&open, spec, kind, LaunchMode::Play, false);
-    assert_eq!(launch.map, None, "没有指定来源时交给 settings.json");
+    let launch = build(&open, spec, kind, false);
+    assert_eq!(launch.map, MapKind::Natural);
 }
 
 #[test]
-fn play_and_preview_accept_world_parameters() {
-    let parsed = parse(&["play", "--seed", "999", "--algorithm", "generation-lod"]).unwrap();
+fn play_accepts_superflat_and_rejects_experimental_options() {
+    let parsed = parse(&["play", "--seed", "999", "--algorithm", "superflat"]).unwrap();
     assert_eq!(
         parsed,
         Request::Play {
@@ -39,7 +39,7 @@ fn play_and_preview_accept_world_parameters() {
                 None,
                 Overrides {
                     seed: Seed::Fixed(999),
-                    algorithm: Some(Algorithm::GenerationLod),
+                    algorithm: Some(Algorithm::Superflat),
                     ..Default::default()
                 }
             ),
@@ -47,36 +47,35 @@ fn play_and_preview_accept_world_parameters() {
             metrics: false,
         }
     );
-    let parsed = parse(&[
-        "preview",
-        "hills",
-        "--size",
-        "10x",
-        "--generation-step",
-        "1",
-    ])
-    .unwrap();
-    assert_eq!(
-        parsed,
-        Request::Preview {
-            open: open(
-                Some("hills"),
-                Overrides {
-                    size: Some(Size::parse("10x").unwrap()),
-                    generation_step: Some(ColumnStep::Exact),
-                    ..Default::default()
-                }
-            ),
-            runtime_log: false,
-            metrics: false,
-        }
-    );
-    let parsed = parse(&["preview", "--seed", "random", "--map", "none"]).unwrap();
-    let Request::Preview { open: request, .. } = parsed else {
-        panic!("expected preview");
+    for args in [
+        vec!["preview"],
+        vec!["new", "hills", "--mode", "play"],
+        vec!["play", "--size", "1x"],
+        vec!["capture", "--generation-step", "4"],
+        vec!["new", "hills", "--algorithm", "generation-lod"],
+    ] {
+        assert!(parse(&args).is_err(), "{args:?}");
+    }
+    let parsed = parse(&["play", "--seed", "random", "--map", "none"]).unwrap();
+    let Request::Play { open: request, .. } = parsed else {
+        panic!("expected play");
     };
     assert_eq!(request.overrides.seed, Seed::Random);
     assert_eq!(request.overrides.map, Map::None);
+}
+
+#[test]
+fn superflat_clears_biome_for_creation_and_launch() {
+    let Request::Play { open, .. } =
+        parse(&["play", "--algorithm", "superflat", "--biome", "alpine"]).unwrap()
+    else {
+        panic!()
+    };
+    let (spec, kind) = resolve(&open).unwrap();
+    assert_eq!(spec.biome, None);
+    let launch = build(&open, spec, kind, false);
+    assert_eq!(launch.map, MapKind::Superflat);
+    assert_eq!(launch.biome, BiomeOverride::Clear);
 }
 
 #[test]
@@ -88,7 +87,7 @@ fn height_override_parses_and_builds_launch() {
     assert_eq!(request.overrides.height, Some(2048));
     let (spec, kind) = resolve(&request).unwrap();
     assert_eq!(spec.height, 2048);
-    let launch = build(&request, spec, kind, LaunchMode::Play, false);
+    let launch = build(&request, spec, kind, false);
     assert_eq!(launch.height, 2048);
     assert!(parse(&["play", "--height", "500"]).is_err());
     assert!(parse(&["new", "hills", "--height", "4096"]).is_err());
@@ -102,13 +101,7 @@ fn new_and_set_persist_world_parameters() {
         "--seed",
         "42",
         "--algorithm",
-        "generation-lod",
-        "--mode",
-        "preview",
-        "--size",
-        "4x",
-        "--generation-step",
-        "2",
+        "superflat",
         "--force",
     ])
     .unwrap();
@@ -118,21 +111,18 @@ fn new_and_set_persist_world_parameters() {
             name: "hills".into(),
             overrides: Overrides {
                 seed: Seed::Fixed(42),
-                algorithm: Some(Algorithm::GenerationLod),
-                mode: Some(WorldMode::Preview),
-                size: Some(Size::parse("4x").unwrap()),
-                generation_step: Some(ColumnStep::Two),
+                algorithm: Some(Algorithm::Superflat),
                 ..Default::default()
             },
             force: true,
         })
     );
     assert_eq!(
-        parse(&["set", "hills", "--mode", "preview"]).unwrap(),
+        parse(&["set", "hills", "--algorithm", "natural"]).unwrap(),
         Request::Set(Edit {
             name: "hills".into(),
             overrides: Overrides {
-                mode: Some(WorldMode::Preview),
+                algorithm: Some(Algorithm::Natural),
                 ..Default::default()
             },
             force: false,
@@ -151,7 +141,7 @@ fn biome_override_parses_persists_and_builds_launch() {
     assert_eq!(open.overrides.biome, BiomeChoice::Forced(Biome::Steppe));
     let (spec, kind) = resolve(&open).unwrap();
     assert_eq!(spec.biome, Some(Biome::Steppe));
-    let launch = build(&open, spec, kind, LaunchMode::Play, false);
+    let launch = build(&open, spec, kind, false);
     assert_eq!(launch.biome, BiomeOverride::Force(Biome::Steppe));
 
     let parsed = parse(&["play", "--biome", "none"]).unwrap();
@@ -159,7 +149,7 @@ fn biome_override_parses_persists_and_builds_launch() {
         panic!("expected play");
     };
     let (spec, kind) = resolve(&open).unwrap();
-    let launch = build(&open, spec, kind, LaunchMode::Play, false);
+    let launch = build(&open, spec, kind, false);
     assert_eq!(launch.biome, BiomeOverride::Clear);
 
     let parsed = parse(&["set", "hills", "--biome", "none"]).unwrap();
@@ -234,8 +224,6 @@ fn options_are_rejected_in_the_wrong_command() {
 fn old_flag_only_style_points_at_the_new_commands() {
     let err = parse(&["--seed", "999"]).unwrap_err();
     assert!(err.contains("未知参数") && err.contains("minecraft play --seed"));
-    let err = parse(&["--preview"]).unwrap_err();
-    assert!(err.contains("minecraft preview"));
     let err = parse(&["--rerun"]).unwrap_err();
     assert!(err.contains("minecraft export rerun"));
     assert!(parse(&["--map", "natural"]).is_err());
@@ -245,7 +233,7 @@ fn old_flag_only_style_points_at_the_new_commands() {
 
 #[test]
 fn help_covers_every_command() {
-    assert!(overview().contains("minecraft preview"));
+    assert!(!overview().contains("minecraft preview"));
     for command in COMMANDS {
         let text = help(Some(command)).unwrap();
         assert!(text.contains(command), "{command}");
@@ -257,8 +245,8 @@ fn help_covers_every_command() {
         Request::Help(Some("play".into()))
     );
     assert_eq!(
-        parse(&["preview", "hills", "--help"]).unwrap(),
-        Request::Help(Some("preview".into()))
+        parse(&["play", "hills", "--help"]).unwrap(),
+        Request::Help(Some("play".into()))
     );
     assert!(parse(&["help", "a", "b"]).is_err());
 }
@@ -286,8 +274,6 @@ fn capture_parses_headless_options() {
     let parsed = parse(&[
         "capture",
         "hills",
-        "--mode",
-        "preview",
         "--camera",
         "-10,80,-5,45,-20",
         "--wait",
@@ -303,13 +289,7 @@ fn capture_parses_headless_options() {
     assert_eq!(
         parsed,
         Request::Capture {
-            open: open(
-                Some("hills"),
-                Overrides {
-                    mode: Some(WorldMode::Preview),
-                    ..Default::default()
-                }
-            ),
+            open: open(Some("hills"), Overrides::default()),
             output: PathBuf::from("shot.png"),
             wait: 1.5,
             time: None,
@@ -384,46 +364,6 @@ fn capture_parses_headless_options() {
 }
 
 #[test]
-fn scene_preview_flag_infers_the_default_open_mode() {
-    let mut spec = WorldSpec::default();
-    spec.map = Some("grass-parallax".into());
-    let kind = spec.map_kind().unwrap();
-    assert_eq!(WorldSpec::default_mode(&kind), WorldMode::Preview);
-    assert_eq!(WorldSpec::default_mode(&MapKind::Natural), WorldMode::Play);
-}
-
-#[test]
-fn previewing_a_handmade_scene_keeps_exact_columns() {
-    let request = open(
-        None,
-        Overrides {
-            map: Map::Named("grass-parallax".into()),
-            ..Default::default()
-        },
-    );
-    let (spec, kind) = resolve(&request).unwrap();
-    assert_eq!(
-        preview_profile(&spec, &kind, &request).generation,
-        ColumnStep::Exact
-    );
-
-    let coarse = open(
-        None,
-        Overrides {
-            map: Map::Named("grass-parallax".into()),
-            generation_step: Some(ColumnStep::Four),
-            ..Default::default()
-        },
-    );
-    let (spec, kind) = resolve(&coarse).unwrap();
-    assert_eq!(
-        preview_profile(&spec, &kind, &coarse).generation,
-        ColumnStep::Four,
-        "显式步长优先"
-    );
-}
-
-#[test]
 fn runtime_overrides_never_replace_saved_world_parameters() {
     let name = format!("cli-overrides-{}", std::process::id());
     let original = WorldSpec {
@@ -432,7 +372,7 @@ fn runtime_overrides_never_replace_saved_world_parameters() {
     };
     let path = original.save(&name, false).unwrap();
     let before = std::fs::read(&path).unwrap();
-    for command in ["play", "preview", "open"] {
+    for command in ["play", "open"] {
         let request = parse(&[command, &name, "--seed", "random", "--height", "512"]).unwrap();
         let launch = run(request).unwrap().unwrap();
         assert!(launch.seed.is_some());
@@ -470,7 +410,7 @@ fn only_an_inherited_missing_seed_is_pinned_after_validation() {
     let invalid = parse(&["bake", &name, "--detail", "2", "--distance", "2"]).unwrap();
     assert!(run(invalid).is_err());
     assert_eq!(WorldSpec::load(&name).unwrap(), saved);
-    let request = parse(&["preview", &name, "--height", "512"]).unwrap();
+    let request = parse(&["play", &name, "--height", "512"]).unwrap();
     let launch = run(request).unwrap().unwrap();
     assert!(launch.seed.is_some());
     saved.seed = launch.seed;
@@ -495,7 +435,7 @@ fn storage_commands_require_named_world_and_explicit_snapshot_id() {
 fn runtime_log_is_independent_of_metrics() {
     assert!(parse(&["--runtime-log"]).unwrap().runtime_log());
     assert!(!parse(&["play", "--metrics"]).unwrap().runtime_log());
-    for mode in ["play", "preview", "open"] {
+    for mode in ["play", "open"] {
         assert!(parse(&[mode, "hills", "--runtime-log"]).unwrap().runtime_log());
     }
     let both = parse(&["play", "hills", "--runtime-log", "--metrics"]).unwrap();

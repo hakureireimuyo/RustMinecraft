@@ -82,7 +82,7 @@ $env:MC_VIEW_RADIUS = '4'
 $env:MC_LOAD_RADIUS = '12'
 $env:MC_FAR_RADIUS = '2048'
 $env:MC_LIGHTING = 'enhanced'
-.\target\release\minecraft.exe capture --mode play --seed 42 --camera '-318,225,-90,-32,-12' --resolution 960x540 --time noon --converge-frame --wait 45 --output target/baseline-enhanced-noon.png
+.\target\release\minecraft.exe capture --seed 42 --camera '-318,225,-90,-32,-12' --resolution 960x540 --time noon --converge-frame --wait 45 --output target/baseline-enhanced-noon.png
 ```
 
 - 台地机位依次复拍 `noon`、`sunset`、`night`，再用 `MC_LIGHTING=classic` 检查方块轮廓。

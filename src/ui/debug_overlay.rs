@@ -1,4 +1,4 @@
-//! F3 调试面板与地形预览提示文字。
+//! F3 调试面板。
 //!
 //! 字体只支持大写字母，所以所有标签全用大写。这里只做"状态 → 字符串"的拼装，
 //! 不读也不改任何游戏状态。
@@ -125,14 +125,5 @@ pub fn build(info: DebugInfo<'_>) -> String {
         stats.cull_ms,
         stats.hiz_ms,
         stats.triangles,
-    )
-}
-
-/// 地形预览（无玩家）时的操作提示。
-pub fn preview_hint(seed: u32, blocks: i32, generation: usize) -> String {
-    format!(
-        "TERRAIN PREVIEW  |  SEED {seed}  |  SIZE {blocks}  |  GEN STEP {generation}  |  AUTO MESH LOD\n\
-         WASD / ARROWS MOVE   HOLD FOR SPEED   SPACE / SHIFT UP / DOWN\n\
-         R RANDOM SEED   CLICK LOOK   ESC RELEASE   HOME RESET   F3 HIDE   T COMMANDS"
     )
 }

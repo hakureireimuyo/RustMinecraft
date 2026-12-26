@@ -284,13 +284,13 @@ mod tests {
     use crate::render::clock::DAY_CYCLE_SECONDS;
 
     #[test]
-    fn zero_seconds_is_sunrise_and_the_preview_stays_in_daylight() {
+    fn zero_seconds_is_sunrise_and_the_capture_stays_in_daylight() {
         let sunrise = Atmosphere::from_time(0.0);
         assert!(sunrise.altitude_deg.abs() < 0.01);
         assert_eq!(sunrise.phase, Phase::Golden);
-        let preview = Atmosphere::from_time(crate::render::clock::PREVIEW_TIME_SECONDS);
-        assert_eq!(preview.phase, Phase::Day);
-        assert!(preview.altitude_deg > 40.0);
+        let capture = Atmosphere::from_time(crate::render::clock::CAPTURE_TIME_SECONDS);
+        assert_eq!(capture.phase, Phase::Day);
+        assert!(capture.altitude_deg > 40.0);
     }
 
     #[test]

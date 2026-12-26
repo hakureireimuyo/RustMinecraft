@@ -1,3 +1,26 @@
+use crate::surface::ColumnStep;
+
+impl Terrain {
+    fn generate_far_surface(&self, pos: ChunkPos, step: ColumnStep) -> SurfaceChunk {
+        if step == ColumnStep::Exact {
+            return self.generate_surface(pos);
+        }
+        let (ox, oz) = pos.origin();
+        let mut surface = SurfaceChunk::at_step(step);
+        let step = step as usize;
+        let mut spans = Vec::with_capacity(3);
+        for z in (0..GENERATION_PAGE_Z).step_by(step) {
+            for x in (0..GENERATION_PAGE_X).step_by(step) {
+                let wx = (ox + x as i32) as f32 + (step - 1) as f32 * 0.5;
+                let wz = (oz + z as i32) as f32 + (step - 1) as f32 * 0.5;
+                self.sample_far_column(wx, wz, step as i32, &mut spans);
+                surface.push_column(&spans);
+            }
+        }
+        surface
+    }
+}
+
 #[test]
 fn biome_heights_and_transitions_are_continuous() {
     let extent = 4096;

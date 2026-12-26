@@ -29,9 +29,9 @@ fn saved_play_spawn_edit_move_reopen() -> Result<(), Box<dyn std::error::Error>>
     let point = [0, i32::from(spec.height) - 8, 206];
     let mut expected_pixel = None;
     for reopen in [false, true] {
-        let mut settings = Settings::default();
+        let settings = Settings::default();
         let launch = launch_for_world(name.clone(), WorldSpec::load(&name)?)?;
-        let session = prepare_session(&launch, &mut settings)?;
+        let session = prepare_session(&launch, &settings)?;
         assert_eq!(session.save_name.as_ref(), Some(&name));
         assert_eq!(session.resume_elapsed, Some(if reopen { 123. } else { 0. }));
         let mut world = session.world;
@@ -41,7 +41,6 @@ fn saved_play_spawn_edit_move_reopen() -> Result<(), Box<dyn std::error::Error>>
             materials.clone(),
             &settings,
             crate::render::RendererOptions {
-                preview: false,
                 greedy: true,
                 post: false,
                 terrain_seed: 42,

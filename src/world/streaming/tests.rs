@@ -114,10 +114,7 @@ fn stale_results_and_cancelled_tasks_never_publish() {
 
 #[test]
 fn coarse_surface_upgrades_to_full_and_notifies_dependents() {
-    let mut world = World::with_map(
-        TerrainConfig::from_seed(20261205),
-        MapKind::GenerationLod,
-    );
+    let mut world = World::with_map(TerrainConfig::from_seed(20261205), MapKind::Superflat);
     world.use_manual_stream();
     world.set_stream_limits(StreamLimits {
         max_in_flight: 512,

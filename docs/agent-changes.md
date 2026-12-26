@@ -6,6 +6,13 @@
 
 ## 2026-12-27
 
+### 新建世界直接选择自然或超平坦并移除游戏内地形预览和实验生成算法
+
+- 新建页并列显示 `NATURAL` 和 `SUPERFLAT`。超平坦不显示或保存群系，重开后仍按平地高度出生。游戏、固定场景和离屏截图统一流式加载。移除预览会话、烘焙上传分支、`generation-lod`、相关参数、设置及 CSV 列。
+- 世界规格更新为 MCWL v4，场景更新为 MCSN v2，重建两份场景资产。旧格式直接拒绝。自然地形的稀疏整页采样仅保留在生成器测试中。游戏继续使用远景瓦片、渲染网格分级和已编辑体素的逐级缓存。可选 Rerun 导出固定读取原点周围 256 × 256 方块的精确列。
+- `cargo test --workspace --offline --locked` 通过 412 项，默认忽略 36 项。`cargo build -p minecraft`、`cargo check -p minecraft --features rerun` 和 `python3 tools/check_docs.py` 通过。在临时目录验证 `new`、`set`、`show`、`list`，另核对 `maps` 和 `help`。
+- 软件 Vulkan 离屏运行前端截图、保存编辑后移动重开、光照切换和两项游离相机回归，共 5 项通过。`minecraft capture --algorithm superflat --seed 42 --height 512 --resolution 640x360 --converge-frame --wait 30` 使用视距 2/16 区块、远景半径 1024 格、回退材质，连续 10 帧稳定，缺失覆盖为 0。未启动窗口。
+
 ### 根据命中高度放置上下半砖并仅合并同格互补状态
 
 - 注册上半砖模型和状态，背包、取样共用一种石半砖。侧面按射线命中高度选半格，内侧水平面补全本格。跨格贴合仍可独立拆除、存储、碰撞与选取。

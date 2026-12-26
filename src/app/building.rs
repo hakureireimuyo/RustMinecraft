@@ -6,7 +6,6 @@ impl App {
     pub(super) fn can_build(&self) -> bool {
         self.frontend.is_none()
             && self.loading.is_none()
-            && self.movement.is_some()
             && !self.free.active()
             && !self.menu_open
             && self.console.is_none()
@@ -20,9 +19,7 @@ impl App {
             self.inventory.open = !self.inventory.open;
             self.input = InputState::default();
             self.console_message = None;
-            if let Some(player) = &mut self.movement {
-                player.clear_taps();
-            }
+            self.movement.clear_taps();
             self.set_grab(!self.inventory.open);
             return true;
         }
@@ -59,7 +56,7 @@ impl App {
             MouseButton::Middle => Build::Pick,
             _ => return,
         };
-        let Some(player) = &self.movement else { return };
+        let player = &self.movement;
         if let Err(error) = self.inventory.interact(
             &mut self.world,
             player,
@@ -77,7 +74,7 @@ impl App {
 fn creative_input_is_exclusive_and_resets_on_exit() {
     let mut app = App::new(Launch {
         entry: Entry::World,
-        map: Some(MapKind::Superflat),
+        map: MapKind::Superflat,
         height: 512,
         ..Default::default()
     });

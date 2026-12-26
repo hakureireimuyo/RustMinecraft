@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use crate::block::{self, BlockId};
 use crate::coords::{ChunkPos, GENERATION_PAGE_X, GENERATION_PAGE_Z};
 use crate::noise::Perlin;
-use crate::surface::{ColumnStep, SolidSpan, Surface, SurfaceChunk};
+use crate::surface::{SolidSpan, Surface, SurfaceChunk};
 use crate::units::DEFAULT_WORLD_HEIGHT;
 pub use biomes::Habitat;
 pub use climate::Biome;
@@ -171,26 +171,7 @@ impl Terrain {
         water::shape(&self.noise, b, self.config.height)
     }
 
-    pub fn generate_far_surface(&self, pos: ChunkPos, step: ColumnStep) -> SurfaceChunk {
-        if step == ColumnStep::Exact {
-            return self.generate_surface(pos);
-        }
-        let (ox, oz) = pos.origin();
-        let mut surface = SurfaceChunk::at_step(step);
-        let step = step as usize;
-        let mut spans = Vec::with_capacity(3);
-        for z in (0..GENERATION_PAGE_Z).step_by(step) {
-            for x in (0..GENERATION_PAGE_X).step_by(step) {
-                let wx = (ox + x as i32) as f32 + (step - 1) as f32 * 0.5;
-                let wz = (oz + z as i32) as f32 + (step - 1) as f32 * 0.5;
-                self.sample_far_column(wx, wz, step as i32, &mut spans);
-                surface.push_column(&spans);
-            }
-        }
-        surface
-    }
-
-    /// 粗生成页与远景瓦片共用的简化列。调用方决定采样位置，步长 1 也不展开完整密度场。
+    /// 远景瓦片使用的简化列。调用方决定采样位置，步长 1 也不展开完整密度场。
     /// 返回竖井是否穿过地面及扰动岩层。空岛单独叠加。
     pub fn sample_far_column(
         &self,

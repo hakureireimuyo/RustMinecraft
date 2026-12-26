@@ -44,7 +44,7 @@ fn real_chunk_reopens_and_only_changed_sections_are_written() -> Result<()> {
         .with_height(1024)
         .with_biome(Some(Biome::Steppe));
     config.persistence = 0.6;
-    let chunk = TerrainSource::new(config, Algorithm::GenerationLod.map_kind()).generate_chunk(A);
+    let chunk = TerrainSource::new(config, Algorithm::Natural.map_kind()).generate_chunk(A);
     let mut batch = [Voxels::generated(&s.header, A, &chunk)?];
     s.save_chunks(state(1.), &mut batch)?;
     println!(

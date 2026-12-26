@@ -2,11 +2,11 @@
 
 **运行手册** · [项目文档导航](docs/README.md) · [必读框架](docs/architecture.md) · [当前进度](docs/game/progress.md) · [未来目标](docs/game/future.md) · [历史索引](docs/history/README.md)
 
-一个用 Rust、wgpu 和 winit 构建的桌面体素世界。**游戏模式**随玩家移动加载区块；**地形预览**一次性生成有边界的世界，适合从高处比较地貌、种子和采样精度。
+一个用 Rust、wgpu 和 winit 构建的桌面体素世界。可选择自然地形或超平坦地形，区块随玩家移动流式加载。
 
-两种模式都使用 CPU 线程池并行生成区块。游戏模式按由近到远的顺序分批加载，每批之间检查帧预算；线程数不改变同一种子的地形。需要限制线程数时，可在启动前设置 `RAYON_NUM_THREADS`。
+游戏使用 CPU 线程池并行生成区块。游戏模式按由近到远的顺序分批加载，每批之间检查帧预算；线程数不改变同一种子的地形。需要限制线程数时，可在启动前设置 `RAYON_NUM_THREADS`。
 
-研究单个表现问题时，先看 [Space Lab 的对照方法与回归流程](docs/labs/README.md)。运行 `cargo run --locked -p space-lab -- list` 可列出独立的地形、天空和远云实验。要在不进入 3D 游戏的情况下直接观测、查看和试调主导地形与天气的自然基底分布及限定空间动态环境场，使用 [mc-factory 高倍观测台](docs/factory/README.md)（`cargo run --locked -p mc-factory -- stations`）。要核对实际世界的生成规则，使用 [mc-terrain](docs/game/mc-terrain.md) 和游戏预览。验证远云回归时开启增强光照。
+研究单个表现问题时，先看 [Space Lab 的对照方法与回归流程](docs/labs/README.md)。运行 `cargo run --locked -p space-lab -- list` 可列出独立的地形、天空和远云实验。要在不进入 3D 游戏的情况下直接观测、查看和试调主导地形与天气的自然基底分布及限定空间动态环境场，使用 [mc-factory 高倍观测台](docs/factory/README.md)（`cargo run --locked -p mc-factory -- stations`）。要核对实际世界的生成规则，使用 [mc-terrain](docs/game/mc-terrain.md) 和离屏截图。验证远云回归时开启增强光照。
 
 默认使用经典光照，按方块朝向和昼夜亮度显示材质原色，使用方形日月与透明水面。云层、雾、大气透视、实时阴影、视差、PBR 和泛光仅在增强模式下生效。按 **F7** 或在 Esc 暂停菜单的 **LIGHTING** 一行切换 `CLASSIC` / `ENHANCED`，选择会保存。截图对照可设置 `MC_LIGHTING=classic` 或 `MC_LIGHTING=enhanced`。
 
@@ -20,8 +20,8 @@
 # 打开标题主界面，在界面里创建、调整参数或加载存档
 cargo run --release
 
-# 直接查看一张随机自然地图
-cargo run --release -- preview
+# 直接进入临时超平坦世界
+cargo run --release -- play --algorithm superflat --height 512
 
 # 进入游戏模式
 cargo run --release -- play
@@ -35,23 +35,23 @@ cargo run --release -- help
 无参数启动会先进入 640×360 虚拟画布等比缩放的标题页，顶部菜单栏提供 **PLAY / CREATE / LOAD / SETTINGS / EXIT**：
 
 - **PLAY** 显示已保存世界数量和最近存档，可直接新建、加载或打开最近世界。
-- **CREATE** 在生成前设置世界名、种子（留空则创建时随机并固定）、生成算法、默认模式、世界高度、群系、预览尺寸和采样步长；创建时写入标准的 `MCWL v3` 二进制存档并立即进入世界。
-- **LOAD** 扫描 `worlds/*.world`，展示种子、算法、模式、高度和群系；损坏或不完整的存档行会直接显示失败原因。
+- **CREATE** 填写世界名和种子，选择 **NATURAL** 或 **SUPERFLAT**，设置世界高度。自然地形还可指定群系。种子留空时会在创建时随机生成并固定。点击 **CREATE AND ENTER WORLD** 保存并进入。
+- **LOAD** 扫描 `worlds/*.world`，展示种子、算法、高度和群系；损坏或不完整的存档行会直接显示失败原因。
 - **SETTINGS** 提供与游戏内一致的光照、天气、远景大气透视开关、遮挡、阴影、视差、PBR、垂直同步、视距和渲染模式选项，修改后自动写入 `settings.json`。`AERIAL PERSPECTIVE` / `MC_AERIAL_PERSPECTIVE=off` 可关闭全局距离雾与地平线着色，而不改变天空盒云层。
 
-界面支持鼠标点击、键盘输入与 Tab/Enter/Esc；HUD 字模只包含 ASCII，因此界面文字和世界名使用英文/ASCII。游戏内按 Esc 打开暂停菜单，可从 **SAVE & QUIT TO TITLE** 返回标题页并重新扫描存档。显式命令行 `play`、`preview`、`open` 仍会直接进入世界。
+界面支持鼠标点击、键盘输入与 Tab/Enter/Esc；HUD 字模只包含 ASCII，因此界面文字和世界名使用英文/ASCII。游戏内按 Esc 打开暂停菜单，可从 **SAVE & QUIT TO TITLE** 返回标题页并重新扫描存档。显式命令行 `play`、`open` 仍会直接进入世界。
 
 ### 创造背包与超平坦测试
 
-在 **CREATE** 中选择 **SUPERFLAT** 和 **PLAY**，或用 `cargo run --release -- play --algorithm superflat --height 512` 启动一次性世界。地面为一层石头、四层泥土和一层草方块，顶部高度为 6。要保留建筑，请使用下方的 `new lab` 和 `play lab`。
+在 **CREATE** 中选择 **SUPERFLAT**，或用 `cargo run --release -- play --algorithm superflat --height 512` 启动一次性世界。地面为一层石头、四层泥土和一层草方块，顶部高度为 6。要保留建筑，请使用下方的 `new lab` 和 `play lab`。
 
 普通游玩默认启用创造背包，每格无限取用。按 **E** 打开，点下方快捷栏选择目标格，再点上方物品装备。按 **E** 或 **Esc** 关闭。快捷栏每次进入世界重置，方块编辑随命名存档保存。无名游玩和临时覆盖生成参数的世界在退出时丢弃编辑。
 
-瞄准 6 格内的方块，左键移除，右键放置，中键取样。手持石半砖点击侧面时，命中上半区（含中线）放上半砖，下半区放下半砖。点整块顶面向上放下半砖，点底面向下放上半砖。点半砖朝向格内空缺的面可补成石头。跨格贴合的两块半砖可分别拆除。火把按点击的完整支撑面落地或挂墙，背包末尾提供熄灭的萤石与火把。选中水时能直接瞄准和移除水，其他物品的射线穿过水。每次点击操作一次。预览和 F4 游离视角不能建造。
+瞄准 6 格内的方块，左键移除，右键放置，中键取样。手持石半砖点击侧面时，命中上半区（含中线）放上半砖，下半区放下半砖。点整块顶面向上放下半砖，点底面向下放上半砖。点半砖朝向格内空缺的面可补成石头。跨格贴合的两块半砖可分别拆除。火把按点击的完整支撑面落地或挂墙，背包末尾提供熄灭的萤石与火把。选中水时能直接瞄准和移除水，其他物品的射线穿过水。每次点击操作一次。F4 游离视角不能建造。
 
 ## 命令行：命令 + 世界配置
 
-命令行固定为 `minecraft [<命令> [<世界名>] [选项]]`：省略全部参数时打开标题主界面，给出命令时直接执行。`new` 把参数写进 `worlds/<名字>.world`，之后 `play`、`preview`、`open`、`export` 和主界面的 `LOAD` 都读同一份存档；命令后面再给的选项只覆盖这一次运行。命名游玩会另外保存完整体素和游戏时间。预览、截图和导出沿用生成参数，不读取玩家编辑。
+命令行固定为 `minecraft [<命令> [<世界名>] [选项]]`：省略全部参数时打开标题主界面，给出命令时直接执行。`new` 把参数写进 `worlds/<名字>.world`，之后 `play`、`open`、`export` 和主界面的 `LOAD` 都读同一份存档；命令后面再给的选项只覆盖这一次运行。命名游玩会另外保存完整体素和游戏时间。截图和导出沿用生成参数，不读取玩家编辑。
 
 | 命令 | 作用 |
 | --- | --- |
@@ -61,33 +61,31 @@ cargo run --release -- help
 | `maps` | 列出生成算法和 `assets/scenes` 里的固定地图 |
 | `roster` | 增量同步游戏资源库方块名单（默认 `assets/pbr/materials.sqlite`），保留已有配对与材质 |
 | `play [<名字>]` | 流式加载、无限世界的游戏模式 |
-| `preview [<名字>]` | 固定边界、无玩家的地形预览 |
-| `open <名字>` | 按世界保存的 `mode` 打开 |
+| `open <名字>` | 加载命名世界并进入游戏 |
 | `bake <名字>` | 按游戏内的精度分层预生成地形缓存，见下文 |
 | `capture [<名字>]` | 无窗口渲染一帧到 PNG，可指定相机、等待时间与分辨率 |
 | `export rerun [<名字>]` | 无窗口导出 Rerun，见下文 |
 
-世界参数在 `new` / `set` / `play` / `preview` / `open` / `export` 上通用：`--seed <整数|random>`、`--algorithm natural|generation-lod|superflat`、`--map <地图|none>`、`--size <倍数>x`、`--generation-step 1|2|4|8`、`--height <512|1024|2048>`、`--biome <群系|none>`；`--biome` 可强制只生成一个群系（`plains`、`desert`、`karst`、`alpine`、`volcanic`、`steppe`），`none` 恢复气候分布，也可用环境变量 `MC_BIOME`；`--mode play|preview` 只对 `new` / `set` 生效，决定 `open` 用哪种模式。远景粗覆盖默认至少 4096 方块，可用环境变量 `MC_FAR_RADIUS` 覆盖（单位方块，范围 1024–32768）。`--map` 的固定地图优先于 `--algorithm`，给 `--algorithm` 会清掉固定地图。`--height` 默认 2048 格。512 和 1024 格世界会压缩 300 格以上的山体，低地和水位沿用同一套生成规则。
+世界参数在 `new` / `set` / `play` / `open` / `export` / `bake` / `capture` 上通用：`--seed <整数|random>`、`--algorithm natural|superflat`、`--map <地图|none>`、`--height <512|1024|2048>`、`--biome <群系|none>`；`--biome` 可强制只生成一个群系（`plains`、`desert`、`karst`、`alpine`、`volcanic`、`steppe`），`none` 恢复气候分布，也可用环境变量 `MC_BIOME`。远景粗覆盖默认至少 4096 方块，可用环境变量 `MC_FAR_RADIUS` 覆盖（单位方块，范围 1024–32768）。`--map` 的固定地图优先于 `--algorithm`，给 `--algorithm` 会清掉固定地图。`--height` 默认 2048 格。512 和 1024 格世界会压缩 300 格以上的山体，低地和水位沿用同一套生成规则。
 
-省略世界名时不读存档，生成算法交给 `settings.json` 的 `generation_lod` 决定。旧的纯参数写法（`--preview`、`--map ...`）不再解析，会提示对应的新命令。
+省略世界名时使用临时世界，默认算法为 `natural`。
 
-存档是自有紧凑二进制（小端，魔数 `MCWL`，版本号 3）：定长头记录算法、默认模式、采样步长、预览倍数、世界高度和强制群系编号，后面按标志位追加种子与固定地图名。全部字段都做范围检查，截断、未知版本、非法高度、非法群系编号、多余字节都会直接报错；`show` 打印可读摘要而不是原始字节。格式不做向后兼容：旧版本世界文件会报错，需要重新创建（`new <名字> --height ...`）。
+存档是自有紧凑二进制（小端，魔数 `MCWL`，版本号 4）：定长头记录算法、世界高度和强制群系编号，后面按标志位追加种子与固定地图名。全部字段都做范围检查，截断、未知版本、非法高度、非法群系编号、多余字节都会直接报错；`show` 打印可读摘要而不是原始字节。格式不做向后兼容：旧版本世界文件会报错，需要重新创建（`new <名字> --height ...`）。
 
 ```powershell
 # 超平坦测试世界，也可在新建世界界面切换算法到 SUPERFLAT
 cargo run --release -- new lab --algorithm superflat --height 512
 cargo run --release -- play lab
 
-cargo run --release -- new hills --seed 999 --algorithm generation-lod
+cargo run --release -- new hills --seed 999 --algorithm natural
 cargo run --release -- bake hills --detail 16 --distance 96
-cargo run --release -- preview hills --size 4x --generation-step 1
 cargo run --release -- play hills --metrics
 cargo run --release -- list
 ```
 
 ### 截图自动验收
 
-`capture --converge-frame --wait 30` 等待地形连续 10 帧稳定。流式模式会等待区块、植被、远景摘要和延后的瓦片接缝刷新就绪，并检查具备完整邻居的近景聚簇是否已提交。预览模式检查整个预览范围。两种模式都检查几何版本及已提交网格的水平覆盖。超时会保存诊断 PNG 并以非零状态退出。
+`capture --converge-frame --wait 30` 等待地形连续 10 帧稳定。流式模式会等待区块、植被、远景摘要和延后的瓦片接缝刷新就绪，并检查具备完整邻居的近景聚簇是否已提交。同时检查几何版本及已提交网格的水平覆盖。超时会保存诊断 PNG 并以非零状态退出。
 
 日志中的 `drawable_blocks`、`empty_blocks`、`missing_blocks` 按聚簇和瓦片的水平投影面积计数，单位为方块平方，包含视锥外的目标区域。`pending_mesh` 统计可建网但仍未提交或排队上传的聚簇，`pending_upload` 统计待上传聚簇和等待重试的远景批次。网格内部裂缝仍需看截图或深度图。只验收远景摘要时使用 `--converge`，两个选项互斥。
 
@@ -117,7 +115,7 @@ minecraft clear-cache hills
 
 | 文件 | 用途 |
 | --- | --- |
-| `worlds/hills.world` | 启动参数、种子和默认模式 |
+| `worlds/hills.world` | 种子、算法、世界高度、群系与固定地图名 |
 | `worlds/hills/world.sqlite` | 世界身份、生成定义、游戏时间、完整区块和体素段。包括已生成的空区块 |
 | `worlds/hills/world.lock` | 游玩时的独占写锁，退出时释放 |
 | `worlds/hills/cache.sqlite` | 近景和远景共用的无损地表叶节点、按需合并的跨区块表面网格和算法瓦片，退出后可清理 |
@@ -130,12 +128,12 @@ minecraft clear-cache hills
 `bake` 可在游玩前生成指定范围的基础地形。预生成不会将区域标记为已经活动过，也不会覆盖玩家改动。
 
 ```powershell
-# 近处 16 区块全细节，总共 96 区块，远处按渲染 LOD 的步长生成
+# 近处 16 区块全细节，总共 96 区块
 cargo run --release -- bake hills --detail 16 --distance 96
 ```
 
 - 半径内先铺 `detail + 4` 区块的完整精度列数据（可直接转成完整区块，不用再采样噪声）。
-- 远处精度跟随世界算法：`generation-lod` 按 `LodLayout` 的生成步长（2/4/8）只采样稀疏列；`natural` 保存精确列（仍然不是完整区块）。两者都与游戏内流式加载一致。
+- 外圈只缓存地表列。自然地形保留精确列，超平坦的均匀地层可按渲染网格压缩。
 - 预生成只关心写盘，每批生成完就丢掉内存区块，峰值内存与出生点附近的细节区大小无关。
 - `--detail` / `--distance` 省略时取 `settings.json` 的 `detail` / `distance`。
 - `bake` 先校验预生成范围，仅在存档缺少种子且未传 `--seed` 时写回种子。`show <名字>` 会显示当前身份的地形缓存是否已生成。
@@ -150,11 +148,11 @@ cargo run --release -- capture --map grass-parallax \
   --camera 8,33,17,14,-27 --resolution 1920x1080 --output captures/grass.png
 
 # 流式世界：先等 6 秒让远处区块加载完
-cargo run --release -- capture --mode play --seed 42 \
+cargo run --release -- capture --seed 42 \
   --camera 0,300,0,0,-15 --wait 6 --output captures/landscape.png
 
 # 关闭 HDR 后处理，对比原始光照
-cargo run --release -- capture --mode play --seed 42 \
+cargo run --release -- capture --seed 42 \
   --camera 0,300,0,0,-15 --wait 6 --no-post --output captures/raw.png
 
 # 固定太阳时刻：蓝调时刻与正午各一张
@@ -162,7 +160,7 @@ cargo run --release -- capture --map grass-parallax --time 940 --output captures
 cargo run --release -- capture --map grass-parallax --time noon --output captures/noon.png
 ```
 
-`--camera` 是 `x,y,z,yaw,pitch`（方块 + 度），省略时用固定场景/预览的默认相机；`--wait` 默认 2 秒，`--resolution` 默认 1280×720，`--output` 默认 `captures/capture.png`，`--time` 固定太阳时刻（支持 `day`、`noon`、`sunset`、`night`、`midnight`、`sunrise` 或 0–86400 秒）。固定地图默认按场景的 `preview` 标记选择预览模式，也可以用 `--mode play` 强制流式加载。加 `--converge` 时 `capture` 等待远景瓦片与接缝收敛，`--wait` 作为超时时间；日志会报告期望/就绪/待办瓦片、粗覆盖、目标覆盖、最大误差和未完成列表，超时不会写出正常退出。`capture` 还会输出共享池 used/peak/碎片/页数，以及主线程提交 P95、draw 数和页绑定次数。
+`--camera` 是 `x,y,z,yaw,pitch`（方块 + 度），省略时用地图的默认相机；`--wait` 默认 2 秒，`--resolution` 默认 1280×720，`--output` 默认 `captures/capture.png`，`--time` 固定太阳时刻（支持 `day`、`noon`、`sunset`、`night`、`midnight`、`sunrise` 或 0–86400 秒）。加 `--converge` 时 `capture` 等待远景瓦片与接缝收敛，`--wait` 作为超时时间；日志会报告期望/就绪/待办瓦片、粗覆盖、目标覆盖、最大误差和未完成列表，超时不会写出正常退出。`capture` 还会输出共享池 used/peak/碎片/页数，以及主线程提交 P95、draw 数和页绑定次数。
 
 ## 携带材质的发行包
 
@@ -176,27 +174,21 @@ python tools/package_release.py --pack assets/pbr/materials.sqlite
 
 ## 固定场景：离线生成，运行时只读
 
-从仓库根目录运行 `cargo run --release -- preview --map grass-parallax` 可看草地，换成 `occlusion-test` 可看遮挡场。两者都是 [二进制场景存档](assets/scenes/)，不是引擎内置分支。P 和 O 同时关闭就是基础色加原有世界光照；不更换贴图或几何。
+从仓库根目录运行 `cargo run --release -- play --map grass-parallax` 可看草地，换成 `occlusion-test` 可看遮挡场。两者都是 [二进制场景存档](assets/scenes/)，不是引擎内置分支。P 和 O 同时关闭就是基础色加原有世界光照；不更换贴图或几何。
 
-新增场景只需要一个独立脚本。参考 [草地生成器](tools/scenes/grass_platform.py)：向 [公共写入器](tools/scenes/scene_file.py) 提供名称、宽深、相机和每列的 `(起始 Y, 结束 Y, 方块名)`。区间左闭右开、升序不重叠；空列用空列表。支持负原点、有限边界或 X/Z 周期重复。固定预览默认围绕世界原点，较大的场景可显式传 `--size Nx`；流式游戏模式没有预览边界。
+新增场景只需要一个独立脚本。参考 [草地生成器](tools/scenes/grass_platform.py)：向 [公共写入器](tools/scenes/scene_file.py) 提供名称、宽深、相机和每列的 `(起始 Y, 结束 Y, 方块名)`。区间左闭右开、升序不重叠；空列用空列表。支持负原点、有限边界或 X/Z 周期重复。
 
-场景存档（`assets/scenes/<名称>.scene`）同样是自有二进制：魔数 `MCSN`、版本号、宽深、原点、标志、相机，接着是「区间调色板」和每列的 `u8` 调色板索引。调色板只存方块名而不存内部 ID，所以调整方块表顺序不会让旧场景失效；读取时会校验区间顺序、索引范围和剩余字节。
+场景存档（`assets/scenes/<名称>.scene`）同样是自有二进制：魔数 `MCSN`、版本号 2、宽深、原点、标志、相机，接着是「区间调色板」和每列的 `u8` 调色板索引。调色板只存方块名而不存内部 ID，所以调整方块表顺序不会让旧场景失效；读取时会校验区间顺序、索引范围和剩余字节。
 
-例如运行 `python tools/scenes/grass_platform.py` 会重建草地场景存档。将新脚本写出的 `assets/scenes/<名称>.scene` 随项目分发，直接用 `preview --map <名称>` 打开，或用 `new <世界名> --map <名称>` 存成世界；玩家不需要 Python，也不需要重新编译。保存的调色板引用已注册的方块名，与材质文件及 GPU 层号无关。
+例如运行 `python tools/scenes/grass_platform.py` 会重建草地场景存档。将新脚本写出的 `assets/scenes/<名称>.scene` 随项目分发，直接用 `play --map <名称>` 打开，或用 `new <世界名> --map <名称>` 存成世界；玩家不需要 Python，也不需要重新编译。保存的调色板引用已注册的方块名，与材质文件及 GPU 层号无关。
 
 ## 浏览与复现地形
 
-预览默认显示一张边长 **16 个区块（256 方块）**、生成步长为 **4** 的随机地图。这些参数由世界文件保存，也可以写在 `play` / `preview` 后面临时覆盖。相机从中心附近的地形上方开始，不随地图尺寸抬高。按 **R** 换种子并回到低空起点；遇到想保留的地图，记下 F3 面板里的 `SEED`。地形由六个大尺度群系分区：平原、荒漠、干草原、喀斯特、高寒和火山，每个群系典型跨度数公里至十余公里。群系由连续气候场用平滑权重划分，决定主导地貌和地表材质；群系内部再生成缓丘、沙丘、浅干沟、峰林、冰川谷和火山锥，不需要选择地形类型。用 `--biome <群系>` 或 `MC_BIOME=<群系>` 可以强制整张地图只出现一个群系，便于单独查看地貌；`--biome none` 恢复完整气候分布。干草原使用独立方块 `dry_grass` 和草黄色/暗橄榄色缺图回退，不直接复用草方块材质。
+自然地形由气候场划分群系。各群系以平滑权重过渡，决定主导地貌和地表材质；群系内部再生成缓丘、沙丘、浅干沟、峰林、冰川谷和火山锥，不需要选择地形类型。用 `--biome <群系>` 或 `MC_BIOME=<群系>` 可以强制整张地图只出现一个群系，便于单独查看地貌；`--biome none` 恢复完整气候分布。干草原使用独立方块 `dry_grass` 和草黄色/暗橄榄色缺图回退，不直接复用草方块材质。
 
-| 预览参数 | 作用 |
-| --- | --- |
-| `--size <倍数>x` | 边长乘以正整数倍，默认 `1x`。`--size 10x` 生成 2560 × 2560 方块（160 × 160 个区块）；区块总数是默认值的 100 倍。 |
-| `--generation-step 1\|2\|4\|8` | 控制全图生成采样间距。1 保留精确地形；2、4、8 近似地表和空岛，不生成树木与洞穴。 |
-| `--seed <整数>` | 使用指定种子，范围为 0 到 4294967295；省略则随机。 |
+游戏使用 24 小时昼夜循环。用 `/time set`、`/time add` 和 `/time freeze` 改变时间。
 
-预览默认停在 7776 秒（上午，太阳高度角约 48°；`0` 秒是日出），游戏模式保留 24 小时昼夜循环；两种模式都能用 `/time set`、`/time add` 和 `/time freeze` 改变时间。
-
-自然地图中的洞室分两种。**贴地空腔**来自三维密度扰动，遍布全图：密度由「高度场 + 3D 噪声」决定，表面因此会折出悬崖、悬垂和岩洞，扰动范围固定在高度场 ±18 格以内，带外仍然必然实心。**洞室**按群系许可：平原、干草原、喀斯特与荒漠台地保留洞室和窄竖井；荒漠其他区域与高寒只生成地下洞室并限制最小覆土；火山禁止洞穴。空岛独立选址，每片 768 × 768 方块区域约有 1/8 的机会产生一座候选岛；候选岛会检查椭圆足迹内的主导群系，只出现在平原、干草原、喀斯特或高寒上空，材质随群系为草或雪，小地图看不到空岛是正常的。查看洞穴请使用 `--generation-step 1`；设置 `MC_WOBBLE=0` 可以关掉三维扰动，回到纯高度场地形做对比。
+自然地图中的洞室分两种。**贴地空腔**来自三维密度扰动，遍布全图：密度由「高度场 + 3D 噪声」决定，表面因此会折出悬崖、悬垂和岩洞，扰动范围固定在高度场 ±18 格以内，带外仍然必然实心。**洞室**按群系许可：平原、干草原、喀斯特与荒漠台地保留洞室和窄竖井；荒漠其他区域与高寒只生成地下洞室并限制最小覆土；火山禁止洞穴。空岛独立选址，每片 768 × 768 方块区域约有 1/8 的机会产生一座候选岛；候选岛会检查椭圆足迹内的主导群系，只出现在平原、干草原、喀斯特或高寒上空，材质随群系为草或雪，小地图看不到空岛是正常的。设置 `MC_WOBBLE=0` 可以关掉三维扰动，回到纯高度场地形做对比。
 
 平原靠近荒漠时，先经过干草原：缓坡逐渐变干，林地变疏，草本保留而树木稀疏；进入荒漠后沙丘随干旱程度增强。进入高寒区前先经过山麓丘陵。树木、草本和薰衣草共用群系权重、地表和坡度判断。过渡带宽度随局部气候梯度变化。
 
@@ -209,26 +201,16 @@ python tools/package_release.py --pack assets/pbr/materials.sqlite
 | 9554 | 喀斯特 |
 | 19179 | 火山 |
 
-例如，用同一个种子和边界比较快速概览与精确地形：
-
-```powershell
-cargo run --release -- preview --size 4x --seed 42 --generation-step 8
-cargo run --release -- preview --size 4x --seed 42 --generation-step 1
-```
-
-**生成 LOD 和渲染 LOD 不同**：前者决定这次生成了哪些数据；后者根据相机距离简化或细化网格。飞近粗采样区域不会补出洞穴。要判断局部细节，请固定种子并以步长 1 重开预览。比较生成算法前后的结果时，还应记录代码版本。
-
-| 操作 | 地形预览 | 游戏模式 |
-| --- | --- | --- |
-| 左键 / 鼠标移动 | 抓取光标 / 环视 | 未抓取时左键恢复，抓取后移动鼠标环视 |
-| E / 1–9 / 滚轮 | — | 开关创造背包 / 选中快捷格 / 循环切换 |
-| 左键 / 右键 / 中键 | — | 移除 / 放置 / 取样 |
-| WASD | 自由移动，也支持方向键；持续移动 3 秒从游戏基础飞行速度加速到 10 倍，松开停下后重置 | 行走和自由飞行时移动；鞘翅滑翔只由鼠标朝向控制，A/D 不再滚转 |
-| Space / 左 Shift | 上升 / 下降，同样随持续移动加速 | Space 跳跃；下落或自由飞行时按 Space 展开鞘翅；双击 Space 进入自由飞行；Shift 下降或游泳下潜 |
-| Home / R | 回到低空起点 / 生成新的随机地图 | — |
-| F3 / Esc | 显隐提示 / 打开或关闭暂停菜单 | 显隐调试面板 / 打开或关闭暂停菜单 |
-| F4 | — | 从当前第一人称相机进入游离视角；退出后不保留旧观察点，角色移动后再次按 F4 会复制新的当前位置和朝向 |
-| T 或 / | 打开指令输入条 | 同左 |
+| 操作 | 游戏模式 |
+| --- | --- |
+| 左键 / 鼠标移动 | 未抓取时左键恢复，抓取后移动鼠标环视 |
+| E / 1–9 / 滚轮 | 开关创造背包 / 选中快捷格 / 循环切换 |
+| 左键 / 右键 / 中键 | 移除 / 放置 / 取样 |
+| WASD | 行走和自由飞行时移动；鞘翅滑翔只由鼠标朝向控制，A/D 不再滚转 |
+| Space / 左 Shift | Space 跳跃；下落或自由飞行时按 Space 展开鞘翅；双击 Space 进入自由飞行；Shift 下降或游泳下潜 |
+| F3 / Esc | 显隐调试面板 / 打开或关闭暂停菜单 |
+| F4 | 从当前第一人称相机进入游离视角；退出后不保留旧观察点，角色移动后再次按 F4 会复制新的当前位置和朝向 |
+| T 或 / | 打开指令输入条 |
 
 鞘翅滑翔使用 Java 原版 20 TPS 运动公式：水平动量按 90% 旧方向 + 10% 视线水平投影混合，俯冲把下落速度转为前进速度，抬头把水平速度转成升力并损失速度，急转会掉速。A/D 不产生滚转，右键不提供推进；落地、撞墙或入水后收翼恢复行走。
 
@@ -258,7 +240,7 @@ Play 模式进入世界时会先显示加载界面：按 `detail` 半径和三�
 
 一个昼夜周期是 86400 秒（真实 24 小时），**0 秒就是日出**：`day`/`sunrise` = 0、`noon` = 21600、`sunset` = 43200、`night` ≈ 45969（天文曙暮光结束）、`midnight` = 64800，`/time set` 只接受 `0..86400`。实时画面的太阳、天空色、天气和云层周转每 60 秒取一次新状态，水面与植被动画仍连续更新；截图、冻结和显式设置的时间保持精确。天气锋面也按同样的昼夜比例放慢，冻结后太阳、阴影、天空和云全部静止。
 
-命名世界的累计游戏时间保存在 `worlds/<名字>/world.sqlite`：每 5 秒的自动保存和新区块写入共用后台队列。修改时间、返回标题和正常退出时会等待已入队的写入完成。主动保存时间失败时会显示提示并保留会话，排除故障后可重试。定时进度写入失败会在下一周期重试。再次载入同一存档会从上次时刻和季节进度继续。临时世界、预览和 `capture` 不写这份状态。
+命名世界的累计游戏时间保存在 `worlds/<名字>/world.sqlite`：每 5 秒的自动保存和新区块写入共用后台队列。修改时间、返回标题和正常退出时会等待已入队的写入完成。主动保存时间失败时会显示提示并保留会话，排除故障后可重试。定时进度写入失败会在下一周期重试。再次载入同一存档会从上次时刻和季节进度继续。临时世界和 `capture` 不写这份状态。
 
 增强模式在天空盒内绘制[远景云](docs/game/cloud-system.md)。自动天气通过局地温湿度、降水、季节和锋面估算云量，太阳方向和昼夜相位驱动受光及周转。云层覆盖天空背景，地形和植被接收太阳级联阴影。
 
@@ -310,7 +292,7 @@ cargo run --release -- --runtime-log
 cargo run --release -- play hills --runtime-log --metrics
 ```
 
-`--runtime-log` 默认关闭，也支持 `open` 和 `preview`。每次启动在工作目录生成一份 `logs/runtime-*.log`，终端会打印文件名。它独立于 `--metrics`、F6 和控制台的 `RUST_LOG` 过滤。复现时先静止，再沿同一路线往返，最后正常退出。上传对应的 `.log` 即可。文件可能包含世界名、种子、坐标、本机资源路径、硬件信息和驱动报错，请在分享前检查。
+`--runtime-log` 默认关闭，也支持 `open`。每次启动在工作目录生成一份 `logs/runtime-*.log`，终端会打印文件名。它独立于 `--metrics`、F6 和控制台的 `RUST_LOG` 过滤。复现时先静止，再沿同一路线往返，最后正常退出。上传对应的 `.log` 即可。文件可能包含世界名、种子、坐标、本机资源路径、硬件信息和驱动报错，请在分享前检查。
 
 - 每条事件带进程启动后的毫秒数和线程名。日志涵盖设备、会话、设置、加载、编辑、保存、警告与错误。正常结束时 `end dropped=N` 记录后台写入队列满时丢弃的条数。强制结束可能丢失末尾记录。
 - 进入世界后约每秒输出帧时间分位数、视角、区块和远景队列、植被、网格与上传状态。`work` 中每项按调用次数、累计毫秒、最大单次毫秒排列，统计上次汇报以来完成的调用。父子步骤和多个工作线程的时间会重叠，不能直接相加。缓存命中等纯计数只看第一项。
@@ -318,26 +300,26 @@ cargo run --release -- play hills --runtime-log --metrics
 
 ### 性能曲线与调试选项
 
-- **实时分析**：在游戏或预览窗口按 `F6`，显示最近 120 秒的四条曲线，再按一次返回。横轴从左（旧）到右（新）；每条曲线独立缩放，显示最新值和窗口峰值。FPS 为每秒采样窗口的平均帧率，GPU MS 为有效渲染阶段耗时之和（不支持时显示 `N/A`），CHUNKS 为已加载区块数，TERRAIN MIB 为地形数据估算内存，不是进程总内存。
+- **实时分析**：在游戏窗口按 `F6`，显示最近 120 秒的四条曲线，再按一次返回。横轴从左（旧）到右（新）；每条曲线独立缩放，显示最新值和窗口峰值。FPS 为每秒采样窗口的平均帧率，GPU MS 为有效渲染阶段耗时之和（不支持时显示 `N/A`），CHUNKS 为已加载区块数，TERRAIN MIB 为地形数据估算内存，不是进程总内存。
 - **天空诊断** 设置 `MC_LIGHTING=enhanced` 和 `MC_ATMOSPHERE=overcast`，用 `MC_CLOUD_DEBUG=none` 隐藏云层，用 `off` 关闭调试过滤。两组保留相同天气和光照。截图日志中的 `gpu_sky_ms` 统计完整天空绘制，见[固定机位对照](docs/game/cloud-system.md)。
-- **地图**：`--algorithm natural` 使用自然地形；`--algorithm generation-lod` 用于对比远景稀疏生成与近景细化。`--map occlusion-test` 是固定的遮挡测试场，不用于浏览随机地貌。`maps` 命令列出所有可选项。
+- **地图**：`--algorithm natural` 使用自然地形；`--algorithm superflat` 提供平坦建造场地。`--map occlusion-test` 是固定的遮挡测试场，不用于浏览随机地貌。`maps` 命令列出所有可选项。
 - **记录**：默认只在内存中保留曲线。加 `--metrics` 会直接显示图表，并将同一批每秒样本写入 `metrics/`；隐藏图表不影响记录。可用 `MC_METRICS_DIR` 更改输出目录。CSV 表头前的 `# key=value` 行记录环境、分辨率、FOV、线程、画质和材质绑定摘要；每秒行同时给出逐帧样本算出的 P50/P95/P99，以及队列深度、最老任务等待、丢弃、缓存命中、上传字节和内存/显存估算；流式与建网预算另列在 `stream_in_flight`、`reserved_bytes`、`deferred_backpressure`、`mesh_in_flight`、`mesh_reserved_bytes`、`pending_uploads` 等列。GPU 时间戳不可用时写 `-1`，后处理耗时单独列在 `gpu_post_ms` 并计入 `gpu_total_ms`。游戏设置保存在启动目录的 `settings.json`。材质加载日志会列出有效资源包路径、绑定面数和回退原因。
-- **源码入口**：[气候场与群系权重](crates/mc-terrain/src/terrain/climate.rs)、[群系剖面与局部特征](crates/mc-terrain/src/terrain/biomes.rs)、[曲线原语](crates/mc-terrain/src/terrain/density.rs)、[三维密度场](crates/mc-terrain/src/terrain/volume.rs)、[洞穴、空岛与植被](crates/mc-terrain/src/terrain.rs)、[区块网格](src/world/mesher.rs)、[后处理与接触遮蔽](src/render/post.rs)、[预览渲染 LOD](src/render/cluster/preview.rs)。
+- **源码入口**：[气候场与群系权重](crates/mc-terrain/src/terrain/climate.rs)、[群系剖面与局部特征](crates/mc-terrain/src/terrain/biomes.rs)、[曲线原语](crates/mc-terrain/src/terrain/density.rs)、[三维密度场](crates/mc-terrain/src/terrain/volume.rs)、[洞穴、空岛与植被](crates/mc-terrain/src/terrain.rs)、[区块网格](src/world/mesher.rs)、[后处理与接触遮蔽](src/render/post.rs)、[聚簇渲染](src/render/cluster.rs)。
 - **地形调参**见[地貌与植被参数](crates/mc-terrain/src/terrain/biomes/tuning.rs)。气候阈值在 `climate.rs`，三维扰动在 `volume.rs`。各参数的作用和缓存版本见[群系设计](docs/game/biomes.md)。
 
 ## 用 Rerun 快速验证地形生成
 
-改动生成算法后，不必先跑窗口：用可选的 `rerun` feature 把整张预览地图导出成三维网格、洞穴点云和俯视高度图，直接在 [Rerun](https://rerun.io) 里对比改前改后的种子、尺寸与采样步长。
+改动生成算法后，不必先跑窗口：用可选的 `rerun` feature 把原点附近的地形导出成三维网格、洞穴点云和俯视高度图，直接在 [Rerun](https://rerun.io) 里对比改前改后的种子、尺寸与采样步长。
 
 ```powershell
 # 首次安装查看器（或从 https://github.com/rerun-io/rerun/releases 下载）
 cargo install rerun-cli --locked
 
 # 生成后自动启动查看器（需要 rerun 命令在 PATH 中）
-cargo run --release --features rerun -- export rerun --size 4x --seed 42
+cargo run --release --features rerun -- export rerun --seed 42
 
 # 只写文件，稍后手动打开；算法改动前后各存一份，便于并排对比
-cargo run --release --features rerun -- export rerun --size 4x --seed 42 --output before.rrd
+cargo run --release --features rerun -- export rerun --seed 42 --output before.rrd
 rerun before.rrd
 ```
 
@@ -346,14 +328,14 @@ rerun before.rrd
 | 实体 | 内容 |
 | --- | --- |
 | `terrain/surface` | 按列采样的地表网格，逐顶点按方块着色；相邻列有高差时补断面 |
-| `terrain/caves` | 洞穴与空岛暴露的天花板/地板点云（步长 1 才能看到） |
+| `terrain/caves` | 洞穴与空岛暴露的天花板/地板点云（步长 1 保留所有列） |
 | `terrain/heightmap` | 俯视高度图，颜色 = 地表材质，亮度 = 相对高度 |
 | `terrain/summary` | 种子、耗时、区块数、内存、顶点/三角形数 |
 
-`--export-step` 控制导出网格的采样步长，默认跟随 `--generation-step`：可视化不会比生成数据更细（更小的值会被抬到生成步长），更大的值会向上取 2 的幂。生成时没采样的列不会在可视化里补出来，所以对比细节请固定步长 1。导出是无窗口的纯 CPU 流程，不依赖显卡；种子省略时会随机生成并打印出来。
+`--export-step` 只控制导出网格的采样步长，默认 1，可指定 1 到 16，向上取整到 2 的幂。原点周围 256 × 256 方块始终生成精确列。导出使用 CPU，省略种子时会随机生成并打印。
 
 ```powershell
 cargo test --locked
 # 单独测量不同生成步长的耗时和地表高度误差
-cargo test --release --locked generation_lod_benchmark -- --ignored --nocapture
+cargo test -p mc-terrain --release --locked generation_lod_benchmark -- --ignored --nocapture
 ```

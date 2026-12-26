@@ -6,12 +6,12 @@
 //!
 //! ```text
 //! 0..4   魔数 "MCSN"
-//! 4..6   版本 u16（当前 1）
+//! 4..6   版本 u16（当前 2）
 //! 6..8   宽 u16
 //! 8..10  深 u16
 //! 10..14 原点 x i32
 //! 14..18 原点 z i32
-//! 18     标志 u8：bit0 = X/Z 周期重复，bit1 = 固定预览
+//! 18     标志 u8：bit0 = X/Z 周期重复
 //! 19..39 相机 5 × f32：x、y、z、yaw、pitch
 //! 39..41 调色板列数 u16（1..=255）
 //! 之后每列：区间数 u16，再逐区间
@@ -31,9 +31,8 @@ use super::{
 use crate::units::DEFAULT_WORLD_HEIGHT;
 
 const MAGIC: &[u8; 4] = b"MCSN";
-const VERSION: u16 = 1;
+const VERSION: u16 = 2;
 const FLAG_REPEAT: u8 = 1;
-const FLAG_PREVIEW: u8 = 1 << 1;
 const HEADER_LEN: usize = 41;
 const MAX_PALETTE: usize = 255;
 
@@ -41,7 +40,6 @@ const MAX_PALETTE: usize = 255;
 pub struct Scene {
     pub name: String,
     pub camera: [f32; 5],
-    pub preview: bool,
     origin: [i32; 2],
     repeat: bool,
     palette: Vec<Vec<SolidSpan>>,
@@ -98,7 +96,7 @@ impl Scene {
         }
         let origin = [reader.i32()?, reader.i32()?];
         let flags = reader.u8()?;
-        if flags & !(FLAG_REPEAT | FLAG_PREVIEW) != 0 {
+        if flags & !FLAG_REPEAT != 0 {
             return Err(format!("无法识别的场景标志: {flags:#04x}"));
         }
         let mut camera = [0.0; 5];
@@ -163,7 +161,6 @@ impl Scene {
         Ok(Self {
             name: String::new(),
             camera,
-            preview: flags & FLAG_PREVIEW != 0,
             origin,
             repeat: flags & FLAG_REPEAT != 0,
             palette,
@@ -185,9 +182,6 @@ impl Scene {
         let mut flags = 0;
         if self.repeat {
             flags |= FLAG_REPEAT;
-        }
-        if self.preview {
-            flags |= FLAG_PREVIEW;
         }
         let mut writer = Writer::new(HEADER_LEN + 32);
         writer.bytes(MAGIC);
@@ -243,15 +237,12 @@ impl Scene {
             .map_or(&[], |&id| &self.palette[id])
     }
 
-    pub(super) fn surface(&self, pos: ChunkPos, step: ColumnStep) -> SurfaceChunk {
+    pub(super) fn surface(&self, pos: ChunkPos) -> SurfaceChunk {
         let (ox, oz) = pos.origin();
-        let mut surface = SurfaceChunk::at_step(step);
-        let stride = step as usize;
-        for z in (0..GENERATION_PAGE_Z).step_by(stride) {
-            for x in (0..GENERATION_PAGE_X).step_by(stride) {
-                surface.push_column(
-                    self.column(ox + (x + stride / 2) as i32, oz + (z + stride / 2) as i32),
-                );
+        let mut surface = SurfaceChunk::at_step(ColumnStep::Exact);
+        for z in 0..GENERATION_PAGE_Z {
+            for x in 0..GENERATION_PAGE_X {
+                surface.push_column(self.column(ox + x as i32, oz + z as i32));
             }
         }
         surface
@@ -273,7 +264,6 @@ mod tests {
         Scene {
             name: "sample".into(),
             camera: [0.0, 4.0, 0.0, 0.0, 0.0],
-            preview: true,
             origin: [-1, 5],
             repeat: false,
             palette: vec![
@@ -322,7 +312,7 @@ mod tests {
         wrong_version[4] = 9;
         assert!(Scene::from_bytes(&wrong_version).is_err());
         let mut unknown_flag = bytes.clone();
-        unknown_flag[18] |= 0x80;
+        unknown_flag[18] |= 2;
         assert!(Scene::from_bytes(&unknown_flag).is_err());
         let mut trailing = bytes.clone();
         trailing.push(0);

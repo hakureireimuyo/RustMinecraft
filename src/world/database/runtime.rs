@@ -280,7 +280,7 @@ mod tests {
         World::open_saved(
             dir,
             TerrainConfig::from_seed(42).with_height(512),
-            MapKind::GenerationLod,
+            MapKind::Natural,
         )
     }
     fn advance(world: &mut World, center: ChunkPos) -> Vec<ChunkPos> {
@@ -330,9 +330,7 @@ mod tests {
             ColumnStep::Four,
             ColumnStep::Eight,
         ] {
-            let surface = world
-                .terrain
-                .generate_far_surface(ChunkPos::new(-150, 302), step);
+            let surface = world.terrain.surface_page(ChunkPos::new(-150, 302), step);
             let layers = [
                 block::STONE,
                 block::DIRT,
@@ -402,7 +400,7 @@ mod tests {
         let config = TerrainConfig::from_seed(42)
             .with_height(1024)
             .with_biome(Some(Biome::Steppe));
-        let open_world = || World::open_saved(&dir.0, config, MapKind::GenerationLod);
+        let open_world = || World::open_saved(&dir.0, config, MapKind::Natural);
         let (mut world, _) = open_world()?;
         let pos = ChunkPos::new(-1, 0);
         advance(&mut world, pos);
@@ -1158,7 +1156,7 @@ mod tests {
             World::open_saved(
                 &dir.0,
                 TerrainConfig::from_seed(11).with_height(512),
-                MapKind::GenerationLod
+                MapKind::Natural
             )
             .is_err()
         );

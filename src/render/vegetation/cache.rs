@@ -261,7 +261,7 @@ mod tests {
         let config = TerrainConfig::from_seed(42)
             .with_height(1024)
             .with_biome(Some(Biome::Steppe));
-        let (mut world, _) = World::open_saved(&dir, config, MapKind::GenerationLod).unwrap();
+        let (mut world, _) = World::open_saved(&dir, config, MapKind::Natural).unwrap();
         let pos = ChunkPos::new(-1, 0);
         let deadline = Instant::now() + Duration::from_secs(10);
         world.stream(pos, 0, 0, 16, 16, deadline);

@@ -1,7 +1,7 @@
 //! 每秒一行的性能日志，用于横向比较各项优化。
 //!
 //! 每帧只做几次加法；跨过一秒才落盘一行，所以对帧时间的影响可以忽略。
-//! 每行同时记录当时的开关状态（Hi-Z、阴影、生成 LOD、视距……），
+//! 每行同时记录当时的开关状态（Hi-Z、阴影、视距……），
 //! 这样同一份 CSV 里可以直接按配置分组，而不需要记住什么时候切过开关。
 //!
 //! 用 `MC_STAGE=<标签>` 给整次运行打标，方便把「未开 Hi-Z」「开 Hi-Z」
@@ -57,7 +57,6 @@ pub struct Row {
     pub hiz: bool,
     pub shadows: bool,
     pub vsync: bool,
-    pub generation_lod: bool,
     pub detail: i32,
     pub distance: i32,
     pub loaded: u32,
@@ -79,7 +78,6 @@ pub struct RowInput {
     pub hiz: bool,
     pub shadows: bool,
     pub vsync: bool,
-    pub generation_lod: bool,
     pub detail: i32,
     pub distance: i32,
     pub loaded: u32,
@@ -108,7 +106,6 @@ impl Row {
             hiz: input.hiz,
             shadows: input.shadows,
             vsync: input.vsync,
-            generation_lod: input.generation_lod,
             detail: input.detail,
             distance: input.distance,
             loaded: input.loaded,
@@ -274,7 +271,7 @@ impl Metrics {
         })
     }
 
-    const HEADER: &'static str = "time,elapsed_s,stage,mode,hiz,shadows,vsync,gen_lod,detail,distance,\
+    const HEADER: &'static str = "time,elapsed_s,stage,mode,hiz,shadows,vsync,detail,distance,\
 fps,frames,frame_ms,frame_max_ms,stream_ms,mesh_ms,render_ms,cull_ms,hiz_ms,\
 clusters,drawn,culled,occluded_cells,in_view_cells,triangles,draws,quads,faces,holes,\
 chunks,full,surface,pending,memory_mb,x,y,z,chunk_x,chunk_z,\
@@ -386,7 +383,6 @@ impl Metrics {
             u8::from(row.hiz).to_string(),
             u8::from(row.shadows).to_string(),
             u8::from(row.vsync).to_string(),
-            u8::from(row.generation_lod).to_string(),
             row.detail.to_string(),
             row.distance.to_string(),
             format!("{:.1}", a.fps()),

@@ -1,6 +1,5 @@
 use super::{CLUSTER_CHUNKS, CLUSTER_WIDTH, ClusterPos, Renderer, nearest_ready_cluster};
 use crate::lod::near_cluster_coverage_blocks;
-use crate::preview::Preview;
 use crate::world::World;
 use crate::world::coords::ChunkPos;
 use crate::world::terrain::tile::TileKey;
@@ -59,28 +58,12 @@ impl Renderer {
         &self,
         world: &World,
         center: ChunkPos,
-        preview: Option<Preview>,
     ) -> FrameCoverage {
         let mut report = FrameCoverage {
             generation: self.geometry_generation,
             pending_upload: self.pending_uploads.len() + usize::from(self.tile_retry_at.is_some()),
             ..Default::default()
         };
-        if let Some(profile) = preview {
-            let half = profile.size.half_chunks() / CLUSTER_CHUNKS;
-            let area = (CLUSTER_WIDTH * CLUSTER_WIDTH) as u64;
-            for z in -half..half {
-                for x in -half..half {
-                    match self.clusters.get(&ClusterPos { x, z }) {
-                        Some(Some(mesh)) if mesh.mesh.index_count > 0 => report.drawable += area,
-                        Some(None) => report.empty += area,
-                        _ => report.missing += area,
-                    }
-                }
-            }
-            return report;
-        }
-
         // 圆形需求边缘可能只加载了聚簇的一部分。仅完整拥有一圈邻居时要求近景建网。
         let radius = near_cluster_coverage_blocks(self.layout().distance_blocks());
         let queued: HashSet<_> = self

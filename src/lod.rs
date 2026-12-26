@@ -1,7 +1,7 @@
 //! 渲染与生成共用的 LOD 布局。
 //!
 //! 只由两个数字决定：全细节半径 `detail` 和加载/可见半径 `distance`（都按区块算）。
-//! 其余全部推导，避免「渲染 LOD、生成 LOD、雾、远裁剪面」各算一套而互相不一致。
+//! 其余全部推导，避免「渲染 LOD、雾、远裁剪面」各算一套而互相不一致。
 //!
 //! # 分层规则
 //!
@@ -278,11 +278,6 @@ impl LodLayout {
             .map_or(raw, |_| c)
     }
 
-    /// 远景生成列采样步长：与渲染步长一致，但只支持 1/2/4/8。
-    pub fn generation_step_blocks(&self, blocks: f32) -> i32 {
-        self.step_at_blocks(blocks).min(8)
-    }
-
     /// 地形水平半径（方块）。
     pub fn extent_blocks(&self) -> f32 {
         self.distance_blocks as f32
@@ -438,14 +433,9 @@ mod tests {
     }
 
     #[test]
-    fn generation_steps_never_exceed_the_column_lod_and_fog_fits_inside_the_far_plane() {
+    fn fog_fits_inside_the_far_plane() {
         for (detail, distance) in [(16, 96), (16, 192), (2, 192), (32, 32)] {
             let layout = LodLayout::from_chunk_radii(detail, distance);
-            for d in 0..=distance {
-                let blocks = d as f32 * 16.0;
-                let step = layout.step_at_blocks(blocks);
-                assert_eq!(layout.generation_step_blocks(blocks), step.min(8));
-            }
             let (start, end) = layout.fog_blocks();
             assert!(start >= 0.0 && start < end, "fog {start}..{end}");
             assert!(end <= layout.extent_blocks());

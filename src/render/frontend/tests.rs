@@ -17,6 +17,10 @@ fn frontend_visual_smoke_capture() {
     for (name, x) in [("create", 292.0), ("load", 371.0), ("settings", 450.0)] {
         frontend.on_click((WIDTH, HEIGHT), (x * 2.0, 17.0 * 2.0));
         capture(name, &mut frontend, &settings);
+        if name == "create" {
+            frontend.on_click((WIDTH, HEIGHT), (1068., 190.));
+            capture("superflat", &mut frontend, &settings);
+        }
     }
 }
 

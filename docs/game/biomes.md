@@ -29,7 +29,7 @@
 
 为快速查看某一个群系剖面的效果，可强制整张地图只使用一个群系的气候权重（该权重固定为 1，其余为 0，地形、洞穴、植被等判定照常运行）：
 
-- 命令行：`--biome <群系|none>`，群系取 `plains`、`desert`、`karst`、`alpine`、`volcanic`、`steppe`，`none` 恢复自然气候分布；可用于 `new` / `set` / `play` / `preview` / `open` / `bake` / `capture` / `export`。
+- 命令行：`--biome <群系|none>`，群系取 `plains`、`desert`、`karst`、`alpine`、`volcanic`、`steppe`，`none` 恢复自然气候分布；可用于 `new` / `set` / `play` / `open` / `bake` / `capture` / `export`。
 - 世界存档：`new` / `set` 保存该参数，版本 3 的存档头固定写入群系编号 0（自然分布）或 `Biome::index + 1`。
 - 环境变量：`MC_BIOME=<群系>` 或 `MC_BIOME=none`，命令行显式值优先。
 - 缓存：强制群系参与缓存身份并隔离目录，强制生产的地形不会与自然分布共用缓存。
