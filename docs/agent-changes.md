@@ -6,6 +6,11 @@
 
 ## 2026-12-26
 
+### 验证斜面局部颜色随解码网格逐级传递
+
+- [三角形颜色对照](game/lod-storage.md#三角形局部颜色的逐级重采样)复用台地、雪线和逐级简化。LOD 4 保留 14/15 个雪线区域，同时有 9 个背景区域变色。仅修改无窗口实验和文档。
+- 带 meshoptimizer 0.20 运行 `cargo test -p minecraft lod_storage::bench::transfer -- --include-ignored --nocapture` 通过 5 项。`cargo test --workspace --offline --locked -j 3` 通过 362 项，忽略 29 项。`python3 tools/check_docs.py` 检查文档链接。
+
 ### 验证合面前按连续色带估算附图收益
 
 - [估算对照](game/lod-storage.md#合面前估算附图收益)比较 32 组样本的三级压缩成本，限制为单向切换。连续色带法比事后最小值多 727 B。只改无窗口实验与文档。

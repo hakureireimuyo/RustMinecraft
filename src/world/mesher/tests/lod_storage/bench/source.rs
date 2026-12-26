@@ -23,7 +23,7 @@ pub(super) fn terrain(world: &World, x: i32, z: i32, greedy: bool) -> MeshData {
     build_mesh(world, pos, greedy, [-64, 0, 16], 1).unwrap()
 }
 
-fn chunks(build: impl Fn(i32, i32) -> MeshData) -> BTreeMap<(i32, i32), Vec<Triangle>> {
+pub(super) fn chunks(build: impl Fn(i32, i32) -> MeshData) -> BTreeMap<(i32, i32), Vec<Triangle>> {
     let mut chunks = BTreeMap::new();
     for x in 0..4 {
         for z in 0..4 {
@@ -50,7 +50,7 @@ fn chunks(build: impl Fn(i32, i32) -> MeshData) -> BTreeMap<(i32, i32), Vec<Tria
     chunks
 }
 
-fn simplify(input: &[Triangle], level: u8, helper: &mut Child) -> Vec<Triangle> {
+pub(super) fn simplify(input: &[Triangle], level: u8, helper: &mut Child) -> Vec<Triangle> {
     let mut vertices = Vec::new();
     let mut ids = HashMap::new();
     let mut indices = Vec::new();

@@ -94,6 +94,7 @@ fn lod_storage_material_transfer() {
 }
 
 mod measure;
+mod patch;
 use measure::measure;
 
 #[test]
@@ -103,36 +104,39 @@ fn lod_storage_material_benchmark() {
     measure("terrain", |x, z, greedy| {
         source::terrain(&world, x, z, greedy)
     });
-    measure("terraces", |x, z, greedy| {
-        let mut builder = MeshBuilder::new([16 * x, 0, 16 * z], greedy, 16);
-        mesh_full(&mut builder, 16, |[u, y, v]| {
-            let (u, v) = (16 * x + u, 16 * z + v);
-            let h = 4 + (u + 2 * v).div_euclid(5).rem_euclid(8);
-            if y > h {
-                block::AIR
-            } else if y < h {
-                block::STONE
-            } else if u.rem_euclid(9) == 0 {
-                block::SNOW
-            } else if v.rem_euclid(7) < 3 {
-                block::GRASS
-            } else {
-                block::SAND
-            }
-        });
-        builder.finish()
+    measure("terraces", terraces);
+    measure("road", road_mesh);
+}
+
+fn terraces(x: i32, z: i32, greedy: bool) -> MeshData {
+    let mut builder = MeshBuilder::new([16 * x, 0, 16 * z], greedy, 16);
+    mesh_full(&mut builder, 16, |[u, y, v]| {
+        let (u, v) = (16 * x + u, 16 * z + v);
+        let h = 4 + (u + 2 * v).div_euclid(5).rem_euclid(8);
+        if y > h {
+            block::AIR
+        } else if y < h {
+            block::STONE
+        } else if u.rem_euclid(9) == 0 {
+            block::SNOW
+        } else if v.rem_euclid(7) < 3 {
+            block::GRASS
+        } else {
+            block::SAND
+        }
     });
-    measure("road", |x, z, greedy| {
-        let mut builder = MeshBuilder::new([16 * x, 0, 16 * z], greedy, 1);
-        mesh_full(&mut builder, 1, |[u, y, v]| {
-            if y > 0 {
-                block::AIR
-            } else {
-                road(u + 16 * x, v + 16 * z)
-            }
-        });
-        builder.finish()
+    builder.finish()
+}
+fn road_mesh(x: i32, z: i32, greedy: bool) -> MeshData {
+    let mut builder = MeshBuilder::new([16 * x, 0, 16 * z], greedy, 1);
+    mesh_full(&mut builder, 1, |[u, y, v]| {
+        if y > 0 {
+            block::AIR
+        } else {
+            road(u + 16 * x, v + 16 * z)
+        }
     });
+    builder.finish()
 }
 
 fn road(x: i32, z: i32) -> BlockId {
