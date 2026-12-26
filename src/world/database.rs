@@ -8,6 +8,7 @@ use std::{
 };
 #[cfg(test)]
 mod active;
+pub(crate) mod maintenance;
 mod runtime;
 mod surfaces;
 pub(super) use runtime::{CommitHandle, Patch, ReaderHandle, Runtime, TileBuild, TileInput};
@@ -219,19 +220,19 @@ impl Session {
             Ok(())
         })
     }
-    #[cfg(test)]
     fn backup(&self, path: &Path) -> Result<()> {
         at(path, || {
             publish(path, |temp| {
                 self.db.backup(rusqlite::DatabaseName::Main, temp, None)?;
-                if inspect(temp)? != self.header {
+                let copy = Connection::open_with_flags(temp, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+                if read(&copy)? != self.header {
                     return Err("备份与当前世界不一致".into());
                 }
+                chunks::verify(&copy, &self.header)?;
                 Ok(())
             })
         })
     }
-    #[cfg(test)]
     fn restore(&mut self, source: &Path, before: &Path) -> Result<()> {
         let mut reader = Connection::open_with_flags(source, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let snapshot_tx = reader.transaction()?;

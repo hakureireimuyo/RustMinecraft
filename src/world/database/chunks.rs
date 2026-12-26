@@ -176,9 +176,21 @@ pub(super) fn write(
     Ok(changed)
 }
 
+pub(super) fn verify(db: &Connection, header: &Header) -> Result<()> {
+    let check: String = db.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
+    if check != "ok" || db.prepare("PRAGMA foreign_key_check")?.exists([])? {
+        return Err(format!("备份结构或外键校验失败 ({check})").into());
+    }
+    let mut stmt = db.prepare("SELECT cx,cz FROM chunks")?;
+    let positions = stmt.query_map([], |r| Ok(ChunkPos::new(r.get(0)?, r.get(1)?)))?;
+    for pos in positions {
+        load(db, header, pos?)?.ok_or("备份区块缺失")?;
+    }
+    Ok(())
+}
+
 // Rebuild derived indices from validated sections, one chunk at a time. The caller
 // pins the source snapshot and rolls back all destination changes on any error.
-#[cfg(test)]
 pub(super) fn restore(
     source: &Connection,
     snapshot: &Header,

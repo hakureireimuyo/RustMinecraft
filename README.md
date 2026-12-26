@@ -81,6 +81,22 @@ cargo run --release -- list
 
 主界面的文字、面板和命中布局可用无窗口截图检查：`cargo test --locked frontend_visual_smoke -- --ignored --nocapture` 会按当前 `worlds/` 写出 `captures/frontend-title.png`、`frontend-create.png`、`frontend-load.png` 和 `frontend-settings.png`。
 
+### 存档管理
+
+命名世界首次游玩建库后，可以用以下命令管理快照。备份、恢复或清缓存前请先退出该世界。
+
+```sh
+minecraft backup hills
+minecraft storage hills
+# 将示例编号换成 storage 列出的快照编号
+minecraft restore hills --snapshot 14-0123456789abcdef
+minecraft clear-cache hills
+```
+
+`backup` 将世界库保存到 `backups/<世界身份>/` 并校验完整区块。`storage` 列出世界库、缓存库和快照的字节数。`restore` 只接受同一世界的快照编号，先保存当前状态，再恢复体素与游戏时间。需要撤销恢复时，可使用命令输出的恢复前快照编号。主库无法打开或不能通过备份校验时停止操作。快照不含 `.world` 启动参数，跨机器备份请同时保留该文件。详见[存档管理与恢复](docs/game/persistence.md)。
+
+`clear-cache` 只删除 `cache.sqlite` 和对应的日志文件。保留正式存档、备份和 `bake` 生成的区域文件，之后按需重建远景。
+
 ### 地形缓存与预生成
 
 **备份前退出世界，同时保留 `worlds/hills.world` 和 `worlds/hills/world.sqlite`。** 同名目录里有正式数据，不能整体当缓存清理。
@@ -90,7 +106,7 @@ cargo run --release -- list
 | `worlds/hills.world` | 启动参数、种子和默认模式 |
 | `worlds/hills/world.sqlite` | 世界身份、生成定义、游戏时间、完整区块和体素段。包括已生成的空区块 |
 | `worlds/hills/world.lock` | 游玩时的独占写锁，退出时释放 |
-| `worlds/hills/cache.sqlite` | 近景和远景共用的无损地表叶节点，以及按需合并的跨区块表面网格，退出后可清理 |
+| `worlds/hills/cache.sqlite` | 近景和远景共用的无损地表叶节点、按需合并的跨区块表面网格和算法瓦片，退出后可清理 |
 | `worlds/hills/seed-*/regions/` | 可选的 `bake` 预生成结果，仅在世界库没有对应区块时参与加载 |
 
 命名游玩只为玩家附近和系统指定的活动区加载或生成完整体素。方块修改直接提交到所在体素段。离开活动区后，显示需要哪一级才派生哪一级，已有缓存按世界身份与来源版本复用。未知区域可用算法直接生成远景。重开时不会补算离线时间。

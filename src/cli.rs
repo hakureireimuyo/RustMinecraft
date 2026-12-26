@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 use crate::launch::{BiomeOverride, CameraSpec, Capture, Entry, Launch, Mode as LaunchMode};
 use crate::preview::Size;
+use crate::world::maintenance::{self, Action as Maintenance};
 use crate::world::spec::{Mode as WorldMode, WorldSpec};
 use crate::world::surface::ColumnStep;
 use crate::world::terrain::Biome;
@@ -21,6 +22,10 @@ const USAGE: &str = "\
   minecraft new <名字> [选项]                创建世界并写入 worlds/<名字>.world
   minecraft set <名字> [选项]                修改已有世界的参数
   minecraft show <名字>                      查看世界存档（二进制）和地形缓存状态
+  minecraft storage <名字>                   查看世界库、缓存和快照占用及快照编号
+  minecraft backup <名字>                    退出世界后备份体素和进度
+  minecraft restore <名字> --snapshot <编号>  先备份当前世界，再恢复指定快照
+  minecraft clear-cache <名字>               清理可重建的 SQLite 远景缓存
   minecraft list                             列出 worlds/ 里的世界
   minecraft maps                             列出生成算法和可加载的固定地图
   minecraft roster [选项]                    同步游戏资源库方块名单（默认 assets/pbr/materials.sqlite）
@@ -96,7 +101,7 @@ const COMMON: &str = "\
 
 const COMMANDS: &[&str] = &[
     "help", "new", "set", "show", "list", "maps", "roster", "delete", "play", "preview", "open",
-    "bake", "capture", "export",
+    "bake", "capture", "export", "storage", "backup", "restore", "clear-cache",
 ];
 
 pub fn overview() -> String {
@@ -132,7 +137,11 @@ pub fn help(topic: Option<&str>) -> Result<String, String> {
 已有条目的面材质配对、附加方块及已发布的材质二进制数据原样保留，只追加尚未记录的新方块。\n\n\
 示例：\n  minecraft roster\n  minecraft roster --output assets/pbr/materials.sqlite"
         }
-        "delete" => "用法：minecraft delete <名字>\n\n删除 worlds/<名字>.world。",
+        "storage" => "minecraft storage <名字>\n\n列出世界库、缓存库和备份大小及快照编号。",
+        "backup" => "minecraft backup <名字>\n\n退出世界后备份并校验世界库。请另行保留 .world 参数文件。",
+        "restore" => "minecraft restore <名字> --snapshot <编号>\n\n退出世界后，用 storage 查看编号。先保留当前快照，再恢复同一世界的体素和进度。",
+        "clear-cache" => "minecraft clear-cache <名字>\n\n退出世界后仅清理 cache.sqlite 及其日志，保留体素、进度和预生成文件。",
+        "delete" => "minecraft delete <名字>\n\n删除世界参数、体素、进度和缓存，保留独立备份。",
         "play" => {
             "用法：minecraft play [<名字>] [选项]\n\n\
 流式加载、无限世界的游戏模式。省略名字时不读世界文件，交给 settings.json 决定生成算法。\n\n\
@@ -188,6 +197,7 @@ pub enum Request {
         output: Option<PathBuf>,
     },
     Show(String),
+    Maintenance(String, Maintenance),
     Delete(String),
     New(Edit),
     Set(Edit),
@@ -384,6 +394,22 @@ pub fn parse(args: &[OsString]) -> Result<Request, String> {
             Ok(Request::Roster {
                 output: flags.output,
             })
+        }
+        "storage" | "backup" | "clear-cache" => {
+            let action = match command {
+                "storage" => Maintenance::Storage,
+                "backup" => Maintenance::Backup,
+                _ => Maintenance::ClearCache,
+            };
+            Ok(Request::Maintenance(single_name(rest, command)?, action))
+        }
+        "restore" => {
+            if rest.len() != 3 || rest[1] != "--snapshot" {
+                return Err("请使用 minecraft restore <名字> --snapshot <编号>".into());
+            }
+            let id = rest[2].to_str().filter(|s| maintenance::valid_snapshot(s))
+                .ok_or("请用 minecraft storage <名字> 查看快照编号")?;
+            Ok(Request::Maintenance(single_name(&rest[..1], command)?, Maintenance::Restore(id.into())))
         }
         "show" => Ok(Request::Show(single_name(rest, "show")?)),
         "delete" => Ok(Request::Delete(single_name(rest, "delete")?)),
@@ -832,6 +858,10 @@ pub fn run(request: Request) -> Result<Option<Launch>, String> {
         }
         Request::Roster { output } => {
             sync_roster(output)?;
+            Ok(None)
+        }
+        Request::Maintenance(name, action) => {
+            println!("{}", maintenance::run(&name, action).map_err(|e| e.to_string())?);
             Ok(None)
         }
         Request::Show(name) => {

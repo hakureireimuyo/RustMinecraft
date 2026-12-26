@@ -28,6 +28,7 @@
 mod bake;
 mod binary;
 mod database;
+pub(crate) use database::maintenance;
 pub mod block;
 pub mod chunk;
 pub mod light;

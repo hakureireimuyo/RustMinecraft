@@ -474,3 +474,16 @@ fn only_an_inherited_missing_seed_is_pinned_after_validation() {
     assert_eq!(WorldSpec::load(&name).unwrap(), saved);
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn storage_commands_require_named_world_and_explicit_snapshot_id() {
+    for command in ["storage", "backup", "clear-cache", "restore"] {
+        assert!(parse(&[command]).is_err());
+        assert!(parse(&[command, "hills", "--seed", "1"]).is_err());
+        assert!(help(Some(command)).unwrap().contains(command));
+    }
+    assert!(parse(&["restore", "hills", "--snapshot", "../old.sqlite"]).is_err());
+    let id = "14-0123456789abcdef";
+    assert_eq!(parse(&["restore", "hills", "--snapshot", id]).unwrap(),
+        Request::Maintenance("hills".into(), Maintenance::Restore(id.into())));
+}

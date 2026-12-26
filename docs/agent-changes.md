@@ -6,6 +6,12 @@
 
 ## 2026-12-26
 
+### 接入命名世界备份、恢复、空间查询与缓存清理命令
+
+- `backup` 发布前逐区块校验，`restore` 先保留当前快照再事务恢复同一世界。`storage` 列出快照编号与磁盘占用，`clear-cache` 预检路径后只清理缓存库及日志。写操作与游玩共用世界锁。
+- 在临时目录实际运行四个命令，强制终止未提交的 SQLite 写入进程，重新开库保留 45 秒进度，恢复至 12 秒后用恢复前快照回到 45 秒。测试另覆盖体素恢复、坏段、写锁、符号链接和非法编号。未启动窗口。
+- `cargo build -p minecraft --offline --locked`、`cargo check -p minecraft --offline --locked` 通过。`cargo test --workspace --offline --locked` 通过 386 项，忽略 31 项。`python3 tools/check_docs.py` 通过。
+
 ### 保存进度失败时保留当前世界并允许重试
 
 - 返回标题、切换世界和主动关闭窗口都等待显式保存成功。定时进度写入失败提示后继续重试。区块读写失败和后台写线程断开仍按存储故障处理。
