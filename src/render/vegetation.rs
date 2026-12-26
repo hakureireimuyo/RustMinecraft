@@ -428,8 +428,8 @@ fn update_coverage<'a>(
 impl Renderer {
     pub fn prepare_vegetation(&mut self, world: &crate::world::World, eye: Vec3) -> Option<VegetationPlan> {
         let planner = &mut self.vegetation_planner;
-        let changed = planner.update(world, eye);
         self.vegetation_upload_bytes = 0;
+        let changed = planner.update(world, eye)?;
         self.vegetation_coverage_tiles = planner.plan.coverage_tiles.len();
         self.vegetation_macro_tiles = planner.plan.macro_tiles;
         changed.then(|| std::mem::take(&mut planner.plan))

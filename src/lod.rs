@@ -30,6 +30,13 @@ use crate::units::{
     GENERATION_PAGE_X, GENERATION_PAGE_Z, RENDER_CLUSTER_BLOCKS, RENDER_CLUSTER_CHUNKS,
 };
 
+/// Sample distance LOD at the center of the current voxel section. Rendering,
+/// frustum tests and player simulation continue to use the actual camera.
+pub(crate) fn section_eye(eye: glam::Vec3) -> glam::Vec3 {
+    let size = crate::units::VOXEL_SECTION_SIZE as f32;
+    ((eye / size).floor() + glam::Vec3::splat(0.5)) * size
+}
+
 /// 近景聚簇为了等待 3×3 邻居生成页而保留的安全边距（方块）。
 pub const NEAR_CLUSTER_MARGIN_BLOCKS: f32 = 3.0 * GENERATION_PAGE_X as f32;
 /// 近景聚簇只负责高细节核心区；更外层由远景四叉树瓦片覆盖。
@@ -342,6 +349,15 @@ pub fn chunk_cluster_distance_blocks(camera_chunk: (i32, i32), chunk: (i32, i32)
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn distance_lod_uses_half_open_sections_on_all_axes() {
+        use glam::Vec3;
+        let center = super::section_eye;
+        assert_eq!(center(Vec3::ZERO), center(Vec3::splat(15.999)));
+        assert_eq!(center(Vec3::new(-0.01, 16., -16.)), Vec3::new(-8., 24., -8.));
+        assert_eq!(center(Vec3::new(-16.01, 15., 16.)), Vec3::new(-24., 8., 24.));
+    }
+
     use super::*;
 
     #[test]

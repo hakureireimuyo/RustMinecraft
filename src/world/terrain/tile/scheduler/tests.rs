@@ -305,13 +305,19 @@ fn settled_motion_reuses_only_equivalent_selections() {
     assert_eq!(leaves, expected);
     let mut changed = view.clone();
     changed.camera[0] += 512.0;
-    assert!(!scheduler.can_reuse_selection(&changed));
+    assert!(scheduler.set_view(changed));
+    scheduler.set_view(view.clone());
+    scheduler.reconcile();
     changed = view.clone();
     changed.camera[1] = 24.0;
-    assert!(!scheduler.can_reuse_selection(&changed));
+    assert!(scheduler.set_view(changed));
+    scheduler.set_view(view.clone());
+    scheduler.reconcile();
     changed = view.clone();
     Arc::make_mut(&mut changed.near_clusters).insert((0, 0));
-    assert!(!scheduler.can_reuse_selection(&changed));
+    assert!(scheduler.set_view(changed));
+    scheduler.set_view(view.clone());
+    scheduler.reconcile();
     view.max_tiles = 1;
     scheduler.advance_view(view.clone(), deadline());
     view.camera[0] += 0.125;
@@ -336,6 +342,9 @@ fn compare_settled_tile_motion() {
             scheduler.published.entry(key).or_insert_with(|| TileSummary { key, ..template.clone() });
         }
     }
+    let mut reference = TileScheduler::new(source(42), identity(42));
+    reference.published = scheduler.published.clone();
+    reference.requested = scheduler.requested.clone();
     let mut leaves = scheduler.visible_selection().leaves;
     leaves.sort_unstable();
     let mut reuse = Duration::ZERO;
@@ -346,11 +355,61 @@ fn compare_settled_tile_motion() {
         assert!(!scheduler.set_view(view.clone()));
         reuse += start.elapsed();
         let start = Instant::now();
-        scheduler.reconcile();
-        let mut expected = scheduler.visible_selection().leaves;
+        reference.config = Some(view.clone());
+        reference.reconcile();
+        let mut expected = reference.visible_selection().leaves;
         expected.sort_unstable();
         full += start.elapsed();
         assert_eq!(expected, leaves);
     }
     eprintln!("{} leaves, full {:?}, reuse {:?} per frame", leaves.len(), full / 100, reuse / 100);
+}
+
+#[test]
+fn section_motion_matches_full_quadtree_after_every_split_and_merge() {
+    let mut incremental = TileScheduler::new(source(42), identity(42));
+    let mut reference = TileScheduler::new(source(42), identity(42));
+    let mut template = incremental.source.tile_summary(TileKey::new(0, 0, 0));
+    template.error = Default::default();
+    template.min_solid = 16;
+    template.max_solid = 72;
+    let fill = |scheduler: &mut TileScheduler| {
+        if scheduler.needs_reconcile {
+            scheduler.reconcile();
+        }
+        while scheduler.pending_count() > 0 {
+            let missing: Vec<_> = scheduler.requested.iter().copied()
+                .filter(|key| !scheduler.published.contains_key(key)).collect();
+            for key in missing {
+                scheduler.invalidate_guards(key);
+                let mut summary = TileSummary { key, ..template.clone() };
+                if key.x.rem_euclid(5) == 1 { summary.error.entrance_error = 2; }
+                scheduler.published.insert(key, summary);
+                scheduler.expand_published(key);
+            }
+        }
+        scheduler.ready.clear();
+        scheduler.queued.clear();
+    };
+    let mut local_changes = 0;
+    let mut reused = 0;
+    for i in (0..36).chain((0..36).rev()) {
+        let mut view = config([8. + i as f32 * 16., 40. + (i % 13) as f32 * 16., -24.], 1024.);
+        view.max_tiles = 4096;
+        Arc::make_mut(&mut view.near_clusters).insert((0, 0));
+        let changed = incremental.set_view(view.clone());
+        if changed && !incremental.needs_reconcile { local_changes += 1; }
+        if incremental.guards.values().any(|guard| guard.eye != glam::Vec3::from_array(view.camera)) {
+            reused += 1;
+        }
+        reference.config = Some(view);
+        reference.reconcile();
+        assert_eq!(incremental.pending_count(), incremental.requested.len() - incremental.published.len());
+        fill(&mut incremental);
+        fill(&mut reference);
+        assert_eq!(incremental.requested, reference.requested, "step {i}");
+        assert_eq!(incremental.visible_selection(), reference.visible_selection());
+    }
+    assert!(local_changes > 0 && reused > 0);
+    eprintln!("72 samples, {local_changes} local updates, {reused} samples with cached subtrees");
 }

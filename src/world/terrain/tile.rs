@@ -250,6 +250,15 @@ pub(crate) fn tile_aabb_distance(camera: [f32; 3], key: TileKey, summary: &TileS
     sum.sqrt()
 }
 
+fn refinement_error(key: TileKey, summary: &TileSummary) -> f32 {
+    // A tall cliff can move by half a cell along each axis in one subdivision.
+    // Keep the full vertical discrepancy for diagnostics, but project the smaller
+    // of that discrepancy and the child-origin displacement for selection.
+    let displacement = key.sample_step() as f32 * std::f32::consts::FRAC_1_SQRT_2;
+    let profile_error = f32::from(summary.error.max_height_delta).min(displacement);
+    profile_error.max(f32::from(summary.error.entrance_error))
+}
+
 pub(crate) fn tile_needs_refine(
     config: &TileSelectionConfig,
     focal: f32,
@@ -258,13 +267,8 @@ pub(crate) fn tile_needs_refine(
 ) -> bool {
     let distance = tile_aabb_distance(config.camera, key, summary);
     let target_level = tile_level_for_distance(distance);
-    // A tall cliff can move by half a cell along each axis in one subdivision.
-    // Keep the full vertical discrepancy for diagnostics, but project the smaller
-    // of that discrepancy and the child-origin displacement for selection.
-    let displacement = key.sample_step() as f32 * std::f32::consts::FRAC_1_SQRT_2;
-    let profile_error = f32::from(summary.error.max_height_delta).min(displacement);
     let error_px = projected_error_px(
-        profile_error.max(f32::from(summary.error.entrance_error)),
+        refinement_error(key, summary),
         focal,
         distance,
         config.near_plane_blocks,

@@ -270,7 +270,14 @@ impl VegetationJob {
     }
 }
 
+// A new scheduler can have the same seed and publication counts as the last world.
+fn next_draw_revision() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 pub struct VegetationScheduler {
+    draw_revision: u64,
     source: SharedVegetationSource,
     identity: VegetationIdentity,
     limits: VegetationLimits,
@@ -308,6 +315,7 @@ impl VegetationScheduler {
     pub fn new(source: SharedVegetationSource, identity: VegetationIdentity) -> Self {
         let (tx, rx) = mpsc::channel();
         Self {
+            draw_revision: next_draw_revision(),
             source,
             identity,
             limits: VegetationLimits::default(),
@@ -342,6 +350,10 @@ impl VegetationScheduler {
         }
     }
 
+    pub(crate) fn draw_revision(&self) -> u64 {
+        self.draw_revision
+    }
+
     pub fn identity(&self) -> VegetationIdentity {
         self.identity
     }
@@ -355,6 +367,7 @@ impl VegetationScheduler {
     }
 
     pub fn switch_source(&mut self, source: SharedVegetationSource, identity: VegetationIdentity) {
+        self.draw_revision = next_draw_revision();
         self.source = source;
         self.identity = identity;
         self.epoch = self.epoch.wrapping_add(1);
@@ -405,6 +418,7 @@ impl VegetationScheduler {
                     .saturating_sub(active.reserved_bytes);
             }
         }
+        self.draw_revision = next_draw_revision();
         self.published_instances
             .retain(|key, _| (key.tile_x, key.tile_z) != tile);
     }
@@ -537,6 +551,7 @@ impl VegetationScheduler {
             self.add_demand(key);
         }
 
+        let before = (self.published_summaries.len(), self.published_instances.len());
         self.published_summaries
             .retain(|key, _| desired.contains(&TaskKey::Summary(*key)));
         self.published_features
@@ -544,6 +559,9 @@ impl VegetationScheduler {
         self.published_instances
             .retain(|key, _| desired.contains(&TaskKey::Instances(*key)));
 
+        if before != (self.published_summaries.len(), self.published_instances.len()) {
+            self.draw_revision = next_draw_revision();
+        }
         self.center = Some(center);
         self.detail_radius = detail_radius;
         self.summary_radius = summary_radius;
@@ -653,6 +671,7 @@ impl VegetationScheduler {
                     };
                     self.published_summaries.insert(summary_key, summary);
                     self.summary_publish_count += 1;
+                    self.draw_revision = next_draw_revision();
                 }
                 TaskValue::Features(features) => {
                     let TaskKey::Features(feature_key) = key else {
@@ -667,6 +686,7 @@ impl VegetationScheduler {
                     };
                     self.published_instances.insert(instance_key, instances.into());
                     self.instance_publish_count += 1;
+                    self.draw_revision = next_draw_revision();
                 }
             }
             if !was_satisfied {
@@ -750,7 +770,8 @@ impl VegetationScheduler {
         summary_radius: f32,
         deadline: Instant,
     ) {
-        self.set_view(center, detail_radius, summary_radius);
+        let eye = crate::lod::section_eye(glam::Vec3::new(center.x, 0., center.z));
+        self.set_view(WorldXZ::new(eye.x, eye.z), detail_radius, summary_radius);
         self.advance(deadline);
     }
 

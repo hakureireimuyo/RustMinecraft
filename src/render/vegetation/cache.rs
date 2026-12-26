@@ -18,20 +18,61 @@ struct Group {
     pages: Pages,
     loaded: u64,
     dirty: bool,
+    eye: Vec3,
+    margin: f32,
     centers: Vec<(Vec3, Option<VegetationLod>)>,
     plan: VegetationPlan,
+}
+
+// A group cannot cross a distance band until the eye has moved at least
+// the smallest distance from one of its plants to a band boundary.
+fn margin(distance: f32) -> f32 {
+    (distance - SINGLE_MAX_DISTANCE)
+        .abs()
+        .min((distance - CROSS_MAX_DISTANCE).abs())
+        .min((distance - PROXY_MAX_DISTANCE).abs())
+}
+
+impl Group {
+    fn unchanged(&mut self, eye: Vec3) -> bool {
+        if self.eye == eye || self.eye.distance(eye) < self.margin {
+            return true;
+        }
+        let mut remaining = f32::INFINITY;
+        for &(center, lod) in &self.centers {
+            let distance = center.distance(eye);
+            if lod_for_distance(distance) != lod {
+                return false;
+            }
+            remaining = remaining.min(margin(distance));
+        }
+        self.eye = eye;
+        self.margin = remaining;
+        true
+    }
 }
 
 #[derive(Default)]
 pub(crate) struct VegetationPlanner {
     cursor: u64,
+    last: Option<(Vec3, u64, usize)>,
     groups: BTreeMap<Cell, Group>,
     pub(super) plan: VegetationPlan,
 }
 
 impl VegetationPlanner {
-    pub(super) fn update(&mut self, world: &World, eye: Vec3) -> bool {
+    pub(super) fn update(&mut self, world: &World, eye: Vec3) -> Option<bool> {
+        let eye = crate::lod::section_eye(eye);
+        let state = (
+            eye,
+            world.vegetation().draw_revision(),
+            world.loaded_count(),
+        );
+        let old_cursor = self.cursor;
         if let Some(changes) = world.published_since(&mut self.cursor) {
+            if self.last == Some(state) && old_cursor == self.cursor {
+                return None;
+            }
             for pos in changes {
                 let cell = (pos.x.div_euclid(NX), pos.z.div_euclid(NZ));
                 if let Some(group) = self.groups.get_mut(&cell) {
@@ -43,6 +84,7 @@ impl VegetationPlanner {
                 group.dirty = true;
             }
         }
+        self.last = Some(state);
         let mut inputs = BTreeMap::<Cell, Pages>::new();
         for (key, page) in world.vegetation().instance_pages() {
             if page.is_empty() {
@@ -63,7 +105,7 @@ impl VegetationPlanner {
             eye,
             world.vegetation().summaries().map(|(_, s)| s),
         );
-        changed
+        Some(changed)
     }
 
     fn refresh(
@@ -91,25 +133,23 @@ impl VegetationPlanner {
                 (None, None) => true,
                 _ => false,
             });
-            if !group.dirty
-                && group.loaded == mask
-                && same_pages
-                && group
-                    .centers
-                    .iter()
-                    .all(|(center, lod)| lod_for_distance(center.distance(eye)) == *lod)
-            {
+            if !group.dirty && group.loaded == mask && same_pages && group.unchanged(eye) {
                 continue;
             }
             group.dirty = false;
             group.loaded = mask;
             group.pages = pages;
             group.centers.clear();
+            group.eye = eye;
+            group.margin = f32::INFINITY;
             group.plan = plan_instances(
                 eye,
                 group.pages.iter().flatten().flat_map(|page| page.iter()),
                 &ground,
-                |center, lod| group.centers.push((center, lod)),
+                |center, lod| {
+                    group.margin = group.margin.min(margin(center.distance(eye)));
+                    group.centers.push((center, lod));
+                },
             );
             changed = true;
         }
@@ -156,6 +196,22 @@ mod tests {
             }
         }
         inputs
+    }
+
+    #[test]
+    fn section_cache_wakes_on_vertical_motion_and_publication_without_a_timer() {
+        let mut world = World::new(42);
+        let mut cache = VegetationPlanner::default();
+        assert_eq!(cache.update(&world, Vec3::ZERO), Some(false));
+        for i in 0..160 {
+            assert_eq!(cache.update(&world, Vec3::splat(i as f32 / 10.)), None);
+        }
+        let eye = Vec3::new(1., 16., 1.);
+        assert_eq!(cache.update(&world, eye), Some(false));
+        assert_eq!(cache.update(&world, eye), None);
+        world.vegetation_mut().set_exact_page_ready(0, 0, false);
+        assert_eq!(cache.update(&world, eye), Some(false));
+        assert_eq!(cache.update(&World::new(42), eye), Some(false));
     }
 
     #[test]

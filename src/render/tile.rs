@@ -159,7 +159,7 @@ impl super::Renderer {
             .map_or(f32::INFINITY, |value| value.visibility);
         let radius = far_radius_blocks.min((visible / 256.0).ceil() * 256.0 + 256.0);
         let mut config = TileSelectionConfig::for_view(
-            camera.position.to_array(),
+            crate::lod::section_eye(camera.position).to_array(),
             gpu.size().1 as f32,
             camera.fov_y,
             radius,
