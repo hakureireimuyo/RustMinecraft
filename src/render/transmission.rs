@@ -13,6 +13,14 @@ const SIDE: i32 = (2 * RADIUS + 1) * PAGE;
 const PER_WORD: usize = 10;
 const WORDS: usize = (SIDE.pow(3) as usize).div_ceil(PER_WORD);
 
+pub(super) fn glass_absorption() -> [[f32; 4]; 5] {
+    let mut absorption = [[0.; 4]; 5];
+    for tint in GlassTint::ALL {
+        absorption[tint as usize][..3].copy_from_slice(&tint.absorption());
+    }
+    absorption
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Header {
@@ -98,15 +106,11 @@ impl Volume {
             }
         }
         if had_glass || !self.occupied.is_empty() {
-            let mut absorption = [[0.; 4]; 5];
-            for tint in GlassTint::ALL {
-                absorption[tint as usize][..3].copy_from_slice(&tint.absorption());
-            }
             self.pending = Some(Header {
                 origin: origin.extend(SIDE).to_array(),
                 lo: lo.extend(0).to_array(),
                 hi: hi.extend(0).to_array(),
-                absorption,
+                absorption: glass_absorption(),
             });
         }
     }

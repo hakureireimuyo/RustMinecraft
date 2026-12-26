@@ -172,6 +172,19 @@ fn torches_add_warm_light_at_midnight_without_sun_shadows() {
     let (high_top, _) = render(&[(wall, "stone_slab[half=top]")]);
     let (glow, _) = render(&[(high, "air"), (wall, "air"), (low, "glowstone")]);
     let (glow_blocked, _) = render(&[(wall, "stone")]);
+    let near = [30, 6, 32];
+    let (lit, _) = render(&[(wall, "air"), (low, "air"), (near, "torch")]);
+    let (clear, _) = render(&[(wall, "glass")]);
+    let (red, _) = render(&[(wall, "red_stained_glass")]);
+    let (blue, _) = render(&[(wall, "blue_stained_glass")]);
+    let (green, _) = render(&[(wall, "green_stained_glass")]);
+    let (again, _) = render(&[(wall, "air")]);
+    let (glow_red, _) = render(&[(near, "glowstone"), (wall, "red_stained_glass")]);
+    let (glow_blue, _) = render(&[(wall, "blue_stained_glass")]);
+    assert_eq!(lit, again);
+    assert!(lit[0] > clear[0] && clear[0] > dark[0]);
+    assert!(red[0] > blue[0] && green[1] > red[1] && blue[2] > red[2]);
+    assert!(glow_red[0] > glow_blue[0] && glow_blue[2] > glow_red[2]);
     assert!(
         open[0].saturating_sub(blocked[0]) > 5 && top[0].saturating_sub(bottom[0]) > 5,
         "open={open:?} wall={blocked:?} bottom={bottom:?} top={top:?}"

@@ -15,6 +15,10 @@ fn glass_border(point: vec3<f32>) -> f32 {
     return 1.0 - smoothstep(0.045, 0.080, edge);
 }
 
+fn filtered_glass_light(optical: vec4<f32>) -> vec3<f32> {
+    return optical.rgb * (1.0 - 0.72 * optical.a);
+}
+
 // Clip the receiver-to-sun ray to the occupied box, then integrate optical depth.
 fn glass_transmission(start: vec3<f32>, ray: vec3<f32>) -> vec4<f32> {
     let white = vec3<f32>(1.0);
@@ -68,8 +72,7 @@ fn sun_filter(world: vec3<f32>, normal: vec3<f32>, visibility: f32) -> vec3<f32>
         return vec3<f32>(1.0);
     }
     let start = world + vec3<f32>(globals.camera_anchor.xyz - glass.origin.xyz);
-    let optical = glass_transmission(start, globals.sun.xyz);
-    return optical.rgb * (1.0 - 0.72 * optical.a);
+    return filtered_glass_light(glass_transmission(start, globals.sun.xyz));
 }
 
 // Use the least absorbed channel for the same neutral fill reduction as opaque shadows.

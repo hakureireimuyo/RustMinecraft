@@ -6,13 +6,17 @@ struct LocalGrid {
     origin_size: vec4<i32>,
     spans: array<vec2<u32>, 343>,
     padding: vec2<u32>,
-    masks: array<u32, 87808>, // 7 x 7 pages, 16 x 16 columns, 7 vertical words
+    absorption: array<vec4<f32>, 5>,
+    masks: array<u32, 175616>, // 7 x 7 pages, 16 x 16 columns, 14 vertical words
     lights: array<LocalLight>,
 };
 @group(3) @binding(4) var<storage, read> local_grid: LocalGrid;
 
 // Trace only the finite segment. The source voxel must not occlude its own light.
-fn local_blocked(start: vec3<f32>, target_pos: vec3<f32>) -> bool {
+fn local_transmission(start: vec3<f32>, target_pos: vec3<f32>) -> vec3<f32> {
+    var tau = vec3<f32>(0.0);
+    var border = 0.0;
+    var inside = false;
     let delta = target_pos - start;
     let parallel = abs(delta) < vec3<f32>(1e-7);
     let inv = 1.0 / select(delta, vec3<f32>(1.0), parallel);
@@ -30,15 +34,22 @@ fn local_blocked(start: vec3<f32>, target_pos: vec3<f32>) -> bool {
         if exit > t && all(cell >= vec3<i32>(0)) && all(cell < vec3<i32>(size * 16)) {
             let page = (cell.z / 16) * size + cell.x / 16;
             let column = (cell.z % 16) * 16 + cell.x % 16;
-            let word = local_grid.masks[(page * 256 + column) * size + cell.y / 16];
-            let mask = (word >> u32(2 * (cell.y % 16))) & 3u;
-            if mask == 3u { return true; }
-            if mask != 0u {
+            let word = local_grid.masks[(page * 256 + column) * (2 * size) + cell.y / 8];
+            let mask = (word >> u32(4 * (cell.y % 8))) & 15u;
+            if mask == 3u { return vec3<f32>(0.0); }
+            let is_glass = mask > 3u;
+            if inside != is_glass && t > 0.0 {
+                border = max(border, glass_border(start + delta * t));
+            }
+            inside = is_glass;
+            if is_glass {
+                tau += local_grid.absorption[mask - 3u].rgb * (exit - t);
+            } else if mask != 0u {
                 let y0 = start.y + delta.y * t;
                 let y1 = start.y + delta.y * exit;
                 let mid = f32(cell.y) + 0.5;
                 if (mask == 1u && min(y0, y1) < mid) || (mask == 2u && max(y0, y1) > mid) {
-                    return true;
+                    return vec3<f32>(0.0);
                 }
             }
         }
@@ -48,7 +59,10 @@ fn local_blocked(start: vec3<f32>, target_pos: vec3<f32>) -> bool {
         next += select(vec3<f32>(0.0), abs(inv), crossed);
         t = exit;
     }
-    return false;
+    if !any(tau > vec3<f32>(0.0)) { return vec3<f32>(1.0); }
+    // The loop stops on entry to the source cell, including glass touching the lamp.
+    if inside { border = max(border, glass_border(start + delta * t)); }
+    return filtered_glass_light(vec4<f32>(exp(-tau * length(delta)), border));
 }
 
 fn local_irradiance(world: vec3<f32>, normal: vec3<f32>, geometric: vec3<f32>) -> vec3<f32> {
@@ -66,12 +80,15 @@ fn local_irradiance(world: vec3<f32>, normal: vec3<f32>, geometric: vec3<f32>) -
         let range = abs(light.position_range.w);
         let facing = dot(normal, delta);
         if facing <= 0.0 || d2 >= range * range { continue; }
-        if light.position_range.w > 0.0 && local_blocked(p + geometric * 0.001, light.position_range.xyz) { continue; }
+        var transmission = vec3<f32>(1.0);
+        if light.position_range.w > 0.0 {
+            transmission = local_transmission(p + geometric * 0.001, light.position_range.xyz);
+        }
         let r = light.energy_radius.w;
         let cosine = facing * inverseSqrt(max(d2, 1e-6));
         let fade = 1.0 - d2 / (range * range);
         let weight = 4.0 * cosine * fade * fade / (1.0 + r * r + d2);
-        result += light.energy_radius.rgb * weight;
+        result += light.energy_radius.rgb * weight * transmission;
     }
     return result;
 }

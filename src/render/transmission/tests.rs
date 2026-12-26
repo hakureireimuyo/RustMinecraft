@@ -97,12 +97,19 @@ fn gpu_glass_integrates_only_the_intersected_thickness() {
     use wgpu::BufferUsages as U;
     let glass = buffer(Volume::BYTES, U::STORAGE | U::COPY_DST);
     grid.upload(&gpu.queue, &glass);
-    let bytes = 12 * 16;
+    use crate::render::local_lights::LocalLights;
+    world.set_block([5, 8, 0], block::TORCH).unwrap();
+    let mut grid = LocalLights::default();
+    grid.refresh(&world, Vec3::ZERO);
+    let local = buffer(LocalLights::BYTES, U::STORAGE | U::COPY_DST);
+    grid.upload(&gpu.queue, &local);
+    let bytes = 20 * 16;
     let output = buffer(bytes, U::STORAGE | U::COPY_SRC);
     let readback = buffer(bytes, U::MAP_READ | U::COPY_DST);
     let shader = concat!(
         include_str!("../../../shaders/lighting.wgsl"),
         include_str!("../../../shaders/transmission.wgsl"),
+        include_str!("../../../shaders/local_lights.wgsl"),
         r#"
 @group(0) @binding(2) var<storage,read_write> result: array<vec4<f32>>;
 @compute @workgroup_size(1) fn probe() {
@@ -122,9 +129,20 @@ fn gpu_glass_integrates_only_the_intersected_thickness() {
     result[10] = glass_transmission(p + 2.53*x, up);
     // Cross the internal corner of four touching glass blocks.
     result[11] = glass_transmission(p - 0.3*x, normalize(up + 0.8*x));
+    let q = p + vec3<f32>(16.0);
+    let clear = q + 3.0*x;
+    result[12] = vec4<f32>(local_transmission(q - up, q + 2.5*up), 1);
+    result[13] = vec4<f32>(local_transmission(q + 2.5*up, q - up), 1);
+    result[14] = vec4<f32>(local_transmission(q + x - up, q + x + 2.5*up), 1);
+    result[15] = vec4<f32>(local_transmission(clear - up, clear + 1.5*up), 1);
+    result[16] = vec4<f32>(local_transmission(clear - up, clear + 3.5*up), 1);
+    result[17] = vec4<f32>(local_transmission(clear - up - 0.47*x, clear + 1.5*up - 0.47*x), 1);
+    result[18] = vec4<f32>(local_transmission(q - 0.3*x, q - 0.3*x + 2.5*(up + 0.8*x)), 1);
+    result[19] = vec4<f32>(local_transmission(clear - up * 2.0, clear - up * 0.5), 1);
 }
 "#
     )
+    .replace("@group(3) @binding(4)", "@group(0) @binding(3)")
     .replace("@group(3) @binding(3)", "@group(0) @binding(1)");
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: None,
@@ -149,6 +167,10 @@ fn gpu_glass_integrates_only_the_intersected_thickness() {
             wgpu::BindGroupEntry {
                 binding: 2,
                 resource: output.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: local.as_entire_binding(),
             },
         ],
     });
@@ -180,6 +202,14 @@ fn gpu_glass_integrates_only_the_intersected_thickness() {
         Vec3::ONE,
         clear * clear,
         (r * g).powf(1.64_f32.sqrt()),
+        r * b,
+        r * b,
+        g * g,
+        clear,
+        clear * clear,
+        clear * 0.28,
+        (r * g).powf(1.64_f32.sqrt()),
+        Vec3::ONE,
     ];
     assert_eq!(actual[7][3], 0.0);
     assert_eq!(actual[10][3], 1.0);

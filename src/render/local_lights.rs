@@ -32,7 +32,8 @@ pub(super) struct LocalLights {
 }
 
 impl LocalLights {
-    const MASK_OFFSET: u64 = (16 + BINS * 8 + 8) as u64;
+    const ABSORPTION_OFFSET: u64 = (16 + BINS * 8 + 8) as u64;
+    const MASK_OFFSET: u64 = Self::ABSORPTION_OFFSET + 5 * 16;
     pub(super) const BYTES: u64 =
         Self::MASK_OFFSET + occlusion::BYTES + (BINS * LIMIT * size_of::<Light>()) as u64;
 
@@ -183,6 +184,11 @@ impl LocalLights {
         if self.pages.is_empty() {
             return;
         }
+        queue.write_buffer(
+            buffer,
+            Self::ABSORPTION_OFFSET,
+            bytemuck::bytes_of(&super::transmission::glass_absorption()),
+        );
         let (spans, lights) = self.pack();
         queue.write_buffer(buffer, 16, bytemuck::cast_slice(&spans));
         queue.write_buffer(

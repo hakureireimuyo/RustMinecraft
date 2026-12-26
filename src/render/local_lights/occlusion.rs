@@ -1,8 +1,9 @@
 use super::*;
 
-// Page-major storage lets one edit replace a contiguous GPU range. Each word
-// covers a vertical column of 16 cells, low bit for bottom, high bit for top.
-const WORDS: usize = (SIDE * SIDE * GRID) as usize;
+// A nibble is air (0), bottom/top/both (1..3), or 3 + GlassTint (4..7).
+// Eight vertical cells fit in one word. Keep each page contiguous for edits.
+const HEIGHT: i32 = 8;
+const WORDS: usize = (SIDE * SIDE * GRID * SIDE / HEIGHT) as usize;
 pub(super) const BYTES: u64 = GRID as u64 * GRID as u64 * WORDS as u64 * 4;
 
 #[derive(Default)]
@@ -48,24 +49,28 @@ impl Occlusion {
             words.fill(0);
             for z in 0..SIDE as usize {
                 for x in 0..SIDE as usize {
-                    let column = (z * SIDE as usize + x) * GRID as usize;
+                    let column = (z * SIDE as usize + x) * (GRID * SIDE / HEIGHT) as usize;
                     for span in slot.surface().column(x, z) {
                         let model = block::info(span.base).model;
-                        if model.medium != block::Medium::Solid {
-                            continue;
-                        }
+                        let code = match model.medium {
+                            block::Medium::Glass(tint) => 3 + tint as u32,
+                            block::Medium::Solid => 3,
+                            _ => continue,
+                        };
                         let from = (i32::from(span.start) - origin.y).max(0);
                         let to = (i32::from(span.end) - origin.y).min(GRID * SIDE);
                         if from >= to {
                             continue;
                         }
                         if model.geometry == block::Geometry::Cube {
-                            // Fill solid runs a word at a time, including partial end words.
-                            for layer in from / SIDE..=(to - 1) / SIDE {
-                                let lo = (from - layer * SIDE).max(0);
-                                let hi = (to - layer * SIDE).min(SIDE);
-                                words[column + layer as usize] |=
-                                    (u32::MAX << (2 * lo)) & (u32::MAX >> (2 * (SIDE - hi)));
+                            // Repeat the material across all eight nibbles before clipping the run.
+                            let run = code * 0x1111_1111;
+                            for layer in from / HEIGHT..=(to - 1) / HEIGHT {
+                                let lo = (from - layer * HEIGHT).max(0);
+                                let hi = (to - layer * HEIGHT).min(HEIGHT);
+                                words[column + layer as usize] |= run
+                                    & (u32::MAX << (4 * lo))
+                                    & (u32::MAX >> (4 * (HEIGHT - hi)));
                             }
                         } else {
                             for y in from..to {
@@ -81,7 +86,7 @@ impl Occlusion {
                                             true,
                                             block::Bounds::FULL,
                                         )) << 1);
-                                words[column + (y / SIDE) as usize] |= mask << (2 * (y % SIDE));
+                                words[column + (y / HEIGHT) as usize] |= mask << (4 * (y % HEIGHT));
                             }
                         }
                     }
