@@ -1,8 +1,10 @@
+mod patches;
 use super::{Definition, Result, Session, Voxels, WorldState, surfaces};
 use crate::world::{
     Chunk, ChunkPos, ChunkSlot, GenerationTarget, MapKind, SurfaceChunk, TerrainConfig, World,
     block, terrain::tile::TileKey,
 };
+pub(in crate::world) use patches::{Patch, TileInput};
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
@@ -125,37 +127,6 @@ impl ReaderHandle {
                 .map(|s| ChunkSlot::Surface(Box::new(s)))),
         }
     }
-
-    pub(in crate::world) fn tile(
-        &self,
-        key: TileKey,
-    ) -> Result<HashMap<ChunkPos, Arc<SurfaceChunk>>> {
-        let owner = self.storage.upgrade().ok_or("世界会话已关闭")?;
-        let storage = owner.lock().map_err(|_| "世界会话锁损坏")?;
-        let positions = storage.samples(key)?;
-        drop(storage);
-        drop(owner);
-        let mut pages = HashMap::new();
-        for p in positions {
-            let region = self.region.lock().map_err(|_| "活动区锁损坏")?;
-            if let Some(surface) = region.live.get(&p) {
-                pages.insert(p, surface.clone());
-                continue;
-            }
-            let view = region.view;
-            drop(region);
-            let mut step = surfaces::tile_step(key);
-            if let Some((center, detail, load, approximate)) = view {
-                step = World::limit_tile_step(p, center, detail, load, approximate, step);
-            }
-            let owner = self.storage.upgrade().ok_or("世界会话已关闭")?;
-            let storage = owner.lock().map_err(|_| "世界会话锁损坏")?;
-            if let Some(surface) = storage.surface(p, step)? {
-                pages.insert(p, Arc::new(surface));
-            }
-        }
-        Ok(pages)
-    }
 }
 
 impl World {
@@ -273,7 +244,7 @@ mod tests {
             db.cache
                 .as_ref()
                 .unwrap()
-                .query_row("SELECT count(*) FROM surface_pages", [], |r| r.get(0))
+                .query_row("SELECT count(*) FROM lod_patches", [], |r| r.get(0))
                 .unwrap()
         } else {
             db.session
@@ -300,6 +271,7 @@ mod tests {
         assert_eq!(world.block_at(0, 511, 0), block::GLOWSTONE);
         assert!(advance(&mut world, pos).contains(&pos));
         assert_eq!(world.tile_summary(tile)?.height_grid[0], 512);
+        world.tile_summary(TileKey::new(4, 0, 0))?;
         assert_eq!(count(&world, true), 0);
         world.set_active_chunks([pos, pos]);
         advance(&mut world, far);
@@ -316,7 +288,7 @@ mod tests {
             world.tile_summary(TileKey::new(3, 0, 0))?.height_grid[0],
             512
         );
-        assert_eq!(count(&world, true), 3 * fine);
+        assert!(count(&world, true) > fine);
         assert_eq!(count(&world, false), records);
         world.save_progress(WorldState {
             elapsed_seconds: 123.0,
@@ -422,9 +394,110 @@ mod tests {
             .cache
             .as_ref()
             .unwrap()
-            .execute("UPDATE surface_pages SET payload=x'00'", [])?;
+            .execute("UPDATE lod_patches SET payload=x'00'", [])?;
         assert_eq!(world.tile_summary(tile)?, actual);
         assert_eq!(count(&world, false), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn frozen_patches_merge_across_chunks_and_rebuild_only_the_requested_branch() -> Result<()> {
+        use crate::world::terrain::tile::mesh::{
+            NearMask, build_tile_mesh, build_visible_tile_mesh,
+        };
+        let dir = Temp::new();
+        let (world, _) = open(&dir.0)?;
+        let runtime = world.database.as_ref().unwrap();
+        let key = TileKey::new(2, -1, -1);
+        let first = ChunkPos::new(-8, -8);
+        {
+            let mut db = runtime.storage.lock().unwrap();
+            let mut batch = vec![];
+            for cz in -8..-6 {
+                for cx in -8..-6 {
+                    let mut v = Voxels::empty(&db.session.header, ChunkPos::new(cx, cz))?;
+                    for z in cz * 16..cz * 16 + 16 {
+                        for x in cx * 16..cx * 16 + 16 {
+                            v.set([x, 490, z], block::STONE)?;
+                            v.set([x, 491, z], block::GLOWSTONE)?;
+                        }
+                    }
+                    batch.push(v);
+                }
+            }
+            db.session.save_chunks(WorldState::default(), &mut batch)?;
+        }
+        let summary = world.tile_summary(key)?;
+        assert_eq!(count(&world, true), 5);
+        let mesh = build_tile_mesh(&summary);
+        let faces = |mesh: &crate::world::terrain::tile::mesh::TileMesh| {
+            mesh.vertices
+                .chunks_exact(4)
+                .filter(|q| {
+                    matches!(q[0].packed & 7, 2 | 3)
+                        && q[0].pos[0] < 32
+                        && q[0].pos[2] <= 32
+                        && q[0].pos[1] >= 490
+                })
+                .map(|q| {
+                    (
+                        q[0].packed & 7,
+                        (q[0].packed >> 8) as u16,
+                        q[2].pos[0],
+                        q[0].pos[2].abs_diff(q[2].pos[2]),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            faces(&mesh),
+            vec![(2, block::GLOWSTONE, 32, 32), (3, block::STONE, 32, 32)]
+        );
+        let mask = NearMask::new(key, &HashSet::from([(-2, -2)]));
+        assert!(faces(&build_visible_tile_mesh(&summary, &mask)).is_empty());
+        {
+            let db = runtime.storage.lock().unwrap();
+            db.cache.as_ref().unwrap().execute_batch("DELETE FROM lod_patches WHERE depth=0;
+                CREATE TEMP TABLE writes(depth INTEGER);
+                CREATE TEMP TRIGGER track AFTER INSERT ON lod_patches BEGIN INSERT INTO writes VALUES(new.depth); END;")?;
+        }
+        assert_eq!(world.tile_summary(key)?, summary);
+        assert_eq!(count(&world, true), 1);
+        // A coarser request uses the surviving parent without reloading the missing leaves.
+        let coarse = TileKey::new(3, -1, -1);
+        world.tile_summary(coarse)?;
+        assert_eq!(count(&world, true), 2);
+        let fine = TileKey::new(0, -4, -4);
+        world.tile_summary(fine)?;
+        assert_eq!(count(&world, true), 6);
+        {
+            let mut db = runtime.storage.lock().unwrap();
+            let mut v = db.session.load(first)?.unwrap();
+            v.set([-128, 492, -128], block::STONE)?;
+            db.session.save_chunks(WorldState::default(), &mut [v])?;
+            db.cache
+                .as_ref()
+                .unwrap()
+                .execute_batch("DELETE FROM writes")?;
+        }
+        assert_eq!(world.tile_summary(fine)?.height_grid[0], 493);
+        let writes = || -> Result<Vec<u32>> {
+            let db = runtime.storage.lock().unwrap();
+            let mut stmt = db
+                .cache
+                .as_ref()
+                .unwrap()
+                .prepare("SELECT depth FROM writes ORDER BY rowid")?;
+            Ok(stmt
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?)
+        };
+        assert_eq!(writes()?, [0]);
+        assert_eq!(world.tile_summary(key)?.height_grid[0], 493);
+        assert_eq!(writes()?, [0, 1]);
+        world.tile_summary(coarse)?;
+        world.tile_summary(coarse)?;
+        assert_eq!(writes()?, [0, 1, 2]);
         Ok(())
     }
 

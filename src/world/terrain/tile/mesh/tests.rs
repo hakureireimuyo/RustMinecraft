@@ -209,6 +209,7 @@ fn generated_summary_builds_full_top_heightfield_mesh() {
 fn top_quad_winding_faces_upward() {
     let summary = TileSummary {
         forest: Default::default(),
+        patches: Vec::new(),
         key: TileKey::new(0, 0, 0),
         height_grid: vec![10; (TILE_SAMPLE_CELLS + 1) * (TILE_SAMPLE_CELLS + 1)],
         layers: Vec::new(),
@@ -243,6 +244,7 @@ fn top_quad_winding_faces_upward() {
 fn flat_summary(key: TileKey, height: u16) -> TileSummary {
     TileSummary {
         forest: Default::default(),
+        patches: Vec::new(),
         key,
         height_grid: vec![height; (TILE_SAMPLE_CELLS + 1) * (TILE_SAMPLE_CELLS + 1)],
         layers: Vec::new(),
@@ -390,6 +392,7 @@ fn partial_floating_layer_only_emits_present_cells_and_underside() {
     }
     let summary = TileSummary {
         forest: Default::default(),
+        patches: Vec::new(),
         key,
         height_grid: vec![10; grid],
         layers: vec![
@@ -485,6 +488,7 @@ fn multi_layer_summary_emits_top_and_floating_bottom_faces() {
     let grid = GRID * GRID;
     let summary = TileSummary {
         forest: Default::default(),
+        patches: Vec::new(),
         key,
         height_grid: vec![30; grid],
         layers: vec![

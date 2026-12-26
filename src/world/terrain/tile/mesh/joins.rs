@@ -262,6 +262,48 @@ impl TileMesh {
         }
     }
 
+    fn append_patches(&mut self, summary: &TileSummary, mask: &NearMask) -> NearMask {
+        let mut drawn = NearMask::default();
+        let step = self.key.sample_step() as u16;
+        for &patch in &summary.patches {
+            let (lo, hi, top, bottom) = patch.planes();
+            let bits = ((1u32 << (patch.end_x - patch.x)) - 1) << patch.x;
+            let mut z = patch.z;
+            while z < patch.end_z {
+                let visible = bits & !mask.0[z as usize];
+                let mut end = z + 1;
+                while end < patch.end_z && bits & !mask.0[end as usize] == visible {
+                    end += 1;
+                }
+                for row in z..end {
+                    drawn.0[row as usize] |= visible;
+                }
+                let (z0, z1) = (u16::from(z) * step, u16::from(end) * step);
+                let mut remaining = visible;
+                while remaining != 0 {
+                    let start = remaining.trailing_zeros();
+                    let len = (remaining >> start).trailing_ones();
+                    remaining &= !(((1u32 << len) - 1) << start);
+                    let (x0, x1) = (start as u16 * step, (start + len) as u16 * step);
+                    self.quad(
+                        [[x0, hi, z1], [x1, hi, z1], [x1, hi, z0], [x0, hi, z0]],
+                        TOP_FACE,
+                        top,
+                    );
+                    if lo > 0 && bottom != block::WATER {
+                        self.quad(
+                            [[x0, lo, z0], [x1, lo, z0], [x1, lo, z1], [x0, lo, z1]],
+                            BOTTOM_FACE,
+                            bottom,
+                        );
+                    }
+                }
+                z = end;
+            }
+        }
+        drawn
+    }
+
     pub(super) fn append_columns(
         &mut self,
         summary: &TileSummary,
@@ -273,6 +315,7 @@ impl TileMesh {
         let width = self.key.width_blocks();
         let [ox, oz] = self.key.origin();
         let slots = width / TILE_BASE_BLOCKS;
+        let drawn = self.append_patches(summary, mask);
         let fallback = super::dominant_material(summary);
         for level in 0..summary.layers.len().max(1) {
             // 各方向按所在行或列保存候选面，分别跟踪悬空实体上下露出的部分。
@@ -309,10 +352,11 @@ impl TileMesh {
                         material
                     };
                     // 只合并同材质、同高度的水平面。侧壁仍逐列比较相邻实体。
-                    if ix >= run_end {
+                    if ix >= run_end && !drawn.covered(ix, iz) {
                         run_end = ix + 1;
                         while run_end < TILE_SAMPLE_CELLS
                             && !mask.covered(run_end, iz)
+                            && !drawn.covered(run_end, iz)
                             && column(iz * GRID + run_end) == (lo, hi, material, coverage)
                         {
                             run_end += 1;

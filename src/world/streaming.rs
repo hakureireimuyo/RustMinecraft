@@ -448,14 +448,14 @@ impl World {
     }
 
     // A coarse parent covering the near field must not force every coarser page to build.
-    pub(super) fn limit_tile_step(
+    pub(super) fn limit_tile_depth(
         pos: ChunkPos,
         center: ChunkPos,
         detail: i32,
         load: i32,
         approximate: bool,
-        requested: ColumnStep,
-    ) -> ColumnStep {
+        requested: u32,
+    ) -> u32 {
         let dx = i64::from(pos.x) - i64::from(center.x);
         let dz = i64::from(pos.z) - i64::from(center.z);
         if dx * dx + dz * dz > outer_limit_sq(load) {
@@ -463,9 +463,8 @@ impl World {
         }
         let layout = LodLayout::from_block_radii(detail, load);
         match Self::target_for(pos, center, detail, &layout, approximate) {
-            GenerationTarget::Full => ColumnStep::Exact,
-            GenerationTarget::Surface(step) if (step as u8) < requested as u8 => step,
-            _ => requested,
+            GenerationTarget::Full => 0,
+            GenerationTarget::Surface(step) => requested.min((step as u8).ilog2()),
         }
     }
 

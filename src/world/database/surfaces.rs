@@ -17,7 +17,11 @@ pub(super) fn open(path: &Path) -> Result<Connection> {
         "PRAGMA synchronous=OFF; CREATE TABLE IF NOT EXISTS surface_pages(
         cx INTEGER, cz INTEGER, step INTEGER, world BLOB NOT NULL, epoch INTEGER NOT NULL,
         revision INTEGER NOT NULL, checksum INTEGER NOT NULL, payload BLOB NOT NULL,
-        PRIMARY KEY(cx,cz,step)) STRICT, WITHOUT ROWID;",
+        PRIMARY KEY(cx,cz,step)) STRICT, WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS lod_patches(
+        cx INTEGER, cz INTEGER, depth INTEGER, world BLOB NOT NULL, epoch INTEGER NOT NULL,
+        revision INTEGER NOT NULL, checksum INTEGER NOT NULL, payload BLOB NOT NULL,
+        PRIMARY KEY(cx,cz,depth)) STRICT, WITHOUT ROWID;",
     )?;
     Ok(db)
 }
@@ -73,9 +77,6 @@ fn decode(bytes: &[u8], step: ColumnStep, height: usize) -> Result<SurfaceChunk>
     Ok(page)
 }
 
-pub(super) fn tile_step(key: TileKey) -> ColumnStep {
-    ColumnStep::from_step((key.sample_step() / 2).clamp(1, 8) as u8).unwrap()
-}
 impl Storage {
     // Only visit chunk rows touched by a vertex or a refinement probe, including shared edges.
     pub(super) fn samples(&self, key: TileKey) -> Result<Vec<ChunkPos>> {

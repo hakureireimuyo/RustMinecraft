@@ -90,7 +90,7 @@ cargo run --release -- list
 | `worlds/hills.world` | 启动参数、种子和默认模式 |
 | `worlds/hills/world.sqlite` | 世界身份、生成定义、游戏时间、完整区块和体素段。包括已生成的空区块 |
 | `worlds/hills/world.lock` | 游玩时的独占写锁，退出时释放 |
-| `worlds/hills/cache.sqlite` | 已生成地形按步长 1、2、4、8 逐级派生的地表页，退出后可清理 |
+| `worlds/hills/cache.sqlite` | 近景流式加载使用的地表页和远景按需合并的跨区块表面网格，退出后可清理 |
 | `worlds/hills/seed-*/regions/` | 可选的 `bake` 预生成结果，仅在世界库没有对应区块时参与加载 |
 
 命名游玩只为玩家附近和系统指定的活动区加载或生成完整体素。方块修改直接提交到所在体素段。离开活动区后，显示需要哪一级才派生哪一级，已有缓存按世界身份与来源版本复用。未知区域可用算法直接生成远景。重开时不会补算离线时间。

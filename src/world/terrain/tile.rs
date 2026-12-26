@@ -24,8 +24,8 @@ use crate::world::surface::SolidSpan;
 use super::{Terrain, features};
 
 const GRID: usize = TILE_SAMPLE_CELLS + 1;
-const MAX_GRID_LAYERS: usize = 4;
-pub const TILE_SUMMARY_VERSION: u16 = 21;
+pub(in crate::world) const MAX_GRID_LAYERS: usize = 4;
+pub const TILE_SUMMARY_VERSION: u16 = 22;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TileKey {
@@ -124,6 +124,7 @@ impl TileLayerGrid {
 pub struct TileSummary {
     pub key: TileKey,
     forest: forest::Forest,
+    patches: Vec<crate::world::database::Patch>,
     /// 33×33 顶点的最高实心面高度（空列为 0）。
     pub height_grid: Vec<u16>,
     /// 按高度自下而上的简化实体层；最多保留 `MAX_GRID_LAYERS` 层。
@@ -141,6 +142,7 @@ pub struct TileSummary {
 impl TileSummary {
     pub fn byte_size(&self) -> usize {
         self.forest.byte_size()
+            + self.patches.capacity() * size_of::<crate::world::database::Patch>()
             + self.height_grid.capacity() * size_of::<u16>()
             + self.solid_bands.capacity() * size_of::<TileSolidBand>()
             + self.material_weights.capacity() * size_of::<(BlockId, f32)>()
@@ -415,7 +417,7 @@ trait TileColumnSampler {
 
 struct SavedSampler<'a, S> {
     fallback: S,
-    pages: &'a HashMap<crate::world::ChunkPos, Arc<crate::world::SurfaceChunk>>,
+    pages: &'a crate::world::database::TileInput,
 }
 
 impl<S: TileColumnSampler> TileColumnSampler for SavedSampler<'_, S> {
@@ -423,24 +425,8 @@ impl<S: TileColumnSampler> TileColumnSampler for SavedSampler<'_, S> {
         self.fallback.height_limit()
     }
     fn sample(&self, wx: f32, wz: f32, out: &mut Vec<SolidSpan>) {
-        use crate::world::ChunkPos;
-        let (x, z) = (wx.floor() as i32, wz.floor() as i32);
-        let Some(page) = self.pages.get(&ChunkPos::from_block(x, z)) else {
-            return self.fallback.sample(wx, wz, out);
-        };
-        out.clear();
-        // Material boundaries inside one solid do not consume extra render layers.
-        for span in page.column(ChunkPos::local_x(x), ChunkPos::local_z(z)) {
-            if let Some(last) = out.last_mut()
-                && last.end == span.start
-            {
-                *last = SolidSpan {
-                    start: last.start,
-                    ..*span
-                };
-            } else {
-                out.push(*span);
-            }
+        if !self.pages.sample(wx.floor() as i32, wz.floor() as i32, out) {
+            self.fallback.sample(wx, wz, out);
         }
     }
 }
@@ -455,10 +441,10 @@ pub(in crate::world) fn saved_summary(
         return Ok(source.tile_summary(key));
     };
     let pages = db.tile(key).map_err(|e| e.to_string())?;
-    if pages.is_empty() {
+    if pages.known.is_empty() {
         return Ok(source.tile_summary(key));
     }
-    Ok(match source {
+    let mut summary = match source {
         TerrainSource::Generated { terrain, .. } => {
             let step = key.sample_step();
             let mut summary = summarize(
@@ -469,7 +455,9 @@ pub(in crate::world) fn saved_summary(
                 key,
             );
             summary.sample_unknown_forest(terrain, |x, z| {
-                !pages.contains_key(&crate::world::ChunkPos::from_block(x, z))
+                !pages
+                    .known
+                    .contains(&crate::world::ChunkPos::from_block(x, z))
             });
             if step > 1 && terrain.misses_entrance(key) {
                 summary.error.entrance_error = step.min(2 * features::ENTRANCE_RADIUS) as u16;
@@ -486,7 +474,9 @@ pub(in crate::world) fn saved_summary(
             },
             key,
         ),
-    })
+    };
+    summary.patches = pages.patches;
+    Ok(summary)
 }
 
 struct GeneratedSampler<'a> {
@@ -782,6 +772,7 @@ fn summarize(sampler: &impl TileColumnSampler, key: TileKey) -> TileSummary {
     TileSummary {
         key,
         forest: Default::default(),
+        patches: Vec::new(),
         height_grid,
         layers,
         min_height,
