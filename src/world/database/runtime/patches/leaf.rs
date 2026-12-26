@@ -2,7 +2,7 @@
 use super::{
     Faces, LAYERS, N, Patch, Reader, Result, SolidSpan, Surface, SurfaceChunk, Writer, block,
 };
-use crate::world::ColumnStep;
+use crate::world::{ColumnStep, surface::PlantVoxel};
 
 struct Rect {
     x: u8,
@@ -13,6 +13,7 @@ struct Rect {
 }
 
 pub(super) struct Leaf {
+    plants: Box<[PlantVoxel]>,
     rects: Vec<Rect>,
     owners: [u16; N * N],
 }
@@ -20,6 +21,7 @@ pub(super) struct Leaf {
 impl Leaf {
     fn empty() -> Self {
         Self {
+            plants: Box::default(),
             rects: Vec::new(),
             owners: [u16::MAX; N * N],
         }
@@ -77,6 +79,7 @@ impl Leaf {
                 })?;
             }
         }
+        leaf.plants = surface.plants().unwrap_or_default().into();
         Ok(leaf)
     }
 
@@ -87,6 +90,7 @@ impl Leaf {
                 page.push_column(&self.rects[self.owners[z * N + x] as usize].column);
             }
         }
+        page.set_plants(self.plants.to_vec());
         page
     }
 
@@ -125,7 +129,7 @@ impl Leaf {
     pub(super) fn encode(&self) -> Result<Vec<u8>> {
         let mut w = Writer::new(512);
         w.bytes(b"MLLF");
-        w.u16(1);
+        w.u16(2);
         w.u16(self.rects.len().try_into()?);
         for rect in &self.rects {
             w.bytes(&[rect.x, rect.z, rect.end_x, rect.end_z]);
@@ -139,12 +143,20 @@ impl Leaf {
                 w.u8(span.surface as u8);
             }
         }
+        w.u32(self.plants.len().try_into()?);
+        for p in &self.plants {
+            w.bytes(&[p.x, p.z]);
+            w.u16(p.y);
+            let name = block::info(p.id).name.as_bytes();
+            w.u8(name.len().try_into()?);
+            w.bytes(name);
+        }
         Ok(w.finish())
     }
 
     pub(super) fn decode(data: &[u8], height: usize) -> Result<Self> {
         let mut r = Reader::new(data);
-        if r.take(4)? != b"MLLF" || r.u16()? != 1 {
+        if r.take(4)? != b"MLLF" || r.u16()? != 2 {
             return Err("未知叶节点格式".into());
         }
         let mut leaf = Self::empty();
@@ -168,7 +180,7 @@ impl Leaf {
                 last = end;
                 let n = r.u8()? as usize;
                 let base = block::id_named(std::str::from_utf8(r.take(n)?)?)
-                    .filter(|&id| id != block::AIR)
+                    .filter(|&id| id != block::AIR && !block::is_plant(id))
                     .ok_or("未知叶节点材质")?;
                 let surface = Surface::from_u8(r.u8()?).ok_or("未知覆盖材质")?;
                 column.push(SolidSpan {
@@ -186,10 +198,36 @@ impl Leaf {
                 column,
             })?;
         }
-        r.finish()?;
         if leaf.owners.contains(&u16::MAX) {
             return Err("叶节点覆盖不完整".into());
         }
+        let count = r.u32()? as usize;
+        if count > N * N * height || count > data.len() / 5 {
+            return Err("叶节点植被过多".into());
+        }
+        let mut plants = Vec::with_capacity(count);
+        let mut occupied = std::collections::HashSet::new();
+        for _ in 0..count {
+            let (x, z, y) = (r.u8()?, r.u8()?, r.u16()?);
+            if x as usize >= N
+                || z as usize >= N
+                || y as usize >= height
+                || !occupied.insert((x, z, y))
+            {
+                return Err("叶节点植被坐标非法".into());
+            }
+            let rect = &leaf.rects[leaf.owners[z as usize * N + x as usize] as usize];
+            if rect.column.iter().any(|s| (s.start..s.end).contains(&y)) {
+                return Err("叶节点植被与地形重叠".into());
+            }
+            let len = r.u8()? as usize;
+            let id = block::id_named(std::str::from_utf8(r.take(len)?)?)
+                .filter(|&id| block::is_plant(id))
+                .ok_or("未知叶节点植被")?;
+            plants.push(PlantVoxel { x, z, y, id });
+        }
+        r.finish()?;
+        leaf.plants = plants.into();
         Ok(leaf)
     }
 }
@@ -218,6 +256,12 @@ mod tests {
         for _ in 0..N * N {
             page.push_column(&column);
         }
+        page.set_plants(vec![PlantVoxel {
+            x: 1,
+            z: 3,
+            y: 23,
+            id: block::LAVENDER,
+        }]);
         let bytes = Leaf::from_surface(&page)?.encode()?;
         let leaf = Leaf::decode(&bytes, 32)?;
         assert_eq!(leaf.rects.len(), 1);
@@ -239,11 +283,25 @@ mod tests {
             assert_eq!(near.get(0, 1, 0), block::AIR);
             assert_eq!(near.get(0, 16, 0), block::GLOWSTONE);
             assert_eq!(near.get(0, 22, 0), block::GRASS);
+            assert_eq!(near.get(1, 23, 3), block::LAVENDER);
         }
         for i in 0..bytes.len() {
             assert!(Leaf::decode(&bytes[..i], 32).is_err());
         }
         assert!(Leaf::decode(&bytes, 22).is_err());
+        let mut bad = bytes.clone();
+        bad[4] = 1;
+        assert!(Leaf::decode(&bad, 32).is_err());
+        let mut bad = bytes.clone();
+        bad.push(0);
+        assert!(Leaf::decode(&bad, 32).is_err());
+        let mut bad = bytes.clone();
+        let start = bad.len() - 5 - "lavender".len();
+        bad[start] = 16;
+        assert!(Leaf::decode(&bad, 32).is_err());
+        bad[start] = 1;
+        bad[start + 2] = 22;
+        assert!(Leaf::decode(&bad, 32).is_err());
         let mut missing = bytes.clone();
         missing[10] = 15;
         assert!(Leaf::decode(&missing, 32).is_err());

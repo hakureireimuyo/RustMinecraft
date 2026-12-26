@@ -76,7 +76,8 @@ impl Voxels {
             return Err("未知方块".into());
         }
         let (sy, [x, y, z]) = self.local(p)?;
-        if self.get(p)? == id {
+        let previous = self.get(p)?;
+        if previous == id {
             return Ok(false);
         }
         let cube = self
@@ -90,6 +91,16 @@ impl Voxels {
             data[(y * SIDE + z) * SIDE + x] = id;
         }
         self.dirty.insert(sy);
+        // Removing support and its plant is one edit, even across a section boundary.
+        if block::info(previous).is_opaque
+            && !block::info(id).is_opaque
+            && (p[1] + 1) < (self.layers * SIDE) as i32
+        {
+            let above = [p[0], p[1] + 1, p[2]];
+            if block::is_plant(self.get(above)?) {
+                self.set(above, block::AIR)?;
+            }
+        }
         Ok(true)
     }
 }
@@ -104,6 +115,17 @@ impl Voxels {
         use crate::world::surface::{SolidSpan, Surface, SurfaceChunk};
         let mut surface = SurfaceChunk::new();
         let mut spans = Vec::<SolidSpan>::new();
+        let mut plants = Vec::new();
+        if let Some((old, columns)) = edited {
+            plants.extend(
+                old.surface()
+                    .plants()
+                    .unwrap_or_default()
+                    .iter()
+                    .copied()
+                    .filter(|p| !columns.contains(&(p.x as usize, p.z as usize))),
+            );
+        }
         for z in 0..SIDE {
             for x in 0..SIDE {
                 if let Some((old, columns)) = edited
@@ -120,6 +142,15 @@ impl Voxels {
                             continue;
                         }
                         let y = (sy * SIDE + ly) as u16;
+                        if block::is_plant(id) {
+                            plants.push(crate::world::surface::PlantVoxel {
+                                x: x as u8,
+                                z: z as u8,
+                                y,
+                                id,
+                            });
+                            continue;
+                        }
                         if let Some(last) = spans.last_mut()
                             && last.end == y
                             && last.base == id
@@ -151,6 +182,7 @@ impl Voxels {
                 surface.push_column(&spans);
             }
         }
+        surface.set_plants(plants);
         Ok(surface)
     }
 

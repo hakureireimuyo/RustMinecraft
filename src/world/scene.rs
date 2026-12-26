@@ -131,6 +131,7 @@ impl Scene {
                     || start >= end
                     || usize::from(end) > DEFAULT_WORLD_HEIGHT
                     || base == block::AIR
+                    || block::is_plant(base)
                 {
                     return Err(format!("非法实心区间 {start}..{end}（{name}）"));
                 }

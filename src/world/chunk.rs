@@ -440,7 +440,12 @@ impl Chunk {
                 }
             }
         }
-        // 没有被任何实心区间覆盖的层是已知空层，不分配稠密存储。
+        for plant in surface.plants().unwrap_or_default() {
+            sections
+                .set_known(usize::from(plant.y) / VOXEL_SECTION_HEIGHT, true)
+                .expect("plant inside world bounds");
+        }
+        // 没有实心区间或植株的层是已知空层，不分配稠密存储。
         for layer in 0..layers {
             if sections.state(layer).expect("层号有效") == LayerState::Unknown {
                 sections.set_known(layer, false).expect("层号有效");
@@ -482,6 +487,14 @@ impl Chunk {
                             let local_y = usize::from(wy) - usize::from(y0);
                             blocks[(local_y * side + z) * side + x] = id;
                         }
+                    }
+                }
+                for plant in self.surface.plants().unwrap_or_default() {
+                    if (y0..y1).contains(&plant.y) {
+                        let i = (usize::from(plant.y - y0) * side + plant.z as usize) * side
+                            + plant.x as usize;
+                        debug_assert_eq!(blocks[i], block::AIR);
+                        blocks[i] = plant.id;
                     }
                 }
                 let first = blocks[0];

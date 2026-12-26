@@ -249,15 +249,17 @@ pub fn plan_view<'a>(
     summaries: impl IntoIterator<Item = &'a VegetationSummary>,
     ground_y: impl Fn(f32, f32) -> Option<f32>,
 ) -> VegetationPlan {
-    let mut plan = plan_instances(eye, instances, ground_y, |_, _| {});
+    let placed = instances
+        .into_iter()
+        .filter_map(|p| Some((p, ground_y(p.position[0], p.position[1])?)));
+    let mut plan = plan_instances(eye, placed, |_, _| {});
     update_coverage(&mut plan, eye, summaries);
     plan
 }
 
 fn plan_instances<'a>(
     eye: Vec3,
-    instances: impl IntoIterator<Item = &'a PlantInstance>,
-    ground_y: impl Fn(f32, f32) -> Option<f32>,
+    instances: impl IntoIterator<Item = (&'a PlantInstance, f32)>,
     mut record: impl FnMut(Vec3, Option<VegetationLod>),
 ) -> VegetationPlan {
     let mut batches: BTreeMap<(VegetationBatchKey, i32, i32), Vec<PlantDrawInstance>> =
@@ -265,12 +267,9 @@ fn plan_instances<'a>(
     let mut proxy_cells: BTreeMap<(Species, i32, i32), (PlantDrawInstance, u16, f32, [f32; 3])> =
         BTreeMap::new();
 
-    for instance in instances {
+    for (instance, base_y) in instances {
         let x = instance.position[0];
         let z = instance.position[1];
-        let Some(base_y) = ground_y(x, z) else {
-            continue;
-        };
         let (min, max) = plant_bounds(instance, base_y);
         let center = (min + max) * 0.5;
         let distance = center.distance(eye);

@@ -38,6 +38,12 @@ pub const WEATHERED_LIMESTONE: BlockId = 26;
 pub const OBSIDIAN: BlockId = 27;
 pub const SOLID_MAGMA: BlockId = 28;
 pub const GLASS: BlockId = 29;
+pub const SHORT_GRASS: BlockId = 30;
+pub const LAVENDER: BlockId = 31;
+
+pub fn is_plant(id: BlockId) -> bool {
+    matches!(id, SHORT_GRASS | LAVENDER)
+}
 
 pub struct BlockInfo {
     /// sRGB base color for missing textures and map previews.
@@ -67,7 +73,7 @@ const fn solid(name: &'static str, color: [u8; 3]) -> BlockInfo {
     }
 }
 
-pub static INFO: [BlockInfo; 30] = [
+pub static INFO: [BlockInfo; 32] = [
     BlockInfo {
         is_opaque: false,
         blocks_sight: false,
@@ -129,6 +135,18 @@ pub static INFO: [BlockInfo; 30] = [
         light_attenuation: 0,
         ..solid("glass", [200, 224, 232])
     },
+    BlockInfo {
+        is_opaque: false,
+        blocks_sight: false,
+        light_attenuation: 0,
+        ..solid("short_grass", [90, 142, 59])
+    },
+    BlockInfo {
+        is_opaque: false,
+        blocks_sight: false,
+        light_attenuation: 0,
+        ..solid("lavender", [133, 86, 210])
+    },
 ];
 
 /// 查表。未知 ID 一律按石头处理，避免越界 panic。
@@ -160,10 +178,10 @@ pub fn names() -> impl Iterator<Item = &'static str> {
     INFO.iter().map(|b| b.name)
 }
 
-/// 需要参与外部材质名单配对的方块名（排除空气）。
+/// 需要参与外部材质名单配对的方块名（排除空气与实例绘制的草本）。
 pub fn material_names() -> impl Iterator<Item = &'static str> {
     INFO.iter()
         .enumerate()
-        .filter(|&(id, _)| !is_air(id as BlockId))
+        .filter(|&(id, _)| !is_air(id as BlockId) && !is_plant(id as BlockId))
         .map(|(_, b)| b.name)
 }

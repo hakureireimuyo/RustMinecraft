@@ -1,4 +1,4 @@
-//! 地表植被：同一密度场同时服务区域摘要与近景单株查询。
+//! 密度场提供首次生成候选和未知区域预览。已生成区块从体素派生单株。
 //!
 //! 处理 `SurfaceKind::Ground` 上的草地承载面；特征按世界坐标划分的
 //! 512×512 区域生成，或由测试夹具显式提供。所有随机量都从稳定键哈希派生，
@@ -635,6 +635,51 @@ pub struct PlantInstance {
     pub variant: u8,
     pub color: [f32; 3],
     pub wind_phase: f32,
+}
+
+impl PlantInstance {
+    pub(crate) fn from_voxel(
+        seed: u32,
+        pos: super::coords::ChunkPos,
+        plant: super::surface::PlantVoxel,
+    ) -> Self {
+        let (ox, oz) = pos.origin();
+        let x = ox + i32::from(plant.x);
+        let z = oz + i32::from(plant.z);
+        let (species, height) = match plant.id {
+            super::block::SHORT_GRASS => (Species::Grass, 0.43),
+            super::block::LAVENDER => (Species::Lavender, 0.52),
+            _ => unreachable!("expected plant voxel"),
+        };
+        let key = PlantKey {
+            version: VEGETATION_VERSION,
+            seed,
+            species,
+            surface: SurfaceKey {
+                top_y: plant.y,
+                ..SurfaceKey::ground()
+            },
+            cell_x: x,
+            cell_z: z,
+            slot: 0,
+        };
+        let stream = key.stable_id();
+        let scale = 0.8 + 0.4 * hash01(stream, PLANT_SCALE);
+        let tone = (hash01(stream, PLANT_TONE) - 0.5) * 0.12;
+        Self {
+            key,
+            feature: None,
+            position: [x as f32 + 0.5, z as f32 + 0.5],
+            height: height * scale,
+            yaw: hash01(stream, PLANT_YAW) * 2.0 * PI,
+            scale,
+            variant: (hash01(stream, PLANT_VARIANT) * 4.0) as u8,
+            color: super::block::info(plant.id)
+                .color
+                .map(|c| f32::from(c) / 255.0 + tone),
+            wind_phase: hash01(stream, PLANT_WIND) * 2.0 * PI,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

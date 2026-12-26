@@ -196,3 +196,51 @@ fn first_generation_commits_with_pending_edits_and_corruption_stops_publication(
     assert_eq!(ticks(&a), 0);
     Ok(())
 }
+
+#[test]
+fn plants_occupy_voxels_without_cube_faces_or_collision() -> Result<()> {
+    use crate::world::block::{LAVENDER, SHORT_GRASS};
+    let tmp = Temp::new();
+    let area = [Region::around_player([0, 0], 1)];
+    let mut a = open(&tmp, &area)?;
+    a.reconcile(&area, state(1.))?;
+    let pos = area[0].center;
+    let faces = |a: &ActiveWorld| {
+        mesher::build_mesh(&a.world, pos, false, [0; 3], 1)
+            .unwrap()
+            .faces
+    };
+    a.edit(&[([2, 15, 2], GRASS), ([3, 15, 2], GRASS)])?;
+    let ground_faces = faces(&a);
+    a.edit(&[([2, 16, 2], LAVENDER), ([3, 16, 2], SHORT_GRASS)])?;
+    assert_eq!(a.occupied(Vec3::new(2.5, 16., 2.5), 1.8), Some(false));
+    assert!(
+        !a.world
+            .ray_occluded([1., 16.5, 2.5], Vec3::new(5., 16.5, 2.5))
+    );
+    assert_eq!(faces(&a), ground_faces);
+    assert_eq!(a.block([2, 16, 2]), Some(LAVENDER));
+    a.edit(&[([2, 16, 2], STONE)])?;
+    assert_eq!(a.occupied(Vec3::new(2.5, 16., 2.5), 1.8), Some(true));
+    a.edit(&[([2, 16, 2], AIR)])?;
+    a.reconcile(&[], state(2.))?;
+    a.reconcile(&area, state(3.))?;
+    assert_eq!(a.block([2, 16, 2]), Some(AIR));
+    assert_eq!(a.block([3, 16, 2]), Some(SHORT_GRASS));
+    assert_eq!(
+        a.world
+            .chunk(pos)
+            .unwrap()
+            .surface()
+            .plants()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(faces(&a), ground_faces);
+    a.edit(&[([3, 15, 2], AIR)])?;
+    a.reconcile(&[], state(4.))?;
+    a.reconcile(&area, state(5.))?;
+    assert_eq!(a.block([3, 16, 2]), Some(AIR));
+    Ok(())
+}

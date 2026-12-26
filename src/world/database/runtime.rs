@@ -323,6 +323,48 @@ mod tests {
     }
 
     #[test]
+    fn removed_natural_plant_stays_removed_after_reopen() -> Result<()> {
+        use crate::world::terrain::Biome;
+        let dir = Temp::new();
+        let config = TerrainConfig::from_seed(42)
+            .with_height(1024)
+            .with_biome(Some(Biome::Steppe));
+        let open_world = || World::open_saved(&dir.0, config, MapKind::GenerationLod);
+        let (mut world, _) = open_world()?;
+        let pos = ChunkPos::new(-1, 0);
+        advance(&mut world, pos);
+        let plant = world.chunk(pos).unwrap().surface().plants().unwrap()[0];
+        let (ox, oz) = pos.origin();
+        let [x, y, z] = [
+            ox + i32::from(plant.x),
+            i32::from(plant.y),
+            oz + i32::from(plant.z),
+        ];
+        assert_eq!(world.block_at(x, y, z), plant.id);
+        assert!(block::is_plant(plant.id));
+        assert!(world.set_block([x, y, z], block::AIR)?);
+        drop(world);
+        let (mut world, _) = open_world()?;
+        advance(&mut world, pos);
+        assert_eq!(world.block_at(x, y, z), block::AIR);
+        assert!(
+            !world
+                .chunk(pos)
+                .unwrap()
+                .surface()
+                .plants()
+                .unwrap()
+                .contains(&plant)
+        );
+        assert!(world.set_block([x, y, z], block::LAVENDER)?);
+        drop(world);
+        let (mut world, _) = open_world()?;
+        advance(&mut world, pos);
+        assert_eq!(world.block_at(x, y, z), block::LAVENDER);
+        Ok(())
+    }
+
+    #[test]
     fn runtime_edit_depart_tile_reopen() -> Result<()> {
         let dir = Temp::new();
         let (mut world, time) = open(&dir.0)?;

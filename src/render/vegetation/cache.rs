@@ -85,16 +85,18 @@ impl VegetationPlanner {
             }
         }
         self.last = Some(state);
+        // None is outside the view. A pending page can already have voxel plants.
+        static PENDING: std::sync::LazyLock<Arc<[PlantInstance]>> =
+            std::sync::LazyLock::new(Arc::default);
         let mut inputs = BTreeMap::<Cell, Pages>::new();
         for (key, page) in world.vegetation().instance_pages() {
-            if page.is_empty() {
-                continue;
-            }
             let cell = (key.tile_x.div_euclid(PAGES), key.tile_z.div_euclid(PAGES));
             let index = key.tile_x.rem_euclid(PAGES) + PAGES * key.tile_z.rem_euclid(PAGES);
-            inputs.entry(cell).or_default()[index as usize] = Some(page.clone());
+            inputs.entry(cell).or_default()[index as usize] =
+                Some(page.unwrap_or(&PENDING).clone());
         }
-        let changed = self.refresh(
+        let changed = self.refresh_with_voxels(
+            Some(world),
             eye,
             inputs,
             |p| world.slot(p).is_some(),
@@ -108,8 +110,20 @@ impl VegetationPlanner {
         Some(changed)
     }
 
+    #[cfg(test)]
     fn refresh(
         &mut self,
+        eye: Vec3,
+        inputs: BTreeMap<Cell, Pages>,
+        loaded: impl Fn(ChunkPos) -> bool,
+        ground: impl Fn(f32, f32) -> Option<f32>,
+    ) -> bool {
+        self.refresh_with_voxels(None, eye, inputs, loaded, ground)
+    }
+
+    fn refresh_with_voxels(
+        &mut self,
+        world: Option<&World>,
         eye: Vec3,
         inputs: BTreeMap<Cell, Pages>,
         loaded: impl Fn(ChunkPos) -> bool,
@@ -119,15 +133,23 @@ impl VegetationPlanner {
         self.groups.retain(|cell, _| inputs.contains_key(cell));
         let mut changed = count != self.groups.len();
         for (cell, pages) in inputs {
-            let group = self.groups.entry(cell).or_default();
             // The publication log covers replacements, but unloading has no publication.
             let mut mask = 0u64;
             for z in 0..NZ {
                 for x in 0..NX {
+                    let page = x * PAGES / NX + PAGES * (z * PAGES / NZ);
+                    if pages[page as usize].is_none() {
+                        continue;
+                    }
                     let pos = ChunkPos::new(cell.0 * NX + x, cell.1 * NZ + z);
                     mask |= u64::from(loaded(pos)) << (z * NX + x);
                 }
             }
+            if mask == 0 {
+                changed |= self.groups.remove(&cell).is_some();
+                continue;
+            }
+            let group = self.groups.entry(cell).or_default();
             let same_pages = group.pages.iter().zip(&pages).all(|(a, b)| match (a, b) {
                 (Some(a), Some(b)) => Arc::ptr_eq(a, b),
                 (None, None) => true,
@@ -142,15 +164,44 @@ impl VegetationPlanner {
             group.centers.clear();
             group.eye = eye;
             group.margin = f32::INFINITY;
-            group.plan = plan_instances(
-                eye,
-                group.pages.iter().flatten().flat_map(|page| page.iter()),
-                &ground,
-                |center, lod| {
-                    group.margin = group.margin.min(margin(center.distance(eye)));
-                    group.centers.push((center, lod));
-                },
-            );
+            let mut voxels = Vec::new();
+            let mut known = 0u64;
+            if let Some(world) = world {
+                let seed = world.vegetation().identity().seed;
+                let mut bits = mask;
+                while bits != 0 {
+                    let bit = bits.trailing_zeros() as i32;
+                    bits &= bits - 1;
+                    let pos = ChunkPos::new(cell.0 * NX + bit % NX, cell.1 * NZ + bit / NX);
+                    if let Some(plants) = world.slot(pos).and_then(|s| s.surface().plants()) {
+                        known |= 1 << bit;
+                        voxels.extend(
+                            plants
+                                .iter()
+                                .map(|&p| PlantInstance::from_voxel(seed, pos, p)),
+                        );
+                    }
+                }
+            }
+            let candidates = group
+                .pages
+                .iter()
+                .flatten()
+                .flat_map(|page| page.iter())
+                .filter_map(|p| {
+                    let [x, z] = p.position;
+                    let pos = ChunkPos::from_block(x.floor() as i32, z.floor() as i32);
+                    let bit = pos.z.rem_euclid(NZ) * NX + pos.x.rem_euclid(NX);
+                    if known & (1 << bit) != 0 {
+                        return None;
+                    }
+                    Some((p, ground(x, z)?))
+                });
+            let placed = voxels.iter().map(|p| (p, f32::from(p.key.surface.top_y)));
+            group.plan = plan_instances(eye, candidates.chain(placed), |center, lod| {
+                group.margin = group.margin.min(margin(center.distance(eye)));
+                group.centers.push((center, lod));
+            });
             changed = true;
         }
         if changed {
@@ -196,6 +247,77 @@ mod tests {
             }
         }
         inputs
+    }
+
+    #[test]
+    fn voxel_plants_override_late_candidates_and_refresh_without_motion() {
+        use crate::world::{
+            MapKind, block,
+            terrain::{Biome, TerrainConfig},
+            vegetation::WorldXZ,
+        };
+        use std::time::{Duration, Instant};
+        let dir = std::env::temp_dir().join(format!("plant-render-{}", getrandom::u64().unwrap()));
+        let config = TerrainConfig::from_seed(42)
+            .with_height(1024)
+            .with_biome(Some(Biome::Steppe));
+        let (mut world, _) = World::open_saved(&dir, config, MapKind::GenerationLod).unwrap();
+        let pos = ChunkPos::new(-1, 0);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        world.stream(pos, 0, 0, 16, 16, deadline);
+        let plant = world.slot(pos).unwrap().surface().plants().unwrap()[0];
+        let point = [
+            i32::from(plant.x) - 16,
+            i32::from(plant.y),
+            i32::from(plant.z),
+        ];
+        let eye = Vec3::new(
+            point[0] as f32 + 0.5,
+            point[1] as f32,
+            point[2] as f32 + 0.5,
+        );
+        world
+            .vegetation_mut()
+            .set_view(WorldXZ::new(eye.x, eye.z), 0., 0.);
+        let mut cache = VegetationPlanner::default();
+        let at_point = |cache: &VegetationPlanner| {
+            cache
+                .plan
+                .batches
+                .iter()
+                .flat_map(|b| {
+                    b.instances.iter().filter_map(move |p| {
+                        (Vec3::from(p.position).floor().as_ivec3().to_array() == point)
+                            .then_some(b.key.species)
+                    })
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(cache.update(&world, eye), Some(true));
+        assert_eq!(at_point(&cache).len(), 1);
+        world.set_block(point, block::AIR).unwrap();
+        assert_eq!(cache.update(&world, eye), Some(true));
+        assert!(at_point(&cache).is_empty());
+        while world.vegetation().pending_count() > 0 {
+            assert!(Instant::now() < deadline);
+            world.vegetation_mut().advance(deadline);
+            std::thread::yield_now();
+        }
+        assert!(
+            world
+                .vegetation()
+                .published_instances()
+                .flat_map(|(_, page)| page)
+                .any(|p| { p.position.map(|v| v.floor() as i32) == [point[0], point[2]] })
+        );
+        cache.update(&world, eye);
+        assert!(at_point(&cache).is_empty());
+        world.set_block(point, block::LAVENDER).unwrap();
+        assert_eq!(cache.update(&world, eye), Some(true));
+        assert_eq!(at_point(&cache), [Species::Lavender]);
+        assert_eq!(cache.update(&world, eye), None);
+        drop(world);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

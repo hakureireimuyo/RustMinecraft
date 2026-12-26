@@ -20,9 +20,7 @@ use super::source::TerrainSource;
 use super::state::WorldState;
 use super::store::ChunkStore;
 use super::surface::SurfaceChunk;
-use super::{
-    Chunk, ChunkKind, ChunkPos, ChunkSlot, ColumnStep, GenerationTarget, StreamStats, World,
-};
+use super::{ChunkKind, ChunkPos, ChunkSlot, ColumnStep, GenerationTarget, StreamStats, World};
 
 /// 相机移动超过这么多区块才视为瞬移并重建需求集合。
 const TELEPORT_CHUNKS: i32 = 4;
@@ -165,7 +163,7 @@ impl ComputeJob {
                     {
                         return None;
                     }
-                    slot_for(surface, self.token.target, store.key().height())
+                    slot_for(surface, self.token.target, &self.terrain, pos)
                 })
                 .unwrap_or_else(|| match self.token.target {
                     GenerationTarget::Full => {
@@ -374,11 +372,14 @@ fn surface_satisfies(surface: &SurfaceChunk, target: GenerationTarget) -> bool {
     }
 }
 
-fn slot_for(surface: SurfaceChunk, target: GenerationTarget, height: usize) -> Option<ChunkSlot> {
+fn slot_for(
+    surface: SurfaceChunk,
+    target: GenerationTarget,
+    terrain: &TerrainSource,
+    pos: ChunkPos,
+) -> Option<ChunkSlot> {
     surface_satisfies(&surface, target).then(|| match target {
-        GenerationTarget::Full => {
-            ChunkSlot::Full(Box::new(Chunk::from_surface_ready(surface, height)))
-        }
+        GenerationTarget::Full => ChunkSlot::Full(Box::new(terrain.materialize(pos, surface))),
         GenerationTarget::Surface(_) => ChunkSlot::Surface(Box::new(surface)),
     })
 }
@@ -1151,7 +1152,9 @@ impl World {
                     Ok(Some(surface)) => {
                         if surface_satisfies(&surface, token.target) {
                             self.stream.cache_hits += 1;
-                            if let Some(slot) = slot_for(surface, token.target, self.height) {
+                            if let Some(slot) =
+                                slot_for(surface, token.target, &self.terrain, token.pos)
+                            {
                                 self.finish_task(token, slot, refined);
                                 return;
                             }
@@ -1480,7 +1483,7 @@ impl World {
                         self.surface_count -= 1;
                         self.memory_bytes = self.memory_bytes.saturating_sub(surface.byte_size());
                         cached_step = Some(surface.step());
-                        if let Some(slot) = slot_for(*surface, target, self.height) {
+                        if let Some(slot) = slot_for(*surface, target, &self.terrain, pos) {
                             ready.push((pos, slot));
                             continue;
                         }
@@ -1505,7 +1508,6 @@ impl World {
 
         let terrain = self.terrain.clone();
         let store = self.store.clone();
-        let height = self.height;
         let generated: Vec<_> = jobs
             .into_par_iter()
             .map(|job| {
@@ -1516,7 +1518,7 @@ impl World {
                     match store.load(job.pos) {
                         Ok(Some(surface)) => {
                             let step = surface.step();
-                            if let Some(slot) = slot_for(surface, job.target, height) {
+                            if let Some(slot) = slot_for(surface, job.target, &terrain, job.pos) {
                                 return (job.pos, slot, cached_step, true, CacheOutcome::Hit);
                             }
                             cached_step = Some(step);

@@ -13,7 +13,7 @@
 | 地形生成 | [生成库](mc-terrain.md)按地貌归集精细与简化规则，水域先塑形再填水 | 粗格点漏采与摘要层数仍限制远景覆盖。回归范围见[提交台账](../agent-changes.md) |
 | 天空与云层 | [增强天空](cloud-system.md)绘制二维远云。已移除停用的近景云和云影 | 按固定机位复核天气与光照。云类分布见[候选方向](future.md#天气与云系) |
 | 自然地形 | 六个群系独立调参，已新增干草原与独立 `dry_grass` 方块材质。已删除群系专用纹理调色。新增 `--biome` / `MC_BIOME` 单群系调试参数与存档版本 3 | 验证干草原的画面与边界。[设计与资料](biomes.md) · [两轮实测](../history/refactor/results/biome-results.md) · [早期地貌](../history/refactor/results/terrain-history.md) |
-| 植被 | 树木、草本和薰衣草共用 `plant_site`。树木生成体素与远景林地，草本和花田生成实例及摘要 | 已知近景草本面片轮廓明显，部分草坡侧面保留鲜绿色。连续移动体验待实机反馈 |
+| 植被 | 树木、草本和薰衣草共用 `plant_site`。树木、[草丛与薰衣草](section-persistence.md#草丛和薰衣草)均存为体素，草本沿用实例绘制 | 已知近景草本面片轮廓明显，部分草坡侧面保留鲜绿色。连续移动体验待实机反馈 |
 | 多尺度 LOD | 已完成 P1–P6，包含洞口漏采、树冠裁剪和往返飞行复测 | 补连续移动逐帧深度检查，比较驻留内存、GPU 页数和上传量。[过程与复测](../history/refactor/results/process-lod.md) · [R1 修复记录](../history/refactor/results/r1-repair-plan.md) |
 | 增强光影 | 背光、大气、曝光与屏幕空间接触遮蔽已接入 | 按[固定机位](enhanced-lighting.md)复核背光、大气、[远云](cloud-system.md)和曝光。坡面亮点待补薰衣草材质 |
 | 性能优化 | 时间预算、近景半径上限、共享页暂存上传、增量瓦片调度与延迟接缝 | 复测数据、回退方案与审查入口见[性能优化记录](../history/refactor/results/performance-optimization.md)；后续重点转向 GPU 主通道和自然地形远景生成成本 |

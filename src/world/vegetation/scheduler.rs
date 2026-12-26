@@ -539,6 +539,7 @@ impl VegetationScheduler {
             .copied()
             .filter(|key| !desired.contains(key))
             .collect();
+        let removed_pages = removed.iter().any(|k| matches!(k, TaskKey::Instances(_)));
         for key in removed {
             self.remove_demand(key);
         }
@@ -547,6 +548,7 @@ impl VegetationScheduler {
             .copied()
             .filter(|key| !self.demands.contains_key(key))
             .collect();
+        let added_pages = added.iter().any(|k| matches!(k, TaskKey::Instances(_)));
         for key in added {
             self.add_demand(key);
         }
@@ -559,7 +561,14 @@ impl VegetationScheduler {
         self.published_instances
             .retain(|key, _| desired.contains(&TaskKey::Instances(*key)));
 
-        if before != (self.published_summaries.len(), self.published_instances.len()) {
+        if added_pages
+            || removed_pages
+            || before
+                != (
+                    self.published_summaries.len(),
+                    self.published_instances.len(),
+                )
+        {
             self.draw_revision = next_draw_revision();
         }
         self.center = Some(center);
@@ -807,8 +816,14 @@ impl VegetationScheduler {
         self.published_summaries.iter()
     }
 
-    pub(crate) fn instance_pages(&self) -> impl Iterator<Item = (&InstanceKey, &Arc<[PlantInstance]>)> {
-        self.published_instances.iter()
+    // Known voxels can be drawn before any procedural fallback has finished.
+    pub(crate) fn instance_pages(
+        &self,
+    ) -> impl Iterator<Item = (&InstanceKey, Option<&Arc<[PlantInstance]>>)> {
+        self.demands.keys().filter_map(|task| match task {
+            TaskKey::Instances(key) => Some((key, self.published_instances.get(key))),
+            _ => None,
+        })
     }
 
     pub fn published_instances(&self) -> impl Iterator<Item = (&InstanceKey, &[PlantInstance])> {

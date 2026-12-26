@@ -1,4 +1,4 @@
-//! 逐列保存有序、不相交的实心区间；区间之间是洞穴或空岛下方的空气。
+//! 逐列保存有序、不相交的实心区间。非实心草本另存派生索引。
 //! 近景从这些区间填充方块，远景直接合并区间，不扫描整列体素。
 
 use std::mem::size_of;
@@ -172,12 +172,22 @@ impl ColumnStep {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlantVoxel {
+    pub x: u8,
+    pub z: u8,
+    pub y: u16,
+    pub id: BlockId,
+}
+
 #[derive(Clone)]
 pub struct SurfaceChunk {
     pub step: ColumnStep,
     offsets: Vec<u32>,
     spans: Vec<SolidSpan>,
     max_y: usize,
+    /// Derived from voxels. None denotes unexplored terrain, Some([]) a known empty page.
+    plants: Option<std::sync::Arc<[PlantVoxel]>>,
 }
 
 impl SurfaceChunk {
@@ -194,6 +204,7 @@ impl SurfaceChunk {
             offsets,
             spans: Vec::with_capacity(columns),
             max_y: 0,
+            plants: None,
         }
     }
 
@@ -231,7 +242,22 @@ impl SurfaceChunk {
         })
     }
 
+    pub fn set_plants(&mut self, mut plants: Vec<PlantVoxel>) {
+        plants.sort_unstable_by_key(|p| (p.z, p.x, p.y));
+        self.plants = Some(plants.into());
+    }
+
+    pub fn plants(&self) -> Option<&[PlantVoxel]> {
+        self.plants.as_deref()
+    }
+
     pub fn get(&self, x: usize, y: usize, z: usize) -> BlockId {
+        if let Some(plants) = self.plants()
+            && let Ok(i) = plants
+                .binary_search_by_key(&(z, x, y), |p| (p.z as usize, p.x as usize, p.y as usize))
+        {
+            return plants[i].id;
+        }
         self.column(x, z)
             .iter()
             .find(|span| (span.start as usize..span.end as usize).contains(&y))
@@ -259,6 +285,7 @@ impl SurfaceChunk {
 
     pub fn byte_size(&self) -> usize {
         self.offsets.capacity() * size_of::<u32>() + self.spans.capacity() * size_of::<SolidSpan>()
+            + self.plants.as_deref().map_or(0, size_of_val)
     }
 
     pub fn step(&self) -> ColumnStep {
@@ -268,6 +295,7 @@ impl SurfaceChunk {
     /// 区块缓存的记录格式：`u8` 步长 + 每列 `u16` 区间数 + 区间
     /// （`u16` 起点、`u16` 终点、`u8` 方块、`u8` 标志）。
     /// 只按列顺序写区间，不写偏移表：列数由步长唯一确定，读回时重新累计。
+    /// 预生成地形只保存实体列。正式区块的植株随体素段保存。
     pub fn write_record(&self) -> Vec<u8> {
         let columns = self.offsets.len().saturating_sub(1);
         let mut writer = Writer::new(4 + columns * 2 + self.spans.len() * 6);
@@ -311,7 +339,7 @@ impl SurfaceChunk {
                 if start < previous_end {
                     return Err("实心区间没有按 Y 升序排列或互相重叠".into());
                 }
-                if base as usize >= block::INFO.len() {
+                if base as usize >= block::INFO.len() || block::is_plant(base) {
                     return Err(format!("未知方块编号: {base}"));
                 }
                 let surface = Surface::from_u8(raw_surface)
