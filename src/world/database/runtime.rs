@@ -369,6 +369,86 @@ mod tests {
     }
 
     #[test]
+    fn special_shapes_survive_reload_and_mesh_with_fractional_vertices() -> Result<()> {
+        use crate::world::mesher::{YRange, build_loaded_mesh_range};
+        use glam::Vec3;
+        let dir = Temp::new();
+        let pos = ChunkPos::new(-1, 0);
+        let (mut world, _) = open(&dir.0)?;
+        advance(&mut world, pos);
+        let torch = block::StateId::from_key("torch[lit=true,mount=west]").unwrap();
+        world.set_state([-2, 496, 2], torch)?;
+        world.set_block([-3, 495, 2], block::STONE_SLAB)?;
+        world.set_block([-4, 495, 2], block::STONE)?;
+        drop(world);
+        let (mut world, _) = open(&dir.0)?;
+        advance(&mut world, pos);
+        assert_eq!(world.state_at(-2, 496, 2), Some(torch));
+        let pick = |y| world.pick(Vec3::new(-1., y, 2.5), Vec3::NEG_X).map(|h| h.0);
+        assert_eq!(pick(495.25), Some([-3, 495, 2]));
+        assert_eq!(pick(495.75), Some([-4, 495, 2]));
+        assert_eq!(pick(496.75), Some([-2, 496, 2]));
+        assert_eq!(pick(496.1), None);
+        assert_eq!(world.pick(Vec3::new(-10.5, 495.25, 2.5), Vec3::X), None);
+        assert_eq!(world.pick(Vec3::new(-1., 495.25, 2.5), Vec3::ZERO), None);
+        assert!(crate::player::occupied(
+            &world,
+            Vec3::new(-2.5, 495.49, 2.5),
+            1.8
+        ));
+        assert!(!crate::player::occupied(
+            &world,
+            Vec3::new(-2.5, 495.5, 2.5),
+            1.8
+        ));
+        assert!(!crate::player::occupied(
+            &world,
+            Vec3::new(-1.5, 496., 2.5),
+            1.8
+        ));
+        // Glide down onto the lower slab, then walk up the remaining half block.
+        let mut camera = crate::camera::Camera::new(Vec3::new(-2.5, 496., 2.5), 0., 0.);
+        let mut movement =
+            crate::player::Movement::Glide(crate::player::Elytra::open(&camera, Vec3::NEG_Y * 8.));
+        movement.advance(&mut camera, Vec3::ZERO, 8., false, 0.1, &world);
+        assert!(matches!(movement, crate::player::Movement::Walk(_)));
+        assert!((camera.position.y - (495.5 + 1.62)).abs() < 0.001);
+        movement.advance(&mut camera, Vec3::NEG_X, 8., false, 0.2, &world);
+        assert!((camera.position.y - (496. + 1.62)).abs() < 0.001);
+        for greedy in [false, true] {
+            let mesh = build_loaded_mesh_range(
+                &world,
+                pos,
+                greedy,
+                [-16, 0, 0],
+                1,
+                YRange::new(495, 497).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(mesh.holes, 0);
+            assert_eq!(mesh.section_counts[31], 18 * 6);
+            let special: Vec<_> = mesh
+                .vertices
+                .iter()
+                .filter(|v| v.pos[3] & 0x8000 != 0)
+                .collect();
+            assert_eq!(special.len(), (6 + 18) * 4);
+            let coord = |v: &crate::vertex::Vertex, i: usize| {
+                u32::from(v.pos[i]) * 16 + u32::from((v.pos[3] >> (4 * i)) & 15)
+            };
+            let head: Vec<_> = special
+                .iter()
+                .filter(|v| (v.packed >> 8) as u16 == block::GLOWSTONE)
+                .collect();
+            assert_eq!(head.len(), 24);
+            assert_eq!(head.iter().map(|v| coord(v, 0)).min(), Some(14 * 16 + 3));
+            assert_eq!(head.iter().map(|v| coord(v, 0)).max(), Some(14 * 16 + 7));
+            assert!(special.iter().any(|v| coord(v, 1) == 495 * 16 + 8));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn commanded_states_survive_reopen_without_changing_material() -> Result<()> {
         use crate::command::{Command, parse};
         let dir = Temp::new();

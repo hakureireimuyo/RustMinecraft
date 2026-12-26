@@ -24,10 +24,45 @@ pub(crate) fn occupancy_bounds(feet: Vec3, height: f32) -> (glam::IVec3, glam::I
 }
 
 pub(crate) fn occupied(world: &World, feet: Vec3, height: f32) -> bool {
+    collision_top(world, feet, height).is_some()
+}
+
+// Use the highest overlapping surface for downward contact, including half blocks.
+fn collision_top(world: &World, feet: Vec3, height: f32) -> Option<f32> {
     let (lo, hi) = occupancy_bounds(feet, height);
-    (lo.y..hi.y).any(|y| {
-        (lo.z..hi.z).any(|z| (lo.x..hi.x).any(|x| block::info(world.block_at(x, y, z)).collidable))
-    })
+    let mut top: Option<f32> = None;
+    for y in (lo.y..hi.y).rev() {
+        for z in lo.z..hi.z {
+            for x in lo.x..hi.x {
+                let shape = world
+                    .state_at(x, y, z)
+                    .map_or_else(
+                        || block::info(world.block_at(x, y, z)).model,
+                        |state| state.resolve().model,
+                    )
+                    .collision;
+                match shape {
+                    block::Shape::Empty => continue,
+                    block::Shape::FullCube => return Some(y as f32 + 1.),
+                    _ => {
+                        let local = feet - Vec3::new(x as f32, y as f32, z as f32);
+                        let min = (local - Vec3::new(HALF_WIDTH, 0., HALF_WIDTH)).to_array();
+                        let max = (local + Vec3::new(HALF_WIDTH, height, HALF_WIDTH)).to_array();
+                        for b in shape.boxes() {
+                            if b.overlaps(min, max) {
+                                let surface = y as f32 + b.max[1] as f32 / 16.;
+                                top = Some(top.unwrap_or(surface).max(surface));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if top.is_some() {
+            break;
+        }
+    }
+    top
 }
 
 pub enum Movement {
@@ -114,11 +149,8 @@ pub struct Walker {
 impl Walker {
     fn from_glide(camera: &mut Camera, world: &World, contact: Contact) -> Self {
         camera.pitch = 0.0;
-        let mut feet = camera.position - Vec3::Y * HALF_WIDTH;
+        let feet = camera.position - Vec3::Y * HALF_WIDTH;
         let grounded = contact == Contact::Ground;
-        if grounded {
-            feet.y = feet.y.floor();
-        }
         let walker = Self {
             feet,
             vertical: 0.0,
@@ -175,8 +207,21 @@ impl Walker {
         for _ in 0..steps {
             let height = self.height(world);
             for delta in [Vec3::X * horizontal.x * h, Vec3::Z * horizontal.z * h] {
-                if !occupied(world, self.feet + delta, height) {
-                    self.feet += delta;
+                let next = self.feet + delta;
+                if let Some(top) = collision_top(world, next, height) {
+                    // Check both ends of the lift so a low ceiling cannot be bypassed.
+                    let rise = top - self.feet.y;
+                    if self.grounded
+                        && !self.swimming
+                        && rise > 0.
+                        && rise <= 0.5
+                        && !occupied(world, self.feet.with_y(top), height)
+                        && !occupied(world, next.with_y(top), height)
+                    {
+                        self.feet = next.with_y(top);
+                    }
+                } else {
+                    self.feet = next;
                 }
             }
             if self.swimming {
@@ -193,10 +238,10 @@ impl Walker {
                 self.vertical = (self.vertical - 24.0 * h).max(-50.0);
             }
             let next = self.feet + Vec3::Y * self.vertical * h;
-            if occupied(world, next, height) {
+            if let Some(top) = collision_top(world, next, height) {
                 self.grounded = self.vertical < 0.0;
                 if self.grounded {
-                    self.feet.y = self.feet.y.floor();
+                    self.feet.y = top;
                 }
                 self.vertical = 0.0;
             } else {
@@ -317,8 +362,11 @@ impl Elytra {
             }
             let next_y = self.tick_position.y + step.y;
             let candidate = Vec3::new(self.tick_position.x, next_y, self.tick_position.z);
-            if occupied(world, candidate - Vec3::Y * HALF_WIDTH, 2.0 * HALF_WIDTH) {
+            if let Some(top) =
+                collision_top(world, candidate - Vec3::Y * HALF_WIDTH, 2.0 * HALF_WIDTH)
+            {
                 return Err(if step.y < 0.0 {
+                    self.tick_position.y = top + HALF_WIDTH;
                     Contact::Ground
                 } else {
                     Contact::Obstacle

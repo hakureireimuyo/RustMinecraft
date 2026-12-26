@@ -1,10 +1,12 @@
 //! Game-owned model properties. Texture packs supply surface appearance only.
+use super::{Part, Shape};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Geometry {
     Invisible,
     Cube,
     Fluid,
     PlantInstance,
+    Parts(&'static [Part]),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +40,8 @@ pub struct PointLight {
 #[derive(Debug)]
 pub struct Model {
     pub geometry: Geometry,
+    pub collision: Shape,
+    pub selection: Shape,
     pub alpha: AlphaMode,
     pub medium: Medium,
     pub lights: &'static [PointLight],
@@ -53,6 +57,14 @@ impl Model {
 const fn model(geometry: Geometry, alpha: AlphaMode, medium: Medium) -> Model {
     Model {
         geometry,
+        collision: match geometry {
+            Geometry::Cube => Shape::FullCube,
+            _ => Shape::Empty,
+        },
+        selection: match geometry {
+            Geometry::Invisible | Geometry::Fluid => Shape::Empty,
+            _ => Shape::FullCube,
+        },
         alpha,
         medium,
         lights: &[],

@@ -8,7 +8,7 @@
 //! 原来的顶点是「什么方便存什么」：
 //!
 //! ```text
-//! position: 3 × f32 = 12 B   ← 但坐标永远是整数！
+//! position: 3 × f32 = 12 B   ← 特殊模型还带格内偏移
 //! normal:   3 × f32 = 12 B   ← 但只有 6 种取值
 //! uv:       2 × f32 =  8 B   ← 但完全由 (面朝向, 世界坐标) 推出来
 //! ao:       1 × f32 =  4 B   ← 但只有 4 档
@@ -31,7 +31,7 @@
 //! uniform 传给 shader（`@group(2)`），着色器里 `world = local + origin`。
 //!
 //! 这顺带解决了一个老问题：当世界坐标涨到几十万时，f32 精度会崩（顶点抖动）。
-//! 现在顶点永远是 0..64 的小整数，精度恒定。
+//! 格内偏移单独编码，保持局部精度。
 
 use bytemuck::{Pod, Zeroable};
 
@@ -41,7 +41,7 @@ use bytemuck::{Pod, Zeroable};
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub struct Vertex {
-    /// 局部坐标（方块单位），第 4 个分量为远景草地顶面树冠覆盖率（0..=255）
+    /// 局部坐标（方块单位），第 4 个分量为树冠覆盖率（0..=255）或带高位标识的格内偏移
     pub pos: [u16; 4],
     /// 打包字段：
     /// - bit 0..3   : 面序号 0..5（+X,-X,+Y,-Y,+Z,-Z）
@@ -57,6 +57,12 @@ impl Vertex {
     pub const AO_SHIFT: u32 = 3;
     pub const BLOCK_SHIFT: u32 = 8;
     pub const AREA_SHIFT: u32 = 24;
+
+    // Terrain uses only 0..=255 for canopy. Parts use bit 15 and three 4-bit fractions.
+    pub fn set_fraction(&mut self, [x, y, z]: [u8; 3]) {
+        debug_assert!(x < 16 && y < 16 && z < 16);
+        self.pos[3] = 0x8000 | u16::from(x) | (u16::from(y) << 4) | (u16::from(z) << 8);
+    }
 
     pub fn new(local: [u16; 3], face: u32, ao_level: u8, block: u16, area: u8) -> Self {
         let packed = ((face & 0x7) << Self::FACE_SHIFT)

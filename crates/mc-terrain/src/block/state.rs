@@ -1,4 +1,4 @@
-use super::{AIR, BlockId, GLOWSTONE, INFO, Model, id_named, model};
+use super::{AIR, BlockId, GLOWSTONE, INFO, Model, TORCH, id_named, model, parts};
 
 /// Only registered states can enter a voxel. Numeric slots are process-local.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -13,11 +13,58 @@ pub struct BlockState {
 }
 
 // The first slot per definition is its default. Extra variants follow all defaults.
-const EXTRA: &[BlockState] = &[BlockState {
-    block: GLOWSTONE,
-    key: "glowstone[lit=false]",
-    model: &model::CUBE,
-}];
+const EXTRA: &[BlockState] = &[
+    BlockState {
+        block: GLOWSTONE,
+        key: "glowstone[lit=false]",
+        model: &model::CUBE,
+    },
+    BlockState {
+        block: TORCH,
+        key: "torch[lit=true,mount=north]",
+        model: &parts::NORTH,
+    },
+    BlockState {
+        block: TORCH,
+        key: "torch[lit=true,mount=east]",
+        model: &parts::EAST,
+    },
+    BlockState {
+        block: TORCH,
+        key: "torch[lit=true,mount=south]",
+        model: &parts::SOUTH,
+    },
+    BlockState {
+        block: TORCH,
+        key: "torch[lit=true,mount=west]",
+        model: &parts::WEST,
+    },
+    BlockState {
+        block: TORCH,
+        key: "torch[lit=false,mount=floor]",
+        model: &parts::COLD,
+    },
+    BlockState {
+        block: TORCH,
+        key: "torch[lit=false,mount=north]",
+        model: &parts::COLD_NORTH,
+    },
+    BlockState {
+        block: TORCH,
+        key: "torch[lit=false,mount=east]",
+        model: &parts::COLD_EAST,
+    },
+    BlockState {
+        block: TORCH,
+        key: "torch[lit=false,mount=south]",
+        model: &parts::COLD_SOUTH,
+    },
+    BlockState {
+        block: TORCH,
+        key: "torch[lit=false,mount=west]",
+        model: &parts::COLD_WEST,
+    },
+];
 
 impl StateId {
     pub const AIR: Self = Self(AIR);
@@ -46,6 +93,7 @@ impl StateId {
             model: INFO[i].model,
             key: match self.0 {
                 GLOWSTONE => "glowstone[lit=true]",
+                TORCH => "torch[lit=true,mount=floor]",
                 _ => INFO[i].name,
             },
         }

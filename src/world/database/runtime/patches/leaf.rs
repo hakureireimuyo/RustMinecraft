@@ -98,7 +98,20 @@ impl Leaf {
         let mut out = Vec::new();
         for rect in &self.rects {
             let start = out.len();
-            let mut spans = rect.column.iter().rev().peekable();
+            // Coarse height layers cannot represent a thin fixture or a half-height plane.
+            let mut spans = rect
+                .column
+                .iter()
+                .rev()
+                .filter(|s| s.base != block::TORCH)
+                .peekable();
+            let material = |id| {
+                if id == block::STONE_SLAB {
+                    block::STONE
+                } else {
+                    id
+                }
+            };
             // Walk down from the roof. Material changes inside a solid are not faces.
             while let Some(top) = spans.next() {
                 let mut bottom = top;
@@ -113,8 +126,8 @@ impl Leaf {
                     faces: Faces {
                         lo: bottom.start,
                         hi: top.end,
-                        top: top.material(top.end - 1),
-                        bottom: bottom.material(bottom.start),
+                        top: material(top.material(top.end - 1)),
+                        bottom: material(bottom.material(bottom.start)),
                     },
                 });
                 if out.len() - start == LAYERS {
@@ -235,6 +248,27 @@ impl Leaf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn distant_parts_preserve_backing_surface_without_growing_torches() -> Result<()> {
+        let mut page = SurfaceChunk::new();
+        let column = [block::STONE_SLAB, block::TORCH].map(|base| {
+            let start = u16::from(base == block::TORCH);
+            SolidSpan {
+                start,
+                end: start + 1,
+                base,
+                surface: Surface::Bare,
+            }
+        });
+        for _ in 0..N * N {
+            page.push_column(&column);
+        }
+        let leaf = Leaf::from_surface(&page)?;
+        assert_eq!(leaf.mesh()[0].planes(), (0, 1, block::STONE, block::STONE));
+        assert_eq!(leaf.sample(ColumnStep::Exact).column(0, 0), column);
+        Ok(())
+    }
 
     #[test]
     fn exact_columns_survive_mesh_layer_limits_and_material_boundaries() -> Result<()> {

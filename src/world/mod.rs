@@ -36,6 +36,7 @@ pub mod coords;
 pub mod mesher;
 mod occlusion;
 pub mod scene;
+mod selection;
 pub mod spec;
 pub mod state;
 mod store;

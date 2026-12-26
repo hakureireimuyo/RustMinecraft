@@ -37,7 +37,7 @@ pub(super) fn split_transparent(
                 }
                 write += 3;
             }
-            Geometry::Invisible | Geometry::PlantInstance => continue,
+            Geometry::Invisible | Geometry::PlantInstance | Geometry::Parts(_) => continue,
         }
     }
     indices.truncate(write);

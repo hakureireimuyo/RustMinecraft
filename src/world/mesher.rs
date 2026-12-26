@@ -124,7 +124,10 @@ impl QuadKey {
     }
 }
 
+mod parts;
+
 struct MeshBuilder {
+    special: Vec<([usize; 3], BlockId)>,
     data: MeshData,
     section_indices: Vec<Vec<u32>>,
     base: [i32; 3],
@@ -136,6 +139,7 @@ impl MeshBuilder {
     fn new(base: [i32; 3], greedy: bool, height: usize) -> Self {
         let sections = height.div_ceil(SECTION_HEIGHT);
         Self {
+            special: Vec::new(),
             data: MeshData {
                 vertices: Vec::with_capacity(1024),
                 indices: Vec::with_capacity(1536),
@@ -458,6 +462,7 @@ fn build_mesh_input<T: MeshInput + ?Sized>(
     } else {
         mesh_spans_range(&mut mesh, pos, surface, step, column, None, range);
     }
+    mesh.emit_parts(input.chunk(pos));
     Some(mesh.finish())
 }
 
@@ -515,6 +520,10 @@ fn lod_column<'a>(
     if step == 1
         || on_edge(wx)
         || on_edge(wz)
+        || matches!(
+            block::info(ground.base).model.geometry,
+            block::Geometry::Parts(_)
+        )
         || ground.start != 0
         || matches!(ground.base, block::JUNGLE_LOG | block::OAK_LEAVES)
     {
@@ -545,6 +554,7 @@ fn lod_column<'a>(
 pub(super) fn isolated_mesh(chunk: &Chunk, height: usize) -> MeshData {
     let mut builder = MeshBuilder::new([0; 3], true, height);
     mesh_spans(&mut builder, chunk.surface(), 1, |_, _| &[], None);
+    builder.emit_parts(Some(chunk));
     builder.finish()
 }
 
@@ -611,6 +621,17 @@ fn mesh_spans_range<'a>(
             for x in 0..GENERATION_PAGE_X {
                 let spans = column(x as i32, z as i32);
                 for (i, &span) in spans.iter().enumerate() {
+                    if matches!(
+                        block::info(span.base).model.geometry,
+                        block::Geometry::Parts(_)
+                    ) {
+                        if top {
+                            for y in span.start.max(range_lo)..span.end.min(range_hi) {
+                                mesh.special.push(([x, y as usize, z], span.base));
+                            }
+                        }
+                        continue;
+                    }
                     // Exact voxel columns can split adjacent solids at a material change.
                     let neighbor = if top {
                         spans.get(i + 1).filter(|next| next.start == span.end)
@@ -672,6 +693,12 @@ fn mesh_spans_range<'a>(
                     continue;
                 }
                 exposed_spans(here, there, |span, lo, hi| {
+                    if matches!(
+                        block::info(span.base).model.geometry,
+                        block::Geometry::Parts(_)
+                    ) {
+                        return;
+                    }
                     let (lo, hi) = if full_range {
                         (lo, hi)
                     } else {

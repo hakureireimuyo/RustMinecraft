@@ -95,8 +95,8 @@ impl Voxels {
         }
         self.dirty.insert(sy);
         // Removing support and its plant is one edit, even across a section boundary.
-        if block::info(previous.block()).collidable
-            && !block::info(id.block()).collidable
+        if previous.resolve().model.collision == block::Shape::FullCube
+            && id.resolve().model.collision != block::Shape::FullCube
             && (p[1] + 1) < (self.layers * SIDE) as i32
         {
             let above = [p[0], p[1] + 1, p[2]];

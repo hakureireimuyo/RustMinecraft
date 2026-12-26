@@ -6,6 +6,8 @@
 //! - 属性表可以像数据一样被后续系统读取（光照、碰撞、掉落物），
 //!   而 `match` 会把知识散落在各处。
 //!
+mod parts;
+pub use parts::{Bounds, Part, Shape};
 mod model;
 pub use model::{AlphaMode, Geometry, Medium, Model, PointLight};
 mod state;
@@ -45,6 +47,8 @@ pub const SOLID_MAGMA: BlockId = 28;
 pub const GLASS: BlockId = 29;
 pub const SHORT_GRASS: BlockId = 30;
 pub const LAVENDER: BlockId = 31;
+pub const STONE_SLAB: BlockId = 32;
+pub const TORCH: BlockId = 33;
 
 pub fn is_plant(id: BlockId) -> bool {
     matches!(id, SHORT_GRASS | LAVENDER)
@@ -54,10 +58,6 @@ pub struct BlockInfo {
     /// sRGB base color for missing textures and map previews.
     pub color: [u8; 3],
     pub name: &'static str,
-    /// 当前只有整格碰撞和无碰撞两种形状。
-    pub collidable: bool,
-    /// 普通玩家射线能否选中此格。
-    pub selectable: bool,
     /// 普通放置能否直接覆盖此格。管理员命令直接写入体素。
     pub replaceable: bool,
     pub model: &'static Model,
@@ -73,17 +73,13 @@ const fn solid(name: &'static str, color: [u8; 3]) -> BlockInfo {
         color,
         is_opaque: true,
         blocks_sight: true,
-        collidable: true,
-        selectable: true,
         replaceable: false,
         model: &model::CUBE,
     }
 }
 
-pub static INFO: [BlockInfo; 32] = [
+pub static INFO: [BlockInfo; 34] = [
     BlockInfo {
-        collidable: false,
-        selectable: false,
         replaceable: true,
         model: &model::AIR,
         is_opaque: false,
@@ -126,8 +122,6 @@ pub static INFO: [BlockInfo; 32] = [
     solid("ash", [130, 120, 115]),
     solid("granite", [137, 109, 104]),
     BlockInfo {
-        collidable: false,
-        selectable: false,
         replaceable: true,
         model: &model::WATER,
         is_opaque: false,
@@ -146,8 +140,6 @@ pub static INFO: [BlockInfo; 32] = [
         ..solid("glass", [200, 224, 232])
     },
     BlockInfo {
-        collidable: false,
-        selectable: true,
         replaceable: true,
         model: &model::PLANT,
         is_opaque: false,
@@ -155,13 +147,23 @@ pub static INFO: [BlockInfo; 32] = [
         ..solid("short_grass", [90, 142, 59])
     },
     BlockInfo {
-        collidable: false,
-        selectable: true,
         replaceable: true,
         model: &model::PLANT,
         is_opaque: false,
         blocks_sight: false,
         ..solid("lavender", [133, 86, 210])
+    },
+    BlockInfo {
+        model: &parts::SLAB,
+        is_opaque: false,
+        blocks_sight: false,
+        ..solid("stone_slab", [124, 124, 126])
+    },
+    BlockInfo {
+        model: &parts::TORCH,
+        is_opaque: false,
+        blocks_sight: false,
+        ..solid("torch", [228, 161, 76])
     },
 ];
 
@@ -200,7 +202,7 @@ pub fn material_names() -> impl Iterator<Item = &'static str> {
         .filter(|b| {
             !matches!(
                 b.model.geometry,
-                Geometry::Invisible | Geometry::PlantInstance
+                Geometry::Invisible | Geometry::PlantInstance | Geometry::Parts(_)
             )
         })
         .map(|b| b.name)
@@ -214,10 +216,15 @@ mod tests {
     fn interaction_rules_are_independent_of_face_occlusion() {
         for (id, b) in INFO.iter().enumerate() {
             let id = id as BlockId;
-            let passable = matches!(id, AIR | WATER | SHORT_GRASS | LAVENDER);
-            assert_eq!(b.collidable, !passable, "{}", b.name);
-            assert_eq!(b.selectable, !matches!(id, AIR | WATER), "{}", b.name);
-            assert_eq!(b.replaceable, passable, "{}", b.name);
+            let passable = matches!(id, AIR | WATER | SHORT_GRASS | LAVENDER | TORCH);
+            assert_eq!(b.model.collision != Shape::Empty, !passable, "{}", b.name);
+            assert_eq!(
+                b.model.selection != Shape::Empty,
+                !matches!(id, AIR | WATER),
+                "{}",
+                b.name
+            );
+            assert_eq!(b.replaceable, passable && id != TORCH, "{}", b.name);
             assert_eq!(is_translucent(id), matches!(id, GLASS | ICE | OAK_LEAVES));
         }
         for id in [GLASS, ICE, OAK_LEAVES] {
@@ -227,6 +234,6 @@ mod tests {
         assert_eq!(info(GLASS).model.alpha, AlphaMode::Blend);
         assert_eq!(info(WATER).model.geometry, Geometry::Fluid);
         assert_eq!(info(AIR).model.geometry, Geometry::Invisible);
-        assert!(info(u16::MAX).collidable && !info(u16::MAX).replaceable);
+        assert!(info(u16::MAX).model.collision == Shape::FullCube && !info(u16::MAX).replaceable);
     }
 }

@@ -4,11 +4,12 @@
 
 use crate::render::{DAY_CYCLE_SECONDS, time_at_elevation};
 
-pub const HELP: &str = "/TIME SET <DAY|NOON|SUNSET|NIGHT|MIDNIGHT|SUNRISE|SECONDS>\n/TIME ADD <SECONDS>\n/TIME FREEZE [ON|OFF]\n/TIME QUERY\n/SETBLOCK X Y Z BLOCK\n/SETBLOCK 0 100 0 GLOWSTONE[LIT=FALSE]";
+pub const HELP: &str = "/TIME SET <DAY|NOON|SUNSET|NIGHT|MIDNIGHT|SUNRISE|SECONDS>\n/TIME ADD <SECONDS>\n/TIME FREEZE [ON|OFF]\n/TIME QUERY\n/SETBLOCK X Y Z BLOCK\n/SETBLOCK 0 100 0 GLOWSTONE[LIT=FALSE]\n/INSPECT";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Command {
     Help,
+    Inspect,
     SetBlock([i32; 3], crate::world::block::StateId),
     TimeSet(f32),
     TimeAdd(f32),
@@ -23,6 +24,7 @@ pub fn parse(input: &str) -> Result<Command, String> {
         return Err("TYPE A COMMAND, FOR EXAMPLE /TIME SET DAY".into());
     };
     match name.to_ascii_lowercase().as_str() {
+        "inspect" if parts.len() == 1 => Ok(Command::Inspect),
         "help" => Ok(Command::Help),
         "time" => parse_time(&parts[1..]),
         "setblock" => {
@@ -96,6 +98,10 @@ mod tests {
 
     #[test]
     fn parses_absolute_block_edit() {
+        assert_eq!(parse("/inspect"), Ok(Command::Inspect));
+        assert!(parse("/inspect extra").is_err());
+        assert!(parse("/setblock 0 100 0 torch[lit=true,mount=east]").is_ok());
+        assert!(parse("/setblock 0 100 0 torch[lit=false,mount=ceiling]").is_err());
         assert_eq!(
             parse("/setblock -1 20 3 STONE"),
             Ok(Command::SetBlock(

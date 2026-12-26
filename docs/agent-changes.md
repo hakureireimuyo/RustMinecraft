@@ -6,6 +6,11 @@
 
 ## 2026-12-27
 
+### 台阶与火把接入部件建网、独立碰撞和射线选取
+
+- 下半格石台阶支持滑翔落地与步行跨级。火把有五种安装方向，每种支持点亮和熄灭，头部与显式点光源共享变换。`/inspect` 查询第一人称视线命中的状态。部件复用现有材质和 12 字节顶点，远景瓦片略去火把并将台阶近似为石材。
+- `cargo test --workspace --offline --locked` 通过 410 项，忽略 36 项。覆盖方向、开关、半格碰撞与选取、重载、分段建网和远景投影。软件 Vulkan 离屏回归 `saved_play_spawn_edit_move_reopen`、`tile_upload_rollback_and_recovery_across_camera_jumps` 通过，采用回退材质。`cargo check -p minecraft`、`cargo build -p minecraft`、`python3 tools/check_docs.py` 通过。未运行窗口程序。
+
 ### 模型分别声明几何、透明方式、光学介质和局部光源
 
 - 地形分批和材质名单读取模型，保留原有通道。移除方块定义上的发光与衰减等级。独立光场按状态解析模型，验证萤石开关后邻格亮度为 14、0、14。实时局部照明尚未接入。

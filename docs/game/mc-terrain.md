@@ -27,7 +27,7 @@ minecraft 游戏（渲染、瓦片 LOD、流式加载、缓存）
 
 完整体素保存[注册状态](../../crates/mc-terrain/src/block/state.rs)。`World::state_at` 只读取已物化体素或已知空层，预览、未加载和越界返回 `None`。`block_at`、地表列、植被和材质继续使用 `BlockId`。萤石的两种状态共用材质，只有完整段保存开关。详见[方块架构](block-architecture.md)。
 
-[方块表](../../crates/mc-terrain/src/block.rs)按 `BlockId` 查询。`collidable` 表示整格碰撞，行走和滑翔共享[玩家占用检测](../../src/player.rs)。`selectable` 与 `replaceable` 分别声明能否选中、普通放置能否直接覆盖。鼠标选取和放置还没有接入，`/setblock` 仍可直接写入活动区体素。
+[方块表](../../crates/mc-terrain/src/block.rs)按 `BlockId` 查询。模型分别提供碰撞和选取形状。行走和滑翔共享[玩家占用检测](../../src/player.rs)，`/inspect` 使用选取形状。`replaceable` 声明普通放置能否直接覆盖。鼠标放置还没有接入，`/setblock` 仍可直接写入活动区体素。
 
 | 方块 | 碰撞 | 选取 | 可替换 | 阻断视线 | 绘制 |
 | --- | --- | --- | --- | --- | --- |
@@ -37,6 +37,8 @@ minecraft 游戏（渲染、瓦片 LOD、流式加载、缓存）
 | 草丛、薰衣草 | 无 | 是 | 是 | 否 | 植被实例 |
 | 水 | 无 | 否 | 是 | 否 | 水面通道 |
 | 空气 | 无 | 否 | 是 | 否 | 不绘制 |
+| 石台阶 | 下半格 | 下半格 | 否 | 否 | 石材箱体 |
+| 火把 | 无 | 组合箱 | 否 | 否 | 柄、头部和可选墙架 |
 
 `is_opaque` 控制相邻面遮挡，`blocks_sight` 供保守的视线剔除使用，光照衰减另行配置。[渲染分批](../../src/render/mesh.rs)按默认模型的 `Geometry` 和 `AlphaMode` 选择通道，树叶与玻璃、冰共用现有透明通道。树叶纹理可以局部遮挡画面，剔除时仍允许视线穿过。
 

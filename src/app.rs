@@ -914,6 +914,15 @@ impl App {
             Command::TimeSet(_) | Command::TimeAdd(_) | Command::TimeFreeze(_)
         );
         let status = match command {
+            Command::Inspect => {
+                let eye = &self.camera;
+                self.world.pick(eye.position, eye.forward()).map_or_else(
+                    || "NO BLOCK IN REACH".into(),
+                    |([x, y, z], state)| {
+                        format!("{x} {y} {z} {}", state.resolve().key.to_ascii_uppercase())
+                    },
+                )
+            }
             Command::Help => crate::command::HELP.into(),
             Command::SetBlock(point, id) => match self.world.set_state(point, id) {
                 Ok(true) => "BLOCK SAVED".into(),

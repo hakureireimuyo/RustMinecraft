@@ -131,10 +131,23 @@ fn saved_play_spawn_edit_move_reopen() -> Result<(), Box<dyn std::error::Error>>
                 block::GLOWSTONE
             );
             assert_eq!(Some(before), expected_pixel);
+            assert_eq!(
+                world
+                    .state_at(-1, point[1], point[2])
+                    .unwrap()
+                    .resolve()
+                    .key,
+                "torch[lit=true,mount=east]"
+            );
             break;
         }
         assert_eq!(world.block_at(0, point[1], 206), block::AIR);
         assert!(world.set_block(point, block::GLOWSTONE)?);
+        assert!(world.set_block([1, point[1], point[2]], block::STONE_SLAB)?);
+        assert!(world.set_state(
+            [-1, point[1], point[2]],
+            block::StateId::from_key("torch[lit=true,mount=east]").unwrap()
+        )?);
         // Stop at the edited block, fly past the full-resolution radius and return.
         for x in [0., 384., 0.] {
             camera.position.x = x + 0.5;
