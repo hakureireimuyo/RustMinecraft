@@ -4,7 +4,7 @@ use std::io::Read;
 use std::process::{Child, Command, Stdio};
 
 type Triangle = [Point; 3];
-fn terrain() -> BTreeMap<(i32, i32), Vec<Triangle>> {
+pub(super) fn world() -> World {
     let mut world = World::new(20261205);
     world.stream(
         ChunkPos::new(-2, 3),
@@ -14,12 +14,20 @@ fn terrain() -> BTreeMap<(i32, i32), Vec<Triangle>> {
         0,
         Instant::now() + Duration::from_secs(30),
     );
+    world
+}
+
+pub(super) fn terrain(world: &World, x: i32, z: i32, greedy: bool) -> MeshData {
+    let pos = ChunkPos::new(x - 4, z + 1);
+    assert!(world.has_neighbors(pos));
+    build_mesh(world, pos, greedy, [-64, 0, 16], 1).unwrap()
+}
+
+fn chunks(build: impl Fn(i32, i32) -> MeshData) -> BTreeMap<(i32, i32), Vec<Triangle>> {
     let mut chunks = BTreeMap::new();
     for x in 0..4 {
         for z in 0..4 {
-            let pos = ChunkPos::new(x - 4, z + 1);
-            assert!(world.has_neighbors(pos));
-            let m = build_mesh(&world, pos, true, [-64, 0, 16], 1).unwrap();
+            let m = build(x, z);
             let faces: Vec<Triangle> = m
                 .indices
                 .chunks_exact(3)
@@ -81,14 +89,14 @@ fn simplify(input: &[Triangle], level: u8, helper: &mut Child) -> Vec<Triangle> 
         .collect()
 }
 
-pub(super) fn generate() -> Vec<(Key, Mesh)> {
+pub(super) fn generate(build: impl Fn(i32, i32) -> MeshData) -> Vec<(Key, Mesh)> {
     let mut helper = Command::new("python3")
         .arg("tools/lod_simplify.py")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    let mut chunks = terrain();
+    let mut chunks = chunks(build);
     let mut samples = vec![];
     for level in 2..=4 {
         let side = 16 << (level - 2);

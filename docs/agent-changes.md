@@ -6,6 +6,11 @@
 
 ## 2026-12-26
 
+### 验证逐级网格材质传递与细线丢失
+
+- [材质传递实验](game/lod-storage.md#逐级传递真实材质)复用三级简化网格，对比重心、七点投票与固定几何下的错配下限，验证交叉细线逐级过滤后的底色和压缩成本。仅改测试与文档。
+- `cargo test -p minecraft lod_storage -- --include-ignored --nocapture` 通过 6 项。`cargo test --workspace --offline --locked -j 3` 通过 327 项，忽略 25 项。`python3 tools/check_docs.py` 检查链接。
+
 ### 实测多级 LOD 网格编码与 SQLite 缓存成本
 
 - [存储实验](game/lod-storage.md#网格编码与数据库占用)对比三级真实地形网格的两种编码、两档压缩、两种合成材质输入和 SQLite 表布局及页大小。增加损坏记录和重开回归。仅使用临时数据库，未改游戏运行时或存档。

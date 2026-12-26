@@ -3,6 +3,7 @@ use db::Key;
 use rusqlite::Connection;
 use std::collections::BTreeMap;
 mod source;
+mod transfer;
 
 fn median_us(mut work: impl FnMut()) -> f64 {
     work();
@@ -74,7 +75,8 @@ fn database(
 #[test]
 #[ignore = "requires Python 3 and libmeshoptimizer.so.2d (0.20)"]
 fn lod_storage_benchmark() {
-    let mut rows = source::generate();
+    let world = source::world();
+    let mut rows = source::generate(|x, z| source::terrain(&world, x, z, true));
     for mixed in [false, true] {
         if mixed {
             for (_, mesh) in &mut rows {
