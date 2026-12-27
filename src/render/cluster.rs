@@ -176,6 +176,7 @@ pub(super) struct ClusterMesh {
     /// 相对聚簇原点的包围盒；渲染时再减去相机整数锚点，避免大坐标 f32 抖动。
     pub(super) min_local: Vec3,
     pub(super) max_local: Vec3,
+    vertex_count: u32,
     quads: u32,
     faces: u32,
     /// 鏋勫缓鏃剁敤鐨?LOD 姝ラ暱锛堢浉鏈虹Щ鍔ㄥ悗鍙兘杩囨湡锛?
@@ -213,9 +214,15 @@ fn section_bounds(vertices: &[Vertex], indices: &[u32], origin: [i32; 3]) -> hiz
     let (mut lo, mut hi) = ([u16::MAX; 3], [0u16; 3]);
     for &i in indices {
         let p = vertices[i as usize].pos;
+        // Mesh corner positions are fetched on the GPU. Bound them by their owning cell.
+        let upper = match p[3] & 0xc000 {
+            0xc000 => [1; 3],
+            0x8000 => std::array::from_fn(|axis| u16::from(p[3] >> (axis * 4) & 15 != 0)),
+            _ => [0; 3],
+        };
         for axis in 0..3 {
             lo[axis] = lo[axis].min(p[axis]);
-            hi[axis] = hi[axis].max(p[axis]);
+            hi[axis] = hi[axis].max(p[axis] + upper[axis]);
         }
     }
     [lo, hi].map(|p| std::array::from_fn(|i| origin[i] + i32::from(p[i])))
@@ -361,13 +368,12 @@ impl Renderer {
         let mut t = GeometryTotals::default();
         for cluster in self.clusters.values().flatten() {
             t.quads += cluster.quads as u64;
+            t.vertices += u64::from(cluster.vertex_count);
+            t.indices += u64::from(cluster.mesh.index_count);
             t.faces += cluster.faces as u64;
             t.holes += cluster.holes as u64;
             t.step_count(cluster.step);
         }
-        // 璐績鍚堝苟鍚庢瘡涓洓杈瑰舰鍥哄畾 4 椤剁偣 / 6 绱㈠紩銆?
-        t.vertices = t.quads * 4;
-        t.indices = t.quads * 6;
         t.clusters = self.clusters.len();
         t
     }
@@ -698,6 +704,7 @@ impl Renderer {
                 origin,
                 min_local: p.min_local,
                 max_local: p.max_local,
+                vertex_count: p.vertices.len() as u32,
                 quads: p.quads,
                 faces: p.faces,
                 step: p.step,
@@ -711,6 +718,15 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn section_bounds_include_gpu_offsets_for_isolated_parts() {
+        let mut slab = Vertex::new([2, 3, 4], 2, 4, 1, 1);
+        slab.set_fraction([0, 8, 0], false);
+        let mesh = Vertex::model_corner([2, 3, 4], 1, 0, false);
+        assert_eq!(section_bounds(&[slab], &[0], [0; 3]), [[2, 3, 4], [2, 4, 4]]);
+        assert_eq!(section_bounds(&[mesh], &[0], [-4, 0, 0]), [[-2, 3, 4], [-1, 4, 5]]);
+    }
 
     #[test]
     fn mesh_candidates_sleep_until_neighbor_publication_and_retry_on_budget_pressure() {

@@ -1,6 +1,7 @@
 //! One material library shared by every terrain source and render mode.
 pub mod gpu;
 pub mod mipmap;
+mod model_vertices;
 pub mod roster;
 pub(crate) mod schema;
 mod source;
@@ -127,6 +128,7 @@ impl MaterialLibrary {
             contents: bytemuck::cast_slice(&self.faces),
             usage: wgpu::BufferUsages::STORAGE,
         });
+        let models = model_vertices::buffer(device, self.faces.len());
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("block-materials"),
             layout,
@@ -154,6 +156,10 @@ impl MaterialLibrary {
                 wgpu::BindGroupEntry {
                     binding: 5,
                     resource: wgpu::BindingResource::Sampler(&linear_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: models.as_entire_binding(),
                 },
             ],
         })

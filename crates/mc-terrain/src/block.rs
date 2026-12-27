@@ -6,6 +6,10 @@
 //! - 属性表可以像数据一样被后续系统读取（光照、碰撞、掉落物），
 //!   而 `match` 会把知识散落在各处。
 //!
+mod catalog;
+pub use catalog::{
+    MAX_MODEL_BYTES, MeshLibrary, MeshTriangle, install_models, mesh_library, validate_models,
+};
 mod parts;
 pub use parts::{Bounds, Part, Shape};
 mod model;
@@ -74,133 +78,82 @@ pub struct BlockInfo {
     pub blocks_sight: bool,
 }
 
-const fn solid(name: &'static str, color: [u8; 3]) -> BlockInfo {
-    BlockInfo {
-        name,
-        color,
-        is_opaque: true,
-        blocks_sight: true,
-        replaceable: false,
-        model: &model::CUBE,
-    }
+pub struct Definition {
+    pub name: &'static str,
+    pub color: [u8; 3],
 }
 
-pub static INFO: [BlockInfo; 37] = [
-    BlockInfo {
-        replaceable: true,
-        model: &model::AIR,
-        is_opaque: false,
-        blocks_sight: false,
-        ..solid("air", [128, 128, 128])
-    },
-    solid("stone", [124, 124, 126]),
-    solid("dirt", [111, 82, 60]),
-    solid("grass", [70, 115, 55]),
-    solid("jungle_log", [121, 87, 54]),
-    BlockInfo {
-        is_opaque: false,
-        blocks_sight: false,
-        model: &model::LEAVES,
-        ..solid("oak_leaves", [46, 106, 38])
-    },
-    BlockInfo {
-        model: &model::LIT_GLOWSTONE,
-        ..solid("glowstone", [228, 191, 118])
-    },
-    solid("sand", [181, 160, 124]),
-    solid("basalt", [66, 66, 71]),
-    solid("snow", [221, 223, 230]),
-    BlockInfo {
-        is_opaque: false,
-        blocks_sight: false,
-        model: &model::ICE,
-        ..solid("ice", [149, 188, 206])
-    },
-    solid("dry_grass", [162, 152, 93]),
-    solid("limestone", [196, 193, 170]),
-    solid("sandstone", [198, 158, 104]),
-    solid("red_sand", [195, 102, 63]),
-    solid("terracotta", [153, 72, 50]),
-    solid("ochre", [213, 138, 72]),
-    solid("gravel", [131, 124, 112]),
-    solid("mud", [91, 70, 54]),
-    solid("clay", [153, 118, 104]),
-    solid("moss", [86, 115, 53]),
-    solid("ash", [130, 120, 115]),
-    solid("granite", [137, 109, 104]),
-    BlockInfo {
-        replaceable: true,
-        model: &model::WATER,
-        is_opaque: false,
-        blocks_sight: false,
-        ..solid("water", [36, 135, 178])
-    },
-    solid("sandy_soil", [168, 136, 85]),
-    solid("prairie_grass", [128, 148, 70]),
-    solid("weathered_limestone", [159, 148, 124]),
-    solid("obsidian", [39, 30, 56]),
-    solid("solid_magma", [171, 61, 26]),
-    BlockInfo {
-        is_opaque: false,
-        blocks_sight: false,
-        model: &model::GLASS,
-        ..solid("glass", [200, 224, 232])
-    },
-    BlockInfo {
-        replaceable: true,
-        model: &model::PLANT,
-        is_opaque: false,
-        blocks_sight: false,
-        ..solid("short_grass", [90, 142, 59])
-    },
-    BlockInfo {
-        replaceable: true,
-        model: &model::PLANT,
-        is_opaque: false,
-        blocks_sight: false,
-        ..solid("lavender", [133, 86, 210])
-    },
-    BlockInfo {
-        model: &parts::SLAB,
-        is_opaque: false,
-        blocks_sight: false,
-        ..solid("stone_slab", [124, 124, 126])
-    },
-    BlockInfo {
-        model: &parts::TORCH,
-        is_opaque: false,
-        blocks_sight: false,
-        ..solid("torch", [228, 161, 76])
-    },
-    BlockInfo {
-        is_opaque: false,
-        blocks_sight: false,
-        model: &model::glass(GlassTint::Red),
-        ..solid("red_stained_glass", [225, 64, 50])
-    },
-    BlockInfo {
-        is_opaque: false,
-        blocks_sight: false,
-        model: &model::glass(GlassTint::Green),
-        ..solid("green_stained_glass", [65, 211, 95])
-    },
-    BlockInfo {
-        is_opaque: false,
-        blocks_sight: false,
-        model: &model::glass(GlassTint::Blue),
-        ..solid("blue_stained_glass", [55, 130, 241])
-    },
+const fn definition(name: &'static str, color: [u8; 3]) -> Definition {
+    Definition { name, color }
+}
+
+pub static INFO: [Definition; 37] = [
+    definition("air", [128, 128, 128]),
+    definition("stone", [124, 124, 126]),
+    definition("dirt", [111, 82, 60]),
+    definition("grass", [70, 115, 55]),
+    definition("jungle_log", [121, 87, 54]),
+    definition("oak_leaves", [46, 106, 38]),
+    definition("glowstone", [228, 191, 118]),
+    definition("sand", [181, 160, 124]),
+    definition("basalt", [66, 66, 71]),
+    definition("snow", [221, 223, 230]),
+    definition("ice", [149, 188, 206]),
+    definition("dry_grass", [162, 152, 93]),
+    definition("limestone", [196, 193, 170]),
+    definition("sandstone", [198, 158, 104]),
+    definition("red_sand", [195, 102, 63]),
+    definition("terracotta", [153, 72, 50]),
+    definition("ochre", [213, 138, 72]),
+    definition("gravel", [131, 124, 112]),
+    definition("mud", [91, 70, 54]),
+    definition("clay", [153, 118, 104]),
+    definition("moss", [86, 115, 53]),
+    definition("ash", [130, 120, 115]),
+    definition("granite", [137, 109, 104]),
+    definition("water", [36, 135, 178]),
+    definition("sandy_soil", [168, 136, 85]),
+    definition("prairie_grass", [128, 148, 70]),
+    definition("weathered_limestone", [159, 148, 124]),
+    definition("obsidian", [39, 30, 56]),
+    definition("solid_magma", [171, 61, 26]),
+    definition("glass", [200, 224, 232]),
+    definition("short_grass", [90, 142, 59]),
+    definition("lavender", [133, 86, 210]),
+    definition("stone_slab", [124, 124, 126]),
+    definition("torch", [228, 161, 76]),
+    definition("red_stained_glass", [225, 64, 50]),
+    definition("green_stained_glass", [65, 211, 95]),
+    definition("blue_stained_glass", [55, 130, 241]),
 ];
 
 /// 查表。未知 ID 一律按石头处理，避免越界 panic。
 pub fn info(id: BlockId) -> &'static BlockInfo {
-    INFO.get(id as usize).unwrap_or(&INFO[STONE as usize])
+    static TABLE: std::sync::OnceLock<[BlockInfo; INFO.len()]> = std::sync::OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        std::array::from_fn(|i| {
+            let id = i as BlockId;
+            let model = StateId::default_for(id).unwrap().resolve().model;
+            let opaque = model.geometry == Geometry::Cube && model.alpha == AlphaMode::Opaque;
+            BlockInfo {
+                name: INFO[i].name,
+                color: INFO[i].color,
+                replaceable: matches!(id, AIR | WATER) || is_plant(id),
+                model,
+                is_opaque: opaque,
+                blocks_sight: opaque,
+            }
+        })
+    });
+    table.get(id as usize).unwrap_or(&table[STONE as usize])
 }
 
 /// Material authors may supply opacity for both cutout and blended cubes.
 pub fn accepts_opacity(id: BlockId) -> bool {
-    let model = info(id).model;
-    model.geometry == Geometry::Cube && model.alpha != AlphaMode::Opaque
+    matches!(
+        id,
+        OAK_LEAVES | ICE | GLASS | RED_STAINED_GLASS | GREEN_STAINED_GLASS | BLUE_STAINED_GLASS
+    )
 }
 
 pub fn is_grass(id: BlockId) -> bool {
@@ -225,14 +178,9 @@ pub fn names() -> impl Iterator<Item = &'static str> {
 
 /// 需要参与外部材质名单配对的方块名（排除空气与实例绘制的草本）。
 pub fn material_names() -> impl Iterator<Item = &'static str> {
-    INFO.iter()
-        .filter(|b| {
-            !matches!(
-                b.model.geometry,
-                Geometry::Invisible | Geometry::PlantInstance | Geometry::Parts(_)
-            )
-        })
-        .map(|b| b.name)
+    names()
+        .enumerate()
+        .filter_map(|(i, name)| (i != usize::from(AIR) && !is_plant(i as BlockId)).then_some(name))
 }
 
 #[cfg(test)]
@@ -241,12 +189,13 @@ mod tests {
 
     #[test]
     fn interaction_rules_are_independent_of_face_occlusion() {
-        for (id, b) in INFO.iter().enumerate() {
+        for id in 0..INFO.len() {
             let id = id as BlockId;
+            let b = info(id);
             let passable = matches!(id, AIR | WATER | SHORT_GRASS | LAVENDER | TORCH);
             assert_eq!(b.model.collision != Shape::Empty, !passable, "{}", b.name);
             assert_eq!(
-                b.model.selection != Shape::Empty,
+                b.model.selection() != &Shape::Empty,
                 !matches!(id, AIR | WATER),
                 "{}",
                 b.name

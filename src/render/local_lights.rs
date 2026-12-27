@@ -92,7 +92,7 @@ impl LocalLights {
                             .map_or_else(|| block::info(span.base).model, |s| s.resolve().model);
                         let base =
                             IVec3::new(p.x * SIDE + x as i32, y, p.z * SIDE + z as i32) - origin;
-                        for light in model.lights {
+                        for light in &model.lights {
                             let position = base.as_vec3() + Vec3::from_array(light.position);
                             let energy = Vec3::from_array(light.linear_rgb) * light.intensity;
                             lights.push(Light {

@@ -25,7 +25,7 @@ fn mounted(item: StateId, normal: IVec3) -> Option<StateId> {
         IVec3::NEG_Z => "south",
         _ => return None,
     };
-    let lit = !item.resolve().model.lights.is_empty();
+    let lit = item.is_lit();
     StateId::from_key(&format!("torch[lit={lit},mount={mount}]"))
 }
 
@@ -145,7 +145,7 @@ impl Inventory {
         {
             return Ok(false);
         }
-        if player.overlaps(world, eye, cell, state.resolve().model.collision) {
+        if player.overlaps(world, eye, cell, &state.resolve().model.collision) {
             return Ok(false);
         }
         world.set_state(cell.to_array(), state)

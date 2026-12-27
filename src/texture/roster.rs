@@ -1,7 +1,6 @@
 //! 游戏资源库（`materials.sqlite`）中的方块名单增量维护。
 //!
-//! 游戏只负责将已注册的非空气方块 ID 增量插入 `block_roster` 表（`INSERT OR IGNORE`），
-//! 绝不删除或覆盖库内已有的方块行、面材质配对以及 Blender 导出的材质二进制数据。
+//! 材质槽增量维护，模型状态名单是游戏注册表的完整快照。模型资产独立发布。
 
 use super::schema;
 use rusqlite::{Connection, params};
@@ -47,6 +46,25 @@ pub fn sync(path: &Path, registered_ids: &[&str]) -> Result<RosterReport, String
     let tx = conn
         .transaction()
         .map_err(|err| format!("{}: 开启事务失败: {err}", path.display()))?;
+
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS model_roster (
+        state_key TEXT PRIMARY KEY, block_id TEXT NOT NULL, mode TEXT NOT NULL
+    ); DELETE FROM model_roster;",
+    )
+    .map_err(|e| format!("{}: 无法刷新模型名单: {e}", path.display()))?;
+    use crate::world::block::{self, StateId};
+    for state in StateId::all().filter(|s| *s != StateId::AIR) {
+        tx.execute(
+            "INSERT INTO model_roster (state_key, block_id, mode) VALUES (?1, ?2, ?3)",
+            params![
+                state.key(),
+                block::INFO[state.block() as usize].name,
+                state.model_mode()
+            ],
+        )
+        .map_err(|e| format!("{}: 写入模型状态 {} 失败: {e}", path.display(), state.key()))?;
+    }
 
     let mut seen = HashSet::new();
     let mut preserved_unknown = Vec::new();
@@ -160,11 +178,33 @@ mod tests {
         assert_eq!(first.added.len(), blocks.len());
         assert_eq!(first.bound, 0);
         assert!(first.preserved_unknown.is_empty());
+        let conn = Connection::open(&path).unwrap();
+        conn.execute(
+            "INSERT INTO model_roster VALUES ('stale', 'stale', 'parts')",
+            [],
+        )
+        .unwrap();
 
         let second = sync(&path, &blocks).unwrap();
         assert!(!second.created);
         assert_eq!(second.total, blocks.len());
         assert!(second.added.is_empty());
+        use crate::world::block::StateId;
+        let count: usize = conn
+            .query_row("SELECT COUNT(*) FROM model_roster", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, StateId::COUNT - 1);
+        for state in StateId::all().filter(|s| *s != StateId::AIR) {
+            let mode: String = conn
+                .query_row(
+                    "SELECT mode FROM model_roster WHERE state_key = ?1",
+                    [state.key()],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(mode, state.model_mode());
+        }
+        drop(conn);
         let _ = fs::remove_file(path);
     }
 

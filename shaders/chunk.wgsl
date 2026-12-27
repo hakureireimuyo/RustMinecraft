@@ -5,7 +5,7 @@
 //   @location(1) 打包字段（面序号 / AO 档 / 贴图层 / 面积）
 //
 // 世界坐标 = 局部坐标 + 聚簇原点（@group(2) 的 uniform）
-// 法线和 UV 都不再存储，而是从「面序号 + 世界坐标」推导出来。
+// 六面方盒按世界坐标投影，Blender 网格从共享角点表读取 UV 与切线。
 
 @group(1) @binding(0) var block_textures: texture_2d_array<f32>;
 @group(1) @binding(1) var block_sampler: sampler;
@@ -28,6 +28,13 @@ struct MaterialFace {
 @group(1) @binding(3) var surface_params: texture_2d_array<f32>;
 @group(1) @binding(4) var<storage, read> face_materials: array<MaterialFace>;
 @group(1) @binding(5) var block_linear_sampler: sampler;
+struct ModelCorner {
+    position_u: vec4<f32>,
+    normal_v: vec4<f32>,
+    tangent: vec4<f32>,
+    slot: vec4<u32>,
+};
+@group(1) @binding(6) var<storage, read> model_corners: array<ModelCorner>;
 
 const ALPHA_CUTOFF: f32 = 0.5;
 
@@ -61,6 +68,7 @@ struct VertexOutput {
     @location(10) @interpolate(flat) fallback: u32,
     @location(11) @interpolate(flat) forest_coverage: f32,
     @location(12) @interpolate(flat) fallback_emissive: u32,
+    @location(13) @interpolate(flat) tangent: vec4<f32>,
 };
 
 // 面序号 → 法线（顺序必须和 Rust 侧 FACES 一致）
@@ -98,6 +106,11 @@ fn model_offset(w: u32) -> vec3<f32> {
     return vec3<f32>(vec3<u32>(w, w >> 4u, w >> 8u) & vec3<u32>(15u)) / 16.0;
 }
 
+fn mesh_corner(in: VertexInput) -> ModelCorner {
+    let index = (in.local_pos.w & 0x3fffu) | ((in.packed >> 24u) << 14u);
+    return model_corners[index];
+}
+
 // 轴对齐的法线在整张面上不变，冷暖光照在顶点阶段算一次。
 @vertex
 fn vs_main(in: VertexInput, @builtin(instance_index) instance_index: u32) -> VertexOutput {
@@ -105,16 +118,30 @@ fn vs_main(in: VertexInput, @builtin(instance_index) instance_index: u32) -> Ver
 
     let face = (in.packed >> 0u) & 0x7u;
     let ao_level = (in.packed >> 3u) & 0x7u;
-    let material = material_for(in.packed, face);
-    let area = (in.packed >> 24u) & 0xFFu;
+    var material = material_for(in.packed, face);
+    var area = (in.packed >> 24u) & 0xFFu;
 
     // 局部整数坐标 → 世界整数坐标 → 相对相机锚点的渲染坐标。
     let local_i = vec3<i32>(i32(in.local_pos.x), i32(in.local_pos.y), i32(in.local_pos.z));
     let world_i = local_i + cluster_origins[instance_index].origin.xyz;
-    let offset = model_offset(in.local_pos.w);
+    var offset = model_offset(in.local_pos.w);
+    var normal = face_normal(face);
+    out.tangent = vec4<f32>(0.0);
+    out.fallback_emissive = (in.local_pos.w >> 12u) & 1u;
+    if (in.local_pos.w & 0xc000u) == 0xc000u {
+        let corner = mesh_corner(in);
+        offset = corner.position_u.xyz;
+        normal = corner.normal_v.xyz;
+        out.tangent = corner.tangent;
+        out.uv = vec2<f32>(corner.position_u.w, corner.normal_v.w);
+        material = face_materials[corner.slot.x];
+        out.fallback_emissive = (in.packed >> 6u) & 1u;
+        area = 1u;
+    } else {
+        out.uv = face_uv_int(face, world_i) + face_uv(face, offset);
+    }
     let world = vec3<f32>(world_i - globals.camera_anchor.xyz) + offset;
 
-    let normal = face_normal(face);
     out.clip_position = globals.view_proj * vec4<f32>(world, 1.0);
     if globals.snapshot_face_camera.w > 0.5
         && dot(normal, globals.snapshot_face_camera.xyz - world) <= 0.0
@@ -123,11 +150,9 @@ fn vs_main(in: VertexInput, @builtin(instance_index) instance_index: u32) -> Ver
         out.clip_position = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     }
     out.normal = normal;
-    out.uv = face_uv_int(face, world_i) + face_uv(face, offset);
     out.ao = f32(ao_level) * 0.25;
     out.layer = material.layer;
     out.fallback = material.fallback;
-    out.fallback_emissive = (in.local_pos.w >> 12u) & 1u;
     out.forest_coverage = select(f32(in.local_pos.w) / 255.0, 0.0, (in.local_pos.w & 0x8000u) != 0u);
     out.world_pos = world;
     out.world_i = world_i;
@@ -152,14 +177,21 @@ fn face_shade(n: vec3<f32>) -> f32 {
 @vertex
 fn vs_shadow(in: VertexInput, @builtin(instance_index) instance_index: u32) -> ShadowVertexOutput {
     let face = (in.packed >> 0u) & 0x7u;
-    let material = material_for(in.packed, face);
+    var material = material_for(in.packed, face);
     let local_i = vec3<i32>(i32(in.local_pos.x), i32(in.local_pos.y), i32(in.local_pos.z));
     let world_i = local_i + cluster_origins[instance_index].origin.xyz;
-    let offset = model_offset(in.local_pos.w);
-    let world = vec3<f32>(world_i - globals.camera_anchor.xyz) + offset;
+    var offset = model_offset(in.local_pos.w);
     var out: ShadowVertexOutput;
+    if (in.local_pos.w & 0xc000u) == 0xc000u {
+        let corner = mesh_corner(in);
+        offset = corner.position_u.xyz;
+        out.uv = vec2<f32>(corner.position_u.w, corner.normal_v.w);
+        material = face_materials[corner.slot.x];
+    } else {
+        out.uv = face_uv_int(face, world_i) + face_uv(face, offset);
+    }
+    let world = vec3<f32>(world_i - globals.camera_anchor.xyz) + offset;
     out.position = cascade_matrix.view_proj * vec4<f32>(world, 1.0);
-    out.uv = face_uv_int(face, world_i) + face_uv(face, offset);
     out.layer = material.layer;
     // Glass has a separate volumetric transmission path, even with opaque artwork.
     if material.glass != 0u { out.position = vec4<f32>(2.0, 2.0, 2.0, 1.0); }

@@ -26,7 +26,8 @@ const USAGE: &str = "\
   minecraft clear-cache <名字>               清理可重建的 SQLite 远景缓存
   minecraft list                             列出 worlds/ 里的世界
   minecraft maps                             列出生成算法和可加载的固定地图
-  minecraft roster [选项]                    同步游戏资源库方块名单（默认 assets/pbr/materials.sqlite）
+  minecraft roster [选项]                    同步材质与模型状态名单（默认 assets/pbr/materials.sqlite）
+  minecraft models [文件]                    校验方块模型库（默认 assets/models/blocks.mcmodel）
   minecraft delete <名字>                    删除世界参数、体素、进度和缓存
   minecraft play [<名字>] [选项]             以游戏模式打开；省略名字表示临时世界
   minecraft open <名字>                      加载已保存的世界
@@ -98,6 +99,7 @@ const COMMANDS: &[&str] = &[
     "list",
     "maps",
     "roster",
+    "models",
     "delete",
     "play",
     "open",
@@ -133,9 +135,12 @@ pub fn help(topic: Option<&str>) -> Result<String, String> {
         "show" => "用法：minecraft show <名字>\n\n读出二进制存档并打印可读摘要。",
         "list" => "用法：minecraft list\n\n列出 worlds/ 里每个世界的生成来源、种子和高度。",
         "maps" => "用法：minecraft maps\n\n列出可用的世界生成算法和 assets/scenes 里的固定地图。",
+        "models" => {
+            "用法：minecraft models [文件.mcmodel]\n\n检查完整模型库、状态名、占格、部件、框和点光源。示例：minecraft models assets/models/blocks.mcmodel"
+        }
         "roster" => {
             "用法：minecraft roster [--output <文件.sqlite>]\n\n\
-把游戏内已注册的非空气方块增量写入 SQLite 游戏资源库的 block_roster 表，默认维护 assets/pbr/materials.sqlite。\n\
+增量维护 SQLite 的 block_roster 材质槽，并刷新 model_roster 合法状态名单，默认维护 assets/pbr/materials.sqlite。\n\
 已有条目的面材质配对、附加方块及已发布的材质二进制数据原样保留，只追加尚未记录的新方块。\n\n\
 示例：\n  minecraft roster\n  minecraft roster --output assets/pbr/materials.sqlite"
         }
@@ -197,6 +202,7 @@ pub enum Request {
     Help(Option<String>),
     List,
     Maps,
+    Models(Option<PathBuf>),
     Roster {
         output: Option<PathBuf>,
     },
@@ -379,6 +385,13 @@ pub fn parse(args: &[OsString]) -> Result<Request, String> {
             no_arguments(rest, "maps")?;
             Ok(Request::Maps)
         }
+        "models" => match rest {
+            [] => Ok(Request::Models(None)),
+            [path] if !path.to_string_lossy().starts_with('-') => {
+                Ok(Request::Models(Some(path.into())))
+            }
+            _ => Err("请使用 minecraft models [文件.mcmodel]".into()),
+        },
         "roster" => {
             let (world, flags) = parse_flags(rest)?;
             if let Some(extra) = world {
@@ -825,6 +838,22 @@ impl Request {
     }
 }
 
+/// Load the entire library before any world or render worker can cache a block lookup.
+pub fn start(request: Request) -> Result<Option<Launch>, String> {
+    if matches!(
+        request,
+        Request::Menu { .. }
+            | Request::Play { .. }
+            | Request::Open { .. }
+            | Request::Capture { .. }
+            | Request::Bake { .. }
+            | Request::Export { .. }
+    ) {
+        crate::assets::load_models(&crate::assets::model_path(), true)?;
+    }
+    run(request)
+}
+
 /// 执行不需要窗口的命令；游戏返回交给 [`crate::app::App`] 的启动意图。
 pub fn run(request: Request) -> Result<Option<Launch>, String> {
     match request {
@@ -839,6 +868,12 @@ pub fn run(request: Request) -> Result<Option<Launch>, String> {
         }
         Request::Maps => {
             print_maps();
+            Ok(None)
+        }
+        Request::Models(path) => {
+            let path = path.unwrap_or_else(crate::assets::model_path);
+            crate::assets::load_models(&path, false)?;
+            println!("模型库校验通过 {}", path.display());
             Ok(None)
         }
         Request::Roster { output } => {
@@ -1193,6 +1228,10 @@ fn sync_roster(output: Option<PathBuf>) -> Result<(), String> {
     let path = output.unwrap_or_else(crate::texture::roster::default_path);
     let ids: Vec<&str> = crate::world::block::material_names().collect();
     let report = crate::texture::roster::sync(&path, &ids)?;
+    println!(
+        "已同步 {} 个非空气模型状态（含专用渲染状态）",
+        crate::world::block::StateId::COUNT - 1
+    );
     let action = if report.created {
         "已新建方块材质名单"
     } else if report.added.is_empty() {

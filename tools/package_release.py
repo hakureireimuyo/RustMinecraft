@@ -119,16 +119,20 @@ def build_game() -> Path:
 
 def package(packs, output):
     with TemporaryDirectory(prefix="minecraft-packs-") as directory:
-        entries = []
+        models = Path("assets/models/blocks.mcmodel")
+        snapshot_model = Path(directory) / models.name
+        snapshot_model.write_bytes((ROOT / models).read_bytes())
+        entries = [(snapshot_model, models)]
         for i, source in enumerate(packs):
             snapshot = snapshot_pack(source, Path(directory) / f"{i:04d}.sqlite")
             entries.append((snapshot, Path("assets/pbr") / snapshot.name))
+        exe = build_game()
+        subprocess.run([exe, "models", snapshot_model], cwd=ROOT, check=True)
+        entries.append((exe, Path(exe.name)))
         write_archive(entries, output)
 
 
 def write_archive(entries, output):
-    exe = build_game()
-    entries.append((exe, Path(exe.name)))
     entries.extend((p, p.relative_to(ROOT)) for p in sorted((ROOT / "assets/scenes").glob("*.scene")))
     output.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=output.parent, delete=False) as tmp:

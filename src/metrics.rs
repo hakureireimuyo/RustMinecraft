@@ -419,7 +419,7 @@ impl Metrics {
             row.vertices.to_string(),
             row.indices.to_string(),
             format!("{:.0}", a.drawn_vertices / n),
-            (row.quads * 2).to_string(),
+            (row.indices / 3).to_string(),
             row.lod.clone(),
         ];
         let mut fields = fields.to_vec();

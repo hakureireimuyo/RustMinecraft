@@ -52,6 +52,16 @@ pub struct Vertex {
 }
 
 impl Vertex {
+    /// 11 in the high bits of W identifies a shared mesh corner. The remaining
+    /// 14 bits and the debug area byte hold its index, leaving terrain unchanged.
+    pub fn model_corner(local: [u16; 3], material: u16, index: u32, emissive: bool) -> Self {
+        debug_assert!(index < (1 << 22));
+        let mut vertex = Self::new(local, 0, 4, material, (index >> 14) as u8);
+        vertex.pos[3] = 0xc000 | (index as u16 & 0x3fff);
+        vertex.packed |= u32::from(emissive) << 6;
+        vertex
+    }
+
     /// 打包容器的偏移量
     pub const FACE_SHIFT: u32 = 0;
     pub const AO_SHIFT: u32 = 3;
@@ -78,5 +88,20 @@ impl Vertex {
             pos: [local[0], local[1], local[2], 0],
             packed,
         }
+    }
+}
+
+#[test]
+fn mesh_corner_indices_preserve_material_and_cannot_alias_cuboids() {
+    assert_eq!(size_of::<Vertex>(), 12);
+    for index in [0, 0x3fff, 0x4000, 0x3fffff] {
+        let v = Vertex::model_corner([3, 1, 7], 0x4321, index, true);
+        assert_eq!(v.pos[3] & 0xc000, 0xc000);
+        assert_eq!((v.packed >> 24) << 14 | u32::from(v.pos[3] & 0x3fff), index);
+        assert_eq!((v.packed >> 8) as u16, 0x4321);
+        assert_ne!(v.packed & 64, 0);
+        let mut cube = Vertex::new([0; 3], 4, 4, 10, 1);
+        cube.set_fraction([15; 3], true);
+        assert_eq!(cube.pos[3] & 0xc000, 0x8000);
     }
 }

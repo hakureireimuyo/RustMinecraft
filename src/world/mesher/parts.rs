@@ -30,11 +30,28 @@ impl MeshBuilder {
                         .voxel_state(y / SECTION_HEIGHT, [x, y % SECTION_HEIGHT, z])
                 })
                 .map_or_else(|| block::info(id).model, |s| s.resolve().model);
-            let block::Geometry::Parts(parts) = model.geometry else {
+            let block::Geometry::Parts(parts) = &model.geometry else {
                 continue;
             };
             let cell = [x, y, z];
             for part in parts {
+                if !part.triangles.is_empty() {
+                    let local = std::array::from_fn(|i| (self.base[i] + cell[i] as i32) as u16);
+                    for triangle in part.triangles.clone() {
+                        for corner in 0..3 {
+                            let index = self.data.vertices.len() as u32;
+                            self.data.vertices.push(Vertex::model_corner(
+                                local,
+                                part.material,
+                                triangle * 3 + corner,
+                                part.fallback_emissive,
+                            ));
+                            self.section_indices[y / SECTION_HEIGHT].push(index);
+                        }
+                        self.data.faces += 1;
+                    }
+                    continue;
+                }
                 for (face_index, face) in FACES.iter().enumerate() {
                     if exact && chunk.is_some_and(|c| covered(c, cell, face, part.bounds)) {
                         continue;

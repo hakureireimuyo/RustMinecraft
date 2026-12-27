@@ -67,6 +67,34 @@ fn set_textured_channel(conn: &Connection, material: &str, channel: &str, raw_gr
 }
 
 #[test]
+fn mesh_slots_can_reuse_a_face_or_reference_an_unbound_material() {
+    let path = temp_db("blade");
+    let conn = Connection::open(&path).unwrap();
+    schema::init_or_verify_writable(&conn, &path, "pack").unwrap();
+    for name in ["iron", "edge"] {
+        insert_constant_material(&conn, name, 16, &[("color", &[90, 120, 160])]);
+    }
+    conn.execute(
+        "INSERT INTO block_roster (block_id, sort_order, mode, all_material)
+         VALUES ('stone', 0, 'all', 'iron')",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+    let lib = MaterialLibrary::with_mesh_slots(
+        &["stone"],
+        vec![path.clone()],
+        &["iron".into(), "edge".into()],
+    );
+    assert_eq!(lib.faces.len(), 8);
+    assert_eq!(lib.faces[0].layer, lib.faces[6].layer);
+    assert_ne!(lib.faces[6].layer, lib.faces[7].layer);
+    assert_eq!(lib.report.layers, 3);
+    assert_eq!(lib.report.fallback_faces, 0);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
 fn overlay_resolves_face_materials_from_sqlite_without_duplicating_shared_layers() {
     let db_path = temp_db("faces");
     let conn = Connection::open(&db_path).unwrap();

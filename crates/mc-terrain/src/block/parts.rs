@@ -1,5 +1,5 @@
 //! Axis-aligned model coordinates in sixteenths of a block.
-use super::{ASH, BlockId, GLOWSTONE, JUNGLE_LOG, STONE, model::*};
+use super::BlockId;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bounds {
@@ -23,12 +23,12 @@ impl Bounds {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum Shape {
     Empty,
     FullCube,
     Box(Bounds),
-    Compound(&'static [Bounds]),
+    Compound(Box<[Bounds]>),
 }
 impl Shape {
     pub fn boxes(&self) -> &[Bounds] {
@@ -41,134 +41,35 @@ impl Shape {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Part {
     pub bounds: Bounds,
     pub material: BlockId,
     pub fallback_emissive: bool,
+    /// Empty for the analytic cuboid path, otherwise indices into the shared mesh library.
+    pub triangles: std::ops::Range<u32>,
 }
-
-pub(super) const SLAB: Model = slab(&[Part {
-    bounds: Bounds::new([0; 3], [16, 8, 16]),
-    material: STONE,
-    fallback_emissive: false,
-}]);
-pub(super) const UPPER_SLAB: Model = slab(&[Part {
-    bounds: Bounds::new([0, 8, 0], [16; 3]),
-    material: STONE,
-    fallback_emissive: false,
-}]);
-
-const fn slab(parts: &'static [Part; 1]) -> Model {
-    Model {
-        geometry: Geometry::Parts(parts),
-        collision: Shape::Box(parts[0].bounds),
-        selection: Shape::Box(parts[0].bounds),
-        ..CUBE
-    }
-}
-
-// Rotate the north-wall fixture around the centre of the cell before registration.
-const fn rotate(mut b: Bounds, turns: u8) -> Bounds {
-    let mut n = 0;
-    while n < turns {
-        b = Bounds::new(
-            [16 - b.max[2], b.min[1], b.min[0]],
-            [16 - b.min[2], b.max[1], b.max[0]],
-        );
-        n += 1;
-    }
-    b
-}
-const fn flame(head: Bounds) -> PointLight {
-    const fn mid(head: Bounds, i: usize) -> f32 {
-        (head.min[i] + head.max[i]) as f32 / 32.
-    }
-    PointLight {
-        position: [mid(head, 0), mid(head, 1), mid(head, 2)],
-        linear_rgb: [1., 0.52, 0.18],
-        intensity: 0.93,
-        source_radius: 0.1,
-        range: 14.,
-        casts_shadows: true,
-    }
-}
-
-const FIXTURE: Model = Model {
-    collision: Shape::Empty,
-    selection: Shape::Empty,
-    medium: Medium::Clear,
-    ..CUBE
-};
-
-// A fixture shares its transformed boxes across its lit and cold variants.
-macro_rules! fixture {
-    ($lit:ident, $cold:ident, $support:expr, $stem:expr, $head:expr $(, $arm:expr)?) => {
-        pub(super) const $lit: Model = Model {
-            geometry: Geometry::Parts(&[
-                Part { bounds: $stem, material: JUNGLE_LOG, fallback_emissive: false },
-                Part { bounds: $head, material: GLOWSTONE, fallback_emissive: true },
-                $(Part { bounds: $arm, material: JUNGLE_LOG, fallback_emissive: false },)?
-            ]),
-            selection: Shape::Compound(&[$stem, $head, $($arm,)?]),
-            support_offset: Some($support),
-            lights: &[flame($head)],
-            ..FIXTURE
-        };
-        pub(super) const $cold: Model = Model {
-            geometry: Geometry::Parts(&[
-                Part { bounds: $stem, material: JUNGLE_LOG, fallback_emissive: false },
-                Part { bounds: $head, material: ASH, fallback_emissive: false },
-                $(Part { bounds: $arm, material: JUNGLE_LOG, fallback_emissive: false },)?
-            ]),
-            selection: $lit.selection,
-            support_offset: $lit.support_offset,
-            ..FIXTURE
-        };
-    };
-}
-fixture!(
-    TORCH,
-    COLD,
-    [0, -1, 0],
-    Bounds::new([7, 0, 7], [9, 11, 9]),
-    Bounds::new([6, 11, 6], [10, 14, 10])
-);
-macro_rules! wall {
-    ($lit:ident, $cold:ident, $turns:expr) => {
-        fixture!(
-            $lit,
-            $cold,
-            [[0, 0, -1], [1, 0, 0], [0, 0, 1], [-1, 0, 0]][$turns],
-            rotate(Bounds::new([7, 4, 4], [9, 11, 6]), $turns),
-            rotate(Bounds::new([6, 11, 3], [10, 14, 7]), $turns),
-            rotate(Bounds::new([7, 4, 0], [9, 6, 4]), $turns)
-        );
-    };
-}
-wall!(NORTH, COLD_NORTH, 0);
-wall!(EAST, COLD_EAST, 1);
-wall!(SOUTH, COLD_SOUTH, 2);
-wall!(WEST, COLD_WEST, 3);
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::block::StateId;
+    use crate::block::{GLASS, GLOWSTONE, Geometry, OAK_LEAVES, STONE_SLAB, StateId, info};
 
     #[test]
     fn only_opaque_faces_cover_matching_rectangles() {
-        assert!(SLAB.covers_face(1, false, Bounds::FULL));
-        assert!(!SLAB.covers_face(1, true, Bounds::FULL));
-        assert!(UPPER_SLAB.covers_face(1, true, Bounds::FULL));
-        let lower = SLAB.selection.boxes()[0];
+        let lower_slab = info(STONE_SLAB).model;
+        let upper_slab = StateId::stone_slab(true).resolve().model;
+        assert!(lower_slab.covers_face(1, false, Bounds::FULL));
+        assert!(!lower_slab.covers_face(1, true, Bounds::FULL));
+        assert!(upper_slab.covers_face(1, true, Bounds::FULL));
+        let lower = lower_slab.selection().boxes()[0];
         for axis in [0, 2] {
             for positive in [false, true] {
-                assert!(SLAB.covers_face(axis, positive, lower));
-                assert!(!SLAB.covers_face(axis, positive, Bounds::FULL));
-                assert!(!UPPER_SLAB.covers_face(axis, positive, lower));
-                assert!(!GLASS.covers_face(axis, positive, lower));
-                assert!(!LEAVES.covers_face(axis, positive, lower));
+                assert!(lower_slab.covers_face(axis, positive, lower));
+                assert!(!lower_slab.covers_face(axis, positive, Bounds::FULL));
+                assert!(!upper_slab.covers_face(axis, positive, lower));
+                assert!(!info(GLASS).model.covers_face(axis, positive, lower));
+                assert!(!info(OAK_LEAVES).model.covers_face(axis, positive, lower));
             }
         }
     }
@@ -184,7 +85,7 @@ mod tests {
         ] {
             let key = format!("torch[lit=true,mount={mount}]");
             let model = StateId::from_key(&key).unwrap().resolve().model;
-            let Geometry::Parts(parts) = model.geometry else {
+            let Geometry::Parts(parts) = &model.geometry else {
                 panic!()
             };
             assert_eq!(model.collision, Shape::Empty);
@@ -194,14 +95,14 @@ mod tests {
                 .resolve()
                 .model;
             assert!(off.lights.is_empty());
-            assert_eq!(off.selection, model.selection);
+            assert_eq!(off.selection(), model.selection());
             assert_eq!(
                 model.lights[0].position,
                 [x as f32 / 16., 12.5 / 16., z as f32 / 16.]
             );
             let head = parts.iter().find(|p| p.material == GLOWSTONE).unwrap();
-            assert!(model.selection.boxes().contains(&head.bounds));
-            assert_eq!(flame(head.bounds), model.lights[0]);
+            assert!(model.selection().boxes().contains(&head.bounds));
+            assert_eq!(model.lights[0].intensity, 0.93);
         }
     }
 }

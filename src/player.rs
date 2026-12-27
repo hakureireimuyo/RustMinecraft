@@ -34,7 +34,7 @@ fn collision_top(world: &World, feet: Vec3, height: f32) -> Option<f32> {
     for y in (lo.y..hi.y).rev() {
         for z in lo.z..hi.z {
             for x in lo.x..hi.x {
-                let shape = world
+                let shape = &world
                     .state_at(x, y, z)
                     .map_or_else(
                         || block::info(world.block_at(x, y, z)).model,
@@ -77,7 +77,7 @@ impl Movement {
         world: &World,
         eye: Vec3,
         cell: glam::IVec3,
-        shape: block::Shape,
+        shape: &block::Shape,
     ) -> bool {
         let (feet, height) = match self {
             Self::Free => (eye - Vec3::Y * EYE_HEIGHT, STANDING_HEIGHT),

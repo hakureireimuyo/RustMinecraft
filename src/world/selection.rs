@@ -72,9 +72,9 @@ impl World {
             if (0..self.height() as i32).contains(&cell.y) {
                 let state = self.state_at(cell.x, cell.y, cell.z)?;
                 let shape = if include_water && state.block() == super::block::WATER {
-                    super::block::Shape::FullCube
+                    &super::block::Shape::FullCube
                 } else {
-                    state.resolve().model.selection
+                    state.resolve().model.selection()
                 };
                 if let Some((distance, normal)) = shape
                     .boxes()

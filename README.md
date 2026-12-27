@@ -59,7 +59,8 @@ cargo run --release -- help
 | `set <名字>` | 修改已有世界的参数 |
 | `show <名字>` / `list` / `delete <名字>` | 查看、列出、删除世界（`delete` 连同体素、进度和缓存一起删） |
 | `maps` | 列出生成算法和 `assets/scenes` 里的固定地图 |
-| `roster` | 增量同步游戏资源库方块名单（默认 `assets/pbr/materials.sqlite`），保留已有配对与材质 |
+| `roster` | 增量同步材质槽并刷新模型状态名单（默认 `assets/pbr/materials.sqlite`），保留已有配对与材质 |
+| `models [文件]` | 校验完整的方块模型库，默认 `assets/models/blocks.mcmodel`，无需启动窗口 |
 | `play [<名字>]` | 流式加载、无限世界的游戏模式 |
 | `open <名字>` | 加载命名世界并进入游戏 |
 | `bake <名字>` | 按游戏内的精度分层预生成地形缓存，见下文 |
@@ -162,6 +163,12 @@ cargo run --release -- capture --map grass-parallax --time noon --output capture
 
 `--camera` 是 `x,y,z,yaw,pitch`（方块 + 度），省略时用地图的默认相机；`--wait` 默认 2 秒，`--resolution` 默认 1280×720，`--output` 默认 `captures/capture.png`，`--time` 固定太阳时刻（支持 `day`、`noon`、`sunset`、`night`、`midnight`、`sunrise` 或 0–86400 秒）。加 `--converge` 时 `capture` 等待远景瓦片与接缝收敛，`--wait` 作为超时时间；日志会报告期望/就绪/待办瓦片、粗覆盖、目标覆盖、最大误差和未完成列表，超时不会写出正常退出。`capture` 还会输出共享池 used/peak/碎片/页数，以及主线程提交 P95、draw 数和页绑定次数。
 
+## 用 Blender 制作方块
+
+配套插件 `MinecraftPbrBlenderExpand` 4.0 在 Blender 5.1 的 3D 视图侧栏提供「MC PBR」。在游戏目录执行 `cargo run -- roster`，选择生成的 `assets/pbr/materials.sqlite`。从名单载入状态或用整块、半砖、空定义开始建模。设置占格、碰撞、选取和显式绑定的点光源。发布材质和模型后，运行 `cargo run -- models` 校验并重启游戏。
+
+游戏启动需要仓库中的 [blocks.mcmodel](assets/models/blocks.mcmodel)。普通整块保留合并建网，切石机底座等方盒可以与真实 UV 网格混用。制作与运行时边界见[模型格式与坐标](docs/game/block-architecture.md#blender-模型库)和[材质协议](docs/game/materials.md)。
+
 ## 携带材质的发行包
 
 代码仓库不携带 `.sqlite` 材质数据库等二进制数据文件（纯净克隆直接编译运行时按方块 ID 显示纯色回退）。本地通过 `cargo run -- roster` 初始化方块名册并由 Blender 插件发布材质后，运行以下命令可将 `.sqlite` 资源库校验并打入发行 ZIP：
@@ -170,7 +177,7 @@ cargo run --release -- capture --map grass-parallax --time noon --output capture
 python tools/package_release.py --pack assets/pbr/materials.sqlite
 ```
 
-默认输出 `dist/minecraft.zip`。如有多个包，重复传 `--pack`：后一个只覆盖它声明的面。玩家将 ZIP 解压后直接运行，不需要 Git、Python、环境变量或联网下载。程序不记录材质版本。
+脚本用本次构建的游戏校验模型库快照，并把同一份模型库放入 `dist/minecraft.zip`。如有多个包，重复传 `--pack`：后一个只覆盖它声明的面。玩家将 ZIP 解压后直接运行，不需要 Git、Python、环境变量或联网下载。程序不记录材质版本。
 
 ## 固定场景：离线生成，运行时只读
 

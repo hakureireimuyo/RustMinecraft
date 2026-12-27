@@ -104,7 +104,7 @@ pub struct RenderStats {
 }
 
 /// 已烘焙几何的统计。`faces` 是贪心合并前的单位面数，`quads` 是合并后的四边形数，
-/// 两者之比就是合并收益；顶点/索引由四边形数推出。
+/// 自定义网格也会直接提交三角形，顶点与索引数按实际上传量统计。
 #[derive(Default, Clone, Copy, Debug)]
 pub struct GeometryTotals {
     pub quads: u64,

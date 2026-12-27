@@ -444,3 +444,14 @@ fn runtime_log_is_independent_of_metrics() {
     assert!(parse(&["capture", "--runtime-log"]).is_err());
     assert!(parse(&["new", "hills", "--runtime-log"]).is_err());
 }
+
+#[test]
+fn models_accepts_only_an_optional_library_path() {
+    assert_eq!(parse(&["models"]).unwrap(), Request::Models(None));
+    assert_eq!(
+        parse(&["models", "custom.mcmodel"]).unwrap(),
+        Request::Models(Some("custom.mcmodel".into()))
+    );
+    assert!(parse(&["models", "a", "b"]).is_err());
+    assert!(parse(&["models", "--output"]).is_err());
+}

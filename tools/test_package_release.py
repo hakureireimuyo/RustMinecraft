@@ -40,9 +40,12 @@ class PackageTests(unittest.TestCase):
             self.db.commit()
             return self.exe
 
-        with patch.object(release, 'build_game', side_effect=build):
+        with patch.object(release, 'build_game', side_effect=build), patch.object(release.subprocess, 'run') as run:
             release.package([self.pack], self.output)
+        self.assertEqual(run.call_args.args[0][:2], [self.exe, 'models'])
+        self.assertTrue(run.call_args.kwargs['check'])
         with ZipFile(self.output) as archive:
+            self.assertEqual(archive.read('assets/models/blocks.mcmodel')[:6], b'MCMD\x01\x00')
             path = archive.extract('assets/pbr/0000.sqlite', self.root)
         with closing(sqlite3.connect(path)) as db:
             self.assertEqual(db.execute('SELECT block_id FROM block_roster').fetchall(), [('stone',)])
@@ -57,4 +60,13 @@ class PackageTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'unresolved material'):
                 release.package([self.pack], self.output)
             build.assert_not_called()
+        self.assertEqual(self.output.read_bytes(), b'previous')
+
+    def test_model_validation_failure_preserves_previous_archive(self):
+        self.output.write_bytes(b'previous')
+        error = release.subprocess.CalledProcessError(2, 'models')
+        with patch.object(release, 'build_game', return_value=self.exe), \
+                patch.object(release.subprocess, 'run', side_effect=error):
+            with self.assertRaises(release.subprocess.CalledProcessError):
+                release.package([self.pack], self.output)
         self.assertEqual(self.output.read_bytes(), b'previous')

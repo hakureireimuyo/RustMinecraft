@@ -12,7 +12,12 @@ fn parallax_hit(in: VertexOutput, footprint: f32, dist: f32) -> vec4<f32> {
         * (1.0 - smoothstep(60.0, 140.0, dist));
     let half_range = strength * HEIGHT_HALF_RANGE;
     if half_range == 0.0 { return vec4<f32>(in.uv, 0, 0); }
-    let offset = face_uv(in.face_info.x, view) * half_range / max(facing, 0.12);
+    var view_uv = face_uv(in.face_info.x, view);
+    if in.tangent.w != 0.0 {
+        let bitangent = cross(in.normal, in.tangent.xyz) * in.tangent.w;
+        view_uv = vec2<f32>(dot(in.tangent.xyz, view), dot(bitangent, view));
+    }
+    let offset = view_uv * half_range / max(facing, 0.12);
     let start = (in.uv + offset) * size;
     let ray = -2.0 * offset * size;
     let step_dir = sign(ray);
@@ -48,7 +53,11 @@ fn parallax_hit(in: VertexOutput, footprint: f32, dist: f32) -> vec4<f32> {
 }
 
 // Transpose of the face UV projection: the exported DirectX green axis follows PNG rows.
-fn tangent_to_world(face: u32, xy: vec2<f32>) -> vec3<f32> {
+fn tangent_to_world(in: VertexOutput, xy: vec2<f32>) -> vec3<f32> {
+    if in.tangent.w != 0.0 {
+        return in.tangent.xyz * xy.x + cross(in.normal, in.tangent.xyz) * in.tangent.w * xy.y;
+    }
+    let face = in.face_info.x;
     return vec3<f32>(
         dot(xy, face_uv(face, vec3<f32>(1, 0, 0))),
         dot(xy, face_uv(face, vec3<f32>(0, 1, 0))),
@@ -183,7 +192,7 @@ fn shade_textured_surface(in: VertexOutput, alpha_blend: bool) -> vec4<f32> {
         let hit = parallax_hit(in, max(length(dx), length(dy)), dist);
         uv = hit.xy;
         wall = any(hit.zw != vec2<f32>(0.0));
-        if wall { surface_normal = tangent_to_world(in.face_info.x, hit.zw); }
+        if wall { surface_normal = tangent_to_world(in, hit.zw); }
     }
     var material_ao = 1.0;
     if globals.material_flags.y != 0u && in.face_info.w != 0u {
@@ -193,7 +202,7 @@ fn shade_textured_surface(in: VertexOutput, alpha_blend: bool) -> vec4<f32> {
             // 远景的细节法线会以像素级频率闪烁，按距离收回到平面法线。
             let detail = 1.0 - smoothstep(110.0, 240.0, dist);
             let xy = (data.rg * 255.0 - 128.0) / 127.0 * detail;
-            surface_normal = normalize(tangent_to_world(in.face_info.x, xy)
+            surface_normal = normalize(tangent_to_world(in, xy)
                 + in.normal * sqrt(max(1.0 - dot(xy,xy), 0.0)));
         }
     }

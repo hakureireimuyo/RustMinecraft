@@ -1,4 +1,7 @@
-use super::{AIR, BlockId, GLOWSTONE, INFO, Model, STONE_SLAB, TORCH, id_named, model, parts};
+use super::{
+    AIR, BlockId, GLOWSTONE, INFO, Model, STONE_SLAB, TORCH, WATER, accepts_opacity, catalog,
+    id_named, is_plant,
+};
 
 /// Only registered states can enter a voxel. Numeric slots are process-local.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -13,62 +16,18 @@ pub struct BlockState {
 }
 
 // The first slot per definition is its default. Extra variants follow all defaults.
-const EXTRA: &[BlockState] = &[
-    BlockState {
-        block: GLOWSTONE,
-        key: "glowstone[lit=false]",
-        model: &model::CUBE,
-    },
-    BlockState {
-        block: TORCH,
-        key: "torch[lit=true,mount=north]",
-        model: &parts::NORTH,
-    },
-    BlockState {
-        block: TORCH,
-        key: "torch[lit=true,mount=east]",
-        model: &parts::EAST,
-    },
-    BlockState {
-        block: TORCH,
-        key: "torch[lit=true,mount=south]",
-        model: &parts::SOUTH,
-    },
-    BlockState {
-        block: TORCH,
-        key: "torch[lit=true,mount=west]",
-        model: &parts::WEST,
-    },
-    BlockState {
-        block: TORCH,
-        key: "torch[lit=false,mount=floor]",
-        model: &parts::COLD,
-    },
-    BlockState {
-        block: TORCH,
-        key: "torch[lit=false,mount=north]",
-        model: &parts::COLD_NORTH,
-    },
-    BlockState {
-        block: TORCH,
-        key: "torch[lit=false,mount=east]",
-        model: &parts::COLD_EAST,
-    },
-    BlockState {
-        block: TORCH,
-        key: "torch[lit=false,mount=south]",
-        model: &parts::COLD_SOUTH,
-    },
-    BlockState {
-        block: TORCH,
-        key: "torch[lit=false,mount=west]",
-        model: &parts::COLD_WEST,
-    },
-    BlockState {
-        block: STONE_SLAB,
-        key: "stone_slab[half=top]",
-        model: &parts::UPPER_SLAB,
-    },
+const EXTRA: &[(BlockId, &str)] = &[
+    (GLOWSTONE, "glowstone[lit=false]"),
+    (TORCH, "torch[lit=true,mount=north]"),
+    (TORCH, "torch[lit=true,mount=east]"),
+    (TORCH, "torch[lit=true,mount=south]"),
+    (TORCH, "torch[lit=true,mount=west]"),
+    (TORCH, "torch[lit=false,mount=floor]"),
+    (TORCH, "torch[lit=false,mount=north]"),
+    (TORCH, "torch[lit=false,mount=east]"),
+    (TORCH, "torch[lit=false,mount=south]"),
+    (TORCH, "torch[lit=false,mount=west]"),
+    (STONE_SLAB, "stone_slab[half=top]"),
 ];
 
 impl StateId {
@@ -92,23 +51,49 @@ impl StateId {
         if i < INFO.len() {
             self.0
         } else {
-            EXTRA[i - INFO.len()].block
+            EXTRA[i - INFO.len()].0
         }
     }
 
-    pub fn resolve(self) -> BlockState {
+    pub fn key(self) -> &'static str {
         let i = usize::from(self.0);
         if i >= INFO.len() {
-            return EXTRA[i - INFO.len()];
+            return EXTRA[i - INFO.len()].1;
         }
+        match self.0 {
+            GLOWSTONE => "glowstone[lit=true]",
+            TORCH => "torch[lit=true,mount=floor]",
+            _ => INFO[i].name,
+        }
+    }
+
+    pub fn is_lit(self) -> bool {
+        self.key().split_once('[').is_some_and(|(_, fields)| {
+            fields
+                .trim_end_matches(']')
+                .split(',')
+                .any(|v| v == "lit=true")
+        })
+    }
+
+    pub fn model_mode(self) -> &'static str {
+        match self.block() {
+            AIR | WATER => "procedural",
+            id if is_plant(id) => "procedural",
+            id if accepts_opacity(id) => "cube",
+            _ => "parts",
+        }
+    }
+
+    pub(super) fn slot(self) -> usize {
+        usize::from(self.0)
+    }
+
+    pub fn resolve(self) -> BlockState {
         BlockState {
-            block: self.0,
-            model: INFO[i].model,
-            key: match self.0 {
-                GLOWSTONE => "glowstone[lit=true]",
-                TORCH => "torch[lit=true,mount=floor]",
-                _ => INFO[i].name,
-            },
+            block: self.block(),
+            key: self.key(),
+            model: catalog::model(self),
         }
     }
 
@@ -118,7 +103,7 @@ impl StateId {
 
     /// Exact match also rejects missing, duplicate and out-of-order properties.
     pub fn from_key(key: &str) -> Option<Self> {
-        Self::all().find(|s| s.resolve().key == key)
+        Self::all().find(|s| s.key() == key)
     }
 
     pub fn from_command(text: &str) -> Option<Self> {

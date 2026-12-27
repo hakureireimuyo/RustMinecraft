@@ -84,11 +84,7 @@ fn icon(hud: &mut Hud, x: f32, y: f32, size: f32, item: StateId) {
             2.,
             4.,
             4.,
-            if item.resolve().model.lights.is_empty() {
-                shade(0.3)
-            } else {
-                GOLD
-            },
+            if !item.is_lit() { shade(0.3) } else { GOLD },
         );
     } else if block::is_plant(id) {
         for i in 0..5 {
@@ -97,7 +93,7 @@ fn icon(hud: &mut Hud, x: f32, y: f32, size: f32, item: StateId) {
         }
     } else {
         let top = if id == block::STONE_SLAB { 7. } else { 3. };
-        let light = if id == block::GLOWSTONE && item.resolve().model.lights.is_empty() {
+        let light = if id == block::GLOWSTONE && !item.is_lit() {
             0.45
         } else {
             1.
@@ -131,9 +127,7 @@ pub fn draw(hud: &mut Hud, screen: (u32, u32), view: View<'_>) {
         .name
         .replace('_', " ")
         .to_ascii_uppercase();
-    if matches!(name.block(), block::TORCH | block::GLOWSTONE)
-        && name.resolve().model.lights.is_empty()
-    {
+    if matches!(name.block(), block::TORCH | block::GLOWSTONE) && !name.is_lit() {
         label.push_str(" OFF");
     }
     let text_w = label.len() as f32 * 8. * scale;

@@ -1,12 +1,12 @@
-//! Game-owned model properties. Texture packs supply surface appearance only.
+//! Immutable runtime representation compiled from the Blender model library.
 use super::{Bounds, Part, Shape};
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum Geometry {
     Invisible,
     Cube,
     Fluid,
     PlantInstance,
-    Parts(&'static [Part]),
+    Parts(Box<[Part]>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,23 +70,31 @@ pub struct PointLight {
 pub struct Model {
     pub geometry: Geometry,
     pub collision: Shape,
-    pub selection: Shape,
+    pub(super) selection: Option<Shape>,
+    pub cells: [u8; 3],
     pub alpha: AlphaMode,
     pub medium: Medium,
     /// Offset from an attached block to the cell supporting it.
     pub support_offset: Option<[i32; 3]>,
-    pub lights: &'static [PointLight],
+    pub lights: Box<[PointLight]>,
 }
 
 impl Model {
+    pub fn selection(&self) -> &Shape {
+        self.selection.as_ref().unwrap_or(&self.collision)
+    }
+
     /// Does an opaque boundary face cover the entire target rectangle?
     pub fn covers_face(&self, axis: usize, positive: bool, target: Bounds) -> bool {
         if self.alpha != AlphaMode::Opaque {
             return false;
         }
-        match self.geometry {
+        match &self.geometry {
             Geometry::Cube => true,
             Geometry::Parts(parts) => parts.iter().any(|part| {
+                if !part.triangles.is_empty() {
+                    return false;
+                }
                 let b = part.bounds;
                 let touches = if positive {
                     b.max[axis] == 16
@@ -111,46 +119,3 @@ impl Model {
         self.geometry == Geometry::Cube && self.alpha == AlphaMode::Blend
     }
 }
-
-const fn model(geometry: Geometry, alpha: AlphaMode, medium: Medium) -> Model {
-    Model {
-        geometry,
-        collision: match geometry {
-            Geometry::Cube => Shape::FullCube,
-            _ => Shape::Empty,
-        },
-        selection: match geometry {
-            Geometry::Invisible | Geometry::Fluid => Shape::Empty,
-            _ => Shape::FullCube,
-        },
-        alpha,
-        medium,
-        support_offset: None,
-        lights: &[],
-    }
-}
-
-pub(super) const CUBE: Model = model(Geometry::Cube, AlphaMode::Opaque, Medium::Solid);
-pub(super) const AIR: Model = model(Geometry::Invisible, AlphaMode::Opaque, Medium::Clear);
-pub(super) const LEAVES: Model = model(Geometry::Cube, AlphaMode::Mask, Medium::Foliage);
-pub(super) const fn glass(tint: GlassTint) -> Model {
-    model(Geometry::Cube, AlphaMode::Blend, Medium::Glass(tint))
-}
-pub(super) const GLASS: Model = glass(GlassTint::Clear);
-pub(super) const ICE: Model = model(Geometry::Cube, AlphaMode::Blend, Medium::Ice);
-pub(super) const WATER: Model = model(Geometry::Fluid, AlphaMode::Blend, Medium::Water);
-pub(super) const PLANT: Model = Model {
-    support_offset: Some([0, -1, 0]),
-    ..model(Geometry::PlantInstance, AlphaMode::Mask, Medium::Clear)
-};
-pub(super) const LIT_GLOWSTONE: Model = Model {
-    lights: &[PointLight {
-        position: [0.5; 3],
-        linear_rgb: [1.0, 0.8, 0.5],
-        intensity: 1.0,
-        source_radius: 0.5,
-        range: 15.0,
-        casts_shadows: true,
-    }],
-    ..CUBE
-};

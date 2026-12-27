@@ -403,13 +403,31 @@ impl MaterialLibrary {
             roots.retain(|path| path != root);
             roots.push(root.to_path_buf());
         }
-        Ok(Self::from_roots(blocks, roots))
+        let library = Self::from_roots(blocks, roots);
+        let limit = wgpu::Limits::default().max_texture_array_layers as usize;
+        if library.colors.len() > limit {
+            return Err(format!(
+                "材质包需要 {} 个纹理层，超过渲染上限 {limit}，请在 Blender 中复用材质",
+                library.colors.len()
+            )
+            .into());
+        }
+        Ok(library)
     }
 
     pub(super) fn from_roots(blocks: &[&'static str], roots: Vec<PathBuf>) -> Self {
+        Self::with_mesh_slots(
+            blocks,
+            roots,
+            &crate::world::block::mesh_library().materials,
+        )
+    }
+
+    fn with_mesh_slots(blocks: &[&'static str], roots: Vec<PathBuf>, custom: &[String]) -> Self {
         let mut packs = Vec::new();
         let mut reports = Vec::new();
-        let mut slots: Vec<Vec<(usize, String)>> = vec![Vec::new(); blocks.len() * 6];
+        let mut slots: Vec<Vec<(usize, String)>> =
+            vec![Vec::new(); blocks.len() * 6 + custom.len()];
 
         for root in roots {
             let pack = match Pack::open(root.clone()) {
@@ -425,6 +443,12 @@ impl MaterialLibrary {
                 }
             };
             let mut pack_bound_faces = 0usize;
+            for (i, name) in custom.iter().enumerate() {
+                if pack.materials.contains_key(name) {
+                    slots[blocks.len() * 6 + i].push((packs.len(), name.clone()));
+                    pack_bound_faces += 1;
+                }
+            }
             for b in &pack.blocks {
                 let resolved = b.resolved_faces();
                 if resolved.iter().all(|a| matches!(a, FaceAction::Unchanged)) {
@@ -498,7 +522,8 @@ impl MaterialLibrary {
                 missing_bindings += 1;
             }
             use crate::world::block;
-            let block_id = block::id_named(blocks[slot / 6]);
+            let block_name = blocks.get(slot / 6).copied();
+            let block_id = block_name.and_then(block::id_named);
             let layer = match (layer, block_id) {
                 (0, Some(id)) if block::accepts_opacity(id) => {
                     *defaults.entry(id).or_insert_with(|| {
@@ -511,7 +536,7 @@ impl MaterialLibrary {
             let tile = &tiles[layer];
             height_faces += usize::from(tile.has_height);
             normal_ao_faces += usize::from(tile.has_normal_ao);
-            let fallback = fallback_color(blocks[slot / 6], slot % 6);
+            let fallback = fallback_color(block_name.unwrap_or("stone"), slot % 6);
             faces.push(FaceBinding {
                 glass: block_id.is_some_and(block::is_glass) as u32,
                 fallback,

@@ -47,6 +47,7 @@ impl PoolStats {
 
 struct RangePage {
     generation: u64,
+    capacity: u64,
     free: Vec<(u64, u64)>,
 }
 
@@ -94,21 +95,30 @@ impl RangePool {
         self.pages.len()
     }
 
+    pub fn page_capacity(&self, index: usize) -> u64 {
+        self.pages[index].capacity
+    }
+
     /// 只裁剪连续空闲的尾页，保证在用网格的页号稳定。
     pub fn trim_empty_tail(&mut self) {
         while self.pages.last().is_some_and(|page| {
-            page.free.as_slice() == [(0, self.page_size)]
+            page.free.as_slice() == [(0, page.capacity)]
         }) {
             self.pages.pop();
         }
     }
 
     pub fn alloc(&mut self, len: u64) -> Option<PoolAlloc> {
-        if len == 0 {
+        self.alloc_bounded(len, self.page_size)
+    }
+
+    /// Keep normal pages small, but allow a single dense mesh to occupy a larger page.
+    pub fn alloc_bounded(&mut self, len: u64, max_size: u64) -> Option<PoolAlloc> {
+        if len == 0 || len > max_size {
             return None;
         }
         let size = Self::align_up(len, self.alignment);
-        if size > self.page_size {
+        if size > max_size {
             return None;
         }
         let mut found = None;
@@ -147,10 +157,11 @@ impl RangePool {
         let generation = self.next_generation;
         self.next_generation = self.next_generation.wrapping_add(1);
         let mut free = Vec::new();
-        if self.page_size > size {
-            free.push((size, self.page_size - size));
+        let capacity = self.page_size.max(size);
+        if capacity > size {
+            free.push((size, capacity - size));
         }
-        self.pages.push(RangePage { generation, free });
+        self.pages.push(RangePage { generation, capacity, free });
         self.used_bytes += size;
         self.peak_used_bytes = self.peak_used_bytes.max(self.used_bytes);
         self.allocations += 1;
@@ -176,7 +187,7 @@ impl RangePool {
         let index = free.partition_point(|&(start, _)| start < alloc.offset);
         let left_end = free[..index].last().map(|&(start, len)| start + len);
         let right_start = free.get(index).map(|&(start, _)| start);
-        if left_end.is_some_and(|left| left > alloc.offset) || end > right_start.unwrap_or(self.page_size) {
+        if left_end.is_some_and(|left| left > alloc.offset) || end > right_start.unwrap_or(page.capacity) {
             return false;
         }
         match (left_end == Some(alloc.offset), right_start == Some(end)) {
@@ -214,7 +225,7 @@ impl RangePool {
     }
 
     pub fn stats(&self) -> PoolStats {
-        let capacity_bytes = self.page_size * self.pages.len() as u64;
+        let capacity_bytes = self.pages.iter().map(|page| page.capacity).sum::<u64>();
         let free_bytes = capacity_bytes.saturating_sub(self.used_bytes);
         let largest_free = self
             .pages
@@ -244,6 +255,23 @@ impl RangePool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mixed_triangle_and_quad_allocations_keep_whole_vertex_offsets() {
+        let mut pool = RangePool::new(256, 48);
+        let triangles = pool.alloc(6 * 12).unwrap();
+        let cube = pool.alloc(4 * 12).unwrap();
+        assert_eq!(cube.offset % 12, 0);
+        assert!(pool.alloc_bounded(510, 512).is_none());
+        let dense = pool.alloc_bounded(510, 1024).unwrap();
+        assert_eq!(pool.page_capacity(1), 528);
+        assert_eq!(pool.stats().capacity_bytes, 256 + 528);
+        pool.release_after(dense, 10);
+        pool.reclaim(12, 2);
+        pool.trim_empty_tail();
+        assert_eq!(pool.stats().capacity_bytes, 256);
+        assert!(pool.free(triangles) && pool.free(cube));
+    }
 
     #[test]
     fn split_ranges_stay_sorted_and_merge_on_both_sides() {

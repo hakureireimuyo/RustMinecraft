@@ -26,18 +26,18 @@ pub(super) fn split_transparent(
         let vertex = vertices[indices[start] as usize];
         let block_id = (vertex.packed >> Vertex::BLOCK_SHIFT) as u16;
         let model = block::info(block_id).model;
-        match model.geometry {
+        match &model.geometry {
             Geometry::Fluid => water.extend_from_slice(&indices[start..start + 3]),
             Geometry::Cube if model.uses_translucent_pass() => {
                 translucent.extend_from_slice(&indices[start..start + 3]);
             }
-            Geometry::Cube => {
+            Geometry::Cube | Geometry::Parts(_) => {
                 if write != start {
                     indices.copy_within(start..start + 3, write);
                 }
                 write += 3;
             }
-            Geometry::Invisible | Geometry::PlantInstance | Geometry::Parts(_) => continue,
+            Geometry::Invisible | Geometry::PlantInstance => continue,
         }
     }
     indices.truncate(write);
@@ -45,7 +45,10 @@ pub(super) fn split_transparent(
 
 const SHARED_VERTEX_PAGE_BYTES: u64 = 4 * 1024 * 1024;
 const SHARED_INDEX_PAGE_BYTES: u64 = 4 * 1024 * 1024;
-const SHARED_ALIGNMENT: u64 = 16;
+// Draws bind whole pages and address base_vertex in 12-byte units. A triangle
+// no longer guarantees a multiple of four vertices at the next allocation.
+const VERTEX_ALIGNMENT: u64 = 4 * size_of::<Vertex>() as u64;
+const INDEX_ALIGNMENT: u64 = 16;
 pub const SHARED_RETIRE_DELAY_FRAMES: u64 = 2;
 
 #[derive(Clone, Copy, Debug)]
@@ -83,8 +86,8 @@ impl SharedMeshPool {
         Self {
             #[cfg(test)]
             fail_at_write: None,
-            vertices: RangePool::new(SHARED_VERTEX_PAGE_BYTES, SHARED_ALIGNMENT),
-            indices: RangePool::new(SHARED_INDEX_PAGE_BYTES, SHARED_ALIGNMENT),
+            vertices: RangePool::new(SHARED_VERTEX_PAGE_BYTES, VERTEX_ALIGNMENT),
+            indices: RangePool::new(SHARED_INDEX_PAGE_BYTES, INDEX_ALIGNMENT),
             vertex_pages: Vec::new(),
             index_pages: Vec::new(),
             writes: 0,
@@ -98,7 +101,7 @@ impl SharedMeshPool {
             self.vertex_pages
                 .push(device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(&format!("shared-vertex-page-{index}")),
-                size: SHARED_VERTEX_PAGE_BYTES,
+                size: self.vertices.page_capacity(index),
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }));
@@ -108,7 +111,7 @@ impl SharedMeshPool {
             self.index_pages
                 .push(device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(&format!("shared-index-page-{index}")),
-                size: SHARED_INDEX_PAGE_BYTES,
+                size: self.indices.page_capacity(index),
                 usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }));
@@ -145,11 +148,9 @@ impl SharedMeshPool {
                 byte_size: 0,
             });
         }
-        if vertex_bytes > SHARED_VERTEX_PAGE_BYTES || index_bytes > SHARED_INDEX_PAGE_BYTES {
-            return None;
-        }
-        let vertex = self.vertices.alloc(vertex_bytes)?;
-        let Some(index) = self.indices.alloc(index_bytes) else {
+        let limit = device.limits().max_buffer_size;
+        let vertex = self.vertices.alloc_bounded(vertex_bytes, limit)?;
+        let Some(index) = self.indices.alloc_bounded(index_bytes, limit) else {
             self.vertices.free(vertex);
             return None;
         };

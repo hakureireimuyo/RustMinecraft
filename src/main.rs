@@ -47,7 +47,7 @@ fn main() {
     let runtime = runtime_log::init(request.runtime_log());
 
     // 世界文件、列表和 Rerun 导出都不需要窗口：执行完直接退出。
-    let launch = match cli::run(request) {
+    let launch = match cli::start(request) {
         Ok(Some(launch)) => launch,
         Ok(None) => return,
         Err(err) => {
