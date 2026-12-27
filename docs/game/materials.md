@@ -2,7 +2,7 @@
 
 **局部设计** · [文档导航](../README.md)
 
-火把只引用一套 `torch` 材质，16×16 模板的顶端四行是发光区域。`lit=false` 将表面发光倍率和默认灯强度置零。石半砖使用 `stone_slab`，熔炉使用 `brick`、`soot`、`iron` 和 `embers`。这六套 UV 材质在缺少外部资产时有内置初始贴图。萤石的两种状态共享 `glowstone` 材质。PBR 自发光贴图只改变表面亮度，替换贴图不会修改模型的光源列表。世界光源和光学属性的归属见[方块状态、模型与光照](block-architecture.md)。
+火把只引用一套 `torch` 材质，16×16 模板的顶端四行是发光区域。`lit=false` 将表面发光倍率和默认灯强度置零。石半砖使用 `stone_slab`，熔炉使用 `brick`、`soot`、`iron` 和 `embers`。门和长凳共享 `timber`，门的金属件复用 `iron`。这七套 UV 材质在缺少外部资产时有内置初始贴图。萤石的两种状态共享 `glowstone` 材质。PBR 自发光贴图只改变表面亮度，替换贴图不会修改模型的光源列表。世界光源和光学属性的归属见[方块状态、模型与光照](block-architecture.md)。
 
 游戏默认在 `assets/pbr/materials.sqlite` 查找本地材质资源库（代码仓库不携带任何 `.sqlite` 数据库、`.blend` 工程或 `.zip` 打包文件；材质数据仅在本地制作期生成，并在构建发行版时随压缩包分发）。[资源定位器](../../src/assets.rs)统一从 `assets/` 查找场景（`assets/scenes/`）、必需的静态模型库（`assets/models/blocks.mcmodel`）和材质（`assets/pbr/`）。无本地材质库、未绑定或解码失败的面使用无高度回退材质，树叶、各色玻璃和冰按方块 ID 各共享一层内置 16 × 16 贴图，其余默认立方体按 ID 显示纯色。
 
@@ -15,8 +15,8 @@
 Blender 插件（`tools/mc_pbr_manager` 独立子仓库，四层模块化架构 `mc_pbr_manager/{domain,storage,studio,ui}`）与游戏运行时共用**相同的 SQLite 材质表结构（[`src/texture/schema.rs`](../../src/texture/schema.rs)，`format_version = 1`）与 9 通道原始二进制像素协议**，全链路不经过任何 PNG 编码器、色彩空间转换或 JSON 清单文件：
 
 1. **游戏资源库 `assets/pbr/materials.sqlite`**（Git 忽略，本地生成并随发行包校验分发）：
-   - **游戏侧维护方块名单与半透明声明**：运行 `cargo run -- roster`（或 `--output <文件.sqlite>`）会将已注册的 35 个材质槽及其是否可绑定透明度贴图的声明（`translucent`，如 `glass`、`oak_leaves`、`ice`）增量同步进 `block_roster` 表（见 [`src/texture/roster.rs`](../../src/texture/roster.rs)）。库中已有的面材质配对、保留方块条目及已发布的材质二进制数据原样不动。
-   - 游戏在同一事务中刷新 `model_roster(state_key, block_id, mode)`。51 个非空气状态按方块 ID 合并，`block` 允许普通方块定义，`cube` 限定完整方块，`procedural` 沿用专用渲染。插件只读此表，详见 [Blender 模型库](block-architecture.md#blender-模型库)。
+   - 运行 `cargo run -- roster`（或 `--output <文件.sqlite>`）会将已注册的 37 个材质槽及其是否可绑定透明度贴图的声明（`translucent`，如 `glass`、`oak_leaves`、`ice`）增量同步进 `block_roster` 表（见 [`src/texture/roster.rs`](../../src/texture/roster.rs)）。库中已有的面材质配对、保留方块条目及已发布的材质二进制数据原样不动。
+   - 游戏在同一事务中刷新 `model_roster(state_key, block_id, mode)`。插件将 63 个公开非空气状态按方块 ID 合并，三个多格成员引用不参与制作。`block` 允许普通方块定义，`cube` 限定完整方块，`procedural` 沿用专用渲染。插件只读此表，详见 [Blender 模型库](block-architecture.md#blender-模型库)。
    - **游戏运行时直接读取**：启动时 [`src/texture/source.rs`](../../src/texture/source.rs) 通过内置静态编译的 `rusqlite` 只读打开 `.sqlite` 库，直接解压原始通道字节构建 GPU 纹理数组；多面共用同一材质时（如草方块的四个侧面共用 `grass_side_2`）自动共享同一个 GPU 纹理数组层。
 2. **制作资产母库 `assets/blender/library.sqlite`**（位于 Git 忽略的 `assets/blender/` 下，亦可指向任意跨项目路径）：
    - **插件放弃自定义方块并校验半透明资格**：插件从 `materials.sqlite` 只读同步 `block_roster` 的材质槽与 `translucent` 声明，未注册模型可另存草稿；只有游戏中声明允许透明度的方块才允许绑定启用了 `opacity` 半透明通道的材质，普通不透明方块严格禁止绑定半透明材质。

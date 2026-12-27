@@ -34,22 +34,29 @@ fn collision_top(world: &World, feet: Vec3, height: f32) -> Option<f32> {
     for y in (lo.y..hi.y).rev() {
         for z in lo.z..hi.z {
             for x in lo.x..hi.x {
-                let shape = world
-                    .state_at(x, y, z)
-                    .map_or_else(
-                        || &block::info(world.block_at(x, y, z)).model.collision,
-                        block::StateId::collision,
-                    );
+                let (root, shape) = match world.object_at([x, y, z]) {
+                    Some(object) => (object.root, object.state.collision()),
+                    // A partial object cannot prove free passage through the missing page.
+                    None if world.state_at(x, y, z).is_some() => {
+                        ([x, y, z], &block::Shape::FullCube)
+                    }
+                    None => (
+                        [x, y, z],
+                        &block::info(world.block_at(x, y, z)).model.collision,
+                    ),
+                };
                 match shape {
                     block::Shape::Empty => continue,
-                    block::Shape::FullCube => return Some(y as f32 + 1.),
+                    block::Shape::FullCube if root == [x, y, z] => {
+                        top = Some(top.unwrap_or_default().max(y as f32 + 1.));
+                    }
                     _ => {
-                        let local = feet - Vec3::new(x as f32, y as f32, z as f32);
+                        let local = feet - glam::IVec3::from_array(root).as_vec3();
                         let min = (local - Vec3::new(HALF_WIDTH, 0., HALF_WIDTH)).to_array();
                         let max = (local + Vec3::new(HALF_WIDTH, height, HALF_WIDTH)).to_array();
                         for b in shape.boxes() {
                             if b.overlaps(min, max) {
-                                let surface = y as f32 + b.max[1] as f32 / 16.;
+                                let surface = root[1] as f32 + b.max[1] as f32 / 16.;
                                 top = Some(top.unwrap_or(surface).max(surface));
                             }
                         }

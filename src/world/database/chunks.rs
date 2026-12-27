@@ -5,6 +5,7 @@ use crate::world::{
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::BTreeSet;
+mod ownership;
 
 pub(super) const TABLES: &str = "
 CREATE TABLE chunks(cx INTEGER,cz INTEGER,generation INTEGER NOT NULL,revision INTEGER NOT NULL CHECK(revision>0),mask BLOB NOT NULL,PRIMARY KEY(cx,cz)) STRICT, WITHOUT ROWID;
@@ -55,6 +56,7 @@ pub(super) fn load(db: &Connection, h: &Header, p: ChunkPos) -> Result<Option<Vo
     let mut stmt =
         db.prepare_cached("SELECT sy,payload,checksum FROM sections WHERE cx=? AND cz=?")?;
     let mut rows = stmt.query(params![p.x, p.z])?;
+    let mut multi = Vec::new();
     while let Some(row) = rows.next()? {
         let sy = row.get::<_, usize>(0)?;
         if sy >= h.definition.layers() || mask & (1 << sy) == 0 {
@@ -64,11 +66,18 @@ pub(super) fn load(db: &Connection, h: &Header, p: ChunkPos) -> Result<Option<Vo
         if checksum(p, sy, data) != row.get::<_, u32>(2)? {
             return Err("体素段校验失败".into());
         }
-        chunk.cubes.insert(sy, section::decode(data)?);
+        let (cube, has_objects) = section::decode_with_ownership(data)?;
+        if has_objects {
+            multi.push(sy);
+        }
+        chunk.cubes.insert(sy, cube);
         mask ^= 1 << sy;
     }
     if mask != 0 {
         return Err("缺少体素段".into());
+    }
+    if !multi.is_empty() {
+        ownership::verify(db, h, &chunk, &multi)?;
     }
     Ok(metadata.map(|(rev, _)| {
         chunk.revision = Some(rev);

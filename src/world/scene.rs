@@ -43,7 +43,7 @@ pub struct Scene {
     origin: [i32; 2],
     repeat: bool,
     palette: Vec<Vec<SolidSpan>>,
-    // Exact state keys for non-default placements. Surface/LOD columns keep base IDs.
+    // Exact state keys for variants and multi-cell roots. Surface/LOD columns keep base IDs.
     variants: std::collections::BTreeMap<(usize, usize), block::StateId>,
     grid: Vec<Vec<usize>>,
 }
@@ -130,9 +130,6 @@ impl Scene {
                 let state = block::StateId::from_command(name)
                     .ok_or_else(|| format!("未知方块状态: {name}"))?;
                 let base = state.block();
-                if name != block::INFO[base as usize].name {
-                    variants.insert((column, index), state);
-                }
                 if start < previous_end
                     || start >= end
                     || usize::from(end) > DEFAULT_WORLD_HEIGHT
@@ -140,6 +137,18 @@ impl Scene {
                     || block::is_plant(base)
                 {
                     return Err(format!("非法实心区间 {start}..{end}（{name}）"));
+                }
+                let [width, height, depth] = state.resolve().model.cells;
+                if width != 1 || depth != 1 {
+                    return Err(format!(
+                        "固定场景按列生成，不能声明横跨多列的 {name}，请在世界中放置"
+                    ));
+                }
+                if height > 1 && end - start != u16::from(height) {
+                    return Err(format!("场景中的 {name} 需要独占连续 {height} 格"));
+                }
+                if height > 1 || name != block::INFO[base as usize].name {
+                    variants.insert((column, index), state);
                 }
                 spans.push(SolidSpan {
                     start,
@@ -175,6 +184,22 @@ impl Scene {
             variants,
             grid,
         })
+    }
+
+    pub(super) fn validate_height(&self, height: u16) -> Result<(), String> {
+        if let Some(top) = self
+            .palette
+            .iter()
+            .filter_map(|col| col.last().map(|s| s.end))
+            .max()
+            && top > height
+        {
+            return Err(format!(
+                "场景 {} 需要至少 {top} 格，当前世界高度为 {height}，请提高 --height 或降低场景最高点",
+                self.name
+            ));
+        }
+        Ok(())
     }
 
     pub fn to_bytes(&self) -> Result<Vec<u8>, String> {
@@ -262,8 +287,16 @@ impl Scene {
                 };
                 for (&(_, index), &state) in self.variants.range((id, 0)..=(id, usize::MAX)) {
                     let span = self.palette[id][index];
-                    for y in span.start..span.end {
-                        chunk.apply_scene_state(x, y as usize, z, state);
+                    if state.members().is_empty() {
+                        for y in span.start..span.end {
+                            chunk.apply_scene_state(x, y as usize, z, state);
+                        }
+                    } else {
+                        let y = usize::from(span.start);
+                        chunk.apply_scene_state(x, y, z, state);
+                        for &([_, dy, _], member) in state.members() {
+                            chunk.apply_scene_state(x, y + dy as usize, z, member);
+                        }
                     }
                 }
             }
@@ -324,6 +357,49 @@ mod tests {
         repeating.repeat = true;
         let scene = Scene::from_bytes(&repeating.to_bytes().unwrap()).unwrap();
         assert_eq!(scene.column(-3, -100), scene.column(-1, 5));
+    }
+
+    #[test]
+    fn selected_world_height_must_fit_the_whole_door() {
+        let mut scene = sample();
+        let door = block::StateId::from_command("door").unwrap();
+        scene.variants.insert((1, 0), door);
+        let span = &mut scene.palette[1][0];
+        span.base = door.block();
+        span.start = 511;
+        span.end = 513;
+        let parsed = Scene::from_bytes(&scene.to_bytes().unwrap()).unwrap();
+        assert!(parsed.validate_height(512).unwrap_err().contains("513"));
+        assert!(parsed.validate_height(1024).is_ok());
+        scene.palette[1][0].start = 510;
+        scene.palette[1][0].end = 512;
+        assert!(scene.validate_height(512).is_ok());
+    }
+
+    #[test]
+    fn scene_columns_expand_one_vertical_object_and_reject_partial_ones() {
+        let mut scene = sample();
+        let door = block::StateId::from_command("door[facing=west,open=true]").unwrap();
+        scene.variants.insert((1, 0), door);
+        scene.palette[1][0].base = door.block();
+        assert!(Scene::from_bytes(&scene.to_bytes().unwrap()).is_err());
+        scene.palette[1][0].end = 4;
+        let parsed = Scene::from_bytes(&scene.to_bytes().unwrap()).unwrap();
+        let pos = ChunkPos::new(-1, 0);
+        let mut chunk = crate::world::chunk::Chunk::from_surface_ready(parsed.surface(pos), 512);
+        parsed.apply_variants(pos, &mut chunk);
+        assert_eq!(chunk.sections().voxel_state(0, [15, 2, 5]), Some(door));
+        assert_eq!(
+            chunk.sections().voxel_state(0, [15, 3, 5]),
+            Some(door.members()[0].1)
+        );
+        for invalid in [
+            door.members()[0].1,
+            block::StateId::from_command("bench").unwrap(),
+        ] {
+            scene.variants.insert((1, 0), invalid);
+            assert!(Scene::from_bytes(&scene.to_bytes().unwrap()).is_err());
+        }
     }
 
     #[test]

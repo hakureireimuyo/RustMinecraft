@@ -10,50 +10,87 @@ impl Definition {
             Properties::Mounted {
                 mount: Mount::Wall(side),
                 ..
-            } => self.alternate.facing(side),
-            Properties::Facing(side) => Placement::default().facing(side),
+            } => self.alternate.facing(side, model.cells),
+            Properties::Facing(side) => Placement::default().facing(side, model.cells),
+            Properties::Hinged { facing, open } => {
+                let Geometry::Mesh(nodes) = &model.geometry else {
+                    return Err("铰链模型需要网格".into());
+                };
+                let panel = nodes
+                    .iter()
+                    .find(|n| n.name == "panel")
+                    .ok_or("请将门板节点命名为 panel，物体原点放在铰链轴上")?;
+                let swing = if open {
+                    Placement::hinged(panel.pivot)
+                } else {
+                    Placement::default()
+                };
+                swing.facing(facing, model.cells)
+            }
             _ => Placement::default(),
         };
         model.placement = pose;
+        if matches!(state.facing(), Some(Facing::East | Facing::West)) {
+            model.cells.swap(0, 2);
+        }
+        let [width, height, depth] = model.cells;
+        let mut members = Vec::new();
+        for y in 0..height {
+            for z in 0..depth {
+                for x in 0..width {
+                    let delta = [x, y, z];
+                    if delta != [0; 3] {
+                        let key = state
+                            .with_properties(Properties::Member(delta))
+                            .ok_or_else(|| format!("占格偏移 {delta:?} 未注册"))?;
+                        members.push((delta.map(i32::from), key));
+                    }
+                }
+            }
+        }
+        model.members = members.into();
         if let Geometry::Mesh(nodes) = &model.geometry {
             for node in nodes.iter() {
                 for i in node.triangles.clone() {
                     for [x, y, z, ..] in meshes.triangles[i as usize].corners {
-                        checked(pose.point([x, y, z]))?;
+                        checked(pose.point([x, y, z]), model.cells)?;
                     }
                 }
             }
-            if let [node] = &**nodes {
+            if model.members.is_empty()
+                && let [node] = &**nodes
+            {
                 model.solid_box = solid_box(node, meshes, pose);
             }
         }
         if pose != Placement::default() {
-            model.collision = transform_shape(&model.collision, pose)?;
+            model.collision = transform_shape(&model.collision, pose, model.cells)?;
             model.selection = model
                 .selection
                 .as_ref()
-                .map(|s| transform_shape(s, pose))
+                .map(|s| transform_shape(s, pose, model.cells))
                 .transpose()?;
             for light in &mut model.lights {
-                light.position = checked(pose.point(light.position))?;
+                light.position = checked(pose.point(light.position), model.cells)?;
             }
         }
         Ok(model)
     }
 }
 
-fn checked(p: [f32; 3]) -> Result<[f32; 3], String> {
-    if p.iter().all(|n| (-1e-6..=1.000001).contains(n)) {
-        Ok(p.map(|n| n.clamp(0., 1.)))
+fn checked(p: [f32; 3], cells: [u8; 3]) -> Result<[f32; 3], String> {
+    let max = cells.map(f32::from);
+    if (0..3).all(|i| (-1e-6..=max[i] + 1e-6).contains(&p[i])) {
+        Ok(std::array::from_fn(|i| p[i].clamp(0., max[i])))
     } else {
         Err("放置后的网格、框或点光源超出占格".into())
     }
 }
 
-fn transform_shape(shape: &Shape, pose: Placement) -> Result<Shape, String> {
+fn transform_shape(shape: &Shape, pose: Placement, cells: [u8; 3]) -> Result<Shape, String> {
     let mut boxes = Vec::new();
     for b in shape.boxes() {
-        let mut lo = [16; 3];
+        let mut lo = [u8::MAX; 3];
         let mut hi = [0; 3];
         for bits in 0..8 {
             let p = std::array::from_fn(|i| {
@@ -64,7 +101,7 @@ fn transform_shape(shape: &Shape, pose: Placement) -> Result<Shape, String> {
                 };
                 v as f32 / 16.
             });
-            for (axis, v) in checked(pose.point(p))?.into_iter().enumerate() {
+            for (axis, v) in checked(pose.point(p), cells)?.into_iter().enumerate() {
                 lo[axis] = lo[axis].min((v * 16. + 1e-5).floor() as u8);
                 hi[axis] = hi[axis].max((v * 16. - 1e-5).ceil() as u8);
             }

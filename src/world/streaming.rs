@@ -744,14 +744,20 @@ impl World {
                 .iter()
                 .filter_map(|(&p, d)| (d.target == GenerationTarget::Full).then_some(p))
                 .collect();
-            for (p, changed) in
-                db.update_active(active, (center, detail, load, self.terrain.is_flat()))
-            {
+            let (departed, arrived) =
+                db.update_active(active, (center, detail, load, self.terrain.is_flat()));
+            for (p, changed) in departed {
                 if changed {
                     self.tiles.invalidate_chunk(p);
                 }
                 if !self.stream.demands.contains_key(&p) {
                     self.remove_slot(p);
+                }
+            }
+            // A full page can become active again before its queued demotion finishes.
+            for p in arrived {
+                if self.chunk(p).is_some() {
+                    self.recheck_boundaries(p);
                 }
             }
         }
@@ -1202,6 +1208,9 @@ impl World {
         let was_satisfied =
             demand_target.is_some_and(|target| self.chunk_satisfies(token.pos, target));
         self.install_slot(token.pos, slot);
+        if demand_target == Some(GenerationTarget::Full) && self.database.is_some() {
+            self.recheck_boundaries(token.pos);
+        }
         let now_satisfied =
             demand_target.is_some_and(|target| self.chunk_satisfies(token.pos, target));
         if !was_satisfied && now_satisfied {

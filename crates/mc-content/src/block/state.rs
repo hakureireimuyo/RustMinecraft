@@ -68,9 +68,21 @@ pub enum Properties {
     Plain,
     Grounded,
     Lit(bool),
-    Mounted { lit: bool, mount: Mount },
-    Slab { upper: bool, full: BlockId },
+    Mounted {
+        lit: bool,
+        mount: Mount,
+    },
+    Slab {
+        upper: bool,
+        full: BlockId,
+    },
     Facing(Facing),
+    Hinged {
+        facing: Facing,
+        open: bool,
+    },
+    /// Save-only reference. No copy of the root's mutable properties lives here.
+    Member([u8; 3]),
 }
 
 pub(super) const SWITCH: [Properties; 2] = [Properties::Lit(true), Properties::Lit(false)];
@@ -83,6 +95,26 @@ pub(super) const HORIZONTAL: [Properties; 4] = {
         Properties::Facing(w),
     ]
 };
+pub(super) const DOOR: [Properties; 9] = {
+    let mut states = [Properties::Member([0, 1, 0]); 9];
+    let mut i = 0;
+    while i < 8 {
+        states[i] = Properties::Hinged {
+            facing: Facing::ALL[i % 4],
+            open: i >= 4,
+        };
+        i += 1;
+    }
+    states
+};
+pub(super) const BENCH: [Properties; 6] = [
+    HORIZONTAL[0],
+    HORIZONTAL[1],
+    HORIZONTAL[2],
+    HORIZONTAL[3],
+    Properties::Member([1, 0, 0]),
+    Properties::Member([0, 0, 1]),
+];
 pub(super) const MOUNTED: [Properties; 10] = {
     let mut states = [Properties::Plain; 10];
     let mut i = 0;
@@ -149,6 +181,10 @@ static KEYS: LazyLock<[String; StateId::COUNT]> = LazyLock::new(|| {
             Properties::Slab { upper: false, .. } => name.to_owned(),
             Properties::Slab { upper: true, .. } => format!("{name}[half=top]"),
             Properties::Facing(side) => format!("{name}[facing={}]", side.name()),
+            Properties::Hinged { facing, open } => {
+                format!("{name}[facing={},open={open}]", facing.name())
+            }
+            Properties::Member([x, y, z]) => format!("{name}[part={x}_{y}_{z}]"),
         }
     })
 });
@@ -181,7 +217,7 @@ impl StateId {
         &catalog::model(self).collision
     }
 
-    fn with_properties(self, properties: Properties) -> Option<Self> {
+    pub(super) fn with_properties(self, properties: Properties) -> Option<Self> {
         let index = self
             .definition()
             .states
@@ -201,13 +237,38 @@ impl StateId {
 
     pub fn facing(self) -> Option<Facing> {
         match self.properties() {
-            Properties::Facing(side) => Some(side),
+            Properties::Facing(side) | Properties::Hinged { facing: side, .. } => Some(side),
             _ => None,
         }
     }
 
     pub fn with_facing(self, facing: Facing) -> Option<Self> {
-        self.with_properties(Properties::Facing(facing))
+        self.with_properties(match self.properties() {
+            Properties::Hinged { open, .. } => Properties::Hinged { facing, open },
+            _ => Properties::Facing(facing),
+        })
+    }
+
+    pub fn toggled(self) -> Option<Self> {
+        let Properties::Hinged { facing, open } = self.properties() else {
+            return None;
+        };
+        self.with_properties(Properties::Hinged {
+            facing,
+            open: !open,
+        })
+    }
+
+    pub fn member_offset(self) -> Option<[i32; 3]> {
+        match self.properties() {
+            Properties::Member(delta) => Some(delta.map(i32::from)),
+            _ => None,
+        }
+    }
+
+    /// Offsets and save keys for the other cells, after applying the root's orientation.
+    pub fn members(self) -> &'static [([i32; 3], Self)] {
+        &catalog::model(self).members
     }
 
     pub fn with_half(self, upper: bool) -> Option<Self> {
@@ -227,6 +288,7 @@ impl StateId {
     pub fn support_offset(self) -> Option<[i32; 3]> {
         match self.properties() {
             Properties::Grounded
+            | Properties::Hinged { .. }
             | Properties::Mounted {
                 mount: Mount::Floor,
                 ..
@@ -263,6 +325,10 @@ impl StateId {
         usize::from(self.0)
     }
 
+    pub fn from_slot(slot: u16) -> Option<Self> {
+        (usize::from(slot) < Self::COUNT).then_some(Self(slot))
+    }
+
     pub fn resolve(self) -> BlockState {
         BlockState {
             block: self.block(),
@@ -275,6 +341,10 @@ impl StateId {
         (0..Self::COUNT).map(|i| Self(i as u16))
     }
 
+    pub fn roster() -> impl Iterator<Item = Self> {
+        Self::all().filter(|&s| s != Self::AIR && s.member_offset().is_none())
+    }
+
     /// Exact match also rejects missing, duplicate and out-of-order properties.
     pub fn from_key(key: &str) -> Option<Self> {
         Self::all().find(|s| s.key() == key)
@@ -283,7 +353,7 @@ impl StateId {
     pub fn from_command(text: &str) -> Option<Self> {
         id_named(text)
             .and_then(Self::default_for)
-            .or_else(|| Self::from_key(text))
+            .or_else(|| Self::from_key(text).filter(|s| s.member_offset().is_none()))
     }
 }
 

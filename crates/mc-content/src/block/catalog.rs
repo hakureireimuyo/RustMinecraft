@@ -62,10 +62,10 @@ fn flag(r: &mut Reader) -> Result<bool, String> {
     }
 }
 
-fn bounds(r: &mut Reader) -> Result<Bounds, String> {
+fn bounds(r: &mut Reader, cells: [u8; 3]) -> Result<Bounds, String> {
     let min = [r.u8()?, r.u8()?, r.u8()?];
     let max = [r.u8()?, r.u8()?, r.u8()?];
-    if !(0..3).all(|i| min[i] < max[i] && max[i] <= 16) {
+    if !(0..3).all(|i| min[i] < max[i] && max[i] <= 16 * cells[i]) {
         return Err(format!("方盒越界或为空 {min:?}..{max:?}"));
     }
     Ok(Bounds { min, max })
@@ -80,14 +80,14 @@ fn owner(r: &mut Reader, origins: &Origins) -> Result<(Option<u8>, [f32; 3]), St
         .ok_or_else(|| format!("绑定目标 `{name}` 不存在"))
 }
 
-fn shape(r: &mut Reader, origins: &Origins, count: u8) -> Result<Shape, String> {
+fn shape(r: &mut Reader, origins: &Origins, count: u8, cells: [u8; 3]) -> Result<Shape, String> {
     if count > 64 {
         return Err("碰撞或选取框超过 64 个".into());
     }
     let mut boxes = Vec::with_capacity(count.into());
     for _ in 0..count {
         owner(r, origins)?; // Static boxes are already baked into the definition's coordinate space.
-        boxes.push(bounds(r)?);
+        boxes.push(bounds(r, cells)?);
     }
     Ok(match boxes.as_slice() {
         [] => Shape::Empty,
@@ -97,7 +97,7 @@ fn shape(r: &mut Reader, origins: &Origins, count: u8) -> Result<Shape, String> 
     })
 }
 
-fn light(r: &mut Reader, origins: &Origins) -> Result<PointLight, String> {
+fn light(r: &mut Reader, origins: &Origins, cells: [u8; 3]) -> Result<PointLight, String> {
     let name = identifier(r)?;
     let (node, mut position) = owner(r, origins)?;
     for v in &mut position {
@@ -108,10 +108,8 @@ fn light(r: &mut Reader, origins: &Origins) -> Result<PointLight, String> {
     let source_radius = r.f32()?;
     let range = r.f32()?;
     let casts_shadows = flag(r)?;
-    if !position
-        .into_iter()
-        .chain(linear_rgb)
-        .all(|v| (0.0..=1.0).contains(&v))
+    if !(0..3).all(|i| (0.0..=f32::from(cells[i])).contains(&position[i]))
+        || !linear_rgb.into_iter().all(|v| (0.0..=1.0).contains(&v))
         || !(0.0..=10000.).contains(&intensity)
         || !(range > 0. && range <= 16.)
         || !(0.0..=range).contains(&source_radius)
@@ -132,7 +130,7 @@ fn light(r: &mut Reader, origins: &Origins) -> Result<PointLight, String> {
 
 fn optics(state: StateId) -> (AlphaMode, Medium) {
     match state.block() {
-        AIR | TORCH => (AlphaMode::Opaque, Medium::Clear),
+        AIR | TORCH | DOOR | BENCH => (AlphaMode::Opaque, Medium::Clear),
         WATER => (AlphaMode::Blend, Medium::Water),
         SHORT_GRASS | LAVENDER => (AlphaMode::Mask, Medium::Clear),
         OAK_LEAVES => (AlphaMode::Mask, Medium::Foliage),
@@ -145,7 +143,12 @@ fn optics(state: StateId) -> (AlphaMode, Medium) {
     }
 }
 
-fn triangle(r: &mut Reader, meshes: &mut MeshLibrary, node: u8) -> Result<(), String> {
+fn triangle(
+    r: &mut Reader,
+    meshes: &mut MeshLibrary,
+    node: u8,
+    cells: [u8; 3],
+) -> Result<(), String> {
     let name = string(r)?;
     if name.trim().is_empty() {
         return Err("UV 网格缺少材质名".into());
@@ -166,7 +169,7 @@ fn triangle(r: &mut Reader, meshes: &mut MeshLibrary, node: u8) -> Result<(), St
         }
         if !v.iter().all(|x| x.is_finite())
             || v[3].abs().max(v[4].abs()) > 4096.
-            || !v[..3].iter().all(|x| (0.0..=1.0).contains(x))
+            || !(0..3).all(|i| (0.0..=f32::from(cells[i])).contains(&v[i]))
         {
             return Err("网格顶点或 UV 越界".into());
         }
@@ -210,8 +213,16 @@ struct Definition {
 fn record(r: &mut Reader, state: StateId, meshes: &mut MeshLibrary) -> Result<Definition, String> {
     let first = meshes.triangles.len();
     let cells = [r.u8()?, r.u8()?, r.u8()?];
-    if cells != [1; 3] {
-        return Err(format!("当前注册方块只支持单格，占格声明为 {cells:?}"));
+    // Changing an existing footprint would reinterpret saved references in other sections.
+    let registered = match state.block() {
+        DOOR => [1, 2, 1],
+        BENCH => [2, 1, 1],
+        _ => [1; 3],
+    };
+    if cells != registered {
+        return Err(format!(
+            "占格应为 {registered:?}，收到 {cells:?}，请检查 Blender 占格声明"
+        ));
     }
     let (np, nc, ns, nl) = (r.u8()?, r.u8()?, r.u8()?, r.u8()?);
     if np > 64 || nl > 16 {
@@ -258,7 +269,7 @@ fn record(r: &mut Reader, state: StateId, meshes: &mut MeshLibrary) -> Result<De
                 return Err("三角形数量越界".into());
             }
             for _ in 0..count {
-                triangle(r, meshes, node)?;
+                triangle(r, meshes, node, cells)?;
             }
             nodes.push(MeshNode {
                 name: name.into(),
@@ -268,15 +279,15 @@ fn record(r: &mut Reader, state: StateId, meshes: &mut MeshLibrary) -> Result<De
         }
         Geometry::Mesh(nodes.into())
     };
-    let collision = shape(r, &origins, nc)?;
+    let collision = shape(r, &origins, nc, cells)?;
     let selection = if ns == 255 {
         None
     } else {
-        Some(shape(r, &origins, ns)?)
+        Some(shape(r, &origins, ns, cells)?)
     };
     let mut lights: Vec<PointLight> = Vec::with_capacity(nl.into());
     for _ in 0..nl {
-        let lamp = light(r, &origins)?;
+        let lamp = light(r, &origins, cells)?;
         if lights.iter().any(|l| l.name == lamp.name) {
             return Err(format!("重复光源 ID {}", lamp.name));
         }
@@ -290,6 +301,7 @@ fn record(r: &mut Reader, state: StateId, meshes: &mut MeshLibrary) -> Result<De
             collision,
             selection,
             cells,
+            members: Box::default(),
             alpha,
             medium,
             lights: lights.into(),
@@ -334,15 +346,17 @@ fn decode(bytes: &[u8]) -> Result<Catalog, String> {
     let models = StateId::all()
         .map(|state| {
             let id = state.block();
-            if state.model_mode() == "procedural" {
+            if state.model_mode() == "procedural" || state.member_offset().is_some() {
                 let (alpha, medium) = optics(state);
                 return Ok(Model {
                     geometry: match id {
+                        _ if state.member_offset().is_some() => Geometry::Invisible,
                         AIR => Geometry::Invisible,
                         WATER => Geometry::Fluid,
                         _ => Geometry::PlantInstance,
                     },
                     cells: [1; 3],
+                    members: Box::default(),
                     collision: Shape::Empty,
                     selection: is_plant(id).then_some(Shape::FullCube),
                     alpha,

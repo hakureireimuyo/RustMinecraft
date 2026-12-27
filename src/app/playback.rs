@@ -35,6 +35,18 @@ fn block_commands_and_inspection_work_before_graphics_initialization() {
         app.run_command(crate::command::Command::Inspect),
         "0 7 0 FURNACE[FACING=EAST]"
     );
+    let door = crate::command::parse("/setblock 0 6 0 door[facing=north,open=false]").unwrap();
+    assert_eq!(app.run_command(door), "OCCUPIED CELLS");
+    assert_eq!(
+        app.run_command(crate::command::parse("/setblock 0 7 0 air").unwrap()),
+        "BLOCK UPDATED"
+    );
+    assert_eq!(app.run_command(door), "BLOCK UPDATED");
+    assert_eq!(
+        app.run_command(crate::command::Command::Inspect),
+        "0 6 0 DOOR[FACING=NORTH,OPEN=FALSE]"
+    );
+    assert!(crate::command::parse("/setblock 0 7 0 door[part=0_1_0]").is_err());
     assert_eq!(
         app.run_command(crate::command::Command::TimeQuery),
         "RENDERER NOT READY"

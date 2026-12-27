@@ -54,7 +54,7 @@ pub fn sync(path: &Path, registered_ids: &[&str]) -> Result<RosterReport, String
     )
     .map_err(|e| format!("{}: 无法刷新模型名单: {e}", path.display()))?;
     use crate::world::block::{self, StateId};
-    for state in StateId::all().filter(|s| *s != StateId::AIR) {
+    for state in StateId::roster() {
         tx.execute(
             "INSERT INTO model_roster (state_key, block_id, mode) VALUES (?1, ?2, ?3)",
             params![
@@ -193,8 +193,8 @@ mod tests {
         let count: usize = conn
             .query_row("SELECT COUNT(*) FROM model_roster", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(count, StateId::COUNT - 1);
-        for state in StateId::all().filter(|s| *s != StateId::AIR) {
+        assert_eq!(count, StateId::roster().count());
+        for state in StateId::roster() {
             let mode: String = conn
                 .query_row(
                     "SELECT mode FROM model_roster WHERE state_key = ?1",

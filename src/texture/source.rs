@@ -173,6 +173,7 @@ impl Tile {
             "soot" => [61, 51, 48],
             "embers" => [247, 104, 33],
             "iron" => [104, 126, 144],
+            "timber" => [146, 94, 56],
             _ => return None,
         };
         let emission = |y| match name {

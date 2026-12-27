@@ -12,6 +12,34 @@ fn scalar(db: &Connection, sql: &str) -> i64 {
 }
 
 #[test]
+fn rejects_orphans_and_mismatched_owners_even_with_valid_section_checksums() -> Result<()> {
+    for key in ["door", "bench"] {
+        let dir = Temp::new();
+        let mut session = open(&dir)?;
+        let root = [-1, 15, 1];
+        let object = block::StateId::from_command(key).unwrap();
+        let ([dx, dy, dz], member) = object.members()[0];
+        let child = [root[0] + dx, root[1] + dy, root[2] + dz];
+        let child_chunk = ChunkPos::from_block(child[0], child[2]);
+        let mut parent = Voxels::empty(&session.header, A)?;
+        parent.set_state(root, object)?;
+        // Deliberately bypass the planner to construct structurally corrupt, checksum-valid data.
+        session.save_chunks(state(1.), std::slice::from_mut(&mut parent))?;
+        assert!(session.load(A).is_err());
+        parent.set_state(root, block::StateId::AIR)?;
+        let mut batch = vec![parent];
+        if child_chunk != A {
+            batch.push(Voxels::empty(&session.header, B)?);
+        }
+        batch.last_mut().unwrap().set_state(child, member)?;
+        session.save_chunks(state(2.), &mut batch)?;
+        assert!(session.load(child_chunk).is_err());
+        assert!(super::super::chunks::verify(&session.db, &session.header).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn palette_roundtrips_and_rejects_invalid_data() -> Result<()> {
     assert!(section::encode(&CubeBlocks::uniform(block::AIR))?.is_none());
     let stone = CubeBlocks::uniform(block::STONE);

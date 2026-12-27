@@ -58,6 +58,11 @@ pub(super) fn encode(cube: &CubeBlocks) -> Result<Option<Vec<u8>>> {
 }
 
 pub(super) fn decode(data: &[u8]) -> Result<CubeBlocks> {
+    decode_with_ownership(data).map(|(cube, _)| cube)
+}
+
+/// Only sections with multi-cell entries need a second pass over the decoded voxels.
+pub(super) fn decode_with_ownership(data: &[u8]) -> Result<(CubeBlocks, bool)> {
     let mut r = Reader::new(data);
     if r.take(4)? != b"MCVS" || r.u8()? != 2 {
         return Err("未知体素段格式".into());
@@ -77,12 +82,15 @@ pub(super) fn decode(data: &[u8]) -> Result<CubeBlocks> {
         }
         palette.push(id);
     }
+    let multi = palette
+        .iter()
+        .any(|id| id.member_offset().is_some() || !id.members().is_empty());
     if n == 1 {
         r.finish()?;
         if palette[0] == StateId::AIR {
             return Err("空气段不应存在独立记录".into());
         }
-        return Ok(CubeBlocks::Uniform(palette[0]));
+        return Ok((CubeBlocks::Uniform(palette[0]), multi));
     }
     let mut voxels = Vec::with_capacity(COUNT);
     let (mut buf, mut used, mut seen) = (0usize, 0, 0);
@@ -106,5 +114,5 @@ pub(super) fn decode(data: &[u8]) -> Result<CubeBlocks> {
     if seen != n {
         return Err("体素调色板含未使用的方块".into());
     }
-    Ok(CubeBlocks::dense(SIDE, voxels.into_boxed_slice())?)
+    Ok((CubeBlocks::dense(SIDE, voxels.into_boxed_slice())?, multi))
 }

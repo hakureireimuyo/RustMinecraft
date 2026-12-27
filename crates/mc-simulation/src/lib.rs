@@ -1,6 +1,8 @@
 //! Gameplay rules. The host owns residency and commits the entire result of each operation.
 
 use mc_content::block::{Facing, Mount, Properties, StateId};
+mod occupancy;
+pub use occupancy::{Object, object_at};
 
 pub type Cell = [i32; 3];
 
@@ -18,6 +20,7 @@ pub enum Rejected {
     Blocked,
     Unsupported,
     Overlap,
+    InvalidStructure,
 }
 
 impl From<ReadError> for Rejected {
@@ -28,8 +31,9 @@ impl From<ReadError> for Rejected {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Hit {
+    /// Adjacent placement uses the intersected cell, interaction uses the owner.
     pub cell: Cell,
-    pub state: StateId,
+    pub object: Object,
     pub normal: [i32; 3],
     pub local_y: f32,
 }
@@ -60,7 +64,11 @@ pub enum Intent {
     },
     Remove {
         cell: Cell,
-        expected: StateId,
+        expected: Object,
+    },
+    /// Both sides of a previously dormant attachment are active again.
+    Recheck {
+        cell: Cell,
     },
     Place {
         hit: Hit,
@@ -80,9 +88,10 @@ pub struct Change {
 /// Item identity drops placement properties but preserves switches such as a torch's light.
 pub fn item_for(state: StateId) -> StateId {
     match state.properties() {
-        Properties::Facing(_) | Properties::Slab { .. } => {
-            StateId::default_for(state.block()).unwrap()
-        }
+        Properties::Facing(_)
+        | Properties::Hinged { .. }
+        | Properties::Member(_)
+        | Properties::Slab { .. } => StateId::default_for(state.block()).unwrap(),
         Properties::Mounted { .. } => state.with_mount(Mount::Floor).unwrap(),
         _ => state,
     }
@@ -106,9 +115,10 @@ fn place(
     held: StateId,
     [dx, dz]: [f32; 2],
     body: Body,
-) -> Result<Change, Rejected> {
+) -> Result<(Cell, StateId), Rejected> {
     if held == StateId::AIR
-        || hit.state == StateId::AIR
+        || held.member_offset().is_some()
+        || hit.object.state == StateId::AIR
         || !NEIGHBORS.contains(&hit.normal)
         || ![dx, dz, hit.local_y, body.half_width, body.height]
             .into_iter()
@@ -119,19 +129,26 @@ fn place(
     {
         return Err(Rejected::InvalidInput);
     }
-    if read(hit.cell)? != hit.state {
+    let target = object_at(hit.cell, read)?;
+    if target != hit.object {
         return Err(Rejected::StaleHit);
     }
+    if let Some(after) = target.state.toggled() {
+        if body.overlaps(target.root, after) {
+            return Err(Rejected::Overlap);
+        }
+        return Ok((target.root, after));
+    }
     // Only the inner horizontal face of the matching slab points into its empty half.
-    let fill = held.block() == hit.state.block()
+    let fill = held.block() == target.state.block()
         && matches!(
-            (hit.state.properties(), hit.normal),
+            (target.state.properties(), hit.normal),
             (Properties::Slab { upper: false, .. }, UP)
                 | (Properties::Slab { upper: true, .. }, DOWN)
         );
-    let replace = hit.state.definition().replaceable && hit.state != held;
+    let replace = target.state.definition().replaceable && target.state != held;
     let (cell, before) = if fill || replace {
-        (hit.cell, hit.state)
+        (hit.cell, target.state)
     } else {
         let cell = offset(hit.cell, hit.normal)?;
         (cell, read(cell)?)
@@ -145,7 +162,9 @@ fn place(
             };
             held.with_half(upper).unwrap()
         }
-        Properties::Facing(_) => held.with_facing(Facing::toward(-dx, -dz)).unwrap(),
+        Properties::Facing(_) | Properties::Hinged { .. } => item_for(held)
+            .with_facing(Facing::toward(-dx, -dz))
+            .unwrap(),
         Properties::Mounted { .. } => {
             let mount = if replace || hit.normal == UP {
                 Mount::Floor
@@ -176,11 +195,7 @@ fn place(
     if body.overlaps(cell, after) {
         return Err(Rejected::Overlap);
     }
-    Ok(Change {
-        cell,
-        before,
-        after,
-    })
+    Ok((cell, after))
 }
 
 /// All mandatory reads must succeed on the same snapshot. An empty plan is a no-op.
@@ -188,21 +203,22 @@ pub fn plan(
     intent: Intent,
     read: impl Fn(Cell) -> Result<StateId, ReadError>,
 ) -> Result<Vec<Change>, Rejected> {
-    let primary = match intent {
-        Intent::Set { cell, state } => Change {
-            cell,
-            before: read(cell)?,
-            after: state,
-        },
+    let (cell, after) = match intent {
+        Intent::Set { cell, state } => (cell, state),
         Intent::Remove { cell, expected } => {
-            if read(cell)? != expected {
+            if object_at(cell, &read)? != expected {
                 return Err(Rejected::StaleHit);
             }
-            Change {
-                cell,
-                before: expected,
-                after: StateId::AIR,
+            (cell, StateId::AIR)
+        }
+        Intent::Recheck { cell } => {
+            let Some(delta) = read(cell)?.support_offset() else {
+                return Ok(Vec::new());
+            };
+            if read(offset(cell, delta)?)?.definition().supports_attachment {
+                return Ok(Vec::new());
             }
+            (cell, StateId::AIR)
         }
         Intent::Place {
             hit,
@@ -211,25 +227,25 @@ pub fn plan(
             body,
         } => place(&read, hit, held, look_xz, body)?,
     };
-    if primary.before == primary.after {
-        return Ok(Vec::new());
-    }
-    let mut changes = vec![primary];
-    if primary.before.definition().supports_attachment
-        && !primary.after.definition().supports_attachment
-    {
+    let mut changes = occupancy::replace(cell, after, &read)?;
+    for i in 0..changes.len() {
+        let primary = changes[i];
+        if !primary.before.definition().supports_attachment
+            || primary.after.definition().supports_attachment
+        {
+            continue;
+        }
         for delta in NEIGHBORS {
             // Optional neighbors must never activate a sleeping chunk.
             let Ok(cell) = offset(primary.cell, delta) else {
                 continue;
             };
+            if changes.iter().any(|c| c.cell == cell) {
+                continue;
+            }
             let Ok(before) = read(cell) else { continue };
             if before.support_offset() == Some(delta.map(|v| -v)) {
-                changes.push(Change {
-                    cell,
-                    before,
-                    after: StateId::AIR,
-                });
+                changes.extend(occupancy::replace(cell, StateId::AIR, &read)?);
             }
         }
     }

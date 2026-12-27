@@ -40,6 +40,7 @@ impl Definition {
             return Err("非法场景高度".into());
         }
         let scene = Scene::load(name)?;
+        scene.validate_height(height)?;
         let mut crc = flate2::Crc::new();
         crc.update(&scene.to_bytes()?);
         Ok(Self::Scene {

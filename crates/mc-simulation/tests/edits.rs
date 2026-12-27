@@ -1,6 +1,6 @@
 //! Run the same public operations as the game without a world generator, storage or a window.
 use mc_content::block::{self, Facing, Mount, StateId};
-use mc_simulation::{Body, Cell, Change, Hit, Intent, ReadError, Rejected, item_for, plan};
+use mc_simulation::{Body, Cell, Change, Hit, Intent, Object, ReadError, Rejected, item_for, plan};
 use std::collections::BTreeMap;
 
 const BODY: Body = Body {
@@ -20,7 +20,10 @@ fn place(hit: StateId, normal: Cell, held: StateId) -> Intent {
     Intent::Place {
         hit: Hit {
             cell: BASE,
-            state: hit,
+            object: Object {
+                root: BASE,
+                state: hit,
+            },
             normal,
             local_y: 0.5,
         },
@@ -86,7 +89,10 @@ fn placement_and_admin_removal_agree_across_chunk_and_section_edges() {
         .clone()
         .apply(Intent::Remove {
             cell: BASE,
-            expected: glass,
+            expected: Object {
+                root: BASE,
+                state: glass,
+            },
         })
         .unwrap();
     let admin = Intent::Set {
@@ -114,7 +120,10 @@ fn stale_unavailable_and_out_of_bounds_reads_do_not_turn_into_air() {
     assert_eq!(
         scene.apply(Intent::Remove {
             cell: BASE,
-            expected: torch
+            expected: Object {
+                root: BASE,
+                state: torch
+            }
         }),
         Err(Rejected::StaleHit)
     );
@@ -127,6 +136,7 @@ fn stale_unavailable_and_out_of_bounds_reads_do_not_turn_into_air() {
         unreachable!()
     };
     hit.cell[0] = i32::MAX;
+    hit.object.root = hit.cell;
     assert_eq!(
         plan(intent, |_| Ok(stone)),
         Err(Rejected::Read(ReadError::OutOfBounds))
@@ -190,4 +200,197 @@ fn furnace_faces_the_actor_and_pick_returns_one_item() {
         assert_eq!(placed.facing(), Some(side));
         assert_eq!(item_for(placed), furnace);
     }
+}
+
+#[test]
+fn both_halves_share_one_switch_and_lose_support_together() {
+    let stone = state(block::STONE);
+    let floor = [0, 14, 0];
+    let mut scene = Scene(BTreeMap::from([
+        (floor, stone),
+        (BASE, StateId::AIR),
+        (ABOVE, StateId::AIR),
+    ]));
+    let door = state(block::DOOR);
+    let mut intent = place(stone, UP, door);
+    let Intent::Place { hit, look_xz, .. } = &mut intent else {
+        unreachable!()
+    };
+    hit.cell = floor;
+    hit.object.root = floor;
+    *look_xz = [-1., 0.];
+    assert_eq!(scene.apply(intent).unwrap().len(), 2);
+    let closed = door.with_facing(Facing::East).unwrap();
+    let open = closed.toggled().unwrap();
+    assert_eq!(scene.0[&BASE], closed);
+    let member = scene.0[&ABOVE];
+    assert_eq!(member.member_offset(), Some(UP));
+    let mut click = place(closed, UP, stone);
+    let Intent::Place { hit, .. } = &mut click else {
+        unreachable!()
+    };
+    hit.cell = ABOVE;
+    assert_eq!(
+        scene.apply(click).unwrap(),
+        [Change {
+            cell: BASE,
+            before: closed,
+            after: open
+        }]
+    );
+    assert_eq!(scene.0[&ABOVE], member);
+    assert_eq!(item_for(open), door);
+    assert_eq!(scene.apply(click), Err(Rejected::StaleHit));
+    assert_eq!(
+        scene.apply(Intent::Remove {
+            cell: ABOVE,
+            expected: Object {
+                root: BASE,
+                state: closed
+            }
+        }),
+        Err(Rejected::StaleHit)
+    );
+    let mut close = place(open, UP, stone);
+    let Intent::Place { body, .. } = &mut close else {
+        unreachable!()
+    };
+    body.feet = [0.95, 16., 0.5];
+    assert_eq!(scene.apply(close), Err(Rejected::Overlap));
+    assert_eq!(scene.apply(place(open, UP, stone)).unwrap().len(), 1);
+    let mut removed = scene.clone();
+    assert_eq!(
+        removed
+            .apply(Intent::Remove {
+                cell: ABOVE,
+                expected: Object {
+                    root: BASE,
+                    state: closed
+                }
+            })
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        scene
+            .apply(Intent::Set {
+                cell: floor,
+                state: StateId::AIR
+            })
+            .unwrap()
+            .len(),
+        3
+    );
+    assert!(scene.0.values().all(|&s| s == StateId::AIR));
+}
+
+#[test]
+fn members_are_mandatory_and_cannot_overwrite_a_neighbor_or_be_placed_directly() {
+    let door = state(block::DOOR);
+    let set = Intent::Set {
+        cell: BASE,
+        state: door,
+    };
+    let mut scene = Scene(BTreeMap::from([(BASE, StateId::AIR)]));
+    assert_eq!(
+        scene.apply(set),
+        Err(Rejected::Read(ReadError::Unavailable))
+    );
+    scene.0.insert(ABOVE, state(block::STONE));
+    assert_eq!(scene.apply(set), Err(Rejected::Blocked));
+    assert_eq!(scene.0[&BASE], StateId::AIR);
+    scene.0.insert(ABOVE, StateId::AIR);
+    let marker = door.members()[0].1;
+    assert_eq!(
+        scene.apply(Intent::Set {
+            cell: ABOVE,
+            state: marker
+        }),
+        Err(Rejected::InvalidInput)
+    );
+    scene.apply(set).unwrap();
+    let mut broken = scene.clone();
+    broken.0.insert(ABOVE, state(block::STONE));
+    assert_eq!(broken.apply(set), Err(Rejected::InvalidStructure));
+    broken.0.insert(BASE, marker);
+    assert_eq!(
+        broken.apply(set),
+        Err(Rejected::Read(ReadError::Unavailable))
+    );
+    scene
+        .apply(Intent::Set {
+            cell: ABOVE,
+            state: state(block::DIRT),
+        })
+        .unwrap();
+    assert_eq!(scene.0[&BASE], StateId::AIR);
+    assert_eq!(scene.0[&ABOVE], state(block::DIRT));
+}
+
+#[test]
+fn rotating_a_wide_object_releases_only_its_own_members() {
+    let root = [-1, 15, -1];
+    let east = [0, 15, -1];
+    let south = [-1, 15, 0];
+    let bench = state(block::BENCH);
+    let set = |state| Intent::Set { cell: root, state };
+    let mut scene = Scene(BTreeMap::from([(root, StateId::AIR), (east, StateId::AIR)]));
+    scene.apply(set(bench)).unwrap();
+    let rotated = bench.with_facing(Facing::East).unwrap();
+    assert_eq!(
+        scene.apply(set(rotated)),
+        Err(Rejected::Read(ReadError::Unavailable))
+    );
+    scene.0.insert(south, state(block::STONE));
+    assert_eq!(scene.apply(set(rotated)), Err(Rejected::Blocked));
+    assert_eq!(scene.0[&east].member_offset(), Some([1, 0, 0]));
+    scene.0.insert(south, StateId::AIR);
+    assert_eq!(scene.apply(set(rotated)).unwrap().len(), 3);
+    assert_eq!(scene.0[&east], StateId::AIR);
+    assert_eq!(scene.0[&south].member_offset(), Some([0, 0, 1]));
+    scene.0.insert(east, bench.members()[0].1);
+    assert_eq!(
+        scene.apply(Intent::Remove {
+            cell: east,
+            expected: Object {
+                root,
+                state: rotated
+            }
+        }),
+        Err(Rejected::InvalidStructure)
+    );
+    scene.0.remove(&root);
+    assert_eq!(
+        scene.apply(Intent::Remove {
+            cell: south,
+            expected: Object {
+                root,
+                state: rotated
+            }
+        }),
+        Err(Rejected::Read(ReadError::Unavailable))
+    );
+}
+
+#[test]
+fn replacing_the_top_with_an_identical_root_invalidates_the_old_hit() {
+    let door = state(block::DOOR);
+    let mut scene = Scene(BTreeMap::from([
+        (BASE, StateId::AIR),
+        (ABOVE, door),
+        ([0, 17, 0], door.members()[0].1),
+    ]));
+    let mut click = place(door, UP, state(block::STONE));
+    let Intent::Place { hit, .. } = &mut click else {
+        unreachable!()
+    };
+    hit.cell = ABOVE;
+    let remove = Intent::Remove {
+        cell: ABOVE,
+        expected: hit.object,
+    };
+    assert_eq!(scene.apply(click), Err(Rejected::StaleHit));
+    assert_eq!(scene.apply(remove), Err(Rejected::StaleHit));
+    assert_eq!(scene.0[&ABOVE], door);
 }

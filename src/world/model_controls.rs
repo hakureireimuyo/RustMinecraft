@@ -69,8 +69,8 @@ impl World {
         translation: Vec3,
         emission: Option<f32>,
     ) -> Result<(), String> {
-        let [x, y, z] = cell;
-        let state = self.state_at(x, y, z).ok_or("目标格未加载")?;
+        let mc_simulation::Object { root: cell, state } =
+            self.object_at(cell).ok_or("目标对象未完整加载")?;
         let model = state.resolve().model;
         let Geometry::Mesh(nodes) = &model.geometry else {
             return Err("仅网格模型支持节点动作".into());
@@ -95,12 +95,13 @@ impl World {
                 .to_cols_array_2d(),
             offset: base.point((pivot - rotation * pivot + translation).to_array()),
         };
-        // Clusters are bounded by the occupied cell. Reject poses that would escape it.
+        // Culling uses the full rotated footprint, including cells in adjacent sections.
         let valid = |p| {
             transform
                 .point(p)
                 .iter()
-                .all(|v| (-1e-6..=1.000001).contains(v))
+                .zip(model.cells)
+                .all(|(v, size)| (-1e-6..=f32::from(size) + 1e-6).contains(v))
         };
         let meshes = block::mesh_library();
         for i in node.triangles.clone() {
@@ -137,8 +138,8 @@ impl World {
         name: &str,
         intensity: f32,
     ) -> Result<(), String> {
-        let [x, y, z] = cell;
-        let state = self.state_at(x, y, z).ok_or("目标格未加载")?;
+        let mc_simulation::Object { root: cell, state } =
+            self.object_at(cell).ok_or("目标对象未完整加载")?;
         let index = state
             .resolve()
             .model
@@ -158,6 +159,7 @@ impl World {
     }
 
     pub fn clear_model_controls(&mut self, cell: [i32; 3]) {
+        let cell = self.object_at(cell).map_or(cell, |object| object.root);
         self.controls.nodes.retain(|k, _| k.0 != cell);
         self.controls.lights.retain(|k, _| k.0 != cell);
     }

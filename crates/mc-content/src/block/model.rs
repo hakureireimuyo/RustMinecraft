@@ -88,17 +88,24 @@ impl Placement {
         pose
     }
 
-    pub(super) fn facing(self, direction: super::Facing) -> Self {
+    pub(super) fn facing(self, direction: super::Facing, cells: [u8; 3]) -> Self {
         use super::Facing::*;
-        let turn = |[x, y, z]: [f32; 3], width: f32| match direction {
+        let turn = |[x, y, z]: [f32; 3], [w, _, d]: [f32; 3]| match direction {
             North => [x, y, z],
-            East => [width - z, y, x],
-            South => [width - x, y, width - z],
-            West => [z, y, width - x],
+            East => [d - z, y, x],
+            South => [w - x, y, d - z],
+            West => [z, y, w - x],
         };
         Self {
-            axes: self.axes.map(|v| turn(v, 0.)),
-            offset: turn(self.offset, 1.),
+            axes: self.axes.map(|v| turn(v, [0.; 3])),
+            offset: turn(self.offset, cells.map(f32::from)),
+        }
+    }
+
+    pub(super) fn hinged([x, _, z]: [f32; 3]) -> Self {
+        Self {
+            axes: [[0., 0., 1.], [0., 1., 0.], [-1., 0., 0.]],
+            offset: [x + z, 0., z - x],
         }
     }
 }
@@ -127,6 +134,7 @@ pub struct Model {
     pub collision: Shape,
     pub(super) selection: Option<Shape>,
     pub cells: [u8; 3],
+    pub(super) members: Box<[([i32; 3], super::StateId)]>,
     pub alpha: AlphaMode,
     pub medium: Medium,
     pub lights: Box<[PointLight]>,

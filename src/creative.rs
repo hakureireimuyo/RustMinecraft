@@ -27,9 +27,7 @@ impl Default for Inventory {
                 STONE, DIRT, GRASS, GLASS, JUNGLE_LOG, OAK_LEAVES, GLOWSTONE, STONE_SLAB, TORCH,
             ]
             .map(|id| StateId::default_for(id).unwrap()),
-            catalog: StateId::all()
-                .filter(|&s| s != StateId::AIR && item_for(s) == s)
-                .collect(),
+            catalog: StateId::roster().filter(|&s| item_for(s) == s).collect(),
         }
     }
 }
@@ -64,10 +62,10 @@ impl Inventory {
         match action {
             Action::Remove => world.apply_edit(Intent::Remove {
                 cell: hit.cell,
-                expected: hit.state,
+                expected: hit.object,
             }),
             Action::Pick => {
-                let item = item_for(hit.state);
+                let item = item_for(hit.object.state);
                 if let Some(index) = self.slots.iter().position(|&s| s == item) {
                     self.selected = index;
                 } else {

@@ -101,9 +101,10 @@ impl Runtime {
         &self,
         active: HashSet<ChunkPos>,
         view: (ChunkPos, i32, i32, bool),
-    ) -> Vec<(ChunkPos, bool)> {
+    ) -> (Vec<(ChunkPos, bool)>, Vec<ChunkPos>) {
         let mut region = self.region.lock().expect("活动区锁损坏");
         let old = std::mem::replace(&mut region.active, active);
+        let arrived = region.active.difference(&old).copied().collect();
         region.view = Some(view);
         // A retiring full slot can feed the leaf builder until the slot is replaced.
         region.live.retain(|_, surface| surface.strong_count() > 0);
@@ -113,7 +114,7 @@ impl Runtime {
                 departed.push((p, region.changed.remove(&p)));
             }
         }
-        departed
+        (departed, arrived)
     }
 }
 
@@ -293,6 +294,7 @@ mod tests {
     use super::*;
     use crate::world::database::tests::Temp;
     use std::time::{Duration, Instant};
+    mod multi_cell;
 
     fn open(dir: &Path) -> Result<(World, f32)> {
         World::open_saved(

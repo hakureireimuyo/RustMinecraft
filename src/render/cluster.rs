@@ -215,11 +215,20 @@ fn section_bounds(vertices: &[Vertex], indices: &[u32], origin: [i32; 3]) -> hiz
     for &i in indices {
         let vertex = &vertices[i as usize];
         let p = vertex.pos;
-        // Mesh corner positions are fetched on the GPU. Bound them by their owning cell.
-        let upper = u16::from(vertex.is_model_corner());
+        // GPU-driven corners may reach outside the root section or even the root chunk.
+        let upper = if vertex.is_model_corner() {
+            crate::world::block::StateId::from_slot((vertex.packed >> Vertex::BLOCK_SHIFT) as u16)
+                .expect("registered mesh placement")
+                .resolve()
+                .model
+                .cells
+                .map(u16::from)
+        } else {
+            [0; 3]
+        };
         for axis in 0..3 {
             lo[axis] = lo[axis].min(p[axis]);
-            hi[axis] = hi[axis].max(p[axis] + upper);
+            hi[axis] = hi[axis].max(p[axis] + upper[axis]);
         }
     }
     [lo, hi].map(|p| std::array::from_fn(|i| origin[i] + i32::from(p[i])))
@@ -721,6 +730,18 @@ mod tests {
         let state = crate::world::block::StateId::stone_slab(true);
         let mesh = Vertex::model_corner([2, 3, 4], state, 0);
         assert_eq!(section_bounds(&[mesh], &[0], [-4, 0, 0]), [[-2, 3, 4], [-1, 4, 5]]);
+        for (key, hi) in [
+            ("door", [0, 17, 0]),
+            ("bench", [1, 16, 0]),
+            ("bench[facing=east]", [0, 16, 1]),
+        ] {
+            let state = crate::world::block::StateId::from_command(key).unwrap();
+            let mesh = Vertex::model_corner([15, 15, 15], state, 0);
+            assert_eq!(
+                section_bounds(&[mesh], &[0], [-16, 0, -16]),
+                [[-1, 15, -1], hi]
+            );
+        }
     }
 
     #[test]

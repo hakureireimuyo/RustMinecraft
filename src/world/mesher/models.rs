@@ -3,13 +3,15 @@ use super::{MeshBuilder, SECTION_HEIGHT, Vertex, block};
 impl MeshBuilder<'_> {
     pub(super) fn emit_models(&mut self) {
         for (cell @ [x, y, z], id) in std::mem::take(&mut self.special) {
-            let state = self
-                .chunk
-                .and_then(|c| {
-                    c.sections()
-                        .voxel_state(y / SECTION_HEIGHT, [x, y % SECTION_HEIGHT, z])
-                })
-                .unwrap_or_else(|| block::StateId::default_for(id).unwrap());
+            let exact = self.chunk.and_then(|c| {
+                c.sections()
+                    .voxel_state(y / SECTION_HEIGHT, [x, y % SECTION_HEIGHT, z])
+            });
+            // Surface columns have lost the distinction between root and reference.
+            if exact.is_none() && block::info(id).model.cells != [1; 3] {
+                continue;
+            }
+            let state = exact.unwrap_or_else(|| block::StateId::default_for(id).unwrap());
             let block::Geometry::Mesh(nodes) = &state.resolve().model.geometry else {
                 continue;
             };

@@ -57,6 +57,8 @@ pub const RED_STAINED_GLASS: BlockId = 34;
 pub const GREEN_STAINED_GLASS: BlockId = 35;
 pub const BLUE_STAINED_GLASS: BlockId = 36;
 pub const FURNACE: BlockId = 37;
+pub const DOOR: BlockId = 38;
+pub const BENCH: BlockId = 39;
 
 pub fn is_glass(id: BlockId) -> bool {
     matches!(info(id).model.medium, Medium::Glass(_))
@@ -101,6 +103,18 @@ const fn definition(name: &'static str, color: [u8; 3]) -> Definition {
 }
 
 impl Definition {
+    pub fn can_attach_to_wall(&self) -> bool {
+        self.states.iter().any(|p| {
+            matches!(
+                p,
+                Properties::Mounted {
+                    mount: Mount::Wall(_),
+                    ..
+                }
+            )
+        })
+    }
+
     const fn states(mut self, states: &'static [Properties]) -> Self {
         self.states = states;
         self
@@ -122,7 +136,7 @@ impl Definition {
     }
 }
 
-pub static INFO: [Definition; 38] = [
+pub static INFO: [Definition; 40] = [
     definition("air", [128, 128, 128])
         .replaceable()
         .no_support()
@@ -184,6 +198,14 @@ pub static INFO: [Definition; 38] = [
         .states(&state::HORIZONTAL)
         .no_support()
         .see_through(),
+    definition("door", [156, 103, 61])
+        .states(&state::DOOR)
+        .no_support()
+        .see_through(),
+    definition("bench", [146, 94, 56])
+        .states(&state::BENCH)
+        .no_support()
+        .see_through(),
 ];
 
 /// 查表。未知 ID 一律按石头处理，避免越界 panic。
@@ -202,7 +224,7 @@ pub fn info(id: BlockId) -> &'static BlockInfo {
                 is_opaque: opaque,
                 blocks_sight: INFO[i].blocks_sight,
                 distant_material: match id {
-                    TORCH => None,
+                    TORCH | DOOR | BENCH => None,
                     STONE_SLAB => Some(STONE),
                     _ => Some(id),
                 },

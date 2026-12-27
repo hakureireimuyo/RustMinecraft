@@ -174,7 +174,13 @@ impl WorldSpec {
 
     pub fn map_kind(&self) -> Result<MapKind, String> {
         match &self.map {
-            Some(name) => MapKind::scene_named(name),
+            Some(name) => {
+                let kind = MapKind::scene_named(name)?;
+                if let Some(scene) = kind.scene() {
+                    scene.validate_height(self.height)?;
+                }
+                Ok(kind)
+            }
             None => Ok(self.algorithm.map_kind()),
         }
     }

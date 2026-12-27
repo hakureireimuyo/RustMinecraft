@@ -49,6 +49,8 @@ cargo run --release -- help
 
 瞄准 6 格内的方块，左键移除，右键放置，中键取样。手持石半砖点击侧面时，命中上半区（含中线）放上半砖，下半区放下半砖。点整块顶面向上放下半砖，点底面向下放上半砖。点半砖朝向格内空缺的面可补成石头。跨格贴合的两块半砖可分别拆除。火把按点击的完整支撑面落地或挂墙，背包另有熄灭的萤石与火把。放置熔炉时炉口朝向玩家，同一物品可放置为四个方向。选中水时能直接瞄准和移除水，其他物品的射线穿过水。每次点击操作一次。F4 游离视角不能建造。
 
+运行 `cargo run --locked -- play --map door-study`，可直接试用跨越两个体素段的门。对准上半扇或下半扇，右键开关，左键拆整扇，中键取样。开关后的门板若会与玩家重叠，操作会取消。移除地面支撑会拆掉整扇门。创造背包中的长凳横占两格，朝向随放置方向改变，暂时不能坐下。
+
 ## 命令行：命令 + 世界配置
 
 命令行固定为 `minecraft [<命令> [<世界名>] [选项]]`：省略全部参数时打开标题主界面，给出命令时直接执行。`new` 把参数写进 `worlds/<名字>.world`，之后 `play`、`open`、`export` 和主界面的 `LOAD` 都读同一份存档；命令后面再给的选项只覆盖这一次运行。命名游玩会另外保存完整体素和游戏时间。截图和导出沿用生成参数，不读取玩家编辑。
@@ -165,7 +167,9 @@ cargo run --release -- capture --map grass-parallax --time noon --output capture
 
 ## 用 Blender 制作方块
 
-配套插件 `MinecraftPbrBlenderExpand` 5.0 在 Blender 5.1 的 3D 视图侧栏提供「MC PBR」。在游戏目录执行 `cargo run -- roster`，选择生成的 `assets/pbr/materials.sqlite`。按方块 ID 载入模型，或从整块、半砖、火把、网格模板开始建模。在同一场景中摆放实例并预览不同朝向。设置占格、碰撞、选取和显式绑定的点光源。发布材质和模型后，运行 `cargo run -- models` 校验并重启游戏。
+配套插件 `MinecraftPbrBlenderExpand` 5.1 在 Blender 5.1 的 3D 视图侧栏提供「MC PBR」。在游戏目录执行 `cargo run -- roster`，选择生成的 `assets/pbr/materials.sqlite`。按方块 ID 载入模型，或从整块、半砖、火把、网格模板开始建模。在同一场景中摆放实例并预览不同朝向。设置占格、碰撞、选取和显式绑定的点光源。发布材质和模型后，运行 `cargo run -- models` 校验并重启游戏。
+
+使用包含 `door` 和 `bench` 的完整模型库。制作门时把 `panel` 的物体原点放在铰链轴，勾选「预览开门」后生成方向实例即可对照开关。占格按游戏 XYZ 填写，门为 `(1,2,1)`，长凳为 `(2,1,1)`。每种只发布一份几何，放置时由游戏同步变换网格、框和绑定灯。
 
 游戏启动需要仓库中的 [blocks.mcmodel](assets/models/blocks.mcmodel)。MCMD v2 按方块 ID 保存一个定义，旧版 v1 库需替换为配套版本。默认立方体保留合并建网，其他静态造型统一使用网格和 UV。火把共用一个网格、一套材质和一盏绑定灯。制作与运行时边界见[模型格式与坐标](docs/game/block-architecture.md#blender-模型库)和[材质协议](docs/game/materials.md)。
 
@@ -181,9 +185,11 @@ python tools/package_release.py --pack assets/pbr/materials.sqlite
 
 ## 固定场景：离线生成，运行时只读
 
-从仓库根目录运行 `cargo run --release -- play --map grass-parallax` 可看草地，换成 `occlusion-test` 可看遮挡场。两者都是 [二进制场景存档](assets/scenes/)，不是引擎内置分支。P 和 O 同时关闭就是基础色加原有世界光照；不更换贴图或几何。
+从仓库根目录运行 `cargo run --release -- play --map grass-parallax` 可看草地，换成 `occlusion-test` 可看遮挡场，`door-study` 可对照同一扇门的开关姿态。这些地图都来自[二进制场景存档](assets/scenes/)。P 和 O 同时关闭即可查看基础色和原有世界光照。
 
 新增场景只需要一个独立脚本。参考 [草地生成器](tools/scenes/grass_platform.py)：向 [公共写入器](tools/scenes/scene_file.py) 提供名称、宽深、相机和每列的 `(起始 Y, 结束 Y, 方块名)`。区间左闭右开、升序不重叠；空列用空列表。支持负原点、有限边界或 X/Z 周期重复。
+
+在[门的示例](tools/scenes/door_study.py)中，`(15, 17, "door[facing=south,open=true]")` 表示一扇完整的门。区间必须恰好两格且不超过所选世界高度。按列生成的场景只支持纵向多格对象，横跨两列的长凳请在游玩中放置。
 
 场景存档（`assets/scenes/<名称>.scene`）同样是自有二进制：魔数 `MCSN`、版本号 2、宽深、原点、标志、相机，接着是「区间调色板」和每列的 `u8` 调色板索引。调色板只存方块名而不存内部 ID，所以调整方块表顺序不会让旧场景失效；读取时会校验区间顺序、索引范围和剩余字节。
 
@@ -246,6 +252,8 @@ Play 模式进入世界时会先显示加载界面：按 `detail` 半径和三�
 在活动区内用 `/setblock 0 100 0 stone_slab` 放置下半格石台阶，`stone_slab[half=top]` 放置上半格。`/setblock 1 100 0 torch` 放置点亮的落地火把。墙挂示例为 `/setblock 2 100 0 torch[lit=true,mount=west]`，将 `true` 改为 `false` 可熄灭。请按当前位置替换坐标。`mount` 表示支撑所在方向，可选 `floor`、`north`、`east`、`south`、`west`。显式属性按示例顺序完整填写。命令允许悬空放置。增强光影下，头部的 PBR 遮罩和绑定点灯随 `lit` 开关。
 
 `/setblock 3 100 0 furnace[facing=east]` 把炉口朝东。`facing` 可选 `north`、`east`、`south`、`west`，裸名 `furnace` 默认朝北。用 `/inspect` 查看完整状态。命名世界将朝向写入段调色板，退出重开后保留。当前熔炉用于放置与模型展示，尚未实现冶炼。
+
+在超平坦世界试用 `/setblock 0 6 0 door[facing=north,open=false]` 和 `/setblock -1 6 2 bench[facing=north]`。后者横跨 X 为 -1 和 0 的两个区块。`/inspect` 在任一格都显示根坐标和完整状态。`/setblock` 替换成员会清除原对象，额外占用的格子必须已就绪且可替换。跨界悬空的墙挂火把在两侧区块重新激活时会失去支撑并被清除。
 
 一个昼夜周期是 86400 秒（真实 24 小时），**0 秒就是日出**：`day`/`sunrise` = 0、`noon` = 21600、`sunset` = 43200、`night` ≈ 45969（天文曙暮光结束）、`midnight` = 64800，`/time set` 只接受 `0..86400`。实时画面的太阳、天空色、天气和云层周转每 60 秒取一次新状态，水面与植被动画仍连续更新；截图、冻结和显式设置的时间保持精确。天气锋面也按同样的昼夜比例放慢，冻结后太阳、阴影、天空和云全部静止。
 

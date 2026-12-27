@@ -1230,7 +1230,7 @@ fn sync_roster(output: Option<PathBuf>) -> Result<(), String> {
     let report = crate::texture::roster::sync(&path, &ids)?;
     println!(
         "已同步 {} 个非空气模型状态（含专用渲染状态）",
-        crate::world::block::StateId::COUNT - 1
+        crate::world::block::StateId::roster().count()
     );
     let action = if report.created {
         "已新建方块材质名单"

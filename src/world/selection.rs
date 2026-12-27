@@ -41,8 +41,8 @@ fn intersection(bounds: Bounds, origin: Vec3, dir: Vec3) -> Option<(f32, IVec3)>
 impl World {
     /// Walk cells in ray order. Never select through an unknown section.
     pub(crate) fn pick(&self, origin: Vec3, direction: Vec3) -> Option<([i32; 3], StateId)> {
-        self.target(origin, direction, false)
-            .map(|hit| (hit.cell, hit.state))
+        let hit = self.target(origin, direction, false)?;
+        Some((hit.object.root, hit.object.state))
     }
 
     pub(crate) fn target(&self, origin: Vec3, direction: Vec3, include_water: bool) -> Option<Hit> {
@@ -62,14 +62,18 @@ impl World {
                 next[i] = (edge - origin[i]) / dir[i];
             }
         }
+        let mut entered = 0.;
         loop {
+            let t = next.min_element();
             if (0..self.height() as i32).contains(&cell.y) {
-                let state = self.state_at(cell.x, cell.y, cell.z)?;
+                let object = self.object_at(cell.to_array())?;
+                let mc_simulation::Object { root, state } = object;
                 // Intersect authored boxes in bind space, including tilted wall placements.
                 let pose = state.resolve().model.placement;
                 let axes = glam::Mat3::from_cols_array_2d(&pose.axes);
                 let inverse = axes.transpose();
-                let local = inverse * (origin - cell.as_vec3() - Vec3::from_array(pose.offset));
+                let local = inverse
+                    * (origin - IVec3::from_array(root).as_vec3() - Vec3::from_array(pose.offset));
                 let ray = inverse * dir;
                 let shape = if include_water && state.block() == super::block::WATER {
                     &super::block::Shape::FullCube
@@ -80,6 +84,8 @@ impl World {
                     .boxes()
                     .iter()
                     .filter_map(|&b| intersection(b, local, ray))
+                    // A later part of a compound shape may be in a different occupied cell.
+                    .filter(|(d, _)| *d >= entered - 1e-5 && *d <= t + 1e-5)
                     .min_by(|a, b| a.0.total_cmp(&b.0))
                 {
                     let n = axes * normal.as_vec3();
@@ -88,16 +94,16 @@ impl World {
                     normal[axis] = n[axis].signum() as i32;
                     return Some(Hit {
                         cell: cell.to_array(),
-                        state,
+                        object,
                         normal: normal.to_array(),
                         local_y: (origin.y - cell.y as f32) + distance * dir.y,
                     });
                 }
             }
-            let t = next.min_element();
             if t > REACH {
                 return None;
             }
+            entered = t;
             // A corner crossing enters the diagonal cell directly.
             for i in 0..3 {
                 if next[i] == t {

@@ -8,17 +8,26 @@
 ## 游戏模拟内核
 
 1. 运行 `cargo test --locked -p mc-content -p mc-simulation`，核对[状态键和放置属性](../../crates/mc-content/src/block/state.rs)与[无窗口操作](../../crates/mc-simulation/tests/edits.rs)。改换模型后，几何覆盖可以变化，已注册支撑规则应保持不变。
-2. 运行 `cargo test --locked block_commands_and_inspection`，确认图形设备尚未创建时能在临时世界中放置熔炉并读取朝向。活动区未就绪时命令必须拒绝写入。
+2. 运行 `cargo test --locked block_commands_and_inspection`，确认图形设备尚未创建时能在临时世界中放置熔炉并读取朝向。上格已有熔炉时不能放门。移除熔炉后再放门，检查上半扇应返回下格坐标、朝向和开关。命令必须拒绝直接放置成员或写入未就绪区域。
 3. 运行 `cargo test --locked support_loss_commits` 和 `cargo test --locked stale_neighbor_cancels`。前者覆盖多区块修改、写入失败和重开，后者模拟某个相邻格的持久状态已经变化。两种失败都不能发布部分结果。
-4. 运行 `cargo test --workspace --locked`，核查游戏行为、工厂和实验室的依赖边界。后续阶段的反例见[内核验收表](simulation.md#实施与验收)。
+4. 运行 `cargo test --locked multi_cell` 验证[跨段和跨区块操作](../../src/world/database/runtime/tests/multi_cell.rs)。检查 `y=15/16` 的门只建网一次，两半均可操作，开关同步改变碰撞，重开后保持。长凳横跨 `x=-1/0` 或 `z=-1/0`，第二个区块写入失败时两侧都不变。取样与检查返回根，相邻放置从命中格计算。跨界火把需覆盖两种区块恢复顺序。
+5. 运行 `cargo test --locked rejects_orphans`，核对只有根或只有成员的存档即使段校验和正确也会拒绝。运行 `cargo test --locked world::scene` 检查固定场景对占格、世界高度和状态键的限制。
+6. 运行 `cargo test --workspace --locked`，核查游戏行为、工厂和实验室的依赖边界。后续阶段的反例见[内核验收表](simulation.md#实施与验收)。
 
 ## Blender 方块资产
 
 1. 运行 `cargo run --locked -- roster --output <临时目录>/assets/pbr/materials.sqlite` 和 `cargo run --locked -- models`。重复同步保留已有材质和面绑定，模型名单与游戏状态一致。模型库缺失或损坏时命令必须返回非零状态。
-2. 在独立插件仓库按其 README 运行 `scripts/build_examples.py --all-models` 和 `tests/blender_integration.py`。核对 34 个方块定义在一个场景往返后字节相同，隐藏框保持根空间坐标，未绑定补光不进入资产。整格碰撞的凹网格应保留炉膛，切石机的选取范围可高于其底座碰撞。
+2. 在独立插件仓库按其 README 运行 `scripts/build_examples.py --all-models` 和 `tests/blender_integration.py`。核对 36 个方块定义在一个场景往返后字节相同，隐藏框保持根空间坐标，未绑定补光不进入资产。整格碰撞的凹网格应保留炉膛，切石机的选取范围可高于其底座碰撞。门的四向开关与长凳的四向预览都须在声明的占格内。
 3. 在独立资产目录以相同相机、种子、时间和 `--no-post` 对照默认库与测试库。检查近景模型顶点、投影和逐面材质，记录材质失败数、实际提交量与共享页占用。未注册名称只在测试副本借用状态，禁止将替换后的测试模型库打入发行包。
 4. 在命名世界同一段内放四个朝向的熔炉。用 `/inspect` 核对炉口朝向，退出重开再查。`furnace_direction_survives_a_real_save_and_reopen` 覆盖此流程。非法键 `furnace[facing=up]` 必须拒绝。
 5. 切换同一支火把的落地和四面挂墙姿态，核对与支撑面接触、头部点灯和斜向选取。程序只改变一个实例的 `body` 与 `flame`，同页其他实例保持原状。`local_lights` 的离屏测试验证动作与遮罩改变不重建地形，区块卸载应释放临时控制。
+6. 运行 `minecraft play --map door-study`，从门的上下两格试验开关、取样和拆除。使用下列命令记录近景。场景包含打开和关闭的同款门、中柱的墙挂火把及两台熔炉。固定三秒只用于观察近景，远景收敛另测。
+
+```bash
+MC_LIGHTING=enhanced minecraft capture --map door-study --seed 42 \
+  --camera 8.5,16.62,12.5,0,-7.5 --time noon --resolution 960x540 \
+  --wait 3 --no-post --output captures/door-study.png
+```
 
 ## 重复测量
 
