@@ -6,6 +6,12 @@
 
 ## 2026-12-27
 
+### 下沉 glam 数学库，方块模型改用标准 glTF 2.0 二进制
+
+- 依据[自研与第三方库的分工](architecture.md#自研与第三方库的分工)和[资产采用公共协议](architecture.md#资产采用公共协议)：`glam` 进入 `mc-content` 与 `mc-simulation`，`Placement`、`PointLight`、`MeshNode`、`Body`、`Bounds::overlaps` 与 `Facing::toward` 改用 `Mat3`/`Vec3`/`Vec2`，三角形与 UV 退化判断改用 `DVec3`/`DVec2`。依赖测试改为只禁止平台与宿主依赖。
+- 一次性脚本把 `glowstone`、`stone_slab`、`torch`、`furnace`、`door`、`bench` 从 MCMD v2 无损转为 `.glb`，内置于 `crates/mc-content/models/`，删除 `assets/models/blocks.mcmodel` 与 MCMD 解码器。网格节点原点即旋转轴心，`collision*`/`selection*` 节点提供交互框，`KHR_lights_punctual` 提供点光源。占格与上半砖、火把墙挂的第二姿态移入注册表，普通立方体不再需要模型记录。`minecraft models [模型.glb]` 按文件名校验单个导出文件；发行包不再携带模型文件。
+- `cargo test --workspace --offline` 全部通过，其中 `mc-content` 12 项、游戏 374 项（忽略 30 项）。火把十态、熔炉四向灯位、门开关灯位与长凳四框的既有断言在新资产上原样通过。`minecraft models` 与 `minecraft models crates/mc-content/models/door.glb` 实际运行通过，`python -m unittest tools.test_package_release` 3 项和 `python tools/check_docs.py` 通过。SQLite 资产库与 Blender 插件尚未切换，见[当前进度](game/progress.md)。
+
 ### 按固定步推进熔炉，原子保存背包与方块实体
 
 - [K3 背包与熔炉](game/simulation.md#k3-背包与熔炉)在 `mc-content` 登记物品和方块实体类型，`mc-simulation` 每秒推进 20 步。右键开炉，左键移一个、右键移整栈。九格有限背包与创造快捷栏独立。一根原木可烧两份沙子。只推进玩家周围半径 4 个区块及系统指定区块内已就绪的工作对象，离开冻结。余火控制 Blender 网格自发光和绑定灯，程序可独立覆盖。

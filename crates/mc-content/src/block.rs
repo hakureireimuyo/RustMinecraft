@@ -8,7 +8,8 @@
 //!
 mod catalog;
 pub use catalog::{
-    MAX_MODEL_BYTES, MeshLibrary, MeshTriangle, install_models, mesh_library, validate_models,
+    MAX_MODEL_BYTES, MeshLibrary, MeshTriangle, install_models, mesh_library,
+    validate_glb_for_block, validate_models,
 };
 mod parts;
 pub use parts::{Bounds, MeshNode, Shape};
@@ -90,6 +91,7 @@ pub enum EntityKind {
 pub struct Definition {
     pub name: &'static str,
     pub color: [u8; 3],
+    pub footprint: [u8; 3],
     pub replaceable: bool,
     pub supports_attachment: bool,
     pub blocks_sight: bool,
@@ -101,6 +103,7 @@ const fn definition(name: &'static str, color: [u8; 3]) -> Definition {
     Definition {
         name,
         color,
+        footprint: [1, 1, 1],
         replaceable: false,
         supports_attachment: true,
         blocks_sight: true,
@@ -110,6 +113,11 @@ const fn definition(name: &'static str, color: [u8; 3]) -> Definition {
 }
 
 impl Definition {
+    const fn footprint(mut self, footprint: [u8; 3]) -> Self {
+        self.footprint = footprint;
+        self
+    }
+
     const fn entity(mut self, kind: EntityKind) -> Self {
         self.entity = Some(kind);
         self
@@ -212,10 +220,12 @@ pub static INFO: [Definition; 40] = [
         .no_support()
         .see_through(),
     definition("door", [156, 103, 61])
+        .footprint([1, 2, 1])
         .states(&state::DOOR)
         .no_support()
         .see_through(),
     definition("bench", [146, 94, 56])
+        .footprint([2, 1, 1])
         .states(&state::BENCH)
         .no_support()
         .see_through(),

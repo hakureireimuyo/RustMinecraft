@@ -5,7 +5,6 @@ use crate::world::{
     model_controls::{Controls, MAX_TARGETS},
 };
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat3, Quat, Vec3};
 
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Pod, Zeroable)]
@@ -19,8 +18,8 @@ impl Pose {
     fn new(key: [i32; 4], transform: Placement, gain: f32) -> Self {
         Self {
             key,
-            rotation: Quat::from_mat3(&Mat3::from_cols_array_2d(&transform.axes)).to_array(),
-            offset_emission: Vec3::from_array(transform.offset).extend(gain).to_array(),
+            rotation: transform.rotation().to_array(),
+            offset_emission: transform.offset.extend(gain).to_array(),
         }
     }
 }

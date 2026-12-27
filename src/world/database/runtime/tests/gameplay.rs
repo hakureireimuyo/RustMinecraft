@@ -174,7 +174,7 @@ fn failure_rolls_back_player_machine_and_voxels_then_retry_commits_once() -> Res
     assert_eq!(world.furnace(ROOT)?, hot);
     assert_eq!(world.controls.powered.get(&ROOT), Some(&east));
     assert_eq!(
-        world.controls.light(ROOT, east, 0).unwrap().0.to_array(),
+        world.controls.light(ROOT, east, 0).unwrap().0,
         east.resolve().model.lights[0].position
     );
     world.set_model_light(ROOT, "fire", 0.)?;

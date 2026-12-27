@@ -42,10 +42,10 @@ class PackageTests(unittest.TestCase):
 
         with patch.object(release, 'build_game', side_effect=build), patch.object(release.subprocess, 'run') as run:
             release.package([self.pack], self.output)
-        self.assertEqual(run.call_args.args[0][:2], [self.exe, 'models'])
+        self.assertEqual(run.call_args.args[0], [self.exe, 'models'])
         self.assertTrue(run.call_args.kwargs['check'])
         with ZipFile(self.output) as archive:
-            self.assertEqual(archive.read('assets/models/blocks.mcmodel')[:6], b'MCMD\x02\x00')
+            self.assertNotIn('assets/models/blocks.mcmodel', archive.namelist())
             path = archive.extract('assets/pbr/0000.sqlite', self.root)
         with closing(sqlite3.connect(path)) as db:
             self.assertEqual(db.execute('SELECT block_id FROM block_roster').fetchall(), [('stone',)])

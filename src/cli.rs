@@ -27,7 +27,7 @@ const USAGE: &str = "\
   minecraft list                             列出 worlds/ 里的世界
   minecraft maps                             列出生成算法和可加载的固定地图
   minecraft roster [选项]                    同步材质与模型状态名单（默认 assets/pbr/materials.sqlite）
-  minecraft models [文件]                    校验方块模型库（默认 assets/models/blocks.mcmodel）
+  minecraft models [模型.glb]               校验内置 glTF 模型，或按文件名对应的方块校验单个 .glb
   minecraft delete <名字>                    删除世界参数、体素、进度和缓存
   minecraft play [<名字>] [选项]             以游戏模式打开；省略名字表示临时世界
   minecraft open <名字>                      加载已保存的世界
@@ -136,7 +136,7 @@ pub fn help(topic: Option<&str>) -> Result<String, String> {
         "list" => "用法：minecraft list\n\n列出 worlds/ 里每个世界的生成来源、种子和高度。",
         "maps" => "用法：minecraft maps\n\n列出可用的世界生成算法和 assets/scenes 里的固定地图。",
         "models" => {
-            "用法：minecraft models [文件.mcmodel]\n\n按方块 ID 检查 MCMD v2 模型库、占格、网格节点、放置变换、交互框和绑定灯。示例：minecraft models assets/models/blocks.mcmodel"
+            "用法：minecraft models [模型.glb]\n\n不带参数时校验内置的标准 glTF 2.0 模型。给出 .glb 时按文件名取方块 ID，\n检查网格、UV、材质名、节点原点、collision/selection 交互框和 KHR_lights_punctual 点光源是否符合该方块的注册规则。\n示例：minecraft models exports/torch.glb"
         }
         "roster" => {
             "用法：minecraft roster [--output <文件.sqlite>]\n\n\
@@ -390,7 +390,7 @@ pub fn parse(args: &[OsString]) -> Result<Request, String> {
             [path] if !path.to_string_lossy().starts_with('-') => {
                 Ok(Request::Models(Some(path.into())))
             }
-            _ => Err("请使用 minecraft models [文件.mcmodel]".into()),
+            _ => Err("请使用 minecraft models [模型.glb]".into()),
         },
         "roster" => {
             let (world, flags) = parse_flags(rest)?;
@@ -849,7 +849,7 @@ pub fn start(request: Request) -> Result<Option<Launch>, String> {
             | Request::Bake { .. }
             | Request::Export { .. }
     ) {
-        crate::assets::load_models(&crate::assets::model_path(), true)?;
+        crate::assets::install_models()?;
     }
     run(request)
 }
@@ -871,9 +871,16 @@ pub fn run(request: Request) -> Result<Option<Launch>, String> {
             Ok(None)
         }
         Request::Models(path) => {
-            let path = path.unwrap_or_else(crate::assets::model_path);
-            crate::assets::load_models(&path, false)?;
-            println!("模型库校验通过 {}", path.display());
+            match path {
+                Some(path) => {
+                    let block = crate::assets::validate_model_file(&path)?;
+                    println!("glTF 模型校验通过 {} → {block}", path.display());
+                }
+                None => {
+                    crate::world::block::validate_models(&[])?;
+                    println!("内置 glTF 模型校验通过");
+                }
+            }
             Ok(None)
         }
         Request::Roster { output } => {

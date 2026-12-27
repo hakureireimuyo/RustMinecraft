@@ -118,7 +118,7 @@ fn switching_model_lights_clears_propagation_without_changing_geometry() {
     assert_eq!(lit.alpha, dark.alpha);
     assert_eq!(lit.medium, dark.medium);
     assert_eq!(lit.lights.len(), 1);
-    assert_eq!(lit.lights[0].position, [0.5; 3]);
+    assert_eq!(lit.lights[0].position, glam::Vec3::splat(0.5));
     assert!(dark.active_lights().is_empty());
     let mut field = LightField::new([3, 1, 1]);
     for (state, expected) in [(on, 14), (off, 0), (on, 14)] {

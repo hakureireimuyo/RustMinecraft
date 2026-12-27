@@ -1,10 +1,11 @@
 //! Run the same public operations as the game without a world generator, storage or a window.
+use glam::{Vec2, Vec3};
 use mc_content::block::{self, Facing, Mount, StateId};
 use mc_simulation::{Body, Cell, Change, Hit, Intent, Object, ReadError, Rejected, item_for, plan};
 use std::collections::BTreeMap;
 
 const BODY: Body = Body {
-    feet: [4., 15., 4.],
+    feet: Vec3::new(4., 15., 4.),
     height: 1.8,
     half_width: 0.3,
 };
@@ -28,7 +29,7 @@ fn place(hit: StateId, normal: Cell, held: StateId) -> Intent {
             local_y: 0.5,
         },
         held,
-        look_xz: [0., 0.],
+        look_xz: Vec2::ZERO,
         body: BODY,
     }
 }
@@ -155,7 +156,7 @@ fn slab_merge_checks_the_finished_shape_and_support_uses_registration() {
     let Intent::Place { body, .. } = &mut blocked else {
         unreachable!()
     };
-    body.feet = [0.5, 15.5, 0.5];
+    body.feet = Vec3::new(0.5, 15.5, 0.5);
     assert_eq!(scene.apply(blocked), Err(Rejected::Overlap));
     assert_eq!(scene.0[&BASE], lower);
     let changes = scene.apply(place(lower, UP, lower)).unwrap();
@@ -183,11 +184,11 @@ fn slab_merge_checks_the_finished_shape_and_support_uses_registration() {
 fn furnace_faces_the_actor_and_pick_returns_one_item() {
     let furnace = state(block::FURNACE);
     for (look, side) in [
-        ([0., 0.], Facing::North),
-        ([0.1, 1.], Facing::North),
-        ([-1., 0.], Facing::East),
-        ([0., -1.], Facing::South),
-        ([1., 0.], Facing::West),
+        (Vec2::ZERO, Facing::North),
+        (Vec2::new(0.1, 1.), Facing::North),
+        (Vec2::new(-1., 0.), Facing::East),
+        (Vec2::new(0., -1.), Facing::South),
+        (Vec2::new(1., 0.), Facing::West),
     ] {
         let stone = state(block::STONE);
         let mut scene = Scene(BTreeMap::from([(BASE, stone), (ABOVE, StateId::AIR)]));
@@ -218,7 +219,7 @@ fn both_halves_share_one_switch_and_lose_support_together() {
     };
     hit.cell = floor;
     hit.object.root = floor;
-    *look_xz = [-1., 0.];
+    *look_xz = Vec2::new(-1., 0.);
     assert_eq!(scene.apply(intent).unwrap().len(), 2);
     let closed = door.with_facing(Facing::East).unwrap();
     let open = closed.toggled().unwrap();
@@ -255,7 +256,7 @@ fn both_halves_share_one_switch_and_lose_support_together() {
     let Intent::Place { body, .. } = &mut close else {
         unreachable!()
     };
-    body.feet = [0.95, 16., 0.5];
+    body.feet = Vec3::new(0.95, 16., 0.5);
     assert_eq!(scene.apply(close), Err(Rejected::Overlap));
     assert_eq!(scene.apply(place(open, UP, stone)).unwrap().len(), 1);
     let mut removed = scene.clone();

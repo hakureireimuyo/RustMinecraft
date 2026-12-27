@@ -6,7 +6,7 @@ use crate::{
         block::{self, StateId},
     },
 };
-use glam::Vec3;
+use glam::{Vec3, Vec3Swizzles};
 use mc_simulation::{Intent, item_for};
 
 pub const SLOTS: usize = 9;
@@ -88,7 +88,7 @@ impl Inventory {
             Action::Place => world.apply_edit(Intent::Place {
                 hit,
                 held,
-                look_xz: [dir.x, dir.z],
+                look_xz: dir.xz(),
                 body: player.body(world, eye),
             }),
         }

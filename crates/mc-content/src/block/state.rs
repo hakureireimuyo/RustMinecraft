@@ -2,6 +2,7 @@ use super::{
     AIR, BlockId, Definition, INFO, Model, STONE_SLAB, Shape, WATER, accepts_opacity, catalog,
     id_named, is_plant,
 };
+use glam::Vec2;
 use std::sync::LazyLock;
 
 /// Only registered states can enter a voxel. Numeric slots are process-local.
@@ -28,10 +29,10 @@ pub enum Facing {
 impl Facing {
     pub const ALL: [Self; 4] = [Self::North, Self::East, Self::South, Self::West];
 
-    pub fn toward(x: f32, z: f32) -> Self {
-        if x.abs() > z.abs() {
-            if x > 0. { Self::East } else { Self::West }
-        } else if z > 0. {
+    pub fn toward(dir: Vec2) -> Self {
+        if dir.x.abs() > dir.y.abs() {
+            if dir.x > 0. { Self::East } else { Self::West }
+        } else if dir.y > 0. {
             Self::South
         } else {
             Self::North

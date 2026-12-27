@@ -71,7 +71,7 @@ cargo run --release -- help
 | `show <名字>` / `list` / `delete <名字>` | 查看、列出、删除世界（`delete` 连同体素、进度和缓存一起删） |
 | `maps` | 列出生成算法和 `assets/scenes` 里的固定地图 |
 | `roster` | 增量同步材质槽并刷新模型状态名单（默认 `assets/pbr/materials.sqlite`），保留已有配对与材质 |
-| `models [文件]` | 校验完整的方块模型库，默认 `assets/models/blocks.mcmodel`，无需启动窗口 |
+| `models [模型.glb]` | 校验内置的标准 glTF 模型，或按文件名对应的方块校验单个 .glb，无需启动窗口 |
 | `play [<名字>]` | 流式加载、无限世界的游戏模式 |
 | `open <名字>` | 加载命名世界并进入游戏 |
 | `bake <名字>` | 按游戏内的精度分层预生成地形缓存，见下文 |
@@ -180,7 +180,7 @@ cargo run --release -- capture --map grass-parallax --time noon --output capture
 
 使用包含 `door` 和 `bench` 的完整模型库。制作门时把 `panel` 的物体原点放在铰链轴，勾选「预览开门」后生成方向实例即可对照开关。占格按游戏 XYZ 填写，门为 `(1,2,1)`，长凳为 `(2,1,1)`。每种只发布一份几何，放置时由游戏同步变换网格、框和绑定灯。
 
-游戏启动需要仓库中的 [blocks.mcmodel](assets/models/blocks.mcmodel)。MCMD v2 按方块 ID 保存一个定义，旧版 v1 库需替换为配套版本。默认立方体保留合并建网，其他静态造型统一使用网格和 UV。火把共用一个网格、一套材质和一盏绑定灯。制作与运行时边界见[模型格式与坐标](docs/game/block-architecture.md#blender-模型库)和[材质协议](docs/game/materials.md)。
+方块模型采用公共协议 Khronos glTF 2.0 二进制（`.glb`），内置在 [crates/mc-content/models](crates/mc-content/models/)。普通六面方块没有模型文件，保留合并建网；其他静态造型使用网格和 UV。用 Blender 内置导出器导出以方块 ID 命名的 `.glb` 后，运行 `cargo run -- models exports/torch.glb` 校验。制作与运行时边界见[模型格式与坐标](docs/game/block-architecture.md#gltf-模型库)和[材质协议](docs/game/materials.md)。
 
 ## 携带材质的发行包
 

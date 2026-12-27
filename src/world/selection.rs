@@ -12,9 +12,11 @@ fn intersection(bounds: Bounds, origin: Vec3, dir: Vec3) -> Option<(f32, IVec3)>
     let mut enter = IVec3::ZERO;
     let mut exit = IVec3::ZERO;
     let mut far = f32::INFINITY;
+    let min = bounds.min_vec3();
+    let max = bounds.max_vec3();
     for i in 0..3 {
-        let lo = bounds.min[i] as f32 / 16.;
-        let hi = bounds.max[i] as f32 / 16.;
+        let lo = min[i];
+        let hi = max[i];
         if dir[i] == 0. {
             if !(lo..hi).contains(&origin[i]) {
                 return None;
@@ -70,11 +72,8 @@ impl World {
                 let mc_simulation::Object { root, state } = object;
                 // Intersect authored boxes in bind space, including tilted wall placements.
                 let pose = state.resolve().model.placement;
-                let axes = glam::Mat3::from_cols_array_2d(&pose.axes);
-                let inverse = axes.transpose();
-                let local = inverse
-                    * (origin - IVec3::from_array(root).as_vec3() - Vec3::from_array(pose.offset));
-                let ray = inverse * dir;
+                let local = pose.inverse_point(origin - IVec3::from_array(root).as_vec3());
+                let ray = pose.inverse_vector(dir);
                 let shape = if include_water && state.block() == super::block::WATER {
                     &super::block::Shape::FullCube
                 } else {
@@ -88,7 +87,7 @@ impl World {
                     .filter(|(d, _)| *d >= entered - 1e-5 && *d <= t + 1e-5)
                     .min_by(|a, b| a.0.total_cmp(&b.0))
                 {
-                    let n = axes * normal.as_vec3();
+                    let n = pose.axes * normal.as_vec3();
                     let axis = n.abs().max_position();
                     let mut normal = IVec3::ZERO;
                     normal[axis] = n[axis].signum() as i32;

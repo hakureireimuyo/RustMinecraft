@@ -9,6 +9,11 @@ members = ["crates/mc-content", "crates/mc-nature", "crates/mc-simulation", "cra
 default-members = ["."]
 resolver = "3"
 
+[workspace.dependencies]
+glam = "0.34.3"
+gltf = { version = "1.4", default-features = false, features = ["KHR_lights_punctual", "extras", "names", "utils"] }
+serde_json = "1.0"
+
 # 直接 cargo run 时也优化地形采样、建网和调度，保留开发构建的调试信息与断言。
 [profile.dev.package.minecraft]
 opt-level = 2
@@ -26,7 +31,7 @@ getrandom = "0.4.3"
 bytemuck = { version = "1.25.2", features = ["derive"] }
 env_logger = "0.11.12"
 flate2 = "1.1"
-glam = { version = "0.34.3", features = ["bytemuck"] }
+glam = { workspace = true, features = ["bytemuck"] }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 log = "0.4.35"
 pollster = "1.0.3"

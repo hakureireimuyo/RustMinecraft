@@ -1,4 +1,5 @@
 //! Axis-aligned model coordinates in sixteenths of a block.
+use glam::Vec3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bounds {
@@ -17,8 +18,18 @@ impl Bounds {
         Self { min, max }
     }
 
-    pub fn overlaps(self, lo: [f32; 3], hi: [f32; 3]) -> bool {
-        (0..3).all(|i| lo[i] * 16.0 < self.max[i] as f32 && hi[i] * 16.0 > self.min[i] as f32)
+    pub fn min_vec3(self) -> Vec3 {
+        Vec3::from_array(self.min.map(f32::from)) / 16.0
+    }
+
+    pub fn max_vec3(self) -> Vec3 {
+        Vec3::from_array(self.max.map(f32::from)) / 16.0
+    }
+
+    pub fn overlaps(self, lo: Vec3, hi: Vec3) -> bool {
+        let min = Vec3::from_array(self.min.map(f32::from));
+        let max = Vec3::from_array(self.max.map(f32::from));
+        (lo * 16.0).cmplt(max).all() && (hi * 16.0).cmpgt(min).all()
     }
 }
 
@@ -43,7 +54,7 @@ impl Shape {
 #[derive(Debug, PartialEq)]
 pub struct MeshNode {
     pub name: String,
-    pub pivot: [f32; 3],
+    pub pivot: Vec3,
     /// Shared across all placements, light settings and programmatic poses.
     pub triangles: std::ops::Range<u32>,
 }
@@ -102,22 +113,15 @@ mod tests {
             let light = &model.lights[0];
             assert_eq!(light.node, Some(0));
             assert_eq!(&*light.name, "flame");
-            let expected = [8. + x as f32 * 3., 12.5, 8. + z as f32 * 3.];
-            assert!(
-                light
-                    .position
-                    .into_iter()
-                    .zip(expected)
-                    .all(|(p, v)| (p * 16. - v).abs() < 1e-4)
-            );
+            let expected = Vec3::new(8. + x as f32 * 3., 12.5, 8. + z as f32 * 3.);
+            assert!((light.position * 16. - expected).abs().max_element() < 1e-4);
+            let support = Vec3::new(x as f32, y as f32, z as f32);
             let distance = triangles
                 .iter()
                 .flat_map(|t| t.corners)
                 .map(|[a, b, c, ..]| {
-                    let p = model.placement.point([a, b, c]);
-                    0.5 - (p[0] - 0.5) * x as f32
-                        - (p[1] - 0.5) * y as f32
-                        - (p[2] - 0.5) * z as f32
+                    let p = model.placement.point(Vec3::new(a, b, c));
+                    0.5 - (p - Vec3::splat(0.5)).dot(support)
                 })
                 .fold(1., f32::min);
             assert!(distance.abs() < 1e-6, "{} {distance}", state.key());
@@ -138,8 +142,8 @@ mod tests {
             assert_eq!(model.geometry, base.resolve().model.geometry);
             assert!(!model.covers_face(1, true, Bounds::FULL));
             let p = model.lights[0].position;
-            assert!((p[0] - 0.5 - expected[0] * 0.27).abs() < 1e-5);
-            assert!((p[2] - 0.5 - expected[1] * 0.27).abs() < 1e-5);
+            assert!((p.x - 0.5 - expected[0] * 0.27).abs() < 1e-5);
+            assert!((p.z - 0.5 - expected[1] * 0.27).abs() < 1e-5);
         }
     }
 }

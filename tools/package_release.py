@@ -119,15 +119,13 @@ def build_game() -> Path:
 
 def package(packs, output):
     with TemporaryDirectory(prefix="minecraft-packs-") as directory:
-        models = Path("assets/models/blocks.mcmodel")
-        snapshot_model = Path(directory) / models.name
-        snapshot_model.write_bytes((ROOT / models).read_bytes())
-        entries = [(snapshot_model, models)]
+        entries = []
         for i, source in enumerate(packs):
             snapshot = snapshot_pack(source, Path(directory) / f"{i:04d}.sqlite")
             entries.append((snapshot, Path("assets/pbr") / snapshot.name))
         exe = build_game()
-        subprocess.run([exe, "models", snapshot_model], cwd=ROOT, check=True)
+        # Standard glTF models are bundled into the executable; validate them before shipping.
+        subprocess.run([exe, "models"], cwd=ROOT, check=True)
         entries.append((exe, Path(exe.name)))
         write_archive(entries, output)
 

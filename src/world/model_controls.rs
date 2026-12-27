@@ -4,7 +4,7 @@ use super::{
     World,
     block::{self, Geometry, Placement, StateId},
 };
-use glam::{Mat3, Quat, Vec3};
+use glam::{Quat, Vec3};
 use std::collections::BTreeMap;
 
 pub(crate) const MAX_TARGETS: usize = 512;
@@ -65,12 +65,12 @@ impl Controls {
         if intensity == 0. {
             return None;
         }
-        let mut pos = Vec3::from_array(lamp.position);
+        let mut pos = lamp.position;
         if let Some(node) = lamp.node
             && let Some(pose) = self.nodes.get(&(cell, state, node))
         {
             let local = block::info(state.block()).model.lights[index as usize].position;
-            pos = Vec3::from_array(pose.transform.point(local));
+            pos = pose.transform.point(local);
         }
         Some((pos, intensity))
     }
@@ -118,27 +118,21 @@ impl World {
         {
             return Err("节点旋转、位移或自发光倍率无效".into());
         }
-        let pivot = Vec3::from_array(node.pivot);
-        let base = model.placement;
-        let transform = Placement {
-            axes: (Mat3::from_cols_array_2d(&base.axes) * Mat3::from_quat(rotation))
-                .to_cols_array_2d(),
-            offset: base.point((pivot - rotation * pivot + translation).to_array()),
-        };
+        let transform = model
+            .placement
+            .around_pivot(node.pivot, rotation, translation);
         // Culling uses the full rotated footprint, including cells in adjacent sections.
-        let valid = |p| {
-            transform
-                .point(p)
-                .iter()
-                .zip(model.cells)
-                .all(|(v, size)| (-1e-6..=f32::from(size) + 1e-6).contains(v))
+        let max = Vec3::from_array(model.cells.map(f32::from));
+        let valid = |p: Vec3| {
+            let moved = transform.point(p);
+            moved.cmpge(Vec3::splat(-1e-6)).all() && moved.cmple(max + 1e-6).all()
         };
         let meshes = block::mesh_library();
         for i in node.triangles.clone() {
             if !meshes.triangles[i as usize]
                 .corners
                 .iter()
-                .all(|&[a, b, c, ..]| valid([a, b, c]))
+                .all(|&[a, b, c, ..]| valid(Vec3::new(a, b, c)))
             {
                 return Err("动作超出占格".into());
             }

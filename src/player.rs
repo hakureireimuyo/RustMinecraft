@@ -52,8 +52,8 @@ fn collision_top(world: &World, feet: Vec3, height: f32) -> Option<f32> {
                     }
                     _ => {
                         let local = feet - glam::IVec3::from_array(root).as_vec3();
-                        let min = (local - Vec3::new(HALF_WIDTH, 0., HALF_WIDTH)).to_array();
-                        let max = (local + Vec3::new(HALF_WIDTH, height, HALF_WIDTH)).to_array();
+                        let min = local - Vec3::new(HALF_WIDTH, 0., HALF_WIDTH);
+                        let max = local + Vec3::new(HALF_WIDTH, height, HALF_WIDTH);
                         for b in shape.boxes() {
                             if b.overlaps(min, max) {
                                 let surface = root[1] as f32 + b.max[1] as f32 / 16.;
@@ -85,7 +85,7 @@ impl Movement {
             Self::Walk(w) => (w.feet, w.height(world)),
         };
         mc_simulation::Body {
-            feet: feet.to_array(),
+            feet,
             half_width: HALF_WIDTH,
             height,
         }

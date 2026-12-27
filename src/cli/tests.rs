@@ -446,12 +446,14 @@ fn runtime_log_is_independent_of_metrics() {
 }
 
 #[test]
-fn models_accepts_only_an_optional_library_path() {
+fn models_accepts_only_an_optional_glb_path() {
     assert_eq!(parse(&["models"]).unwrap(), Request::Models(None));
     assert_eq!(
-        parse(&["models", "custom.mcmodel"]).unwrap(),
-        Request::Models(Some("custom.mcmodel".into()))
+        parse(&["models", "torch.glb"]).unwrap(),
+        Request::Models(Some("torch.glb".into()))
     );
     assert!(parse(&["models", "a", "b"]).is_err());
     assert!(parse(&["models", "--output"]).is_err());
+    assert!(run(parse(&["models"]).unwrap()).unwrap().is_none());
+    assert!(run(Request::Models(Some("custom.mcmodel".into()))).is_err());
 }

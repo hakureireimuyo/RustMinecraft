@@ -47,19 +47,54 @@ fn names(dependencies: &[&Value]) -> BTreeSet<String> {
         .collect()
 }
 
+fn workspace_names(dependencies: &[&Value]) -> BTreeSet<String> {
+    dependencies
+        .iter()
+        .filter(|dependency| dependency["path"].is_string())
+        .map(|dependency| {
+            dependency["name"]
+                .as_str()
+                .expect("dependency name")
+                .to_owned()
+        })
+        .collect()
+}
+
 #[test]
 fn foundation_crates_have_no_upward_or_platform_dependencies() {
     let metadata = metadata();
-    assert!(dependencies(&metadata, "mc-nature").is_empty());
-    assert!(dependencies(&metadata, "mc-content").is_empty());
+    assert!(workspace_names(&dependencies(&metadata, "mc-nature")).is_empty());
+    assert!(workspace_names(&dependencies(&metadata, "mc-content")).is_empty());
     assert_eq!(
-        names(&dependencies(&metadata, "mc-simulation")),
+        workspace_names(&dependencies(&metadata, "mc-simulation")),
         BTreeSet::from(["mc-content".to_owned()])
     );
     assert_eq!(
-        names(&dependencies(&metadata, "mc-terrain")),
+        workspace_names(&dependencies(&metadata, "mc-terrain")),
         BTreeSet::from(["mc-content".to_owned(), "mc-nature".to_owned()])
     );
+
+    let platform_crates: BTreeSet<String> = [
+        "env_logger",
+        "image",
+        "pollster",
+        "rerun",
+        "rusqlite",
+        "sysinfo",
+        "wgpu",
+        "winit",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    for package in ["mc-nature", "mc-content", "mc-simulation", "mc-terrain"] {
+        let actual = names(&dependencies(&metadata, package));
+        let leaked: Vec<_> = actual.intersection(&platform_crates).collect();
+        assert!(
+            leaked.is_empty(),
+            "foundation crate `{package}` acquired platform/host dependencies: {leaked:?}"
+        );
+    }
 }
 
 #[test]

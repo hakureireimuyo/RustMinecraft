@@ -1,5 +1,6 @@
 //! Resolve gameplay placement once. Vertex data and the authored control names stay shared.
 use super::*;
+use glam::Vec3;
 
 impl Definition {
     pub(super) fn resolve(&self, state: StateId, meshes: &MeshLibrary) -> Result<Model, String> {
@@ -53,7 +54,7 @@ impl Definition {
             for node in nodes.iter() {
                 for i in node.triangles.clone() {
                     for [x, y, z, ..] in meshes.triangles[i as usize].corners {
-                        checked(pose.point([x, y, z]), model.cells)?;
+                        checked(pose.point(Vec3::new(x, y, z)), model.cells)?;
                     }
                 }
             }
@@ -78,10 +79,10 @@ impl Definition {
     }
 }
 
-fn checked(p: [f32; 3], cells: [u8; 3]) -> Result<[f32; 3], String> {
-    let max = cells.map(f32::from);
-    if (0..3).all(|i| (-1e-6..=max[i] + 1e-6).contains(&p[i])) {
-        Ok(std::array::from_fn(|i| p[i].clamp(0., max[i])))
+fn checked(p: Vec3, cells: [u8; 3]) -> Result<Vec3, String> {
+    let max = Vec3::from_array(cells.map(f32::from));
+    if p.cmpge(Vec3::splat(-1e-6)).all() && p.cmple(max + 1e-6).all() {
+        Ok(p.clamp(Vec3::ZERO, max))
     } else {
         Err("放置后的网格、框或点光源超出占格".into())
     }
@@ -90,23 +91,25 @@ fn checked(p: [f32; 3], cells: [u8; 3]) -> Result<[f32; 3], String> {
 fn transform_shape(shape: &Shape, pose: Placement, cells: [u8; 3]) -> Result<Shape, String> {
     let mut boxes = Vec::new();
     for b in shape.boxes() {
-        let mut lo = [u8::MAX; 3];
-        let mut hi = [0; 3];
+        let (min, max) = (b.min_vec3(), b.max_vec3());
+        let mut lo = Vec3::splat(f32::INFINITY);
+        let mut hi = Vec3::splat(f32::NEG_INFINITY);
         for bits in 0..8 {
-            let p = std::array::from_fn(|i| {
-                let v = if bits & (1 << i) == 0 {
-                    b.min[i]
-                } else {
-                    b.max[i]
-                };
-                v as f32 / 16.
-            });
-            for (axis, v) in checked(pose.point(p), cells)?.into_iter().enumerate() {
-                lo[axis] = lo[axis].min((v * 16. + 1e-5).floor() as u8);
-                hi[axis] = hi[axis].max((v * 16. - 1e-5).ceil() as u8);
-            }
+            let corner = Vec3::new(
+                if bits & 1 == 0 { min.x } else { max.x },
+                if bits & 2 == 0 { min.y } else { max.y },
+                if bits & 4 == 0 { min.z } else { max.z },
+            );
+            let p = checked(pose.point(corner), cells)?;
+            lo = lo.min(p);
+            hi = hi.max(p);
         }
-        boxes.push(Bounds { min: lo, max: hi });
+        let min = (lo * 16. + 1e-5).floor().as_uvec3();
+        let max = (hi * 16. - 1e-5).ceil().as_uvec3();
+        boxes.push(Bounds {
+            min: min.to_array().map(|v| v as u8),
+            max: max.to_array().map(|v| v as u8),
+        });
     }
     Ok(match boxes.as_slice() {
         [] => Shape::Empty,
@@ -129,11 +132,11 @@ fn solid_box(node: &MeshNode, meshes: &MeshLibrary, pose: Placement) -> Option<B
     let mut points = [[[0u8; 3]; 3]; 12];
     for (tri, i) in points.iter_mut().zip(node.triangles.clone()) {
         for (p, [x, y, z, ..]) in tri.iter_mut().zip(meshes.triangles[i as usize].corners) {
-            for (axis, coord) in pose.point([x, y, z]).into_iter().enumerate() {
-                let v = coord * 16.;
-                if v.round() != v {
-                    return None;
-                }
+            let grid = pose.point(Vec3::new(x, y, z)) * 16.;
+            if (grid - grid.round()).abs().max_element() > 1e-5 {
+                return None;
+            }
+            for (axis, v) in grid.round().to_array().into_iter().enumerate() {
                 p[axis] = v as u8;
                 b.min[axis] = b.min[axis].min(p[axis]);
                 b.max[axis] = b.max[axis].max(p[axis]);

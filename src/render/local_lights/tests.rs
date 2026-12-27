@@ -86,10 +86,7 @@ fn mounted_sources_follow_edits_unload_and_reload() {
         assert_eq!(lights.len(), 1);
         let local = Vec3::from_slice(&lights[0].position_range) + grid.origin.unwrap().as_vec3()
             - IVec3::from_array(p).as_vec3();
-        assert!(local.abs_diff_eq(
-            Vec3::from_array(state.resolve().model.lights[0].position),
-            1e-5
-        ));
+        assert!(local.abs_diff_eq(state.resolve().model.lights[0].position, 1e-5));
         assert!(std::mem::take(&mut grid.dirty));
         grid.refresh(&world, eye + Vec3::Y);
         assert!(!grid.dirty);
@@ -210,8 +207,7 @@ fn torches_add_warm_light_at_midnight_without_sun_shadows() {
         let (_, _, pixels) = renderer.read_capture(&gpu).unwrap();
         let i = ((H / 2 * W + W / 2) * 4) as usize;
         let ground = [pixels[i], pixels[i + 1], pixels[i + 2]];
-        let flame = Vec3::new(31., 6., 32.)
-            + Vec3::from_array(block::info(block::TORCH).model.lights[0].position);
+        let flame = Vec3::new(31., 6., 32.) + block::info(block::TORCH).model.lights[0].position;
         let ndc = camera.view_proj(W as f32 / H as f32).project_point3(flame);
         let x = ((ndc.x + 1.) * 0.5 * W as f32) as u32;
         let y = ((1. - ndc.y) * 0.5 * H as f32) as u32;

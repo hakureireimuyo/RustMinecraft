@@ -122,7 +122,7 @@ impl LocalLights {
                                 continue;
                             };
                             let position = base.as_vec3() + position;
-                            let energy = Vec3::from_array(light.linear_rgb) * intensity;
+                            let energy = light.linear_rgb * intensity;
                             lights.push(Light {
                                 // A negative range opts out of shadow tracing without growing the GPU record.
                                 position_range: position

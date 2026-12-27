@@ -1,5 +1,6 @@
 //! Gameplay rules. The host owns residency and commits the entire result of each operation.
 
+use glam::{IVec3, Vec2, Vec3};
 use mc_content::block::{Facing, Mount, Properties, StateId};
 mod furnace;
 pub use furnace::{Bag, COOK_STEPS, FUEL_STEPS, Furnace, Slot, Stack, Transfer};
@@ -56,17 +57,16 @@ pub struct Hit {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Body {
-    pub feet: [f32; 3],
+    pub feet: Vec3,
     pub half_width: f32,
     pub height: f32,
 }
 
 impl Body {
     fn overlaps(self, cell: Cell, state: StateId) -> bool {
-        let [x, y, z] = std::array::from_fn(|i| self.feet[i] - cell[i] as f32);
-        let w = self.half_width;
-        let lo = [x - w, y, z - w];
-        let hi = [x + w, y + self.height, z + w];
+        let local = self.feet - IVec3::from_array(cell).as_vec3();
+        let lo = local - Vec3::new(self.half_width, 0.0, self.half_width);
+        let hi = local + Vec3::new(self.half_width, self.height, self.half_width);
         state.collision().boxes().iter().any(|b| b.overlaps(lo, hi))
     }
 }
@@ -89,7 +89,7 @@ pub enum Intent {
     Place {
         hit: Hit,
         held: StateId,
-        look_xz: [f32; 2],
+        look_xz: Vec2,
         body: Body,
     },
 }
@@ -113,12 +113,11 @@ pub fn item_for(state: StateId) -> StateId {
     }
 }
 
-fn offset([x, y, z]: Cell, [dx, dy, dz]: Cell) -> Result<Cell, ReadError> {
-    Ok([
-        x.checked_add(dx).ok_or(ReadError::OutOfBounds)?,
-        y.checked_add(dy).ok_or(ReadError::OutOfBounds)?,
-        z.checked_add(dz).ok_or(ReadError::OutOfBounds)?,
-    ])
+fn offset(cell: Cell, delta: Cell) -> Result<Cell, ReadError> {
+    IVec3::from_array(cell)
+        .checked_add(IVec3::from_array(delta))
+        .map(|v| v.to_array())
+        .ok_or(ReadError::OutOfBounds)
 }
 
 const UP: Cell = [0, 1, 0];
@@ -129,16 +128,17 @@ fn place(
     read: &impl Fn(Cell) -> Result<StateId, ReadError>,
     hit: Hit,
     held: StateId,
-    [dx, dz]: [f32; 2],
+    look_xz: Vec2,
     body: Body,
 ) -> Result<(Cell, StateId), Rejected> {
     if held == StateId::AIR
         || held.member_offset().is_some()
         || hit.object.state == StateId::AIR
         || !NEIGHBORS.contains(&hit.normal)
-        || ![dx, dz, hit.local_y, body.half_width, body.height]
+        || !look_xz.is_finite()
+        || !body.feet.is_finite()
+        || ![hit.local_y, body.half_width, body.height]
             .into_iter()
-            .chain(body.feet)
             .all(f32::is_finite)
         || body.half_width <= 0.
         || body.height <= 0.
@@ -178,9 +178,9 @@ fn place(
             };
             held.with_half(upper).unwrap()
         }
-        Properties::Facing(_) | Properties::Hinged { .. } => item_for(held)
-            .with_facing(Facing::toward(-dx, -dz))
-            .unwrap(),
+        Properties::Facing(_) | Properties::Hinged { .. } => {
+            item_for(held).with_facing(Facing::toward(-look_xz)).unwrap()
+        }
         Properties::Mounted { .. } => {
             let mount = if replace || hit.normal == UP {
                 Mount::Floor

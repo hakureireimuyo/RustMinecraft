@@ -1,5 +1,6 @@
 //! Immutable runtime representation compiled from the Blender model library.
 use super::{Bounds, MeshNode, Shape};
+use glam::{Mat3, Quat, Vec3};
 use std::sync::Arc;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Geometry {
@@ -57,55 +58,83 @@ impl GlassTint {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Placement {
-    /// Columns of the local-to-cell rotation. Cardinal turns use exact axis permutations.
-    pub axes: [[f32; 3]; 3],
-    pub offset: [f32; 3],
+    /// Orthonormal local-to-cell rotation. Cardinal turns use exact axis permutations.
+    pub axes: Mat3,
+    pub offset: Vec3,
 }
 
 impl Default for Placement {
     fn default() -> Self {
         Self {
-            axes: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
-            offset: [0.; 3],
+            axes: Mat3::IDENTITY,
+            offset: Vec3::ZERO,
         }
     }
 }
 
 impl Placement {
-    pub fn point(self, [x, y, z]: [f32; 3]) -> [f32; 3] {
-        let [a, b, c] = self.axes;
-        std::array::from_fn(|i| a[i] * x + b[i] * y + c[i] * z + self.offset[i])
+    pub fn point(self, p: Vec3) -> Vec3 {
+        self.axes * p + self.offset
     }
 
-    pub(super) fn tilted(shift: [f32; 3], tilt: f32) -> Self {
-        let (s, c) = tilt.sin_cos();
-        let mut pose = Self {
-            axes: [[1., 0., 0.], [0., c, s], [0., -s, c]],
-            offset: [0.; 3],
-        };
-        let center = pose.point([0.5; 3]);
-        pose.offset = std::array::from_fn(|i| 0.5 + shift[i] / 16. - center[i]);
-        pose
+    pub fn inverse_point(self, p: Vec3) -> Vec3 {
+        self.axes.transpose() * (p - self.offset)
+    }
+
+    pub fn inverse_vector(self, v: Vec3) -> Vec3 {
+        self.axes.transpose() * v
+    }
+
+    pub fn rotation(self) -> Quat {
+        Quat::from_mat3(&self.axes)
+    }
+
+    pub fn around_pivot(self, pivot: Vec3, rotation: Quat, translation: Vec3) -> Self {
+        Self {
+            axes: self.axes * Mat3::from_quat(rotation),
+            offset: self.point(pivot - rotation * pivot + translation),
+        }
+    }
+
+    pub(super) fn tilted(shift: Vec3, tilt: f32) -> Self {
+        let axes = Mat3::from_rotation_x(tilt);
+        let center = Vec3::splat(0.5);
+        Self {
+            axes,
+            offset: center + shift / 16.0 - axes * center,
+        }
     }
 
     pub(super) fn facing(self, direction: super::Facing, cells: [u8; 3]) -> Self {
         use super::Facing::*;
-        let turn = |[x, y, z]: [f32; 3], [w, _, d]: [f32; 3]| match direction {
-            North => [x, y, z],
-            East => [d - z, y, x],
-            South => [w - x, y, d - z],
-            West => [z, y, w - x],
+        let [w, _, d] = cells.map(f32::from);
+        let (turn, shift) = match direction {
+            North => (Mat3::IDENTITY, Vec3::ZERO),
+            East => (
+                Mat3::from_cols(Vec3::Z, Vec3::Y, -Vec3::X),
+                Vec3::new(d, 0.0, 0.0),
+            ),
+            South => (
+                Mat3::from_cols(-Vec3::X, Vec3::Y, -Vec3::Z),
+                Vec3::new(w, 0.0, d),
+            ),
+            West => (
+                Mat3::from_cols(-Vec3::Z, Vec3::Y, Vec3::X),
+                Vec3::new(0.0, 0.0, w),
+            ),
         };
         Self {
-            axes: self.axes.map(|v| turn(v, [0.; 3])),
-            offset: turn(self.offset, cells.map(f32::from)),
+            axes: turn * self.axes,
+            offset: turn * self.offset + shift,
         }
     }
 
-    pub(super) fn hinged([x, _, z]: [f32; 3]) -> Self {
+    pub(super) fn hinged(pivot: Vec3) -> Self {
+        let axes = Mat3::from_cols(Vec3::Z, Vec3::Y, -Vec3::X);
+        let flat = Vec3::new(pivot.x, 0.0, pivot.z);
         Self {
-            axes: [[0., 0., 1.], [0., 1., 0.], [-1., 0., 0.]],
-            offset: [x + z, 0., z - x],
+            axes,
+            offset: flat - axes * flat,
         }
     }
 }
@@ -116,8 +145,8 @@ pub struct PointLight {
     /// Index into the shared model nodes. The root and fixed cube have no moving node.
     pub node: Option<u8>,
     /// Position and radii in blocks, relative to the minimum corner.
-    pub position: [f32; 3],
-    pub linear_rgb: [f32; 3],
+    pub position: Vec3,
+    pub linear_rgb: Vec3,
     /// Relative intensity. The scalar prototype saturates at 1.
     pub intensity: f32,
     pub source_radius: f32,

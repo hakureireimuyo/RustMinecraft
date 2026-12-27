@@ -1,7 +1,7 @@
 //! Upload authored geometry once. A placed mesh only repeats corner indices and cell origins.
 use crate::world::block;
 use bytemuck::{Pod, Zeroable};
-use glam::DVec3;
+use glam::{DVec2, DVec3};
 use wgpu::util::DeviceExt;
 
 #[repr(C)]
@@ -14,12 +14,15 @@ struct Corner {
 }
 
 fn corners(tri: &block::MeshTriangle, base: u32) -> [Corner; 3] {
-    let [a, b, c] = tri.corners.map(|v| v.map(f64::from));
-    let edge = |v: [f64; 5]| DVec3::new(v[0] - a[0], v[1] - a[1], v[2] - a[2]);
-    let (ab, ac) = (edge(b), edge(c));
+    let [a, b, c] = tri.corners;
+    let pos = |[x, y, z, ..]: [f32; 5]| DVec3::new(x.into(), y.into(), z.into());
+    let uv = |[.., u, v]: [f32; 5]| DVec2::new(u.into(), v.into());
+    let (pa, uv_a) = (pos(a), uv(a));
+    let (ab, ac) = (pos(b) - pa, pos(c) - pa);
+    let (duv_b, duv_c) = (uv(b) - uv_a, uv(c) - uv_a);
     let normal = ab.cross(ac).normalize().as_vec3();
-    let sign = ((b[3] - a[3]) * (c[4] - a[4]) - (b[4] - a[4]) * (c[3] - a[3])).signum();
-    let tangent = ((ab * (c[4] - a[4]) - ac * (b[4] - a[4])) * sign)
+    let sign = duv_b.perp_dot(duv_c).signum();
+    let tangent = ((ab * duv_c.y - ac * duv_b.y) * sign)
         .normalize()
         .as_vec3();
     tri.corners.map(|[x, y, z, u, v]| Corner {

@@ -1,11 +1,32 @@
-//! Decode once before world creation. Only validated, immutable models reach the hot path.
+//! Decode standard glTF 2.0 binaries once before world creation.
+//!
+//! Gameplay facts (footprint, alternate placements, optics) belong to the registry. A glTF
+//! file only supplies geometry, UVs, material names, node origins, interaction boxes and
+//! `KHR_lights_punctual` point lights. Only validated, immutable models reach the hot path.
 use super::*;
-use crate::binary::Reader;
+use glam::{DVec2, DVec3, Mat4, Vec3};
+use gltf::json::Extras;
 use std::{collections::HashMap, sync::OnceLock};
 mod placement;
 
 pub const MAX_MODEL_BYTES: usize = 8 * 1024 * 1024;
-const BUILTIN: &[u8] = include_bytes!("../../../../assets/models/blocks.mcmodel");
+const MAX_NODES: usize = 64;
+const MAX_BOXES: usize = 64;
+const MAX_LIGHTS: usize = 16;
+const MAX_TRIANGLES: usize = 2048;
+const MAX_MATERIALS: usize = 128;
+
+/// Bundled defaults. The asset database may replace any of them at startup; blocks without
+/// a model are default cubes.
+const BUILTIN: &[(&str, &[u8])] = &[
+    ("glowstone", include_bytes!("../../models/glowstone.glb")),
+    ("stone_slab", include_bytes!("../../models/stone_slab.glb")),
+    ("torch", include_bytes!("../../models/torch.glb")),
+    ("furnace", include_bytes!("../../models/furnace.glb")),
+    ("door", include_bytes!("../../models/door.glb")),
+    ("bench", include_bytes!("../../models/bench.glb")),
+];
+
 struct Catalog {
     models: Vec<Model>,
     meshes: MeshLibrary,
@@ -21,24 +42,31 @@ pub struct MeshLibrary {
 pub struct MeshTriangle {
     pub node: u8,
     pub material: u32,
+    /// Model-space XYZ (minimum corner of the root cell is the origin) and top-left UV.
     pub corners: [[f32; 5]; 3],
 }
 
 static MODELS: OnceLock<Catalog> = OnceLock::new();
 
-pub fn install_models(bytes: &[u8]) -> Result<(), String> {
+/// Install the bundled models with `overrides` (block name, `.glb` bytes) replacing them.
+pub fn install_models(overrides: &[(&str, &[u8])]) -> Result<(), String> {
     MODELS
-        .set(decode(bytes)?)
+        .set(build(overrides)?)
         .map_err(|_| "模型库已经初始化，请重新启动游戏".to_owned())
 }
 
-pub fn validate_models(bytes: &[u8]) -> Result<(), String> {
-    decode(bytes).map(|_| ())
+pub fn validate_models(overrides: &[(&str, &[u8])]) -> Result<(), String> {
+    build(overrides).map(|_| ())
+}
+
+/// Check one standard `.glb` against the registered rules of `block`.
+pub fn validate_glb_for_block(block: &str, glb: &[u8]) -> Result<(), String> {
+    validate_models(&[(block, glb)])
 }
 
 fn library() -> &'static Catalog {
-    // Terrain-only tools and unit tests use the very same published asset without filesystem I/O.
-    MODELS.get_or_init(|| decode(BUILTIN).expect("invalid bundled MCMD"))
+    // Terrain-only tools and unit tests use the very same bundled models without I/O.
+    MODELS.get_or_init(|| build(&[]).expect("invalid bundled glTF models"))
 }
 
 pub fn mesh_library() -> &'static MeshLibrary {
@@ -47,85 +75,6 @@ pub fn mesh_library() -> &'static MeshLibrary {
 
 pub(super) fn model(state: StateId) -> &'static Model {
     &library().models[state.slot()]
-}
-
-fn string<'a>(r: &mut Reader<'a>) -> Result<&'a str, String> {
-    let len = usize::from(r.u8()?);
-    std::str::from_utf8(r.take(len)?).map_err(|_| "模型名称不是 UTF-8".into())
-}
-
-fn flag(r: &mut Reader) -> Result<bool, String> {
-    match r.u8()? {
-        0 => Ok(false),
-        1 => Ok(true),
-        _ => Err("未知的模型标志位".into()),
-    }
-}
-
-fn bounds(r: &mut Reader, cells: [u8; 3]) -> Result<Bounds, String> {
-    let min = [r.u8()?, r.u8()?, r.u8()?];
-    let max = [r.u8()?, r.u8()?, r.u8()?];
-    if !(0..3).all(|i| min[i] < max[i] && max[i] <= 16 * cells[i]) {
-        return Err(format!("方盒越界或为空 {min:?}..{max:?}"));
-    }
-    Ok(Bounds { min, max })
-}
-
-type Origins<'a> = HashMap<&'a str, (Option<u8>, [f32; 3])>;
-fn owner(r: &mut Reader, origins: &Origins) -> Result<(Option<u8>, [f32; 3]), String> {
-    let name = string(r)?;
-    origins
-        .get(name)
-        .copied()
-        .ok_or_else(|| format!("绑定目标 `{name}` 不存在"))
-}
-
-fn shape(r: &mut Reader, origins: &Origins, count: u8, cells: [u8; 3]) -> Result<Shape, String> {
-    if count > 64 {
-        return Err("碰撞或选取框超过 64 个".into());
-    }
-    let mut boxes = Vec::with_capacity(count.into());
-    for _ in 0..count {
-        owner(r, origins)?; // Static boxes are already baked into the definition's coordinate space.
-        boxes.push(bounds(r, cells)?);
-    }
-    Ok(match boxes.as_slice() {
-        [] => Shape::Empty,
-        [Bounds::FULL] => Shape::FullCube,
-        [b] => Shape::Box(*b),
-        _ => Shape::Compound(boxes.into_boxed_slice()),
-    })
-}
-
-fn light(r: &mut Reader, origins: &Origins, cells: [u8; 3]) -> Result<PointLight, String> {
-    let name = identifier(r)?;
-    let (node, mut position) = owner(r, origins)?;
-    for v in &mut position {
-        *v += r.f32()?;
-    }
-    let linear_rgb = [r.f32()?, r.f32()?, r.f32()?];
-    let intensity = r.f32()?;
-    let source_radius = r.f32()?;
-    let range = r.f32()?;
-    let casts_shadows = flag(r)?;
-    if !(0..3).all(|i| (0.0..=f32::from(cells[i])).contains(&position[i]))
-        || !linear_rgb.into_iter().all(|v| (0.0..=1.0).contains(&v))
-        || !(0.0..=10000.).contains(&intensity)
-        || !(range > 0. && range <= 16.)
-        || !(0.0..=range).contains(&source_radius)
-    {
-        return Err("点光源位置、颜色、能量、范围或半径无效".into());
-    }
-    Ok(PointLight {
-        name: name.into(),
-        node,
-        position,
-        linear_rgb,
-        intensity,
-        source_radius,
-        range,
-        casts_shadows,
-    })
 }
 
 fn optics(state: StateId) -> (AlphaMode, Medium) {
@@ -143,66 +92,47 @@ fn optics(state: StateId) -> (AlphaMode, Medium) {
     }
 }
 
-fn triangle(
-    r: &mut Reader,
-    meshes: &mut MeshLibrary,
-    node: u8,
-    cells: [u8; 3],
-) -> Result<(), String> {
-    let name = string(r)?;
-    if name.trim().is_empty() {
-        return Err("UV 网格缺少材质名".into());
+/// Second registered pose, authored once in the base model. Wall mounts are made against the
+/// north wall and turned around the vertical axis; slabs move up half a block.
+#[allow(clippy::excessive_precision)]
+fn alternate_placement(id: BlockId) -> Placement {
+    match id {
+        STONE_SLAB => Placement::tilted(Vec3::new(0., 8., 0.), 0.),
+        TORCH => Placement::tilted(
+            Vec3::new(0., 0.243_243_247_270_584_1, -4.459_459_304_809_57),
+            0.330_297_350_883_483_9,
+        ),
+        _ => Placement::default(),
     }
-    let material = if let Some(i) = meshes.materials.iter().position(|s| s == name) {
-        i
-    } else {
-        if meshes.materials.len() >= 128 {
-            return Err("网格材质超过 128 套".into());
-        }
-        meshes.materials.push(name.to_owned());
-        meshes.materials.len() - 1
-    };
-    let mut corners = [[0.; 5]; 3];
-    for v in &mut corners {
-        for value in &mut *v {
-            *value = r.f32()?;
-        }
-        if !v.iter().all(|x| x.is_finite())
-            || v[3].abs().max(v[4].abs()) > 4096.
-            || !(0..3).all(|i| (0.0..=f32::from(cells[i])).contains(&v[i]))
-        {
-            return Err("网格顶点或 UV 越界".into());
-        }
-    }
-    let [a, b, c] = corners;
-    let cross = |i: usize, j: usize| {
-        let ab = |i: usize| f64::from(b[i]) - f64::from(a[i]);
-        let ac = |i: usize| f64::from(c[i]) - f64::from(a[i]);
-        ab(i) * ac(j) - ab(j) * ac(i)
-    };
-    if cross(0, 1).powi(2) + cross(1, 2).powi(2) + cross(2, 0).powi(2) <= 1e-16
-        || cross(3, 4).abs() <= 1e-10
-    {
-        return Err("退化的三角形或 UV 面".into());
-    }
-    meshes.triangles.push(MeshTriangle {
-        node,
-        material: material as u32,
-        corners,
-    });
-    Ok(())
 }
 
-fn identifier<'a>(r: &mut Reader<'a>) -> Result<&'a str, String> {
-    let name = string(r)?;
+fn identifier(name: &str) -> Result<&str, String> {
     if !(1..=63).contains(&name.len())
         || !name
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))
     {
-        return Err(format!("无效的程序控制 ID `{name}`"));
+        return Err(format!(
+            "节点名 `{name}` 无效，程序控制 ID 只允许 1–63 个 ASCII 字母、数字、下划线、点或短横线"
+        ));
     }
     Ok(name)
+}
+
+fn shape(boxes: Vec<Bounds>) -> Shape {
+    match boxes.as_slice() {
+        [] => Shape::Empty,
+        [Bounds::FULL] => Shape::FullCube,
+        [b] => Shape::Box(*b),
+        _ => Shape::Compound(boxes.into_boxed_slice()),
+    }
+}
+
+fn extra(raw: &Extras, key: &str) -> Result<Option<serde_json::Value>, String> {
+    let Some(raw) = raw else { return Ok(None) };
+    let map: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(raw.get()).map_err(|e| format!("extras 不是 JSON 对象: {e}"))?;
+    Ok(map.get(key).cloned())
 }
 
 struct Definition {
@@ -210,101 +140,329 @@ struct Definition {
     alternate: Placement,
 }
 
-fn record(r: &mut Reader, state: StateId, meshes: &mut MeshLibrary) -> Result<Definition, String> {
-    let first = meshes.triangles.len();
-    let cells = [r.u8()?, r.u8()?, r.u8()?];
-    // Changing an existing footprint would reinterpret saved references in other sections.
-    let registered = match state.block() {
-        DOOR => [1, 2, 1],
-        BENCH => [2, 1, 1],
-        _ => [1; 3],
-    };
-    if cells != registered {
-        return Err(format!(
-            "占格应为 {registered:?}，收到 {cells:?}，请检查 Blender 占格声明"
-        ));
-    }
-    let (np, nc, ns, nl) = (r.u8()?, r.u8()?, r.u8()?, r.u8()?);
-    if np > 64 || nl > 16 {
-        return Err("节点或光源数量越界".into());
-    }
-    let mut origins = HashMap::from([("", (None, [0.5; 3]))]);
-    let mut alternate = Placement::default();
-    let alternate_pose = matches!(
-        state.properties(),
-        Properties::Slab { .. } | Properties::Mounted { .. }
-    );
-    let geometry = if np == 0 {
-        if alternate_pose || state.facing().is_some() {
-            return Err("该方块需要网格 + UV 和放置变换".into());
-        }
-        origins.insert("body", (None, [0.5; 3]));
-        Geometry::Cube
-    } else {
-        if state.model_mode() == "cube" {
-            return Err("专用透光材质需要默认立方体".into());
-        }
-        let shift = [r.f32()?, r.f32()?, r.f32()?];
-        let tilt = r.f32()?;
-        if !shift.iter().all(|v| (-16.0..=16.).contains(v))
-            || !tilt.is_finite()
-            || tilt.abs() > std::f32::consts::FRAC_PI_2 + 1e-6
-            || (!alternate_pose && (shift != [0.; 3] || tilt != 0.))
-        {
-            return Err("无效或未注册的放置变换".into());
-        }
-        alternate = Placement::tilted(shift, tilt);
-        let mut nodes = Vec::with_capacity(np.into());
-        for node in 0..np {
-            let name = identifier(r)?;
-            let pivot = [r.f32()?, r.f32()?, r.f32()?];
-            if !pivot.iter().all(|v| (-15.0..=30.).contains(v))
-                || origins.insert(name, (Some(node), pivot)).is_some()
-            {
-                return Err(format!("节点 `{name}` 重复或原点越界"));
+/// Everything read from one document, still in model space.
+struct Parse<'a> {
+    blob: Option<&'a [u8]>,
+    cells: [u8; 3],
+    nodes: Vec<MeshNode>,
+    collision: Vec<Bounds>,
+    selection: Vec<Bounds>,
+    lights: Vec<PointLight>,
+    first_triangle: usize,
+}
+
+impl Parse<'_> {
+    fn primitives(
+        &self,
+        node: &gltf::Node,
+        transform: Mat4,
+        mut visit: impl FnMut(Option<&str>, [[f32; 5]; 3]) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let Some(mesh) = node.mesh() else {
+            return Ok(());
+        };
+        let flip = transform.determinant() < 0.;
+        for primitive in mesh.primitives() {
+            if primitive.mode() != gltf::mesh::Mode::Triangles {
+                return Err("只接受三角形图元，请在导出时三角化".into());
             }
+            let reader = primitive.reader(|_| self.blob);
+            let positions: Vec<[f32; 3]> = reader
+                .read_positions()
+                .ok_or("图元缺少 POSITION")?
+                .collect();
+            let uvs: Vec<[f32; 2]> = match reader.read_tex_coords(0) {
+                Some(uv) => uv.into_f32().collect(),
+                None => vec![[0.; 2]; positions.len()],
+            };
+            if uvs.len() != positions.len() {
+                return Err("TEXCOORD_0 与 POSITION 数量不一致".into());
+            }
+            let indices: Vec<u32> = match reader.read_indices() {
+                Some(i) => i.into_u32().collect(),
+                None => (0..positions.len() as u32).collect(),
+            };
+            if indices.len() % 3 != 0 {
+                return Err("三角形索引数量不是 3 的倍数".into());
+            }
+            let material = primitive.material().name();
+            for tri in indices.chunks_exact(3) {
+                let mut corners = [[0.; 5]; 3];
+                for (corner, &index) in corners.iter_mut().zip(tri) {
+                    let i = index as usize;
+                    let p = positions.get(i).ok_or("顶点索引越界")?;
+                    let world = transform.transform_point3(Vec3::from_array(*p));
+                    *corner = [world.x, world.y, world.z, uvs[i][0], uvs[i][1]];
+                }
+                if flip {
+                    corners.swap(1, 2);
+                }
+                visit(material, corners)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn bounds(&self, node: &gltf::Node, transform: Mat4) -> Result<Bounds, String> {
+        let mut lo = Vec3::splat(f32::INFINITY);
+        let mut hi = Vec3::splat(f32::NEG_INFINITY);
+        self.primitives(node, transform, |_, corners| {
+            for [x, y, z, ..] in corners {
+                lo = lo.min(Vec3::new(x, y, z));
+                hi = hi.max(Vec3::new(x, y, z));
+            }
+            Ok(())
+        })?;
+        let (lo, hi) = (lo * 16., hi * 16.);
+        let snapped = |v: Vec3| (v - v.round()).abs().max_element() <= 1e-3;
+        let max = Vec3::from_array(self.cells.map(|c| f32::from(c) * 16.));
+        if !lo.is_finite() || !snapped(lo) || !snapped(hi) {
+            return Err(format!(
+                "交互框 `{}` 为空或未对齐 1/16 格",
+                node.name().unwrap_or_default()
+            ));
+        }
+        let (lo, hi) = (lo.round(), hi.round());
+        if !lo.cmpge(Vec3::ZERO).all() || !hi.cmple(max).all() || !lo.cmplt(hi).all() {
+            return Err(format!(
+                "交互框 `{}` 越出占格或厚度为零",
+                node.name().unwrap_or_default()
+            ));
+        }
+        Ok(Bounds {
+            min: lo.to_array().map(|v| v as u8),
+            max: hi.to_array().map(|v| v as u8),
+        })
+    }
+
+    fn walk(
+        &mut self,
+        node: gltf::Node,
+        parent: Mat4,
+        owner: Option<u8>,
+        meshes: &mut MeshLibrary,
+    ) -> Result<(), String> {
+        let transform = parent * Mat4::from_cols_array_2d(&node.transform().matrix());
+        let name = node.name().unwrap_or_default();
+        let mut owner = owner;
+        if name.starts_with("collision") || name.starts_with("selection") {
+            if node.mesh().is_some() {
+                let b = self.bounds(&node, transform)?;
+                let boxes = if name.starts_with("collision") {
+                    &mut self.collision
+                } else {
+                    &mut self.selection
+                };
+                if boxes.len() >= MAX_BOXES {
+                    return Err("每类交互框最多 64 个".into());
+                }
+                boxes.push(b);
+            }
+        } else if node.mesh().is_some() {
+            let name = identifier(name)?;
+            if self.nodes.len() >= MAX_NODES || self.nodes.iter().any(|n| n.name == name) {
+                return Err(format!("网格节点 `{name}` 重复或节点超过 64 个"));
+            }
+            let pivot = transform.w_axis.truncate();
+            if !pivot.cmpge(Vec3::splat(-15.)).all() || !pivot.cmple(Vec3::splat(30.)).all() {
+                return Err(format!("节点 `{name}` 原点越界"));
+            }
+            let index = self.nodes.len() as u8;
             let start = meshes.triangles.len();
-            let count = usize::from(r.u16()?);
-            if count == 0 || start - first + count > 2048 {
-                return Err("三角形数量越界".into());
+            let cells = self.cells;
+            let first = self.first_triangle;
+            self.primitives(&node, transform, |material, corners| {
+                if meshes.triangles.len() - first >= MAX_TRIANGLES {
+                    return Err("单个模型最多 2048 个三角形".into());
+                }
+                push_triangle(meshes, index, material, corners, cells)
+            })?;
+            if meshes.triangles.len() == start {
+                return Err(format!("网格节点 `{name}` 没有三角形"));
             }
-            for _ in 0..count {
-                triangle(r, meshes, node, cells)?;
-            }
-            nodes.push(MeshNode {
+            self.nodes.push(MeshNode {
                 name: name.into(),
                 pivot,
                 triangles: start as u32..meshes.triangles.len() as u32,
             });
+            owner = Some(index);
         }
-        Geometry::Mesh(nodes.into())
-    };
-    let collision = shape(r, &origins, nc, cells)?;
-    let selection = if ns == 255 {
-        None
-    } else {
-        Some(shape(r, &origins, ns, cells)?)
-    };
-    let mut lights: Vec<PointLight> = Vec::with_capacity(nl.into());
-    for _ in 0..nl {
-        let lamp = light(r, &origins, cells)?;
-        if lights.iter().any(|l| l.name == lamp.name) {
-            return Err(format!("重复光源 ID {}", lamp.name));
+        if let Some(light) = node.light() {
+            self.light(&node, &light, transform, owner)?;
         }
-        lights.push(lamp);
+        for child in node.children() {
+            self.walk(child, transform, owner, meshes)?;
+        }
+        Ok(())
     }
+
+    fn light(
+        &mut self,
+        node: &gltf::Node,
+        light: &gltf::khr_lights_punctual::Light,
+        transform: Mat4,
+        owner: Option<u8>,
+    ) -> Result<(), String> {
+        if !matches!(light.kind(), gltf::khr_lights_punctual::Kind::Point) {
+            return Err("只接受 KHR_lights_punctual 点光源".into());
+        }
+        let name = identifier(node.name().or(light.name()).unwrap_or_default())?;
+        if self.lights.len() >= MAX_LIGHTS || self.lights.iter().any(|l| &*l.name == name) {
+            return Err(format!("光源 `{name}` 重复或超过 16 盏"));
+        }
+        let lookup = |key| -> Result<Option<serde_json::Value>, String> {
+            Ok(match extra(light.extras(), key)? {
+                Some(v) => Some(v),
+                None => extra(node.extras(), key)?,
+            })
+        };
+        let source_radius = match lookup("source_radius")? {
+            Some(v) => v.as_f64().ok_or("source_radius 需要数字")? as f32,
+            None => 0.1,
+        };
+        let casts_shadows = match lookup("casts_shadows")? {
+            Some(v) => v.as_bool().ok_or("casts_shadows 需要布尔值")?,
+            None => true,
+        };
+        let position = transform.w_axis.truncate();
+        let linear_rgb = Vec3::from_array(light.color());
+        let intensity = light.intensity();
+        let range = light.range().ok_or("点光源需要有限的 range（不超过 16 格）")?;
+        let max_cells = Vec3::from_array(self.cells.map(f32::from));
+        if !position.cmpge(Vec3::ZERO).all()
+            || !position.cmple(max_cells).all()
+            || !linear_rgb.cmpge(Vec3::ZERO).all()
+            || !linear_rgb.cmple(Vec3::ONE).all()
+            || !(0.0..=10000.).contains(&intensity)
+            || !(range > 0. && range <= 16.)
+            || !(0.0..=range).contains(&source_radius)
+        {
+            return Err(format!("点光源 `{name}` 的位置、颜色、强度、范围或半径无效"));
+        }
+        self.lights.push(PointLight {
+            name: name.into(),
+            node: owner,
+            position,
+            linear_rgb,
+            intensity,
+            source_radius,
+            range,
+            casts_shadows,
+        });
+        Ok(())
+    }
+}
+
+fn push_triangle(
+    meshes: &mut MeshLibrary,
+    node: u8,
+    material: Option<&str>,
+    corners: [[f32; 5]; 3],
+    cells: [u8; 3],
+) -> Result<(), String> {
+    let name = material
+        .filter(|n| !n.trim().is_empty())
+        .ok_or("网格图元缺少材质名")?;
+    let material = match meshes.materials.iter().position(|s| s == name) {
+        Some(i) => i,
+        None => {
+            if meshes.materials.len() >= MAX_MATERIALS {
+                return Err("网格材质超过 128 套".into());
+            }
+            meshes.materials.push(name.to_owned());
+            meshes.materials.len() - 1
+        }
+    };
+    let max = Vec3::from_array(cells.map(f32::from));
+    for v in &corners {
+        let p = Vec3::new(v[0], v[1], v[2]);
+        if !v.iter().all(|x| x.is_finite())
+            || v[3].abs().max(v[4].abs()) > 4096.
+            || !p.cmpge(Vec3::splat(-1e-5)).all()
+            || !p.cmple(max + 1e-5).all()
+        {
+            return Err("网格顶点越出占格或 UV 越界".into());
+        }
+    }
+    let [a, b, c] = corners;
+    let pos = |[x, y, z, ..]: [f32; 5]| DVec3::new(x.into(), y.into(), z.into());
+    let uv = |[.., u, v]: [f32; 5]| DVec2::new(u.into(), v.into());
+    let (pa, uv_a) = (pos(a), uv(a));
+    if (pos(b) - pa).cross(pos(c) - pa).length_squared() <= 1e-16
+        || (uv(b) - uv_a).perp_dot(uv(c) - uv_a).abs() <= 1e-10
+    {
+        return Err("退化的三角形或 UV 面，请清理重复顶点并展开 UV".into());
+    }
+    meshes.triangles.push(MeshTriangle {
+        node,
+        material: material as u32,
+        corners: corners.map(|v| {
+            let p = Vec3::new(v[0], v[1], v[2]).clamp(Vec3::ZERO, max);
+            [p.x, p.y, p.z, v[3], v[4]]
+        }),
+    });
+    Ok(())
+}
+
+fn record(bytes: &[u8], state: StateId, meshes: &mut MeshLibrary) -> Result<Definition, String> {
+    if bytes.len() > MAX_MODEL_BYTES {
+        return Err("模型超过 8 MiB".into());
+    }
+    let gltf = gltf::Gltf::from_slice(bytes)
+        .map_err(|e| format!("不是有效的 glTF 2.0 二进制（.glb）: {e}"))?;
+    if gltf
+        .document
+        .buffers()
+        .any(|b| !matches!(b.source(), gltf::buffer::Source::Bin))
+    {
+        return Err("缓冲必须内嵌在 .glb 的 BIN 块中".into());
+    }
+    let scene = gltf
+        .document
+        .default_scene()
+        .or_else(|| gltf.document.scenes().next())
+        .ok_or("glTF 没有场景")?;
+    let mut parse = Parse {
+        blob: gltf.blob.as_deref(),
+        cells: state.definition().footprint,
+        nodes: Vec::new(),
+        collision: Vec::new(),
+        selection: Vec::new(),
+        lights: Vec::new(),
+        first_triangle: meshes.triangles.len(),
+    };
+    for node in scene.nodes() {
+        parse.walk(node, Mat4::IDENTITY, None, meshes)?;
+    }
+    let needs_mesh = state.facing().is_some()
+        || matches!(
+            state.properties(),
+            Properties::Slab { .. } | Properties::Mounted { .. }
+        );
+    let geometry = if parse.nodes.is_empty() {
+        if needs_mesh || parse.cells != [1; 3] {
+            return Err("该方块需要带 UV 的网格节点".into());
+        }
+        Geometry::Cube
+    } else {
+        if state.model_mode() == "cube" {
+            return Err("专用透光材质需要默认立方体，模型不能包含网格".into());
+        }
+        Geometry::Mesh(parse.nodes.into())
+    };
+    let selection = (!parse.selection.is_empty()).then(|| shape(parse.selection));
     let (alpha, medium) = optics(state);
     Ok(Definition {
-        alternate,
+        alternate: alternate_placement(state.block()),
         base: Model {
             geometry,
-            collision,
+            collision: shape(parse.collision),
             selection,
-            cells,
+            cells: parse.cells,
             members: Box::default(),
             alpha,
             medium,
-            lights: lights.into(),
+            lights: parse.lights.into(),
             powered: true,
             placement: Placement::default(),
             solid_box: None,
@@ -312,37 +470,59 @@ fn record(r: &mut Reader, state: StateId, meshes: &mut MeshLibrary) -> Result<De
     })
 }
 
-fn decode(bytes: &[u8]) -> Result<Catalog, String> {
-    let mut meshes = MeshLibrary::default();
-    if bytes.len() > MAX_MODEL_BYTES {
-        return Err("模型库超过 8 MiB".into());
+fn cube(state: StateId) -> Result<Definition, String> {
+    let needs_mesh = state.facing().is_some()
+        || matches!(
+            state.properties(),
+            Properties::Slab { .. } | Properties::Mounted { .. }
+        );
+    if needs_mesh || state.definition().footprint != [1; 3] {
+        return Err("缺少 glTF 模型，请导入该方块的 .glb".into());
     }
-    let mut r = Reader::new(bytes);
-    if r.take(4)? != b"MCMD" || r.u16()? != 2 || r.u16()? != 0 {
-        return Err("需要 MCMD v2 模型库，请用新版 Blender 插件重新导出".into());
-    }
-    let count = usize::from(r.u16()?);
-    if count
-        != (0..INFO.len() as u16)
+    let (alpha, medium) = optics(state);
+    Ok(Definition {
+        alternate: Placement::default(),
+        base: Model {
+            geometry: Geometry::Cube,
+            collision: Shape::FullCube,
+            selection: None,
+            cells: [1; 3],
+            members: Box::default(),
+            alpha,
+            medium,
+            lights: Box::default(),
+            powered: true,
+            placement: Placement::default(),
+            solid_box: None,
+        },
+    })
+}
+
+fn build(overrides: &[(&str, &[u8])]) -> Result<Catalog, String> {
+    let mut sources: HashMap<BlockId, &[u8]> = HashMap::new();
+    for (i, &(name, bytes)) in BUILTIN.iter().chain(overrides).enumerate() {
+        let id = id_named(name)
             .filter(|&id| StateId::default_for(id).unwrap().model_mode() != "procedural")
-            .count()
-    {
-        return Err("方块数不匹配，请更新名单并重新发布模型库".into());
-    }
-    let mut records = HashMap::with_capacity(count);
-    for _ in 0..count {
-        let key = string(&mut r)?;
-        let state = id_named(key)
-            .and_then(StateId::default_for)
-            .filter(|s| s.model_mode() != "procedural")
-            .ok_or_else(|| format!("未知或不可建模的方块 `{key}`"))?;
-        if records.contains_key(&state.block()) {
-            return Err(format!("重复方块 `{key}`"));
+            .ok_or_else(|| format!("未知或不可建模的方块 `{name}`"))?;
+        if i >= BUILTIN.len() && overrides[..i - BUILTIN.len()].iter().any(|o| o.0 == name) {
+            return Err(format!("重复方块 `{name}`"));
         }
-        let model = record(&mut r, state, &mut meshes).map_err(|e| format!("{key}: {e}"))?;
-        records.insert(state.block(), model);
+        sources.insert(id, bytes);
     }
-    r.finish()?;
+    let mut meshes = MeshLibrary::default();
+    let mut records = HashMap::new();
+    for id in 0..INFO.len() as BlockId {
+        let state = StateId::default_for(id).unwrap();
+        if state.model_mode() == "procedural" {
+            continue;
+        }
+        let definition = match sources.get(&id) {
+            Some(bytes) => record(bytes, state, &mut meshes),
+            None => cube(state),
+        }
+        .map_err(|e| format!("{}: {e}", INFO[id as usize].name))?;
+        records.insert(id, definition);
+    }
     let models = StateId::all()
         .map(|state| {
             let id = state.block();
@@ -367,10 +547,7 @@ fn decode(bytes: &[u8]) -> Result<Catalog, String> {
                     solid_box: None,
                 });
             }
-            let definition = records
-                .get(&id)
-                .ok_or_else(|| format!("缺少方块 {}", INFO[id as usize].name))?;
-            definition
+            records[&id]
                 .resolve(state, &meshes)
                 .map_err(|e| format!("{}: {e}", state.key()))
         })

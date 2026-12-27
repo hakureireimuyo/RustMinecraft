@@ -5,24 +5,28 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub fn model_path() -> PathBuf {
-    root().join("models/blocks.mcmodel")
+/// Install the bundled standard glTF models before any worker caches a block lookup.
+pub fn install_models() -> Result<(), String> {
+    block::install_models(&[]).map_err(|e| format!("内置 glTF 模型无效: {e}"))
 }
 
-pub fn load_models(path: &Path, install: bool) -> Result<(), String> {
+/// Validate one standard `.glb`. The file stem names the block, e.g. `torch.glb`.
+pub fn validate_model_file(path: &Path) -> Result<String, String> {
+    let block = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|_| path.extension().and_then(|e| e.to_str()) == Some("glb"))
+        .ok_or_else(|| format!("{}: 需要以方块 ID 命名的 .glb 文件，例如 torch.glb", path.display()))?;
     let mut bytes = Vec::new();
     std::fs::File::open(path)
         .and_then(|file| {
             file.take((block::MAX_MODEL_BYTES + 1) as u64)
                 .read_to_end(&mut bytes)
         })
-        .map_err(|e| format!("无法读取 {}: {e}，请恢复完整的模型库", path.display()))?;
-    let result = if install {
-        block::install_models(&bytes)
-    } else {
-        block::validate_models(&bytes)
-    };
-    result.map_err(|e| format!("{}: {e}，请在 Blender 中检查并重新发布", path.display()))
+        .map_err(|e| format!("无法读取 {}: {e}", path.display()))?;
+    block::validate_glb_for_block(block, &bytes)
+        .map_err(|e| format!("{}: {e}，请在 Blender 中检查后重新导出 glTF 二进制", path.display()))?;
+    Ok(block.to_owned())
 }
 
 pub fn root() -> PathBuf {
@@ -41,4 +45,12 @@ fn repository_resolves_single_assets_root_without_requiring_local_sqlite_packs()
         crate::texture::roster::default_path(),
         root().join("pbr").join("materials.sqlite")
     );
+}
+
+#[test]
+fn model_files_are_named_after_their_block() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/mc-content/models");
+    assert_eq!(validate_model_file(&dir.join("torch.glb")).unwrap(), "torch");
+    assert!(validate_model_file(&dir.join("missing.glb")).is_err());
+    assert!(validate_model_file(Path::new("torch.mcmodel")).is_err());
 }

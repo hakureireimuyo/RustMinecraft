@@ -6,4 +6,5 @@ description = "Deterministic gameplay rules over exact, active world data"
 publish = false
 
 [dependencies]
+glam = { workspace = true }
 mc-content = { path = "../mc-content" }
