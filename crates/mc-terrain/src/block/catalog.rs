@@ -2,6 +2,7 @@
 use super::*;
 use crate::binary::Reader;
 use std::{collections::HashMap, sync::OnceLock};
+mod placement;
 
 pub const MAX_MODEL_BYTES: usize = 8 * 1024 * 1024;
 const BUILTIN: &[u8] = include_bytes!("../../../../assets/models/blocks.mcmodel");
@@ -18,6 +19,7 @@ pub struct MeshLibrary {
 
 #[derive(Debug)]
 pub struct MeshTriangle {
+    pub node: u8,
     pub material: u32,
     pub corners: [[f32; 5]; 3],
 }
@@ -69,8 +71,8 @@ fn bounds(r: &mut Reader) -> Result<Bounds, String> {
     Ok(Bounds { min, max })
 }
 
-type Origins<'a> = HashMap<&'a str, [f32; 3]>;
-fn owner(r: &mut Reader, origins: &Origins) -> Result<[f32; 3], String> {
+type Origins<'a> = HashMap<&'a str, (Option<u8>, [f32; 3])>;
+fn owner(r: &mut Reader, origins: &Origins) -> Result<(Option<u8>, [f32; 3]), String> {
     let name = string(r)?;
     origins
         .get(name)
@@ -96,7 +98,8 @@ fn shape(r: &mut Reader, origins: &Origins, count: u8) -> Result<Shape, String> 
 }
 
 fn light(r: &mut Reader, origins: &Origins) -> Result<PointLight, String> {
-    let mut position = owner(r, origins)?;
+    let name = identifier(r)?;
+    let (node, mut position) = owner(r, origins)?;
     for v in &mut position {
         *v += r.f32()?;
     }
@@ -116,6 +119,8 @@ fn light(r: &mut Reader, origins: &Origins) -> Result<PointLight, String> {
         return Err("点光源位置、颜色、能量、范围或半径无效".into());
     }
     Ok(PointLight {
+        name: name.into(),
+        node,
         position,
         linear_rgb,
         intensity,
@@ -154,7 +159,7 @@ fn policy(state: StateId) -> (AlphaMode, Medium, Option<[i32; 3]>) {
     (alpha, medium, support)
 }
 
-fn triangle(r: &mut Reader, meshes: &mut MeshLibrary, bounds: Bounds) -> Result<(), String> {
+fn triangle(r: &mut Reader, meshes: &mut MeshLibrary, node: u8) -> Result<(), String> {
     let name = string(r)?;
     if name.trim().is_empty() {
         return Err("UV 网格缺少材质名".into());
@@ -175,8 +180,7 @@ fn triangle(r: &mut Reader, meshes: &mut MeshLibrary, bounds: Bounds) -> Result<
         }
         if !v.iter().all(|x| x.is_finite())
             || v[3].abs().max(v[4].abs()) > 4096.
-            || !(0..3)
-                .all(|i| (bounds.min[i] as f32..=bounds.max[i] as f32).contains(&(v[i] * 16.)))
+            || !v[..3].iter().all(|x| (0.0..=1.0).contains(x))
         {
             return Err("网格顶点或 UV 越界".into());
         }
@@ -193,91 +197,118 @@ fn triangle(r: &mut Reader, meshes: &mut MeshLibrary, bounds: Bounds) -> Result<
         return Err("退化的三角形或 UV 面".into());
     }
     meshes.triangles.push(MeshTriangle {
+        node,
         material: material as u32,
         corners,
     });
     Ok(())
 }
 
-fn record(r: &mut Reader, state: StateId, meshes: &mut MeshLibrary) -> Result<Model, String> {
+fn identifier<'a>(r: &mut Reader<'a>) -> Result<&'a str, String> {
+    let name = string(r)?;
+    if !(1..=63).contains(&name.len())
+        || !name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))
+    {
+        return Err(format!("无效的程序控制 ID `{name}`"));
+    }
+    Ok(name)
+}
+
+struct Definition {
+    base: Model,
+    alternate: Placement,
+}
+
+fn record(r: &mut Reader, state: StateId, meshes: &mut MeshLibrary) -> Result<Definition, String> {
     let first = meshes.triangles.len();
     let cells = [r.u8()?, r.u8()?, r.u8()?];
     if cells != [1; 3] {
-        return Err(format!("当前注册状态只支持单格，占格声明为 {cells:?}"));
+        return Err(format!("当前注册方块只支持单格，占格声明为 {cells:?}"));
     }
     let (np, nc, ns, nl) = (r.u8()?, r.u8()?, r.u8()?, r.u8()?);
-    if !(1..=64).contains(&np) || nl > 16 {
-        return Err("部件或光源数量越界".into());
+    if np > 64 || nl > 16 {
+        return Err("节点或光源数量越界".into());
     }
-    let mut origins = HashMap::from([("", [0.; 3])]);
-    let mut parts = Vec::with_capacity(np.into());
-    for _ in 0..np {
-        let name = string(r)?;
-        if !(1..=63).contains(&name.len())
-            || !name
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))
+    let mut origins = HashMap::from([("", (None, [0.5; 3]))]);
+    let mut alternate = Placement::default();
+    let geometry = if np == 0 {
+        if matches!(state.block(), TORCH | STONE_SLAB) || state.facing().is_some() {
+            return Err("该方块需要网格 + UV 和放置变换".into());
+        }
+        origins.insert("body", (None, [0.5; 3]));
+        Geometry::Cube
+    } else {
+        if state.model_mode() == "cube" {
+            return Err("专用透光材质需要默认立方体".into());
+        }
+        let shift = [r.f32()?, r.f32()?, r.f32()?];
+        let tilt = r.f32()?;
+        if !shift.iter().all(|v| (-16.0..=16.).contains(v))
+            || !tilt.is_finite()
+            || tilt.abs() > std::f32::consts::FRAC_PI_2 + 1e-6
+            || (!matches!(state.block(), TORCH | STONE_SLAB) && (shift != [0.; 3] || tilt != 0.))
         {
-            return Err(format!("部件 ID 无效 `{name}`"));
+            return Err("无效或未注册的放置变换".into());
         }
-        let slot = string(r)?;
-        let material = id_named(slot).ok_or_else(|| format!("未知材质槽 `{slot}`"))?;
-        if material != state.block()
-            && StateId::default_for(material).unwrap().model_mode() != "parts"
-        {
-            return Err(format!("部件不能引用专用渲染材质 `{slot}`"));
-        }
-        let bounds = bounds(r)?;
-        let center = std::array::from_fn(|i| f32::from(bounds.min[i] + bounds.max[i]) / 32.);
-        if origins.insert(name, center).is_some() {
-            return Err(format!("重复部件 `{name}`"));
-        }
-        let flags = r.u8()?;
-        if flags & !3 != 0 {
-            return Err("未知部件标志".into());
-        }
-        let start = meshes.triangles.len();
-        if flags & 2 != 0 {
+        alternate = Placement::tilted(shift, tilt);
+        let mut nodes = Vec::with_capacity(np.into());
+        for node in 0..np {
+            let name = identifier(r)?;
+            let pivot = [r.f32()?, r.f32()?, r.f32()?];
+            if !pivot.iter().all(|v| (-15.0..=30.).contains(v))
+                || origins.insert(name, (Some(node), pivot)).is_some()
+            {
+                return Err(format!("节点 `{name}` 重复或原点越界"));
+            }
+            let start = meshes.triangles.len();
             let count = usize::from(r.u16()?);
             if count == 0 || start - first + count > 2048 {
                 return Err("三角形数量越界".into());
             }
             for _ in 0..count {
-                triangle(r, meshes, bounds)?;
+                triangle(r, meshes, node)?;
             }
+            nodes.push(MeshNode {
+                name: name.into(),
+                pivot,
+                triangles: start as u32..meshes.triangles.len() as u32,
+            });
         }
-        parts.push(Part {
-            bounds,
-            material,
-            fallback_emissive: flags & 1 != 0,
-            triangles: start as u32..meshes.triangles.len() as u32,
-        });
-    }
+        Geometry::Mesh(nodes.into())
+    };
     let collision = shape(r, &origins, nc)?;
     let selection = if ns == 255 {
         None
     } else {
         Some(shape(r, &origins, ns)?)
     };
-    let lights = (0..nl)
-        .map(|_| light(r, &origins))
-        .collect::<Result<_, _>>()?;
+    let mut lights: Vec<PointLight> = Vec::with_capacity(nl.into());
+    for _ in 0..nl {
+        let lamp = light(r, &origins)?;
+        if lights.iter().any(|l| l.name == lamp.name) {
+            return Err(format!("重复光源 ID {}", lamp.name));
+        }
+        lights.push(lamp);
+    }
     let (alpha, medium, support_offset) = policy(state);
-    Ok(Model {
-        geometry: Geometry::Parts(parts.into_boxed_slice()),
-        collision,
-        selection,
-        cells,
-        alpha,
-        medium,
-        support_offset,
-        lights,
+    Ok(Definition {
+        alternate,
+        base: Model {
+            geometry,
+            collision,
+            selection,
+            cells,
+            alpha,
+            medium,
+            support_offset,
+            lights: lights.into(),
+            powered: true,
+            placement: Placement::default(),
+            solid_box: None,
+        },
     })
-}
-
-fn ordinary_cube(m: &Model, id: BlockId) -> bool {
-    matches!(&m.geometry, Geometry::Parts(p) if p.len() == 1 && p[0].triangles.is_empty()
-        && p[0].bounds == Bounds::FULL && p[0].material == id && !p[0].fallback_emissive)
 }
 
 fn decode(bytes: &[u8]) -> Result<Catalog, String> {
@@ -286,35 +317,29 @@ fn decode(bytes: &[u8]) -> Result<Catalog, String> {
         return Err("模型库超过 8 MiB".into());
     }
     let mut r = Reader::new(bytes);
-    if r.take(4)? != b"MCMD" || r.u16()? != 1 || r.u16()? != 0 {
-        return Err("需要 MCMD v1 模型库，检查魔数、版本和标志".into());
+    if r.take(4)? != b"MCMD" || r.u16()? != 2 || r.u16()? != 0 {
+        return Err("需要 MCMD v2 模型库，请用新版 Blender 插件重新导出".into());
     }
     let count = usize::from(r.u16()?);
     if count
-        != StateId::all()
-            .filter(|s| s.model_mode() != "procedural")
+        != (0..INFO.len() as u16)
+            .filter(|&id| StateId::default_for(id).unwrap().model_mode() != "procedural")
             .count()
     {
-        return Err("状态数不匹配，请更新名单并重新发布完整模型库".into());
+        return Err("方块数不匹配，请更新名单并重新发布模型库".into());
     }
-    let mut records: Vec<Option<Model>> = StateId::all().map(|_| None).collect();
-    let mut cubes = [true; INFO.len()];
+    let mut records = HashMap::with_capacity(count);
     for _ in 0..count {
         let key = string(&mut r)?;
-        let state = StateId::from_key(key)
+        let state = id_named(key)
+            .and_then(StateId::default_for)
             .filter(|s| s.model_mode() != "procedural")
-            .ok_or_else(|| format!("未知或不可建模的状态 `{key}`"))?;
-        if records[state.slot()].is_some() {
-            return Err(format!("重复状态 `{key}`"));
+            .ok_or_else(|| format!("未知或不可建模的方块 `{key}`"))?;
+        if records.contains_key(&state.block()) {
+            return Err(format!("重复方块 `{key}`"));
         }
-        let m = record(&mut r, state, &mut meshes).map_err(|e| format!("{key}: {e}"))?;
-        let full = ordinary_cube(&m, state.block());
-        if !full && state.model_mode() == "cube" {
-            return Err(format!("{key} 必须是使用自身材质的完整方块"));
-        }
-        // A span stores the base block ID. All variants must agree before using greedy meshing.
-        cubes[state.block() as usize] &= full;
-        records[state.slot()] = Some(m);
+        let model = record(&mut r, state, &mut meshes).map_err(|e| format!("{key}: {e}"))?;
+        records.insert(state.block(), model);
     }
     r.finish()?;
     let models = StateId::all()
@@ -322,13 +347,12 @@ fn decode(bytes: &[u8]) -> Result<Catalog, String> {
             let id = state.block();
             if state.model_mode() == "procedural" {
                 let (alpha, medium, support_offset) = policy(state);
-                let geometry = match id {
-                    AIR => Geometry::Invisible,
-                    WATER => Geometry::Fluid,
-                    _ => Geometry::PlantInstance,
-                };
                 return Ok(Model {
-                    geometry,
+                    geometry: match id {
+                        AIR => Geometry::Invisible,
+                        WATER => Geometry::Fluid,
+                        _ => Geometry::PlantInstance,
+                    },
                     cells: [1; 3],
                     collision: Shape::Empty,
                     selection: is_plant(id).then_some(Shape::FullCube),
@@ -336,15 +360,17 @@ fn decode(bytes: &[u8]) -> Result<Catalog, String> {
                     medium,
                     support_offset,
                     lights: Box::default(),
+                    powered: true,
+                    placement: Placement::default(),
+                    solid_box: None,
                 });
             }
-            let mut model = records[state.slot()]
-                .take()
-                .ok_or_else(|| format!("缺少状态 {}", state.key()))?;
-            if cubes[id as usize] {
-                model.geometry = Geometry::Cube;
-            }
-            Ok(model)
+            let definition = records
+                .get(&id)
+                .ok_or_else(|| format!("缺少方块 {}", INFO[id as usize].name))?;
+            definition
+                .resolve(state, &meshes)
+                .map_err(|e| format!("{}: {e}", state.key()))
         })
         .collect::<Result<_, String>>()?;
     Ok(Catalog { models, meshes })

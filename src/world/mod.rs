@@ -34,6 +34,7 @@ pub mod chunk;
 pub mod light;
 pub mod coords;
 pub mod mesher;
+pub(crate) mod model_controls;
 mod occlusion;
 pub mod scene;
 mod selection;
@@ -173,6 +174,7 @@ fn vegetation_world_id(seed: u32, height: usize, kind: &MapKind) -> u64 {
 }
 
 pub struct World {
+    pub(crate) controls: model_controls::Controls,
     chunks: HashMap<ChunkPos, ChunkSlot>,
     terrain: Arc<TerrainSource>,
     height: usize,
@@ -243,6 +245,7 @@ impl World {
             },
         );
         Self {
+            controls: Default::default(),
             chunks: HashMap::new(),
             terrain,
             height,

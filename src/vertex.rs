@@ -41,25 +41,27 @@ use bytemuck::{Pod, Zeroable};
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub struct Vertex {
-    /// 局部坐标（方块单位），第 4 个分量为树冠覆盖率（0..=255）或带高位标识的格内偏移
+    /// 局部坐标（方块单位），第 4 个分量为树冠覆盖率或带高位标识的网格角点索引
     pub pos: [u16; 4],
     /// 打包字段：
     /// - bit 0..3   : 面序号 0..5（+X,-X,+Y,-Y,+Z,-Z）
     /// - bit 3..6   : AO 档位 0..4
-    /// - bit 8..24  : 方块 ID
-    /// - bit 24..32 : 四边形面积（调试模式用）
+    /// - bit 8..24  : 方块 ID，网格顶点为完整状态编号
+    /// - bit 24..32 : 四边形面积或网格角点索引高位
     pub packed: u32,
 }
 
 impl Vertex {
-    /// 11 in the high bits of W identifies a shared mesh corner. The remaining
-    /// 14 bits and the debug area byte hold its index, leaving terrain unchanged.
-    pub fn model_corner(local: [u16; 3], material: u16, index: u32, emissive: bool) -> Self {
+    /// UV corners already identify their material, leaving all 16 ID bits for placement.
+    pub fn model_corner(local: [u16; 3], state: crate::world::block::StateId, index: u32) -> Self {
         debug_assert!(index < (1 << 22));
-        let mut vertex = Self::new(local, 0, 4, material, (index >> 14) as u8);
+        let mut vertex = Self::new(local, 0, 0, state.slot() as u16, (index >> 14) as u8);
         vertex.pos[3] = 0xc000 | (index as u16 & 0x3fff);
-        vertex.packed |= u32::from(emissive) << 6;
         vertex
+    }
+
+    pub fn is_model_corner(&self) -> bool {
+        self.pos[3] & 0xc000 == 0xc000
     }
 
     /// 打包容器的偏移量
@@ -67,16 +69,6 @@ impl Vertex {
     pub const AO_SHIFT: u32 = 3;
     pub const BLOCK_SHIFT: u32 = 8;
     pub const AREA_SHIFT: u32 = 24;
-
-    // Terrain uses only 0..=255 for canopy. Parts use bit 15, fallback emission at bit 12 and three 4-bit fractions.
-    pub fn set_fraction(&mut self, [x, y, z]: [u8; 3], fallback_emissive: bool) {
-        debug_assert!(x < 16 && y < 16 && z < 16);
-        self.pos[3] = 0x8000
-            | (u16::from(fallback_emissive) << 12)
-            | u16::from(x)
-            | (u16::from(y) << 4)
-            | (u16::from(z) << 8);
-    }
 
     pub fn new(local: [u16; 3], face: u32, ao_level: u8, block: u16, area: u8) -> Self {
         let packed = ((face & 0x7) << Self::FACE_SHIFT)
@@ -92,16 +84,14 @@ impl Vertex {
 }
 
 #[test]
-fn mesh_corner_indices_preserve_material_and_cannot_alias_cuboids() {
+fn mesh_corner_indices_preserve_material_and_placement() {
     assert_eq!(size_of::<Vertex>(), 12);
     for index in [0, 0x3fff, 0x4000, 0x3fffff] {
-        let v = Vertex::model_corner([3, 1, 7], 0x4321, index, true);
-        assert_eq!(v.pos[3] & 0xc000, 0xc000);
-        assert_eq!((v.packed >> 24) << 14 | u32::from(v.pos[3] & 0x3fff), index);
-        assert_eq!((v.packed >> 8) as u16, 0x4321);
-        assert_ne!(v.packed & 64, 0);
-        let mut cube = Vertex::new([0; 3], 4, 4, 10, 1);
-        cube.set_fraction([15; 3], true);
-        assert_eq!(cube.pos[3] & 0xc000, 0x8000);
+        for state in crate::world::block::StateId::all() {
+            let v = Vertex::model_corner([3, 1, 7], state, index);
+            assert!(v.is_model_corner());
+            assert_eq!((v.packed >> 24) << 14 | u32::from(v.pos[3] & 0x3fff), index);
+            assert_eq!((v.packed >> 8) as u16, state.slot() as u16);
+        }
     }
 }

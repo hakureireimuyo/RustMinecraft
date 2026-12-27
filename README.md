@@ -47,7 +47,7 @@ cargo run --release -- help
 
 普通游玩默认启用创造背包，每格无限取用。按 **E** 打开，点下方快捷栏选择目标格，再点上方物品装备。按 **E** 或 **Esc** 关闭。快捷栏每次进入世界重置，方块编辑随命名存档保存。无名游玩和临时覆盖生成参数的世界在退出时丢弃编辑。
 
-瞄准 6 格内的方块，左键移除，右键放置，中键取样。手持石半砖点击侧面时，命中上半区（含中线）放上半砖，下半区放下半砖。点整块顶面向上放下半砖，点底面向下放上半砖。点半砖朝向格内空缺的面可补成石头。跨格贴合的两块半砖可分别拆除。火把按点击的完整支撑面落地或挂墙，背包末尾提供熄灭的萤石与火把。选中水时能直接瞄准和移除水，其他物品的射线穿过水。每次点击操作一次。F4 游离视角不能建造。
+瞄准 6 格内的方块，左键移除，右键放置，中键取样。手持石半砖点击侧面时，命中上半区（含中线）放上半砖，下半区放下半砖。点整块顶面向上放下半砖，点底面向下放上半砖。点半砖朝向格内空缺的面可补成石头。跨格贴合的两块半砖可分别拆除。火把按点击的完整支撑面落地或挂墙，背包另有熄灭的萤石与火把。放置熔炉时炉口朝向玩家，同一物品可放置为四个方向。选中水时能直接瞄准和移除水，其他物品的射线穿过水。每次点击操作一次。F4 游离视角不能建造。
 
 ## 命令行：命令 + 世界配置
 
@@ -165,9 +165,9 @@ cargo run --release -- capture --map grass-parallax --time noon --output capture
 
 ## 用 Blender 制作方块
 
-配套插件 `MinecraftPbrBlenderExpand` 4.0 在 Blender 5.1 的 3D 视图侧栏提供「MC PBR」。在游戏目录执行 `cargo run -- roster`，选择生成的 `assets/pbr/materials.sqlite`。从名单载入状态或用整块、半砖、空定义开始建模。设置占格、碰撞、选取和显式绑定的点光源。发布材质和模型后，运行 `cargo run -- models` 校验并重启游戏。
+配套插件 `MinecraftPbrBlenderExpand` 5.0 在 Blender 5.1 的 3D 视图侧栏提供「MC PBR」。在游戏目录执行 `cargo run -- roster`，选择生成的 `assets/pbr/materials.sqlite`。按方块 ID 载入模型，或从整块、半砖、火把、网格模板开始建模。在同一场景中摆放实例并预览不同朝向。设置占格、碰撞、选取和显式绑定的点光源。发布材质和模型后，运行 `cargo run -- models` 校验并重启游戏。
 
-游戏启动需要仓库中的 [blocks.mcmodel](assets/models/blocks.mcmodel)。普通整块保留合并建网，切石机底座等方盒可以与真实 UV 网格混用。制作与运行时边界见[模型格式与坐标](docs/game/block-architecture.md#blender-模型库)和[材质协议](docs/game/materials.md)。
+游戏启动需要仓库中的 [blocks.mcmodel](assets/models/blocks.mcmodel)。MCMD v2 按方块 ID 保存一个定义，旧版 v1 库需替换为配套版本。默认立方体保留合并建网，其他静态造型统一使用网格和 UV。火把共用一个网格、一套材质和一盏绑定灯。制作与运行时边界见[模型格式与坐标](docs/game/block-architecture.md#blender-模型库)和[材质协议](docs/game/materials.md)。
 
 ## 携带材质的发行包
 
@@ -241,9 +241,11 @@ Play 模式进入世界时会先显示加载界面：按 `detail` 半径和三�
 | `/time freeze [on\|off]` | 冻结 / 恢复时间流动，省略参数等于 `on` |
 | `/time query` | 显示当前时间和冻结状态 |
 | `/inspect` | 沿第一人称视线查询 6 格内命中的方块坐标和完整状态。射线可以穿过台阶上半格和火把周围的空隙 |
-| `/setblock X Y Z 方块状态` | 修改活动区内的方块，命名世界立即保存。使用绝对整数坐标，例如 `/setblock 0 100 0 glowstone[lit=false]`。裸名 `glowstone` 默认点亮，两种状态暂时共用外观。`air` 表示挖空 |
+| `/setblock X Y Z 方块状态` | 修改活动区内的方块，命名世界立即保存。使用绝对整数坐标，例如 `/setblock 0 100 0 glowstone[lit=false]`。裸名 `glowstone` 默认点亮，熄灭时关闭自发光与默认点灯。`air` 表示挖空 |
 
-在活动区内用 `/setblock 0 100 0 stone_slab` 放置下半格石台阶，`stone_slab[half=top]` 放置上半格。`/setblock 1 100 0 torch` 放置点亮的落地火把。墙挂示例为 `/setblock 2 100 0 torch[lit=true,mount=west]`，将 `true` 改为 `false` 可熄灭。请按当前位置替换坐标。`mount` 表示支撑所在方向，可选 `floor`、`north`、`east`、`south`、`west`。显式属性按示例顺序完整填写。命令允许悬空放置。当前火把头会更换材质，实时环境照明尚未接入。
+在活动区内用 `/setblock 0 100 0 stone_slab` 放置下半格石台阶，`stone_slab[half=top]` 放置上半格。`/setblock 1 100 0 torch` 放置点亮的落地火把。墙挂示例为 `/setblock 2 100 0 torch[lit=true,mount=west]`，将 `true` 改为 `false` 可熄灭。请按当前位置替换坐标。`mount` 表示支撑所在方向，可选 `floor`、`north`、`east`、`south`、`west`。显式属性按示例顺序完整填写。命令允许悬空放置。增强光影下，头部的 PBR 遮罩和绑定点灯随 `lit` 开关。
+
+`/setblock 3 100 0 furnace[facing=east]` 把炉口朝东。`facing` 可选 `north`、`east`、`south`、`west`，裸名 `furnace` 默认朝北。用 `/inspect` 查看完整状态。命名世界将朝向写入段调色板，退出重开后保留。当前熔炉用于放置与模型展示，尚未实现冶炼。
 
 一个昼夜周期是 86400 秒（真实 24 小时），**0 秒就是日出**：`day`/`sunrise` = 0、`noon` = 21600、`sunset` = 43200、`night` ≈ 45969（天文曙暮光结束）、`midnight` = 64800，`/time set` 只接受 `0..86400`。实时画面的太阳、天空色、天气和云层周转每 60 秒取一次新状态，水面与植被动画仍连续更新；截图、冻结和显式设置的时间保持精确。天气锋面也按同样的昼夜比例放慢，冻结后太阳、阴影、天空和云全部静止。
 

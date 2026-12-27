@@ -26,7 +26,7 @@ fn corners(tri: &block::MeshTriangle, base: u32) -> [Corner; 3] {
         position_u: [x, y, z, u],
         normal_v: normal.extend(v).to_array(),
         tangent: tangent.extend(sign as f32).to_array(),
-        slot: [base + tri.material, 0, 0, 0],
+        slot: [base + tri.material, u32::from(tri.node), 0, 0],
     })
 }
 
@@ -52,6 +52,7 @@ pub(super) fn buffer(device: &wgpu::Device, faces: usize) -> wgpu::Buffer {
 fn mirrored_uv_changes_tangent_handedness_but_not_surface_normal() {
     for sign in [1., -1.] {
         let tri = block::MeshTriangle {
+            node: 0,
             material: 3,
             corners: [[0.; 5], [1., 0., 0., 1., 0.], [0., 1., 0., 0., sign]],
         };

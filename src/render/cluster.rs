@@ -213,16 +213,13 @@ fn section_bounds(vertices: &[Vertex], indices: &[u32], origin: [i32; 3]) -> hiz
     debug_assert!(!indices.is_empty());
     let (mut lo, mut hi) = ([u16::MAX; 3], [0u16; 3]);
     for &i in indices {
-        let p = vertices[i as usize].pos;
+        let vertex = &vertices[i as usize];
+        let p = vertex.pos;
         // Mesh corner positions are fetched on the GPU. Bound them by their owning cell.
-        let upper = match p[3] & 0xc000 {
-            0xc000 => [1; 3],
-            0x8000 => std::array::from_fn(|axis| u16::from(p[3] >> (axis * 4) & 15 != 0)),
-            _ => [0; 3],
-        };
+        let upper = u16::from(vertex.is_model_corner());
         for axis in 0..3 {
             lo[axis] = lo[axis].min(p[axis]);
-            hi[axis] = hi[axis].max(p[axis] + upper[axis]);
+            hi[axis] = hi[axis].max(p[axis] + upper);
         }
     }
     [lo, hi].map(|p| std::array::from_fn(|i| origin[i] + i32::from(p[i])))
@@ -721,10 +718,8 @@ mod tests {
 
     #[test]
     fn section_bounds_include_gpu_offsets_for_isolated_parts() {
-        let mut slab = Vertex::new([2, 3, 4], 2, 4, 1, 1);
-        slab.set_fraction([0, 8, 0], false);
-        let mesh = Vertex::model_corner([2, 3, 4], 1, 0, false);
-        assert_eq!(section_bounds(&[slab], &[0], [0; 3]), [[2, 3, 4], [2, 4, 4]]);
+        let state = crate::world::block::StateId::stone_slab(true);
+        let mesh = Vertex::model_corner([2, 3, 4], state, 0);
         assert_eq!(section_bounds(&[mesh], &[0], [-4, 0, 0]), [[-2, 3, 4], [-1, 4, 5]]);
     }
 

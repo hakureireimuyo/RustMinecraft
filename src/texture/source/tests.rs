@@ -154,8 +154,16 @@ fn overlay_resolves_face_materials_from_sqlite_without_duplicating_shared_layers
 #[test]
 fn clean_checkout_needs_no_material_pack() {
     let library = MaterialLibrary::from_roots(&block_names(), Vec::new());
-    assert_eq!(library.faces.len(), block::INFO.len() * 6);
-    for (id, faces) in library.faces.chunks_exact(6).enumerate() {
+    let base = block::INFO.len() * 6;
+    let slots = &block::mesh_library().materials;
+    assert_eq!(library.faces.len(), base + slots.len());
+    let torch = library.faces[base + slots.iter().position(|s| s == "torch").unwrap()].layer;
+    let mask = &library.surfaces[torch as usize];
+    assert!(
+        mask.enumerate_pixels()
+            .all(|(_, y, p)| p[3] == if y < 4 { 255 } else { 0 })
+    );
+    for (id, faces) in library.faces[..base].chunks_exact(6).enumerate() {
         let special = block::accepts_opacity(id as block::BlockId);
         assert!(
             faces
@@ -183,13 +191,13 @@ fn clean_checkout_needs_no_material_pack() {
         assert!(pixels(id).pixels().all(|p| (1..255).contains(&p[3])));
     }
     let report = library.report();
-    assert_eq!(report.total_faces, block::INFO.len() * 6);
+    assert_eq!(report.total_faces, base + slots.len());
     assert_eq!(report.bound_faces, 0);
     assert_eq!(report.fallback_faces, report.total_faces);
     assert_eq!(report.missing_bindings, report.total_faces);
     assert_eq!(
         (report.failed_decodes, report.layers, report.tile_size),
-        (0, 7, 16)
+        (0, 7 + slots.len(), 16)
     );
     assert!(report.packs.is_empty());
 }

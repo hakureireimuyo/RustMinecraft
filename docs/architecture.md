@@ -31,7 +31,7 @@
 | [世界配置](../src/world/spec.rs)与[存储](../src/world/store.rs) | 解析世界身份，判断已有派生数据是否适用 | 确定的生成参数、可复用的缓存页 |
 | [地形生成](game/mc-terrain.md) | 将静态自然基底物化为地貌，按请求精度求值高程、岩层、洞穴、水域与植被 | 地表信息、按高度排列的实体区间 |
 | [流式加载](../src/world/streaming.rs)与[远景瓦片](../src/world/terrain/tile.rs) | 根据视点、覆盖和误差安排请求，管理就绪状态 | 可用的区块、瓦片摘要和细化需求 |
-| [方块注册与模型](game/block-architecture.md#blender-模型库) | 游戏登记稳定状态、行为与专用渲染规则，Blender 发布静态几何、占格、框和绑定灯 | 启动时校验并编译为不可变状态表和共享角点表 |
+| [方块注册与模型](game/block-architecture.md#blender-模型库) | 游戏登记稳定状态、行为与专用渲染规则，Blender 按方块 ID 发布几何、原点、占格、框和绑定灯 | 共享角点表和状态放置表，按实例控制节点动作与灯光 |
 | [近景建网](../src/world/mesher.rs)与[远景建网](../src/world/terrain/tile/mesh.rs) | 从已有数据构造表面，处理邻接边界 | 几何与材质标识 |
 | [渲染](../src/render/) | 消费几何与动态环境协议状态，管理 GPU 资源，合成天空、地物、光照与后处理 | 当前帧与诊断数据 |
 

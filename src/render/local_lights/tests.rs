@@ -32,7 +32,10 @@ fn mounted_sources_follow_edits_unload_and_reload() {
         assert_eq!(lights.len(), 1);
         let local = Vec3::from_slice(&lights[0].position_range) + grid.origin.unwrap().as_vec3()
             - IVec3::from_array(p).as_vec3();
-        assert_eq!(local.to_array(), state.resolve().model.lights[0].position);
+        assert!(local.abs_diff_eq(
+            Vec3::from_array(state.resolve().model.lights[0].position),
+            1e-5
+        ));
         assert!(std::mem::take(&mut grid.dirty));
         grid.refresh(&world, eye + Vec3::Y);
         assert!(!grid.dirty);
@@ -45,7 +48,14 @@ fn mounted_sources_follow_edits_unload_and_reload() {
     grid.refresh(&world, eye);
     assert_eq!(grid.pages.len(), 1);
     assert_eq!(world.loaded_count(), count);
+    world.set_model_light(p, "flame", 0.).unwrap();
+    world
+        .pose_node(p, "body", glam::Quat::IDENTITY, Vec3::ZERO, Some(0.))
+        .unwrap();
+    grid.refresh(&world, eye);
+    assert!(grid.pages.is_empty());
     world.stream(ChunkPos::new(20, 20), 0, 0, 16, 16, deadline());
+    assert!(world.controls.nodes.is_empty() && world.controls.lights.is_empty());
     grid.refresh(&world, eye);
     assert!(grid.pages.is_empty());
     world.stream(page, 0, 0, 16, 16, deadline());
@@ -289,4 +299,120 @@ fn dense_torch_frames() {
             assert!(pixels[i] > 50, "dense field should illuminate the centre");
         }
     }
+}
+
+#[test]
+fn node_animation_and_named_lamps_are_local_to_one_instance() {
+    use glam::Quat;
+    let mut world = flat();
+    let page = ChunkPos::new(-1, 0);
+    world.stream(page, 0, 0, 16, 16, deadline());
+    let cell = [-4, 6, 3];
+    let other = [-3, 6, 3];
+    let state = block::StateId::default_for(block::TORCH).unwrap();
+    for p in [cell, other] {
+        world.set_state(p, state).unwrap();
+    }
+    let mut grid = LocalLights::default();
+    let eye = Vec3::new(-3., 7., 3.);
+    grid.refresh(&world, eye);
+    let original = grid.pages[&page].clone();
+    assert_eq!(original.len(), 2);
+    let mut cursor = 0;
+    let _ = world.published_since(&mut cursor);
+    world
+        .pose_node(
+            cell,
+            "body",
+            Quat::from_rotation_z(0.3),
+            Vec3::Y * 0.05,
+            Some(0.),
+        )
+        .unwrap();
+    world.set_model_light(cell, "flame", 0.25).unwrap();
+    assert!(world.published_since(&mut cursor).unwrap().next().is_none());
+    grid.refresh(&world, eye);
+    let moved = &grid.pages[&page];
+    assert_eq!(moved[0].energy_radius[0], 0.25);
+    assert_ne!(moved[0].position_range, original[0].position_range);
+    assert_eq!(moved[1].position_range, original[1].position_range);
+    assert_eq!(moved[1].energy_radius, original[1].energy_radius);
+    assert_eq!(world.state_at(-4, 6, 3), Some(state));
+    assert!(world.set_model_light(cell, "scene-fill", 1.).is_err());
+    assert!(world.set_model_light(cell, "flame", f32::NAN).is_err());
+    assert!(
+        world
+            .pose_node(cell, "body", Quat::IDENTITY, Vec3::X, None)
+            .is_err()
+    );
+    world.set_model_light(cell, "flame", 0.).unwrap();
+    grid.refresh(&world, eye);
+    assert_eq!(grid.pages[&page].len(), 1);
+    world.clear_model_controls(cell);
+    grid.refresh(&world, eye);
+    assert!(grid.pages[&page] == original);
+    world.set_model_light(cell, "flame", 0.).unwrap();
+    world.set_block(other, block::AIR).unwrap();
+    assert_eq!(world.controls.lights.len(), 1);
+    world.set_state(other, state).unwrap();
+    world.set_block(cell, block::AIR).unwrap();
+    world.set_state(cell, state).unwrap();
+    grid.refresh(&world, eye);
+    assert!(grid.pages[&page] == original);
+}
+
+#[test]
+#[ignore = "requires a headless graphics adapter"]
+fn gpu_pose_and_mask_change_without_resubmitting_the_chunk() {
+    use crate::camera::Camera;
+    use glam::Quat;
+    let (mut gpu, mut renderer, mut world, center) = night_scene::<400, 224>();
+    let cell = [32, 6, 32];
+    world.set_block(cell, block::TORCH).unwrap();
+    world.set_model_light(cell, "flame", 0.).unwrap();
+    let camera = Camera::new(Vec3::new(32.5, 7., 35.), 0., -0.15);
+    let end = deadline();
+    let refined = world.stream(center, 64, 128, 1024, 1024, end);
+    renderer.update(&gpu, &world, &refined, center, 64, 64, 128);
+    while !renderer
+        .clusters
+        .values()
+        .flatten()
+        .any(|m| m.origin == [0; 3])
+    {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(5));
+        renderer.update(&gpu, &world, &[], center, 64, 64, 128);
+    }
+    let mut render = |world: &World| {
+        renderer.update_environment(world, camera.position);
+        renderer.render(&mut gpu, &camera, crate::ui::UiFrame::default());
+        renderer.read_capture(&gpu).unwrap().2
+    };
+    let lit = render(&world);
+    world
+        .pose_node(cell, "body", Quat::IDENTITY, Vec3::ZERO, Some(0.))
+        .unwrap();
+    let cold = render(&world);
+    let changed = |a: &[u8], b: &[u8]| {
+        a.iter()
+            .zip(b)
+            .filter(|(a, b)| a.abs_diff(**b) > 40)
+            .count()
+    };
+    assert!(changed(&lit, &cold) > 10);
+    world
+        .pose_node(
+            cell,
+            "body",
+            Quat::from_rotation_z(0.4),
+            Vec3::Y * 0.05,
+            Some(1.),
+        )
+        .unwrap();
+    assert!(changed(&lit, &render(&world)) > 10);
+    world
+        .pose_node(cell, "body", Quat::IDENTITY, Vec3::ZERO, None)
+        .unwrap();
+    assert_eq!(changed(&lit, &render(&world)), 0);
 }

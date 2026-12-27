@@ -71,17 +71,27 @@ impl World {
         loop {
             if (0..self.height() as i32).contains(&cell.y) {
                 let state = self.state_at(cell.x, cell.y, cell.z)?;
+                // Intersect authored boxes in bind space, including tilted wall placements.
+                let pose = state.resolve().model.placement;
+                let axes = glam::Mat3::from_cols_array_2d(&pose.axes);
+                let inverse = axes.transpose();
+                let local = inverse * (origin - cell.as_vec3() - Vec3::from_array(pose.offset));
+                let ray = inverse * dir;
                 let shape = if include_water && state.block() == super::block::WATER {
                     &super::block::Shape::FullCube
                 } else {
-                    state.resolve().model.selection()
+                    super::block::info(state.block()).model.selection()
                 };
                 if let Some((distance, normal)) = shape
                     .boxes()
                     .iter()
-                    .filter_map(|&b| intersection(b, origin - cell.as_vec3(), dir))
+                    .filter_map(|&b| intersection(b, local, ray))
                     .min_by(|a, b| a.0.total_cmp(&b.0))
                 {
+                    let n = axes * normal.as_vec3();
+                    let axis = n.abs().max_position();
+                    let mut normal = IVec3::ZERO;
+                    normal[axis] = n[axis].signum() as i32;
                     return Some(Hit {
                         cell,
                         state,

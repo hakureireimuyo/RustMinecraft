@@ -24,21 +24,27 @@ pub(super) fn split_transparent(
     let mut write = 0;
     for start in (0..indices.len()).step_by(3) {
         let vertex = vertices[indices[start] as usize];
-        let block_id = (vertex.packed >> Vertex::BLOCK_SHIFT) as u16;
-        let model = block::info(block_id).model;
-        match &model.geometry {
-            Geometry::Fluid => water.extend_from_slice(&indices[start..start + 3]),
-            Geometry::Cube if model.uses_translucent_pass() => {
-                translucent.extend_from_slice(&indices[start..start + 3]);
-            }
-            Geometry::Cube | Geometry::Parts(_) => {
-                if write != start {
-                    indices.copy_within(start..start + 3, write);
+        // UV meshes always use the opaque/cutout pass. Their ID field is a state slot.
+        if !vertex.is_model_corner() {
+            let block_id = (vertex.packed >> Vertex::BLOCK_SHIFT) as u16;
+            let model = block::info(block_id).model;
+            match &model.geometry {
+                Geometry::Fluid => {
+                    water.extend_from_slice(&indices[start..start + 3]);
+                    continue;
                 }
-                write += 3;
+                Geometry::Cube if model.uses_translucent_pass() => {
+                    translucent.extend_from_slice(&indices[start..start + 3]);
+                    continue;
+                }
+                Geometry::Invisible | Geometry::PlantInstance => continue,
+                Geometry::Cube | Geometry::Mesh(_) => {}
             }
-            Geometry::Invisible | Geometry::PlantInstance => continue,
         }
+        if write != start {
+            indices.copy_within(start..start + 3, write);
+        }
+        write += 3;
     }
     indices.truncate(write);
 }

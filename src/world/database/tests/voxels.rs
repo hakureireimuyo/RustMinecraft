@@ -241,6 +241,29 @@ fn sibling_revisions_are_coalesced_and_failed_edits_stay_dirty() -> Result<()> {
 }
 
 #[test]
+fn furnace_palette_stores_one_key_per_direction_and_two_bits_per_voxel() -> Result<()> {
+    let keys = [
+        "furnace[facing=east]",
+        "furnace[facing=west]",
+        "furnace[facing=north]",
+        "furnace[facing=south]",
+    ];
+    let states = keys.map(|key| block::StateId::from_key(key).unwrap());
+    let cube = CubeBlocks::dense(16, states.into_iter().cycle().take(4096).collect())?;
+    let bytes = section::encode(&cube)?.unwrap();
+    let mut header = b"MCVS\x02\x02\x04\x00".to_vec();
+    for key in keys {
+        header.push(key.len() as u8);
+        header.extend_from_slice(key.as_bytes());
+    }
+    assert!(bytes.starts_with(&header));
+    // Slots 0, 1, 2, 3 in first-seen order, packed from the low bits upwards.
+    assert_eq!(&bytes[header.len()..], &[0b11_10_01_00; 1024]);
+    assert_eq!(section::decode(&bytes)?, cube);
+    Ok(())
+}
+
+#[test]
 fn state_palette_validates_keys_version_and_every_truncation() -> Result<()> {
     let states: Vec<_> = block::StateId::all().collect();
     let cube = CubeBlocks::dense(16, states.iter().copied().cycle().take(4096).collect())?;
@@ -253,6 +276,9 @@ fn state_palette_validates_keys_version_and_every_truncation() -> Result<()> {
     old[4] = 1;
     assert!(section::decode(&old).is_err());
     for key in [
+        "furnace",
+        "furnace[facing=up]",
+        "furnace[facing=east,facing=west]",
         "glowstone",
         "glowstone[lit=false,lit=true]",
         "stone[lit=true]",

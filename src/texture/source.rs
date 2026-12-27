@@ -163,6 +163,37 @@ impl Tile {
         }
     }
 
+    // Match the editable Blender starter tiles when no SQLite pack is installed.
+    // Every named mesh material, including the entire torch, occupies one layer.
+    fn mesh_fallback(name: &str) -> Option<Self> {
+        let rgb = match name {
+            "torch" => [129, 79, 42],
+            "stone_slab" => [124, 124, 126],
+            "brick" => [151, 124, 101],
+            "soot" => [61, 51, 48],
+            "embers" => [247, 104, 33],
+            "iron" => [104, 126, 144],
+            _ => return None,
+        };
+        let emission = |y| match name {
+            "torch" if y < 4 => 255,
+            "embers" => 204,
+            _ => 0,
+        };
+        Some(Self {
+            color: RgbaImage::from_fn(16, 16, |_, y| {
+                let [r, g, b] = if name == "torch" && y < 4 {
+                    [255, 188, 75]
+                } else {
+                    rgb
+                };
+                Rgba([r, g, b, 255])
+            }),
+            surface: RgbaImage::from_fn(16, 16, |_, y| Rgba([75, 10, 0, emission(y)])),
+            ..Self::missing()
+        })
+    }
+
     fn transparent_fallback(id: crate::world::block::BlockId) -> Self {
         use crate::world::block;
         let [r, g, b] = block::info(id).color;
@@ -530,6 +561,14 @@ impl MaterialLibrary {
                         tiles.push(Tile::transparent_fallback(id));
                         tiles.len() - 1
                     })
+                }
+                (0, None) if slot >= blocks.len() * 6 => {
+                    if let Some(tile) = Tile::mesh_fallback(&custom[slot - blocks.len() * 6]) {
+                        tiles.push(tile);
+                        tiles.len() - 1
+                    } else {
+                        0
+                    }
                 }
                 _ => layer,
             };

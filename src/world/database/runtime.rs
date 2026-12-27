@@ -408,7 +408,10 @@ mod tests {
         let reader = world.database.as_ref().unwrap().reader();
         assert_eq!(reader.generated_tile(key, 512), Some(first.clone()));
         reader.access(|db| {
-            db.cache.as_ref().unwrap().execute("UPDATE generated_tiles SET checksum=-1", [])?;
+            db.cache
+                .as_ref()
+                .unwrap()
+                .execute("UPDATE generated_tiles SET checksum=-1", [])?;
             Ok(())
         })?;
         assert!(reader.generated_tile(key, 512).is_none());
@@ -534,7 +537,7 @@ mod tests {
     }
 
     #[test]
-    fn special_shapes_survive_reload_and_mesh_with_fractional_vertices() -> Result<()> {
+    fn special_shapes_survive_reload_and_mesh_with_shared_uv_corners() -> Result<()> {
         use crate::world::mesher::{YRange, build_loaded_mesh_range};
         use glam::Vec3;
         let dir = Temp::new();
@@ -561,7 +564,9 @@ mod tests {
         assert_eq!(pick(495.25), Some([-3, 495, 2]));
         assert_eq!(pick(495.75), Some([-4, 495, 2]));
         assert_eq!(pick(496.75), Some([-2, 496, 2]));
-        assert_eq!(pick(496.1), None);
+        // The wall torch has a sloping shaft, with no horizontal support mesh.
+        assert_eq!(pick(496.1), Some([-2, 496, 2]));
+        assert!(world.pick(Vec3::new(-1.68, 496.12, 1.), Vec3::Z).is_none());
         assert_eq!(world.pick(Vec3::new(-10.5, 495.25, 2.5), Vec3::X), None);
         assert_eq!(world.pick(Vec3::new(-1., 495.25, 2.5), Vec3::ZERO), None);
         assert!(crate::player::occupied(
@@ -599,25 +604,77 @@ mod tests {
             )
             .unwrap();
             assert_eq!(mesh.holes, 0);
-            assert_eq!(mesh.section_counts[31], 18 * 6);
+            assert_eq!(mesh.section_counts[31], 28 * 3);
             let special: Vec<_> = mesh
                 .vertices
                 .iter()
-                .filter(|v| v.pos[3] & 0x8000 != 0)
+                .filter(|v| v.is_model_corner())
                 .collect();
-            // The stone hides the west half-face of the lower slab.
-            assert_eq!(special.len(), (5 + 18) * 4);
-            let coord = |v: &crate::vertex::Vertex, i: usize| {
-                u32::from(v.pos[i]) * 16 + u32::from((v.pos[3] >> (4 * i)) & 15)
-            };
-            let head: Vec<_> = special
+            assert_eq!(special.len(), (12 + 28) * 3);
+            let mut wall = 0;
+            for v in special {
+                let slot = (v.packed >> 8) as u16 as usize;
+                let index = ((v.packed >> 24) << 14 | u32::from(v.pos[3] & 0x3fff)) as usize;
+                let tri = &block::mesh_library().triangles[index / 3];
+                if slot == torch.slot() {
+                    wall += 1;
+                    assert_eq!(
+                        block::mesh_library().materials[tri.material as usize],
+                        "torch"
+                    );
+                } else {
+                    assert_eq!(slot, block::StateId::stone_slab(false).slot());
+                    assert!(tri.corners[index % 3][1] <= 0.5);
+                }
+            }
+            assert_eq!(wall, 28 * 3);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn furnace_direction_survives_a_real_save_and_reopen() -> Result<()> {
+        use crate::creative::{Action, Inventory};
+        use crate::player::Movement;
+        use glam::Vec3;
+        let dir = Temp::new();
+        let center = ChunkPos::new(-1, 0);
+        let (mut world, _) = open(&dir.0)?;
+        advance(&mut world, center);
+        let mut inv = Inventory::default();
+        let furnace = block::StateId::default_for(block::FURNACE).unwrap();
+        assert_eq!(
+            inv.catalog
                 .iter()
-                .filter(|v| (v.packed >> 8) as u16 == block::GLOWSTONE)
-                .collect();
-            assert_eq!(head.len(), 24);
-            assert_eq!(head.iter().map(|v| coord(v, 0)).min(), Some(14 * 16 + 3));
-            assert_eq!(head.iter().map(|v| coord(v, 0)).max(), Some(14 * 16 + 7));
-            assert!(special.iter().any(|v| coord(v, 1) == 495 * 16 + 8));
+                .filter(|s| s.block() == block::FURNACE)
+                .count(),
+            1
+        );
+        inv.slots[0] = furnace;
+        for (i, facing) in block::Facing::ALL.into_iter().enumerate() {
+            let p = [-12 + i as i32 * 3, 494, 5];
+            world.set_block(p, block::STONE)?;
+            let delta = [Vec3::NEG_Z, Vec3::X, Vec3::Z, Vec3::NEG_X][i];
+            let eye = Vec3::new(p[0] as f32 + 0.5, 498., 5.5) + delta;
+            assert!(inv.interact(
+                &mut world,
+                &Movement::Free,
+                eye,
+                -delta - Vec3::Y * 3.,
+                Action::Place
+            )?);
+            assert_eq!(world.state_at(p[0], 495, 5), furnace.with_facing(facing));
+        }
+        drop(world);
+        let (mut world, _) = open(&dir.0)?;
+        advance(&mut world, center);
+        for (i, name) in ["north", "east", "south", "west"].into_iter().enumerate() {
+            let state = world.state_at(-12 + i as i32 * 3, 495, 5).unwrap();
+            assert_eq!(state.key(), format!("furnace[facing={name}]"));
+            assert_eq!(
+                state.resolve().model.geometry,
+                furnace.resolve().model.geometry
+            );
         }
         Ok(())
     }
@@ -1241,7 +1298,9 @@ mod tests {
             assert_eq!(db.session.header.progress.elapsed_seconds, 32.0);
             db.session.db.execute_batch("PRAGMA query_only=OFF")?;
         }
-        world.save_progress(WorldState { elapsed_seconds: 35.0 })?;
+        world.save_progress(WorldState {
+            elapsed_seconds: 35.0,
+        })?;
         drop(world);
         assert_eq!(open(&dir.0)?.1, 35.0);
         Ok(())

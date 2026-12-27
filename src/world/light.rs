@@ -215,7 +215,7 @@ impl LightField {
                     };
                     // This 4-bit field resolves only the brightest source per cell.
                     let intensity = model
-                        .lights
+                        .active_lights()
                         .iter()
                         .map(|light| light.intensity)
                         .fold(0.0, f32::max);

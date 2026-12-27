@@ -4,7 +4,7 @@
 
 use crate::render::{DAY_CYCLE_SECONDS, time_at_elevation};
 
-pub const HELP: &str = "/TIME SET <DAY|NOON|SUNSET|NIGHT|MIDNIGHT|SUNRISE|SECONDS>\n/TIME ADD <SECONDS>\n/TIME FREEZE [ON|OFF]\n/TIME QUERY\n/SETBLOCK X Y Z BLOCK\n/SETBLOCK 0 100 0 GLOWSTONE[LIT=FALSE]\n/INSPECT";
+pub const HELP: &str = "/TIME SET <DAY|NOON|SUNSET|NIGHT|MIDNIGHT|SUNRISE|SECONDS>\n/TIME ADD <SECONDS>\n/TIME FREEZE [ON|OFF]\n/TIME QUERY\n/SETBLOCK X Y Z BLOCK\n/SETBLOCK 0 100 0 FURNACE[FACING=EAST]\n/INSPECT";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Command {
@@ -98,8 +98,18 @@ mod tests {
 
     #[test]
     fn parses_absolute_block_edit() {
+        use crate::world::block::{FURNACE, Facing, StateId};
         assert_eq!(parse("/inspect"), Ok(Command::Inspect));
         assert!(parse("/inspect extra").is_err());
+        let furnace = StateId::default_for(FURNACE).unwrap();
+        assert_eq!(
+            parse("/setblock -1 20 3 FURNACE[FACING=EAST]"),
+            Ok(Command::SetBlock(
+                [-1, 20, 3],
+                furnace.with_facing(Facing::East).unwrap()
+            ))
+        );
+        assert!(parse("/setblock 0 100 0 furnace[facing=up]").is_err());
         assert!(parse("/setblock 0 100 0 torch[lit=true,mount=east]").is_ok());
         assert!(parse("/setblock 0 100 0 torch[lit=false,mount=ceiling]").is_err());
         assert_eq!(

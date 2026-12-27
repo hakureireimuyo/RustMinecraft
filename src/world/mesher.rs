@@ -113,6 +113,7 @@ const FACES: [Face; 6] = [
 struct QuadKey {
     block: BlockId,
     ao: [u8; 4],
+    dark: bool,
 }
 
 impl QuadKey {
@@ -120,13 +121,15 @@ impl QuadKey {
         Self {
             block: id,
             ao: [4; 4],
+            dark: false,
         }
     }
 }
 
-mod parts;
+mod models;
 
-struct MeshBuilder {
+struct MeshBuilder<'a> {
+    chunk: Option<&'a Chunk>,
     special: Vec<([usize; 3], BlockId)>,
     data: MeshData,
     section_indices: Vec<Vec<u32>>,
@@ -135,11 +138,12 @@ struct MeshBuilder {
     height: usize,
 }
 
-impl MeshBuilder {
+impl MeshBuilder<'_> {
     fn new(base: [i32; 3], greedy: bool, height: usize) -> Self {
         let sections = height.div_ceil(SECTION_HEIGHT);
         Self {
             special: Vec::new(),
+            chunk: None,
             data: MeshData {
                 vertices: Vec::with_capacity(1024),
                 indices: Vec::with_capacity(1536),
@@ -201,13 +205,15 @@ impl MeshBuilder {
                     p[face.normal_axis] += plane;
                     p[au] += u as i32 + corner[au] * du as i32;
                     p[av] += (v_start + v) as i32 + corner[av] * dv as i32;
-                    self.data.vertices.push(Vertex::new(
+                    let mut vertex = Vertex::new(
                         p.map(|value| value as u16),
                         face_index as u32,
                         key.ao[i],
                         key.block,
                         area,
-                    ));
+                    );
+                    vertex.packed |= u32::from(key.dark) << 6;
+                    self.data.vertices.push(vertex);
                 }
                 let order = if key.ao[0] + key.ao[2] > key.ao[1] + key.ao[3] {
                     [0, 1, 2, 0, 2, 3]
@@ -412,6 +418,7 @@ fn build_mesh_input<T: MeshInput + ?Sized>(
     let height = input.height();
     debug_assert!(range.end <= height, "建网范围超出世界高度");
     let mut mesh = MeshBuilder::new([ox - origin[0], -origin[1], oz - origin[2]], greedy, height);
+    mesh.chunk = input.chunk(pos);
     let step = step.max(1) as usize;
     if step == 1
         && let Some(chunk) = input.chunk(pos)
@@ -451,11 +458,12 @@ fn build_mesh_input<T: MeshInput + ?Sized>(
     } else {
         mesh_spans_range(&mut mesh, pos, surface, step, column, None, range);
     }
-    mesh.emit_parts(input.chunk(pos), step == 1);
+    mesh.emit_models();
     Some(mesh.finish())
 }
 
 fn exposed_key(
+    chunk: Option<&Chunk>,
     direction: usize,
     id: BlockId,
     plane: i32,
@@ -464,13 +472,19 @@ fn exposed_key(
     opaque: Option<&dyn Fn([i32; 3]) -> bool>,
 ) -> QuadKey {
     let mut key = QuadKey::new(id);
-    if let Some(opaque) = opaque {
+    if opaque.is_some() || id == block::GLOWSTONE {
         let face = &FACES[direction];
         let (au, av) = face.axes;
         let mut p = [0; 3];
         p[face.normal_axis] = plane + face.dir[face.normal_axis].min(0);
         p[au] = u as i32;
         p[av] = v as i32;
+        if id == block::GLOWSTONE && let Some(chunk) = chunk {
+            let [x, y, z] = p.map(|n| n as usize);
+            key.dark = chunk.sections().voxel_state(y / SECTION_HEIGHT, [x, y % SECTION_HEIGHT, z])
+                .is_some_and(|state| !state.resolve().model.powered);
+        }
+        let Some(opaque) = opaque else { return key };
         for (i, corner) in face.corners.iter().enumerate() {
             let mut a = p;
             let mut b = p;
@@ -511,7 +525,7 @@ fn lod_column<'a>(
         || on_edge(wz)
         || matches!(
             block::info(ground.base).model.geometry,
-            block::Geometry::Parts(_)
+            block::Geometry::Mesh(_)
         )
         || ground.start != 0
         || matches!(ground.base, block::JUNGLE_LOG | block::OAK_LEAVES)
@@ -542,8 +556,9 @@ fn lod_column<'a>(
 #[cfg(test)]
 pub(super) fn isolated_mesh(chunk: &Chunk, height: usize) -> MeshData {
     let mut builder = MeshBuilder::new([0; 3], true, height);
+    builder.chunk = Some(chunk);
     mesh_spans(&mut builder, chunk.surface(), 1, |_, _| &[], None);
-    builder.emit_parts(Some(chunk), true);
+    // The experimental LOD extractor accepts only axis-aligned quads.
     builder.finish()
 }
 
@@ -612,7 +627,7 @@ fn mesh_spans_range<'a>(
                 for (i, &span) in spans.iter().enumerate() {
                     if matches!(
                         block::info(span.base).model.geometry,
-                        block::Geometry::Parts(_)
+                        block::Geometry::Mesh(_)
                     ) {
                         if top {
                             for y in span.start.max(range_lo)..span.end.min(range_hi) {
@@ -649,6 +664,7 @@ fn mesh_spans_range<'a>(
         for group in ends.chunk_by(|a, b| a.0 == b.0) {
             for &(plane, index, id) in group {
                 mask[index] = Some(exposed_key(
+                    mesh.chunk,
                     direction,
                     id,
                     plane as i32,
@@ -684,7 +700,7 @@ fn mesh_spans_range<'a>(
                 exposed_spans(here, there, |span, lo, hi| {
                     if matches!(
                         block::info(span.base).model.geometry,
-                        block::Geometry::Parts(_)
+                        block::Geometry::Mesh(_)
                     ) {
                         return;
                     }
@@ -701,6 +717,7 @@ fn mesh_spans_range<'a>(
                     max_y = max_y.max(hi as usize);
                     for y in lo..hi {
                         mask[y as usize * width + u] = Some(exposed_key(
+                            mesh.chunk,
                             direction,
                             span.material(y),
                             plane,

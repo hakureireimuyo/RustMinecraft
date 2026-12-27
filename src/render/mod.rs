@@ -56,6 +56,7 @@ pub mod frustum;
 mod hiz;
 pub mod hud;
 mod local_lights;
+mod model_poses;
 pub mod mesh;
 pub mod pipeline;
 mod post;
@@ -414,6 +415,7 @@ pub struct Renderer {
     globals_buffer: wgpu::Buffer,
     globals_bind_group: wgpu::BindGroup,
     atlas_bind_group: wgpu::BindGroup,
+    model_poses: model_poses::ModelPoses,
     scene_msaa: Option<wgpu::TextureView>,
     depth_view: wgpu::TextureView,
     water_depth: wgpu::BindGroup,
@@ -442,7 +444,8 @@ impl Renderer {
     ) -> Self {
         let pipelines = pipeline::create_chunk_pipelines(gpu);
         let material_gpu_bytes = materials.gpu_bytes_estimate();
-        let atlas_bind_group = materials.bind(&gpu.device, &gpu.queue, &pipelines.atlas_layout);
+        let model_poses = model_poses::ModelPoses::new(&gpu.device);
+        let atlas_bind_group = materials.bind(&gpu.device, &gpu.queue, &pipelines.atlas_layout, &model_poses.buffer);
 
         let globals_buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("globals-uniform-buffer"),
@@ -572,6 +575,7 @@ impl Renderer {
             globals_buffer,
             globals_bind_group,
             atlas_bind_group,
+            model_poses,
             scene_msaa: create_msaa_color(&gpu.device, width, height),
             depth_view,
             water_depth,
@@ -933,6 +937,9 @@ impl Renderer {
     pub(crate) fn update_environment(&mut self, world: &crate::world::World, eye: glam::Vec3) {
         let elapsed = self.clock.visual_elapsed();
         self.environment = world.environment(eye.x, eye.z, elapsed);
+        if self.model_poses.refresh(world) {
+            self.shadow_cache.fill(None);
+        }
         if let Some(enhanced) = &mut self.enhanced {
             enhanced.local_lights.refresh(world, eye);
             if self.settings.shadows {

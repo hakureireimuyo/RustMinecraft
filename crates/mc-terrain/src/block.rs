@@ -11,11 +11,11 @@ pub use catalog::{
     MAX_MODEL_BYTES, MeshLibrary, MeshTriangle, install_models, mesh_library, validate_models,
 };
 mod parts;
-pub use parts::{Bounds, Part, Shape};
+pub use parts::{Bounds, MeshNode, Shape};
 mod model;
-pub use model::{AlphaMode, Geometry, GlassTint, Medium, Model, PointLight};
+pub use model::{AlphaMode, Geometry, GlassTint, Medium, Model, Placement, PointLight};
 mod state;
-pub use state::{BlockState, StateId};
+pub use state::{BlockState, Facing, StateId};
 
 pub type BlockId = u16;
 
@@ -56,6 +56,7 @@ pub const TORCH: BlockId = 33;
 pub const RED_STAINED_GLASS: BlockId = 34;
 pub const GREEN_STAINED_GLASS: BlockId = 35;
 pub const BLUE_STAINED_GLASS: BlockId = 36;
+pub const FURNACE: BlockId = 37;
 
 pub fn is_glass(id: BlockId) -> bool {
     matches!(info(id).model.medium, Medium::Glass(_))
@@ -87,7 +88,7 @@ const fn definition(name: &'static str, color: [u8; 3]) -> Definition {
     Definition { name, color }
 }
 
-pub static INFO: [Definition; 37] = [
+pub static INFO: [Definition; 38] = [
     definition("air", [128, 128, 128]),
     definition("stone", [124, 124, 126]),
     definition("dirt", [111, 82, 60]),
@@ -125,6 +126,7 @@ pub static INFO: [Definition; 37] = [
     definition("red_stained_glass", [225, 64, 50]),
     definition("green_stained_glass", [65, 211, 95]),
     definition("blue_stained_glass", [55, 130, 241]),
+    definition("furnace", [131, 116, 97]),
 ];
 
 /// 查表。未知 ID 一律按石头处理，避免越界 panic。

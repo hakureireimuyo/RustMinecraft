@@ -474,6 +474,22 @@ impl Chunk {
         chunk
     }
 
+    /// Only used while constructing a fixed scene, before publishing the chunk.
+    pub(super) fn apply_scene_state(&mut self, x: usize, y: usize, z: usize, state: StateId) {
+        let side = self.sections.side();
+        let layer = y / side;
+        let index = self.sections.materialized.count_below(layer);
+        let cube = &mut self.sections.cubes[index];
+        if let CubeBlocks::Uniform(old) = cube {
+            *cube = CubeBlocks::Dense(vec![*old; side.pow(3)].into_boxed_slice());
+        }
+        if let CubeBlocks::Dense(data) = cube {
+            let offset = (y % side * side + z) * side + x;
+            debug_assert_eq!(data[offset].block(), state.block());
+            data[offset] = state;
+        }
+    }
+
     /// 把某一垂直区段物化为 `Uniform` 或 `Dense` 立方块；空层返回 `Ok(false)`。
     pub fn materialize_section(&mut self, layer: usize) -> Result<bool, ChunkError> {
         match self.sections.state(layer)? {

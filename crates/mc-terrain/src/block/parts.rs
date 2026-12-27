@@ -1,5 +1,4 @@
 //! Axis-aligned model coordinates in sixteenths of a block.
-use super::BlockId;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bounds {
@@ -23,7 +22,7 @@ impl Bounds {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Shape {
     Empty,
     FullCube,
@@ -41,19 +40,21 @@ impl Shape {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Part {
-    pub bounds: Bounds,
-    pub material: BlockId,
-    pub fallback_emissive: bool,
-    /// Empty for the analytic cuboid path, otherwise indices into the shared mesh library.
+#[derive(Debug, PartialEq)]
+pub struct MeshNode {
+    pub name: String,
+    pub pivot: [f32; 3],
+    /// Shared across all placements, light settings and programmatic poses.
     pub triangles: std::ops::Range<u32>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::block::{GLASS, GLOWSTONE, Geometry, OAK_LEAVES, STONE_SLAB, StateId, info};
+    use crate::block::{
+        FURNACE, Facing, GLASS, Geometry, OAK_LEAVES, STONE_SLAB, StateId, TORCH, info,
+        mesh_library,
+    };
 
     #[test]
     fn only_opaque_faces_cover_matching_rectangles() {
@@ -75,34 +76,70 @@ mod tests {
     }
 
     #[test]
-    fn torch_head_selection_and_emitter_rotate_together() {
-        for (mount, x, z) in [
-            ("floor", 8, 8),
-            ("north", 8, 5),
-            ("east", 11, 8),
-            ("south", 8, 11),
-            ("west", 5, 8),
-        ] {
-            let key = format!("torch[lit=true,mount={mount}]");
-            let model = StateId::from_key(&key).unwrap().resolve().model;
-            let Geometry::Parts(parts) = &model.geometry else {
+    fn all_torch_states_share_one_material_and_one_connected_mesh() {
+        let Geometry::Mesh(original) = &info(TORCH).model.geometry else {
+            panic!()
+        };
+        assert_eq!(original.len(), 1);
+        let library = mesh_library();
+        let triangles = &library.triangles
+            [original[0].triangles.start as usize..original[0].triangles.end as usize];
+        assert!(
+            triangles
+                .iter()
+                .all(|t| library.materials[t.material as usize] == "torch")
+        );
+        for state in StateId::all().filter(|s| s.block() == TORCH) {
+            let model = state.resolve().model;
+            let Geometry::Mesh(nodes) = &model.geometry else {
                 panic!()
             };
+            assert!(std::sync::Arc::ptr_eq(nodes, original));
             assert_eq!(model.collision, Shape::Empty);
-            assert_eq!(model.lights.len(), 1);
-            let off = StateId::from_key(&key.replace("true", "false"))
-                .unwrap()
-                .resolve()
-                .model;
-            assert!(off.lights.is_empty());
-            assert_eq!(off.selection(), model.selection());
-            assert_eq!(
-                model.lights[0].position,
-                [x as f32 / 16., 12.5 / 16., z as f32 / 16.]
+            assert_eq!(model.selection().boxes().len(), 2);
+            assert_eq!(model.active_lights().len(), usize::from(state.is_lit()));
+            let [x, y, z] = model.support_offset.unwrap();
+            let light = &model.lights[0];
+            assert_eq!(light.node, Some(0));
+            assert_eq!(&*light.name, "flame");
+            let expected = [8. + x as f32 * 3., 12.5, 8. + z as f32 * 3.];
+            assert!(
+                light
+                    .position
+                    .into_iter()
+                    .zip(expected)
+                    .all(|(p, v)| (p * 16. - v).abs() < 1e-4)
             );
-            let head = parts.iter().find(|p| p.material == GLOWSTONE).unwrap();
-            assert!(model.selection().boxes().contains(&head.bounds));
-            assert_eq!(model.lights[0].intensity, 0.93);
+            let distance = triangles
+                .iter()
+                .flat_map(|t| t.corners)
+                .map(|[a, b, c, ..]| {
+                    let p = model.placement.point([a, b, c]);
+                    0.5 - (p[0] - 0.5) * x as f32
+                        - (p[1] - 0.5) * y as f32
+                        - (p[2] - 0.5) * z as f32
+                })
+                .fold(1., f32::min);
+            assert!(distance.abs() < 1e-6, "{} {distance}", state.key());
+        }
+    }
+
+    #[test]
+    fn furnace_front_and_light_turn_together() {
+        let base = StateId::default_for(FURNACE).unwrap();
+        for (facing, expected) in
+            Facing::ALL
+                .into_iter()
+                .zip([[0., -1.], [1., 0.], [0., 1.], [-1., 0.]])
+        {
+            let state = base.with_facing(facing).unwrap();
+            assert_eq!(state.facing(), Some(facing));
+            let model = state.resolve().model;
+            assert_eq!(model.geometry, base.resolve().model.geometry);
+            assert!(!model.covers_face(1, true, Bounds::FULL));
+            let p = model.lights[0].position;
+            assert!((p[0] - 0.5 - expected[0] * 0.27).abs() < 1e-5);
+            assert!((p[2] - 0.5 - expected[1] * 0.27).abs() < 1e-5);
         }
     }
 }

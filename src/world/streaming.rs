@@ -1305,18 +1305,29 @@ impl World {
     }
 
     pub(super) fn remove_slot(&mut self, pos: ChunkPos) {
+        if self.discard_slot(pos) {
+            self.prune_model_controls();
+        }
+    }
+
+    fn discard_slot(&mut self, pos: ChunkPos) -> bool {
         if let Some(old) = self.chunks.remove(&pos) {
             self.memory_bytes = self.memory_bytes.saturating_sub(old.byte_size());
             match old.kind() {
                 ChunkKind::Full => self.full_count = self.full_count.saturating_sub(1),
                 ChunkKind::Surface => self.surface_count = self.surface_count.saturating_sub(1),
             }
+            return old.kind() == ChunkKind::Full;
         }
+        false
     }
 
     pub(super) fn install_slot(&mut self, pos: ChunkPos, slot: ChunkSlot) {
-        self.remove_slot(pos);
+        let replaced_full = self.discard_slot(pos);
         self.insert_slot(pos, slot);
+        if replaced_full {
+            self.prune_model_controls();
+        }
     }
 
     /// 游戏与离屏 capture 共用的每帧推进：更新需求、收取有限结果、按预算派发。
@@ -1619,6 +1630,9 @@ impl World {
         });
         self.full_count -= removed_full;
         self.surface_count -= removed_surface;
+        if removed_full > 0 {
+            self.prune_model_controls();
+        }
     }
 
     pub(super) fn use_manual_stream(&mut self) {

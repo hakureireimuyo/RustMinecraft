@@ -25,6 +25,7 @@ struct Light {
 #[derive(Default)]
 pub(super) struct LocalLights {
     cursor: u64,
+    controls: crate::world::model_controls::Controls,
     origin: Option<IVec3>,
     pages: HashMap<ChunkPos, Vec<Light>>,
     dirty: bool,
@@ -60,6 +61,19 @@ impl LocalLights {
             self.pages.retain(|&p, _| world.chunk(p).is_some());
             self.dirty |= self.pages.len() != old;
         }
+        if self.controls != world.controls {
+            let pages: std::collections::BTreeSet<_> = [&self.controls, &world.controls]
+                .into_iter()
+                .flat_map(|c| c.nodes.keys().chain(c.lights.keys()))
+                .map(|(p, _, _)| (p[0].div_euclid(SIDE), p[2].div_euclid(SIDE)))
+                .collect();
+            for (x, z) in pages {
+                if (x - center.x).abs() <= RADIUS && (z - center.z).abs() <= RADIUS {
+                    self.update_page(world, ChunkPos::new(x, z), origin);
+                }
+            }
+            self.controls.clone_from(&world.controls);
+        }
         if self.pages.is_empty() {
             self.occlusion = Default::default();
         } else {
@@ -88,13 +102,21 @@ impl LocalLights {
                             y as usize / SIDE as usize,
                             [x, y as usize % SIDE as usize, z],
                         );
-                        let model = state
-                            .map_or_else(|| block::info(span.base).model, |s| s.resolve().model);
+                        let state = state
+                            .unwrap_or_else(|| block::StateId::default_for(span.base).unwrap());
+                        let model = state.resolve().model;
                         let base =
                             IVec3::new(p.x * SIDE + x as i32, y, p.z * SIDE + z as i32) - origin;
-                        for light in &model.lights {
-                            let position = base.as_vec3() + Vec3::from_array(light.position);
-                            let energy = Vec3::from_array(light.linear_rgb) * light.intensity;
+                        for (index, light) in model.lights.iter().enumerate() {
+                            let Some((position, intensity)) = world.controls.light(
+                                (base + origin).to_array(),
+                                state,
+                                index as u8,
+                            ) else {
+                                continue;
+                            };
+                            let position = base.as_vec3() + position;
+                            let energy = Vec3::from_array(light.linear_rgb) * intensity;
                             lights.push(Light {
                                 // A negative range opts out of shadow tracing without growing the GPU record.
                                 position_range: position

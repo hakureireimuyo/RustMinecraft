@@ -199,6 +199,7 @@ impl Renderer {
             self.cluster_pool.reclaim(self.cluster_frame);
         }
         self.prepare_origin_buffer(gpu);
+        self.model_poses.upload(&gpu.queue);
         // 渲染坐标统一减去相机整数锚点，相机跨大坐标时矩阵与顶点仍保持小数精度。
         let ViewBasis {
             anchor,

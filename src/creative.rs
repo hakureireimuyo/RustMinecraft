@@ -30,7 +30,9 @@ fn mounted(item: StateId, normal: IVec3) -> Option<StateId> {
 }
 
 fn item_for(state: StateId) -> StateId {
-    if state.block() == block::TORCH {
+    if let Some(item) = state.with_facing(block::Facing::North) {
+        item
+    } else if state.block() == block::TORCH {
         mounted(state, IVec3::Y).unwrap()
     } else if state.block() == block::STONE_SLAB {
         StateId::stone_slab(false)
@@ -118,6 +120,8 @@ impl Inventory {
                 hit.normal == IVec3::NEG_Y || (hit.normal.y == 0 && hit.local_y >= 0.5)
             };
             StateId::stone_slab(upper)
+        } else if let Some(oriented) = held.with_facing(block::Facing::toward(-dir.x, -dir.z)) {
+            oriented
         } else {
             held
         };

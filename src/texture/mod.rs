@@ -97,6 +97,7 @@ impl MaterialLibrary {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         layout: &wgpu::BindGroupLayout,
+        poses: &wgpu::Buffer,
     ) -> wgpu::BindGroup {
         let sampler = gpu::sampler(device);
         let anisotropy = crate::config::anisotropy();
@@ -160,6 +161,10 @@ impl MaterialLibrary {
                 wgpu::BindGroupEntry {
                     binding: 6,
                     resource: models.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: poses.as_entire_binding(),
                 },
             ],
         })

@@ -45,7 +45,7 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(run.call_args.args[0][:2], [self.exe, 'models'])
         self.assertTrue(run.call_args.kwargs['check'])
         with ZipFile(self.output) as archive:
-            self.assertEqual(archive.read('assets/models/blocks.mcmodel')[:6], b'MCMD\x01\x00')
+            self.assertEqual(archive.read('assets/models/blocks.mcmodel')[:6], b'MCMD\x02\x00')
             path = archive.extract('assets/pbr/0000.sqlite', self.root)
         with closing(sqlite3.connect(path)) as db:
             self.assertEqual(db.execute('SELECT block_id FROM block_roster').fetchall(), [('stone',)])

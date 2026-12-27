@@ -224,6 +224,10 @@ impl TerrainSource {
             }
             page.set_plants(plants);
         }
-        Chunk::from_surface_ready(page, self.height())
+        let mut chunk = Chunk::from_surface_ready(page, self.height());
+        if let Self::Stored { scene, .. } = self {
+            scene.apply_variants(pos, &mut chunk);
+        }
+        chunk
     }
 }

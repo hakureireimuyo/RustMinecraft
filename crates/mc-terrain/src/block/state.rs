@@ -1,6 +1,6 @@
 use super::{
-    AIR, BlockId, GLOWSTONE, INFO, Model, STONE_SLAB, TORCH, WATER, accepts_opacity, catalog,
-    id_named, is_plant,
+    AIR, BlockId, FURNACE, GLOWSTONE, INFO, Model, STONE_SLAB, TORCH, WATER, accepts_opacity,
+    catalog, id_named, is_plant,
 };
 
 /// Only registered states can enter a voxel. Numeric slots are process-local.
@@ -28,7 +28,42 @@ const EXTRA: &[(BlockId, &str)] = &[
     (TORCH, "torch[lit=false,mount=south]"),
     (TORCH, "torch[lit=false,mount=west]"),
     (STONE_SLAB, "stone_slab[half=top]"),
+    (FURNACE, "furnace[facing=east]"),
+    (FURNACE, "furnace[facing=south]"),
+    (FURNACE, "furnace[facing=west]"),
 ];
+
+/// Horizontal front direction in game coordinates. The authored front points north (-Z).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Facing {
+    North,
+    East,
+    South,
+    West,
+}
+
+impl Facing {
+    pub const ALL: [Self; 4] = [Self::North, Self::East, Self::South, Self::West];
+
+    pub fn toward(x: f32, z: f32) -> Self {
+        if x.abs() > z.abs() {
+            if x > 0. { Self::East } else { Self::West }
+        } else if z > 0. {
+            Self::South
+        } else {
+            Self::North
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::North => "north",
+            Self::East => "east",
+            Self::South => "south",
+            Self::West => "west",
+        }
+    }
+}
 
 impl StateId {
     pub const AIR: Self = Self(AIR);
@@ -61,10 +96,25 @@ impl StateId {
             return EXTRA[i - INFO.len()].1;
         }
         match self.0 {
+            FURNACE => "furnace[facing=north]",
             GLOWSTONE => "glowstone[lit=true]",
             TORCH => "torch[lit=true,mount=floor]",
             _ => INFO[i].name,
         }
+    }
+
+    pub fn facing(self) -> Option<Facing> {
+        let fields = self.key().split_once('[')?.1.trim_end_matches(']');
+        let value = fields.split(',').find_map(|s| s.strip_prefix("facing="))?;
+        Facing::ALL.into_iter().find(|d| d.name() == value)
+    }
+
+    pub fn with_facing(self, facing: Facing) -> Option<Self> {
+        let old = self.facing()?;
+        Self::from_key(&self.key().replace(
+            &format!("facing={}", old.name()),
+            &format!("facing={}", facing.name()),
+        ))
     }
 
     pub fn is_lit(self) -> bool {
@@ -81,11 +131,11 @@ impl StateId {
             AIR | WATER => "procedural",
             id if is_plant(id) => "procedural",
             id if accepts_opacity(id) => "cube",
-            _ => "parts",
+            _ => "block",
         }
     }
 
-    pub(super) fn slot(self) -> usize {
+    pub fn slot(self) -> usize {
         usize::from(self.0)
     }
 

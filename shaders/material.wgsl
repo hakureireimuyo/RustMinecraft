@@ -244,7 +244,7 @@ fn shade_textured_surface(in: VertexOutput, alpha_blend: bool) -> vec4<f32> {
         let specular = specular_sun(surface_normal, view, roughness, f0)
             * visibility * transmission * (1.0 - smoothstep(80.0, 220.0, dist));
         let base_lit = diffuse * (1.0 - p.b) * (1.0 - f0);
-        let additive = specular + albedo * p.a;
+        let additive = specular + albedo * p.a * in.emission_gain;
         if alpha_blend {
             let add_peak = max(additive.r, max(additive.g, additive.b));
             out_alpha = clamp(texel.a + add_peak, 0.0, 1.0);
@@ -254,9 +254,6 @@ fn shade_textured_surface(in: VertexOutput, alpha_blend: bool) -> vec4<f32> {
         }
     }
 
-    if in.layer == 0u && in.fallback_emissive != 0u {
-        lit_color += albedo * vec3<f32>(3.0, 1.6, 0.65);
-    }
     return vec4<f32>(atmosphere(lit_color, in.world_pos, dist), out_alpha);
 }
 

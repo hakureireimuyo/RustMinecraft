@@ -136,7 +136,7 @@ pub fn help(topic: Option<&str>) -> Result<String, String> {
         "list" => "用法：minecraft list\n\n列出 worlds/ 里每个世界的生成来源、种子和高度。",
         "maps" => "用法：minecraft maps\n\n列出可用的世界生成算法和 assets/scenes 里的固定地图。",
         "models" => {
-            "用法：minecraft models [文件.mcmodel]\n\n检查完整模型库、状态名、占格、部件、框和点光源。示例：minecraft models assets/models/blocks.mcmodel"
+            "用法：minecraft models [文件.mcmodel]\n\n按方块 ID 检查 MCMD v2 模型库、占格、网格节点、放置变换、交互框和绑定灯。示例：minecraft models assets/models/blocks.mcmodel"
         }
         "roster" => {
             "用法：minecraft roster [--output <文件.sqlite>]\n\n\

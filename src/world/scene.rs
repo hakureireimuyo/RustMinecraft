@@ -15,11 +15,11 @@
 //! 19..39 相机 5 × f32：x、y、z、yaw、pitch
 //! 39..41 调色板列数 u16（1..=255）
 //! 之后每列：区间数 u16，再逐区间
-//!   起始 Y u16、结束 Y u16（左闭右开）、方块名长度 u8 + UTF-8
+//!   起始 Y u16、结束 Y u16（左闭右开）、方块名或完整状态名长度 u8 + UTF-8
 //! 最后 宽×深 个 u8：调色板索引，按 z 再 x
 //! ```
 //!
-//! 调色板只存方块名，不存内部 ID：方块表调整顺序不会让旧场景失效。
+//! 调色板存稳定名称，不存内部 ID：方块表调整顺序不会让旧场景失效。
 //! 读取时校验区间顺序、索引范围和剩余字节；坏文件直接报错，不猜。
 
 use super::{
@@ -43,6 +43,8 @@ pub struct Scene {
     origin: [i32; 2],
     repeat: bool,
     palette: Vec<Vec<SolidSpan>>,
+    // Exact state keys for non-default placements. Surface/LOD columns keep base IDs.
+    variants: std::collections::BTreeMap<(usize, usize), block::StateId>,
     grid: Vec<Vec<usize>>,
 }
 
@@ -111,11 +113,12 @@ impl Scene {
             return Err(format!("调色板列数超出范围: {palette_len}"));
         }
         let mut palette = Vec::with_capacity(palette_len);
-        for _ in 0..palette_len {
+        let mut variants = std::collections::BTreeMap::new();
+        for column in 0..palette_len {
             let span_count = usize::from(reader.u16()?);
             let mut spans = Vec::with_capacity(span_count);
             let mut previous_end = 0;
-            for _ in 0..span_count {
+            for index in 0..span_count {
                 let start = reader.u16()?;
                 let end = reader.u16()?;
                 let name_len = usize::from(reader.u8()?);
@@ -124,7 +127,12 @@ impl Scene {
                 }
                 let name = std::str::from_utf8(reader.take(name_len)?)
                     .map_err(|_| "方块名不是 UTF-8".to_string())?;
-                let base = block::id_named(name).ok_or_else(|| format!("未知方块: {name}"))?;
+                let state = block::StateId::from_command(name)
+                    .ok_or_else(|| format!("未知方块状态: {name}"))?;
+                let base = state.block();
+                if name != block::INFO[base as usize].name {
+                    variants.insert((column, index), state);
+                }
                 if start < previous_end
                     || start >= end
                     || usize::from(end) > DEFAULT_WORLD_HEIGHT
@@ -164,6 +172,7 @@ impl Scene {
             origin,
             repeat: flags & FLAG_REPEAT != 0,
             palette,
+            variants,
             grid,
         })
     }
@@ -195,12 +204,15 @@ impl Scene {
             writer.f32(value);
         }
         writer.u16(self.palette.len() as u16);
-        for column in &self.palette {
+        for (id, column) in self.palette.iter().enumerate() {
             let span_count =
                 u16::try_from(column.len()).map_err(|_| "调色板列区间过多".to_string())?;
             writer.u16(span_count);
-            for span in column {
-                let name = block::info(span.base).name;
+            for (index, span) in column.iter().enumerate() {
+                let name = self
+                    .variants
+                    .get(&(id, index))
+                    .map_or_else(|| block::info(span.base).name, |s| s.key());
                 let name_len =
                     u8::try_from(name.len()).map_err(|_| format!("方块名过长: {name}"))?;
                 writer.u16(span.start);
@@ -220,7 +232,7 @@ impl Scene {
         Ok(writer.finish())
     }
 
-    pub(super) fn column(&self, x: i32, z: i32) -> &[SolidSpan] {
+    fn palette_id(&self, x: i32, z: i32) -> Option<usize> {
         let coordinate = |world: i32, origin: i32, size: usize| {
             let local = i64::from(world) - i64::from(origin);
             if self.repeat {
@@ -231,10 +243,31 @@ impl Scene {
         };
         let x = coordinate(x, self.origin[0], self.grid[0].len());
         let z = coordinate(z, self.origin[1], self.grid.len());
-        self.grid
-            .get(z)
-            .and_then(|row| row.get(x))
-            .map_or(&[], |&id| &self.palette[id])
+        self.grid.get(z).and_then(|row| row.get(x)).copied()
+    }
+
+    pub(super) fn column(&self, x: i32, z: i32) -> &[SolidSpan] {
+        self.palette_id(x, z).map_or(&[], |id| &self.palette[id])
+    }
+
+    pub(super) fn apply_variants(&self, pos: ChunkPos, chunk: &mut super::chunk::Chunk) {
+        if self.variants.is_empty() {
+            return;
+        }
+        let (ox, oz) = pos.origin();
+        for z in 0..GENERATION_PAGE_Z {
+            for x in 0..GENERATION_PAGE_X {
+                let Some(id) = self.palette_id(ox + x as i32, oz + z as i32) else {
+                    continue;
+                };
+                for (&(_, index), &state) in self.variants.range((id, 0)..=(id, usize::MAX)) {
+                    let span = self.palette[id][index];
+                    for y in span.start..span.end {
+                        chunk.apply_scene_state(x, y as usize, z, state);
+                    }
+                }
+            }
+        }
     }
 
     pub(super) fn surface(&self, pos: ChunkPos) -> SurfaceChunk {
@@ -266,6 +299,7 @@ mod tests {
             camera: [0.0, 4.0, 0.0, 0.0, 0.0],
             origin: [-1, 5],
             repeat: false,
+            variants: Default::default(),
             palette: vec![
                 Vec::new(),
                 vec![SolidSpan {
@@ -290,6 +324,24 @@ mod tests {
         repeating.repeat = true;
         let scene = Scene::from_bytes(&repeating.to_bytes().unwrap()).unwrap();
         assert_eq!(scene.column(-3, -100), scene.column(-1, 5));
+    }
+
+    #[test]
+    fn fixed_scene_retains_oriented_state_in_exact_sections() {
+        let mut scene = sample();
+        scene.palette[1][0].base = block::FURNACE;
+        let state = block::StateId::from_key("furnace[facing=east]").unwrap();
+        scene.variants.insert((1, 0), state);
+        let mut bytes = scene.to_bytes().unwrap();
+        let parsed = Scene::from_bytes(&bytes).unwrap();
+        assert_eq!(parsed.to_bytes().unwrap(), bytes);
+        let pos = ChunkPos::new(-1, 0);
+        let mut chunk = crate::world::chunk::Chunk::from_surface_ready(parsed.surface(pos), 512);
+        parsed.apply_variants(pos, &mut chunk);
+        assert_eq!(chunk.sections().voxel_state(0, [15, 2, 5]), Some(state));
+        let idx = bytes.windows(4).position(|w| w == b"east").unwrap();
+        bytes[idx] = b'X';
+        assert!(Scene::from_bytes(&bytes).is_err());
     }
 
     #[test]

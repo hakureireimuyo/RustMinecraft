@@ -1,12 +1,13 @@
 //! Immutable runtime representation compiled from the Blender model library.
-use super::{Bounds, Part, Shape};
-#[derive(Debug, PartialEq, Eq)]
+use super::{Bounds, MeshNode, Shape};
+use std::sync::Arc;
+#[derive(Clone, Debug, PartialEq)]
 pub enum Geometry {
     Invisible,
     Cube,
     Fluid,
     PlantInstance,
-    Parts(Box<[Part]>),
+    Mesh(Arc<[MeshNode]>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,7 +56,58 @@ impl GlassTint {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placement {
+    /// Columns of the local-to-cell rotation. Cardinal turns use exact axis permutations.
+    pub axes: [[f32; 3]; 3],
+    pub offset: [f32; 3],
+}
+
+impl Default for Placement {
+    fn default() -> Self {
+        Self {
+            axes: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            offset: [0.; 3],
+        }
+    }
+}
+
+impl Placement {
+    pub fn point(self, [x, y, z]: [f32; 3]) -> [f32; 3] {
+        let [a, b, c] = self.axes;
+        std::array::from_fn(|i| a[i] * x + b[i] * y + c[i] * z + self.offset[i])
+    }
+
+    pub(super) fn tilted(shift: [f32; 3], tilt: f32) -> Self {
+        let (s, c) = tilt.sin_cos();
+        let mut pose = Self {
+            axes: [[1., 0., 0.], [0., c, s], [0., -s, c]],
+            offset: [0.; 3],
+        };
+        let center = pose.point([0.5; 3]);
+        pose.offset = std::array::from_fn(|i| 0.5 + shift[i] / 16. - center[i]);
+        pose
+    }
+
+    pub(super) fn facing(self, direction: super::Facing) -> Self {
+        use super::Facing::*;
+        let turn = |[x, y, z]: [f32; 3], width: f32| match direction {
+            North => [x, y, z],
+            East => [width - z, y, x],
+            South => [width - x, y, width - z],
+            West => [z, y, width - x],
+        };
+        Self {
+            axes: self.axes.map(|v| turn(v, 0.)),
+            offset: turn(self.offset, 1.),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct PointLight {
+    pub name: Arc<str>,
+    /// Index into the shared model nodes. The root and fixed cube have no moving node.
+    pub node: Option<u8>,
     /// Position and radii in blocks, relative to the minimum corner.
     pub position: [f32; 3],
     pub linear_rgb: [f32; 3],
@@ -66,8 +118,11 @@ pub struct PointLight {
     pub casts_shadows: bool,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Model {
+    pub placement: Placement,
+    pub powered: bool,
+    pub(super) solid_box: Option<Bounds>,
     pub geometry: Geometry,
     pub collision: Shape,
     pub(super) selection: Option<Shape>,
@@ -80,6 +135,10 @@ pub struct Model {
 }
 
 impl Model {
+    pub fn active_lights(&self) -> &[PointLight] {
+        if self.powered { &self.lights } else { &[] }
+    }
+
     pub fn selection(&self) -> &Shape {
         self.selection.as_ref().unwrap_or(&self.collision)
     }
@@ -91,11 +150,7 @@ impl Model {
         }
         match &self.geometry {
             Geometry::Cube => true,
-            Geometry::Parts(parts) => parts.iter().any(|part| {
-                if !part.triangles.is_empty() {
-                    return false;
-                }
-                let b = part.bounds;
+            Geometry::Mesh(_) => self.solid_box.is_some_and(|b| {
                 let touches = if positive {
                     b.max[axis] == 16
                 } else {

@@ -41,6 +41,7 @@ impl World {
             self.generate_batch(batch.iter().copied(), &mut Vec::new());
             // 预生成只写缓存，不保留整张地图；否则全细节区会常驻几百 MB。
             self.chunks.clear();
+            self.controls = Default::default();
             self.memory_bytes = 0;
             self.full_count = 0;
             self.surface_count = 0;
