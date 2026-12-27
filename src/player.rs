@@ -34,13 +34,12 @@ fn collision_top(world: &World, feet: Vec3, height: f32) -> Option<f32> {
     for y in (lo.y..hi.y).rev() {
         for z in lo.z..hi.z {
             for x in lo.x..hi.x {
-                let shape = &world
+                let shape = world
                     .state_at(x, y, z)
                     .map_or_else(
-                        || block::info(world.block_at(x, y, z)).model,
-                        |state| state.resolve().model,
-                    )
-                    .collision;
+                        || &block::info(world.block_at(x, y, z)).model.collision,
+                        block::StateId::collision,
+                    );
                 match shape {
                     block::Shape::Empty => continue,
                     block::Shape::FullCube => return Some(y as f32 + 1.),
@@ -72,25 +71,17 @@ pub enum Movement {
 }
 
 impl Movement {
-    pub(crate) fn overlaps(
-        &self,
-        world: &World,
-        eye: Vec3,
-        cell: glam::IVec3,
-        shape: &block::Shape,
-    ) -> bool {
+    pub(crate) fn body(&self, world: &World, eye: Vec3) -> mc_simulation::Body {
         let (feet, height) = match self {
             Self::Free => (eye - Vec3::Y * EYE_HEIGHT, STANDING_HEIGHT),
             Self::Glide(_) => (eye - Vec3::Y * HALF_WIDTH, 2. * HALF_WIDTH),
             Self::Walk(w) => (w.feet, w.height(world)),
         };
-        let local = feet - cell.as_vec3();
-        let lo = local - Vec3::new(HALF_WIDTH, 0., HALF_WIDTH);
-        let hi = local + Vec3::new(HALF_WIDTH, height, HALF_WIDTH);
-        shape
-            .boxes()
-            .iter()
-            .any(|b| b.overlaps(lo.to_array(), hi.to_array()))
+        mc_simulation::Body {
+            feet: feet.to_array(),
+            half_width: HALF_WIDTH,
+            height,
+        }
     }
 
     pub fn tap_space(&mut self, camera: &mut Camera, now: Instant) {

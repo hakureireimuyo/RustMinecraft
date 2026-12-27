@@ -1,16 +1,23 @@
 # 游戏模拟内核
 
-**K0 设计决策 · 2026-12-27** · [架构](../architecture.md) · [当前进度](progress.md) · [方块与模型](block-architecture.md) · [活动区与存档](section-persistence.md)
+**K0 设计与 K1 实现 · 2026-12-27** · [架构](../architecture.md) · [当前进度](progress.md) · [方块与模型](block-architecture.md) · [活动区与存档](section-persistence.md)
+
+## 当前可运行的部分
+
+K1 已接入单格交互和随之发生的跨格修改。[内容注册](../../crates/mc-content/src/block.rs)声明每种方块的合法属性和支撑能力。[模拟入口](../../crates/mc-simulation/src/lib.rs)接收一次 `Intent` 和只读查询，返回 `Change` 列表或拒绝原因。状态完全相同时列表为空。[游戏适配器](../../src/world/edit.rs)在同一次独占世界访问中规划并[提交](../../src/world/database/runtime.rs)。创造模式与命令共享这一条路径。
+
+运行 `cargo test --locked -p mc-simulation` 即可在[内存场景](../../crates/mc-simulation/tests/edits.rs)中操作方块。它使用随程序发布的模型交互框，无需材质包、地形生成、数据库或图形设备。`cargo test --locked block_commands_and_inspection` 额外验证游戏临时世界和实际命令。现有昼夜指令仍使用渲染器时钟。多格对象、定时模拟、背包持久化和生物仍是后续设计。
 
 ## 目标与边界
 
 给定相同的内容、已就绪的世界、模拟步序号和有序操作，无窗口测试与游戏应产生相同的世界变化。窗口、视距、帧率、渲染通道和数据库布局都不能决定玩法结果。第一项验证是让创造放置、拆除和管理员编辑共用可独立执行的规则。门、熔炼和生物是后续验收场景。
 
 ```text
-Blender 声明 + 游戏注册 ──> mc-content <── mc-terrain 使用方块身份生成初始地形
-                                ↑
+Blender 声明 + 游戏注册 ──> mc-content ──┬─> 地形生成 ──> 初始体素
+                                        └─> 模拟规则
+
 玩家、命令、AI ──> 操作 + 精确世界查询 ──> mc-simulation ──> 待提交修改
-                         ↑                                  │
+                         ↑                                    │
                     活动区快照 <── 成功后发布 <── 宿主校验并提交 ┘
                                       │
                             网格、光照、动画、界面

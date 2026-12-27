@@ -472,17 +472,18 @@ fn exposed_key(
     opaque: Option<&dyn Fn([i32; 3]) -> bool>,
 ) -> QuadKey {
     let mut key = QuadKey::new(id);
-    if opaque.is_some() || id == block::GLOWSTONE {
+    let switchable = block::info(id).switchable;
+    if opaque.is_some() || switchable {
         let face = &FACES[direction];
         let (au, av) = face.axes;
         let mut p = [0; 3];
         p[face.normal_axis] = plane + face.dir[face.normal_axis].min(0);
         p[au] = u as i32;
         p[av] = v as i32;
-        if id == block::GLOWSTONE && let Some(chunk) = chunk {
+        if switchable && let Some(chunk) = chunk {
             let [x, y, z] = p.map(|n| n as usize);
             key.dark = chunk.sections().voxel_state(y / SECTION_HEIGHT, [x, y % SECTION_HEIGHT, z])
-                .is_some_and(|state| !state.resolve().model.powered);
+                .is_some_and(|state| state.lit() == Some(false));
         }
         let Some(opaque) = opaque else { return key };
         for (i, corner) in face.corners.iter().enumerate() {

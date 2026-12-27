@@ -3,13 +3,7 @@ use super::{
     block::{Bounds, StateId},
 };
 use glam::{IVec3, Vec3};
-
-pub(crate) struct Hit {
-    pub cell: IVec3,
-    pub state: StateId,
-    pub normal: IVec3,
-    pub local_y: f32,
-}
+use mc_simulation::Hit;
 
 const REACH: f32 = 6.;
 
@@ -48,7 +42,7 @@ impl World {
     /// Walk cells in ray order. Never select through an unknown section.
     pub(crate) fn pick(&self, origin: Vec3, direction: Vec3) -> Option<([i32; 3], StateId)> {
         self.target(origin, direction, false)
-            .map(|hit| (hit.cell.to_array(), hit.state))
+            .map(|hit| (hit.cell, hit.state))
     }
 
     pub(crate) fn target(&self, origin: Vec3, direction: Vec3, include_water: bool) -> Option<Hit> {
@@ -93,9 +87,9 @@ impl World {
                     let mut normal = IVec3::ZERO;
                     normal[axis] = n[axis].signum() as i32;
                     return Some(Hit {
-                        cell,
+                        cell: cell.to_array(),
                         state,
-                        normal,
+                        normal: normal.to_array(),
                         local_y: (origin.y - cell.y as f32) + distance * dir.y,
                     });
                 }

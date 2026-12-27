@@ -92,8 +92,12 @@ fn icon(hud: &mut Hud, x: f32, y: f32, size: f32, item: StateId) {
             rect(3. + i as f32 * 2., 13. - h, 1.6, h, shade(1.));
         }
     } else {
-        let top = if id == block::STONE_SLAB { 7. } else { 3. };
-        let light = if id == block::GLOWSTONE && !item.is_lit() {
+        let top = if matches!(item.properties(), block::Properties::Slab { .. }) {
+            7.
+        } else {
+            3.
+        };
+        let light = if item.lit() == Some(false) {
             0.45
         } else {
             1.
@@ -127,7 +131,7 @@ pub fn draw(hud: &mut Hud, screen: (u32, u32), view: View<'_>) {
         .name
         .replace('_', " ")
         .to_ascii_uppercase();
-    if matches!(name.block(), block::TORCH | block::GLOWSTONE) && !name.is_lit() {
+    if name.lit() == Some(false) {
         label.push_str(" OFF");
     }
     let text_w = label.len() as f32 * 8. * scale;

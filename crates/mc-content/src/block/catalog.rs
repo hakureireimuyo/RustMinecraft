@@ -130,9 +130,8 @@ fn light(r: &mut Reader, origins: &Origins) -> Result<PointLight, String> {
     })
 }
 
-// Gameplay and optical behaviour stay with the block registration. No artist geometry lives here.
-fn policy(state: StateId) -> (AlphaMode, Medium, Option<[i32; 3]>) {
-    let (alpha, medium) = match state.block() {
+fn optics(state: StateId) -> (AlphaMode, Medium) {
+    match state.block() {
         AIR | TORCH => (AlphaMode::Opaque, Medium::Clear),
         WATER => (AlphaMode::Blend, Medium::Water),
         SHORT_GRASS | LAVENDER => (AlphaMode::Mask, Medium::Clear),
@@ -143,20 +142,7 @@ fn policy(state: StateId) -> (AlphaMode, Medium, Option<[i32; 3]>) {
         GREEN_STAINED_GLASS => (AlphaMode::Blend, Medium::Glass(GlassTint::Green)),
         BLUE_STAINED_GLASS => (AlphaMode::Blend, Medium::Glass(GlassTint::Blue)),
         _ => (AlphaMode::Opaque, Medium::Solid),
-    };
-    let support = match state.block() {
-        SHORT_GRASS | LAVENDER => Some([0, -1, 0]),
-        TORCH => Some(match state.key().split_once("mount=").unwrap().1 {
-            "north]" => [0, 0, -1],
-            "south]" => [0, 0, 1],
-            "east]" => [1, 0, 0],
-            "west]" => [-1, 0, 0],
-            "floor]" => [0, -1, 0],
-            _ => unreachable!(),
-        }),
-        _ => None,
-    };
-    (alpha, medium, support)
+    }
 }
 
 fn triangle(r: &mut Reader, meshes: &mut MeshLibrary, node: u8) -> Result<(), String> {
@@ -233,8 +219,12 @@ fn record(r: &mut Reader, state: StateId, meshes: &mut MeshLibrary) -> Result<De
     }
     let mut origins = HashMap::from([("", (None, [0.5; 3]))]);
     let mut alternate = Placement::default();
+    let alternate_pose = matches!(
+        state.properties(),
+        Properties::Slab { .. } | Properties::Mounted { .. }
+    );
     let geometry = if np == 0 {
-        if matches!(state.block(), TORCH | STONE_SLAB) || state.facing().is_some() {
+        if alternate_pose || state.facing().is_some() {
             return Err("该方块需要网格 + UV 和放置变换".into());
         }
         origins.insert("body", (None, [0.5; 3]));
@@ -248,7 +238,7 @@ fn record(r: &mut Reader, state: StateId, meshes: &mut MeshLibrary) -> Result<De
         if !shift.iter().all(|v| (-16.0..=16.).contains(v))
             || !tilt.is_finite()
             || tilt.abs() > std::f32::consts::FRAC_PI_2 + 1e-6
-            || (!matches!(state.block(), TORCH | STONE_SLAB) && (shift != [0.; 3] || tilt != 0.))
+            || (!alternate_pose && (shift != [0.; 3] || tilt != 0.))
         {
             return Err("无效或未注册的放置变换".into());
         }
@@ -292,7 +282,7 @@ fn record(r: &mut Reader, state: StateId, meshes: &mut MeshLibrary) -> Result<De
         }
         lights.push(lamp);
     }
-    let (alpha, medium, support_offset) = policy(state);
+    let (alpha, medium) = optics(state);
     Ok(Definition {
         alternate,
         base: Model {
@@ -302,7 +292,6 @@ fn record(r: &mut Reader, state: StateId, meshes: &mut MeshLibrary) -> Result<De
             cells,
             alpha,
             medium,
-            support_offset,
             lights: lights.into(),
             powered: true,
             placement: Placement::default(),
@@ -346,7 +335,7 @@ fn decode(bytes: &[u8]) -> Result<Catalog, String> {
         .map(|state| {
             let id = state.block();
             if state.model_mode() == "procedural" {
-                let (alpha, medium, support_offset) = policy(state);
+                let (alpha, medium) = optics(state);
                 return Ok(Model {
                     geometry: match id {
                         AIR => Geometry::Invisible,
@@ -358,7 +347,6 @@ fn decode(bytes: &[u8]) -> Result<Catalog, String> {
                     selection: is_plant(id).then_some(Shape::FullCube),
                     alpha,
                     medium,
-                    support_offset,
                     lights: Box::default(),
                     powered: true,
                     placement: Placement::default(),

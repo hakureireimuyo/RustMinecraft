@@ -83,7 +83,7 @@ fn biome_heights_and_transitions_are_continuous() {
 
 use super::*;
 use super::island::ISLAND_GAP;
-use crate::block;
+use mc_content::block;
 #[test]
 fn mesa_has_two_cliffs_in_the_shared_ground_profile() {
     let terrain = Terrain::new(TerrainConfig::from_seed(42).with_biome(Some(Biome::Desert)));

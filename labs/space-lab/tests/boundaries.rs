@@ -51,9 +51,14 @@ fn names(dependencies: &[&Value]) -> BTreeSet<String> {
 fn foundation_crates_have_no_upward_or_platform_dependencies() {
     let metadata = metadata();
     assert!(dependencies(&metadata, "mc-nature").is_empty());
+    assert!(dependencies(&metadata, "mc-content").is_empty());
+    assert_eq!(
+        names(&dependencies(&metadata, "mc-simulation")),
+        BTreeSet::from(["mc-content".to_owned()])
+    );
     assert_eq!(
         names(&dependencies(&metadata, "mc-terrain")),
-        BTreeSet::from(["mc-nature".to_owned()])
+        BTreeSet::from(["mc-content".to_owned(), "mc-nature".to_owned()])
     );
 }
 
@@ -98,7 +103,10 @@ fn space_lab_has_no_repository_dependencies_and_the_game_cannot_see_it() {
         if let Some(path) = dependency["path"].as_str() {
             let name = dependency["name"].as_str().expect("dependency name");
             assert!(
-                matches!(name, "mc-nature" | "mc-terrain"),
+                matches!(
+                    name,
+                    "mc-content" | "mc-nature" | "mc-simulation" | "mc-terrain"
+                ),
                 "game acquired an upward path dependency: {name} at {path}"
             );
         }

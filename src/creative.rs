@@ -6,7 +6,8 @@ use crate::{
         block::{self, StateId},
     },
 };
-use glam::{IVec3, Vec3};
+use glam::Vec3;
+use mc_simulation::{Intent, item_for};
 
 pub const SLOTS: usize = 9;
 pub struct Inventory {
@@ -14,31 +15,6 @@ pub struct Inventory {
     pub selected: usize,
     pub slots: [StateId; SLOTS],
     pub catalog: Vec<StateId>,
-}
-
-fn mounted(item: StateId, normal: IVec3) -> Option<StateId> {
-    let mount = match normal {
-        IVec3::Y => "floor",
-        IVec3::X => "west",
-        IVec3::NEG_X => "east",
-        IVec3::Z => "north",
-        IVec3::NEG_Z => "south",
-        _ => return None,
-    };
-    let lit = item.is_lit();
-    StateId::from_key(&format!("torch[lit={lit},mount={mount}]"))
-}
-
-fn item_for(state: StateId) -> StateId {
-    if let Some(item) = state.with_facing(block::Facing::North) {
-        item
-    } else if state.block() == block::TORCH {
-        mounted(state, IVec3::Y).unwrap()
-    } else if state.block() == block::STONE_SLAB {
-        StateId::stone_slab(false)
-    } else {
-        state
-    }
 }
 
 impl Default for Inventory {
@@ -86,7 +62,10 @@ impl Inventory {
             return Ok(false);
         };
         match action {
-            Action::Remove => return world.set_state(hit.cell.to_array(), StateId::AIR),
+            Action::Remove => world.apply_edit(Intent::Remove {
+                cell: hit.cell,
+                expected: hit.state,
+            }),
             Action::Pick => {
                 let item = item_for(hit.state);
                 if let Some(index) = self.slots.iter().position(|&s| s == item) {
@@ -94,65 +73,15 @@ impl Inventory {
                 } else {
                     self.slots[self.selected] = item;
                 }
-                return Ok(true);
+                Ok(true)
             }
-            Action::Place => {}
+            Action::Place => world.apply_edit(Intent::Place {
+                hit,
+                held,
+                look_xz: [dir.x, dir.z],
+                body: player.body(world, eye),
+            }),
         }
-        // Only the horizontal face inside the cell points into the missing half.
-        let slab = held.block() == block::STONE_SLAB;
-        let fill_hit = slab
-            && hit.state.block() == block::STONE_SLAB
-            && ((hit.normal == IVec3::Y && hit.state == StateId::stone_slab(false))
-                || (hit.normal == IVec3::NEG_Y && hit.state == StateId::stone_slab(true)));
-        let replace = block::info(hit.state.block()).replaceable && hit.state != held;
-        let cell = if fill_hit || replace {
-            hit.cell
-        } else {
-            hit.cell + hit.normal
-        };
-        let Some(old) = world.state_at(cell.x, cell.y, cell.z) else {
-            return Ok(false);
-        };
-        let placed = if slab {
-            let upper = if fill_hit {
-                hit.normal == IVec3::Y
-            } else {
-                hit.normal == IVec3::NEG_Y || (hit.normal.y == 0 && hit.local_y >= 0.5)
-            };
-            StateId::stone_slab(upper)
-        } else if let Some(oriented) = held.with_facing(block::Facing::toward(-dir.x, -dir.z)) {
-            oriented
-        } else {
-            held
-        };
-        let mut state = if slab && old.block() == block::STONE_SLAB && old != placed {
-            StateId::default_for(block::STONE).unwrap()
-        } else if block::info(old.block()).replaceable {
-            placed
-        } else {
-            return Ok(false);
-        };
-        let full = |p: IVec3| {
-            world
-                .state_at(p.x, p.y, p.z)
-                .is_some_and(|s| s.resolve().model.supports_attachment())
-        };
-        if held.block() == block::TORCH {
-            let normal = if replace { IVec3::Y } else { hit.normal };
-            let Some(torch) = mounted(held, normal) else {
-                return Ok(false);
-            };
-            state = torch;
-        }
-        if let Some(offset) = state.resolve().model.support_offset
-            && !full(cell + IVec3::from_array(offset))
-        {
-            return Ok(false);
-        }
-        if player.overlaps(world, eye, cell, &state.resolve().model.collision) {
-            return Ok(false);
-        }
-        world.set_state(cell.to_array(), state)
     }
 }
 

@@ -3,10 +3,9 @@
 
 use std::mem::size_of;
 
-use crate::block::{self, BlockId};
 use crate::coords::{GENERATION_PAGE_X, GENERATION_PAGE_Z};
-
-use super::binary::{Reader, Writer};
+use mc_content::binary::{Reader, Writer};
+use mc_content::block::{self, BlockId};
 
 /// 列顶覆盖层材质。覆盖厚度按材质固定，其余仍是 `base` 岩层。
 #[repr(u8)]

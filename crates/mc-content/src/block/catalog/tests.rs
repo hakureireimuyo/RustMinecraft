@@ -54,6 +54,24 @@ fn fixture(custom: BlockId) -> Vec<u8> {
 }
 
 #[test]
+fn a_detailed_stone_keeps_its_support_policy_without_gaining_cube_face_culling() {
+    let state = StateId::from_command("stone").unwrap();
+    let cube = decode(&fixture(GLOWSTONE)).unwrap();
+    let mesh = decode(&fixture(STONE)).unwrap();
+    assert!(cube.models[state.slot()].covers_face(0, true, Bounds::FULL));
+    assert!(!mesh.models[state.slot()].covers_face(0, true, Bounds::FULL));
+    assert!(state.definition().supports_attachment);
+    assert!(state.definition().blocks_sight);
+    assert!(!StateId::stone_slab(false).definition().supports_attachment);
+    assert!(
+        StateId::from_command("glass")
+            .unwrap()
+            .definition()
+            .supports_attachment
+    );
+}
+
+#[test]
 fn full_enclosure_does_not_turn_uv_meshes_into_occluding_cubes() {
     let c = decode(&fixture(GLOWSTONE)).unwrap();
     let at = |key| &c.models[StateId::from_key(key).unwrap().slot()];

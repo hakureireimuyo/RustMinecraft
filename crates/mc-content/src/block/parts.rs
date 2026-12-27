@@ -98,7 +98,7 @@ mod tests {
             assert_eq!(model.collision, Shape::Empty);
             assert_eq!(model.selection().boxes().len(), 2);
             assert_eq!(model.active_lights().len(), usize::from(state.is_lit()));
-            let [x, y, z] = model.support_offset.unwrap();
+            let [x, y, z] = state.support_offset().unwrap();
             let light = &model.lights[0];
             assert_eq!(light.node, Some(0));
             assert_eq!(&*light.name, "flame");

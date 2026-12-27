@@ -129,8 +129,6 @@ pub struct Model {
     pub cells: [u8; 3],
     pub alpha: AlphaMode,
     pub medium: Medium,
-    /// Offset from an attached block to the cell supporting it.
-    pub support_offset: Option<[i32; 3]>,
     pub lights: Box<[PointLight]>,
 }
 
@@ -163,10 +161,6 @@ impl Model {
             }),
             _ => false,
         }
-    }
-
-    pub fn supports_attachment(&self) -> bool {
-        self.geometry == Geometry::Cube
     }
 
     // Masked fragments use the depth-writing terrain pass and its alpha cutoff.

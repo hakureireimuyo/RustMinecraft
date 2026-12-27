@@ -1,0 +1,6 @@
+[package]
+name = "mc-content"
+version = "0.1.0"
+edition = "2024"
+description = "Shared game definitions, stable block states and authored model data"
+publish = false

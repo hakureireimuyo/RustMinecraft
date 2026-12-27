@@ -223,12 +223,28 @@ impl ActiveWorld {
         Ok(counts)
     }
     fn edit(&mut self, edits: &[([i32; 3], BlockId)]) -> Result<()> {
+        use mc_content::block::StateId;
+        use mc_simulation::{Intent, ReadError};
+        // This test host batches edits. Later operations see the preceding plans.
+        let mut staged = std::collections::BTreeMap::new();
+        for &(cell, id) in edits {
+            let state = StateId::default_for(id).ok_or("未知方块")?;
+            let changes = mc_simulation::plan(Intent::Set { cell, state }, |p @ [x, y, z]| {
+                if !self.active(ChunkPos::from_block(x, z)) {
+                    return Err(ReadError::Unavailable);
+                }
+                staged
+                    .get(&p)
+                    .copied()
+                    .or_else(|| self.world.state_at(x, y, z))
+                    .ok_or(ReadError::OutOfBounds)
+            })
+            .map_err(|e| format!("编辑失败 {cell:?} {e:?}"))?;
+            staged.extend(changes.into_iter().map(|c| (c.cell, c.after)));
+        }
         let mut pending = HashMap::new();
-        for &(p, id) in edits {
+        for (p, state) in staged {
             let pos = ChunkPos::from_block(p[0], p[2]);
-            if !self.active(pos) {
-                return Err(format!("区块 {pos:?} 尚未激活").into());
-            }
             let (voxels, columns) = match pending.entry(pos) {
                 std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
                 std::collections::hash_map::Entry::Vacant(entry) => {
@@ -241,7 +257,7 @@ impl ActiveWorld {
                     entry.insert((v, BTreeSet::new()))
                 }
             };
-            if voxels.set(p, id)? {
+            if voxels.set_state(p, state)? {
                 columns.insert((ChunkPos::local_x(p[0]), ChunkPos::local_z(p[2])));
             }
         }

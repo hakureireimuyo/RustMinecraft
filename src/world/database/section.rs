@@ -23,7 +23,7 @@ pub(super) fn encode(cube: &CubeBlocks) -> Result<Option<Vec<u8>>> {
     let mut names = Vec::new();
     for &id in ids {
         if let std::collections::btree_map::Entry::Vacant(entry) = slots.entry(id) {
-            let name = id.resolve().key;
+            let name = id.key();
             entry.insert(names.len());
             names.push(name);
         }

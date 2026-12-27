@@ -291,6 +291,10 @@ F3 面板会同时显示生成页半径与方块半径（如 `DETAIL 16CH/256B  
 
 ## 调试与开发
 
+### 无窗口验证方块交互
+
+`cargo test --locked -p mc-content -p mc-simulation` 可以独立验证状态、模型交互框和放置规则。`cargo test --locked block_commands_and_inspection` 会在临时世界中用 `/setblock` 放置熔炉并用 `/inspect` 读取朝向，全程无需创建图形设备。完整流程见[游戏模拟内核](docs/game/simulation.md)与[验收步骤](docs/game/acceptance.md#游戏模拟内核)。
+
 ### 运行日志
 
 ```bash

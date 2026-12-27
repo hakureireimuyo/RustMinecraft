@@ -5,6 +5,13 @@
 [路线图](../history/refactor/world-render-refactor.md) · [S0 基准](../history/refactor/stages/s0-baseline.md)
 
 
+## 游戏模拟内核
+
+1. 运行 `cargo test --locked -p mc-content -p mc-simulation`，核对[状态键和放置属性](../../crates/mc-content/src/block/state.rs)与[无窗口操作](../../crates/mc-simulation/tests/edits.rs)。改换模型后，几何覆盖可以变化，已注册支撑规则应保持不变。
+2. 运行 `cargo test --locked block_commands_and_inspection`，确认图形设备尚未创建时能在临时世界中放置熔炉并读取朝向。活动区未就绪时命令必须拒绝写入。
+3. 运行 `cargo test --locked support_loss_commits` 和 `cargo test --locked stale_neighbor_cancels`。前者覆盖多区块修改、写入失败和重开，后者模拟某个相邻格的持久状态已经变化。两种失败都不能发布部分结果。
+4. 运行 `cargo test --workspace --locked`，核查游戏行为、工厂和实验室的依赖边界。后续阶段的反例见[内核验收表](simulation.md#实施与验收)。
+
 ## Blender 方块资产
 
 1. 运行 `cargo run --locked -- roster --output <临时目录>/assets/pbr/materials.sqlite` 和 `cargo run --locked -- models`。重复同步保留已有材质和面绑定，模型名单与游戏状态一致。模型库缺失或损坏时命令必须返回非零状态。

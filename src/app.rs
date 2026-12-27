@@ -840,28 +840,23 @@ impl App {
 
     fn run_command(&mut self, command: crate::command::Command) -> String {
         use crate::command::Command;
-        let Some(graphics) = &mut self.graphics else {
-            return "RENDERER NOT READY".into();
-        };
-        let Some(renderer) = graphics.renderer.as_mut() else {
-            return "RENDERER NOT READY".into();
-        };
+        let renderer = self.graphics.as_mut().and_then(|g| g.renderer.as_mut());
         let persist = matches!(
             &command,
             Command::TimeSet(_) | Command::TimeAdd(_) | Command::TimeFreeze(_)
         );
-        let status = match command {
-            Command::Inspect => {
+        let status = match (command, renderer) {
+            (Command::Inspect, _) => {
                 let eye = &self.camera;
                 self.world.pick(eye.position, eye.forward()).map_or_else(
                     || "NO BLOCK IN REACH".into(),
                     |([x, y, z], state)| {
-                        format!("{x} {y} {z} {}", state.resolve().key.to_ascii_uppercase())
+                        format!("{x} {y} {z} {}", state.key().to_ascii_uppercase())
                     },
                 )
             }
-            Command::Help => crate::command::HELP.into(),
-            Command::SetBlock(point, id) => match self.world.set_state(point, id) {
+            (Command::Help, _) => crate::command::HELP.into(),
+            (Command::SetBlock(point, id), _) => match self.world.set_state(point, id) {
                 Ok(true) if self.save_name.is_none() => "BLOCK UPDATED".into(),
                 Ok(true) => "BLOCK SAVED".into(),
                 Ok(false) => "BLOCK UNCHANGED".into(),
@@ -874,19 +869,20 @@ impl App {
                     }
                 }
             },
-            Command::TimeSet(seconds) => {
+            (_, None) => return "RENDERER NOT READY".into(),
+            (Command::TimeSet(seconds), Some(renderer)) => {
                 renderer.set_time(seconds);
                 time_status(renderer)
             }
-            Command::TimeAdd(seconds) => {
+            (Command::TimeAdd(seconds), Some(renderer)) => {
                 renderer.add_time(seconds);
                 time_status(renderer)
             }
-            Command::TimeFreeze(frozen) => {
+            (Command::TimeFreeze(frozen), Some(renderer)) => {
                 renderer.freeze_time(frozen);
                 time_status(renderer)
             }
-            Command::TimeQuery => time_status(renderer),
+            (Command::TimeQuery, Some(renderer)) => time_status(renderer),
         };
         if persist && !self.persist_time() {
             return "SAVE FAILED - RETRY OR CHECK LOG".into();

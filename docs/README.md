@@ -24,7 +24,7 @@
 | 气候怎样决定地貌和植被 | [群系数据流](game/biomes.md) · [候选地貌与水文](game/biome-goals.md) | 群系剖面实现与调参 |
 | 天气如何影响画面，云层怎样调试 | [游戏天空与云层](game/cloud-system.md) | 运行时天空着色路径、参数和固定机位 |
 | 已生成和未生成区块如何共用远景 | [远景 LOD 数据设计](game/lod-storage.md) | 下一版列摘要、混合来源与缓存复用 |
-| 世界身份、进度、缓存和故障恢复如何划分 | [持久化设计提案](game/persistence.md) · [完整区块加载与保存](game/section-persistence.md) | 下一版存储方案，尚未切换 |
+| 世界身份、进度、缓存和故障恢复如何划分 | [持久化设计提案](game/persistence.md) · [完整区块加载与保存](game/section-persistence.md) | SQLite 世界库、区块提交、活动区与待实现的定时模拟 |
 | 方块如何绑定贴图 | [方块身份与材质库](game/materials.md) | SQLite 二进制材质协议、名单同步与资源制作 |
 | 怎样复核背光、大气和曝光 | [增强光影](game/enhanced-lighting.md) | 画面目标与复拍方法 |
 | 现在做到哪、如何验收、以后做什么 | [当前进度](game/progress.md) · [验收协议](game/acceptance.md) · [未来目标](game/future.md) | 现行交付状态、客观门限与远期扩展边界 |

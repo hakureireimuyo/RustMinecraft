@@ -4,12 +4,15 @@ use super::*;
 impl Definition {
     pub(super) fn resolve(&self, state: StateId, meshes: &MeshLibrary) -> Result<Model, String> {
         let mut model = self.base.clone();
-        model.powered = !matches!(state.block(), TORCH | GLOWSTONE) || state.is_lit();
-        model.support_offset = policy(state).2;
-        let pose = match (state.block(), model.support_offset) {
-            (STONE_SLAB, _) if state == StateId::stone_slab(true) => self.alternate,
-            (TORCH, Some([x, 0, z])) => self.alternate.facing(Facing::toward(x as f32, z as f32)),
-            _ => Placement::default().facing(state.facing().unwrap_or(Facing::North)),
+        model.powered = state.lit().unwrap_or(true);
+        let pose = match state.properties() {
+            Properties::Slab { upper: true, .. } => self.alternate,
+            Properties::Mounted {
+                mount: Mount::Wall(side),
+                ..
+            } => self.alternate.facing(side),
+            Properties::Facing(side) => Placement::default().facing(side),
+            _ => Placement::default(),
         };
         model.placement = pose;
         if let Geometry::Mesh(nodes) = &model.geometry {

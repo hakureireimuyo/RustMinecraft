@@ -103,15 +103,9 @@ impl Leaf {
                 .column
                 .iter()
                 .rev()
-                .filter(|s| s.base != block::TORCH)
+                .filter(|s| block::info(s.base).distant_material.is_some())
                 .peekable();
-            let material = |id| {
-                if id == block::STONE_SLAB {
-                    block::STONE
-                } else {
-                    id
-                }
-            };
+            let material = |id| block::info(id).distant_material.unwrap_or(id);
             // Walk down from the roof. Material changes inside a solid are not faces.
             while let Some(top) = spans.next() {
                 let mut bottom = top;

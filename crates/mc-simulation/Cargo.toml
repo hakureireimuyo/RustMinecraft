@@ -1,0 +1,9 @@
+[package]
+name = "mc-simulation"
+version = "0.1.0"
+edition = "2024"
+description = "Deterministic gameplay rules over exact, active world data"
+publish = false
+
+[dependencies]
+mc-content = { path = "../mc-content" }

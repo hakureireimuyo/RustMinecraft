@@ -59,6 +59,14 @@ impl Drop for Runtime {
 }
 
 impl Runtime {
+    pub(in crate::world) fn with_active<T>(
+        &self,
+        f: impl FnOnce(&HashSet<ChunkPos>) -> T,
+    ) -> Result<T> {
+        let region = self.region.lock().map_err(|_| "活动区锁损坏")?;
+        Ok(f(&region.active))
+    }
+
     pub(in crate::world) fn reader(&self) -> ReaderHandle {
         ReaderHandle {
             readers: self.readers.clone(),
@@ -231,56 +239,38 @@ impl World {
         Ok((world, elapsed))
     }
 
-    pub(crate) fn set_block(&mut self, point: [i32; 3], id: block::BlockId) -> Result<bool> {
-        self.set_state(point, block::StateId::default_for(id).ok_or("未知方块")?)
-    }
-
-    pub(crate) fn set_state(&mut self, point: [i32; 3], id: block::StateId) -> Result<bool> {
-        let _timer = crate::runtime_log::EDIT.start();
-        let [x, _, z] = point;
-        let pos = ChunkPos::from_block(x, z);
+    pub(in crate::world) fn commit_changes(
+        &mut self,
+        changes: &[mc_simulation::Change],
+    ) -> Result<()> {
         let db = self.database.as_ref().ok_or("TEMPORARY WORLD")?;
-        let region = db.region.lock().map_err(|_| "活动区锁损坏")?;
-        if !region.active.contains(&pos) || self.chunk(pos).is_none() {
-            return Err("CHUNK NOT ACTIVE".into());
+        let mut edits = std::collections::BTreeMap::new();
+        for change in changes {
+            let [x, _, z] = change.cell;
+            let pos = ChunkPos::from_block(x, z);
+            edits
+                .entry((pos.x, pos.z))
+                .or_insert_with(Vec::new)
+                .push(change);
         }
-        let previous = self.state_at(x, point[1], z).ok_or("体素坐标越界")?;
-        if previous == id {
-            return Ok(false);
-        }
-        let mut edits = HashMap::from([(pos, vec![(point, id)])]);
-        // Vertical attachments share the edited column and are handled by Voxels.
-        if previous.resolve().model.supports_attachment()
-            && !id.resolve().model.supports_attachment()
-        {
-            for [dx, dz] in [[1, 0], [-1, 0], [0, 1], [0, -1]] {
-                let (Some(nx), Some(nz)) = (x.checked_add(dx), z.checked_add(dz)) else {
-                    continue;
-                };
-                let neighbor = ChunkPos::from_block(nx, nz);
-                if region.active.contains(&neighbor)
-                    && let Some(state) = self.state_at(nx, point[1], nz)
-                    && state.resolve().model.support_offset == Some([-dx, 0, -dz])
-                {
-                    edits
-                        .entry(neighbor)
-                        .or_default()
-                        .push(([nx, point[1], nz], block::StateId::AIR));
-                }
-            }
-        }
-        drop(region);
         let mut storage = db.storage.lock().map_err(|_| "世界会话锁损坏")?;
         let session = &mut storage.session;
         let mut batch = Vec::with_capacity(edits.len());
         let mut ready = Vec::with_capacity(edits.len());
-        for (pos, changes) in edits {
+        for ((x, z), changes) in edits {
+            let pos = ChunkPos::new(x, z);
             let old = self.chunk(pos).ok_or("CHUNK NOT ACTIVE")?;
             let mut data = session.load(pos)?.ok_or("活动区块缺失")?;
             let mut columns = std::collections::BTreeSet::new();
-            for (p, state) in changes {
-                data.set_state(p, state)?;
-                columns.insert((ChunkPos::local_x(p[0]), ChunkPos::local_z(p[2])));
+            for change in changes {
+                let [x, _, z] = change.cell;
+                if data.state(change.cell)? != change.before {
+                    return Err(
+                        format!("体素状态与存档不一致，取消本次操作 {:?}", change.cell).into(),
+                    );
+                }
+                data.set_state(change.cell, change.after)?;
+                columns.insert((ChunkPos::local_x(x), ChunkPos::local_z(z)));
             }
             ready.push((pos, data.clone().into_chunk(Some((old, &columns)))?));
             batch.push(data);
@@ -294,8 +284,7 @@ impl World {
             self.install_slot(pos, ChunkSlot::Full(Box::new(chunk)));
             self.edited.push(pos);
         }
-        log::info!(target: "runtime", "block committed point={point:?} state={}", id.resolve().key);
-        Ok(true)
+        Ok(())
     }
 }
 
@@ -464,6 +453,39 @@ mod tests {
         let (mut world, _) = open_world()?;
         advance(&mut world, pos);
         assert_eq!(world.block_at(x, y, z), block::LAVENDER);
+        Ok(())
+    }
+
+    #[test]
+    fn stale_neighbor_cancels_the_whole_edit_before_publication() -> Result<()> {
+        let dir = Temp::new();
+        let center = ChunkPos::new(0, 0);
+        let (mut world, _) = open(&dir.0)?;
+        advance(&mut world, center);
+        let base = [-1, 495, 0];
+        let neighbor = [0, 495, 0];
+        let torch = block::StateId::from_key("torch[lit=true,mount=west]").unwrap();
+        world.set_block(base, block::STONE)?;
+        world.set_state(neighbor, torch)?;
+        world.edited.clear();
+        // Simulate a newer persisted neighbor while the host still sees the attached torch.
+        {
+            let mut storage = world.database.as_ref().unwrap().storage.lock().unwrap();
+            let session = &mut storage.session;
+            let mut data = session.load(center)?.unwrap();
+            data.set(neighbor, block::GLASS)?;
+            session.save_chunks(session.header.progress, &mut [data])?;
+        }
+        let error = world.set_block(base, block::AIR).unwrap_err();
+        assert!(error.to_string().contains("体素状态与存档不一致"));
+        assert!(world.edited.is_empty());
+        assert_eq!(world.block_at(-1, 495, 0), block::STONE);
+        assert_eq!(world.state_at(0, 495, 0), Some(torch));
+        drop(world);
+        let (mut reopened, _) = open(&dir.0)?;
+        advance(&mut reopened, center);
+        assert_eq!(reopened.block_at(-1, 495, 0), block::STONE);
+        assert_eq!(reopened.block_at(0, 495, 0), block::GLASS);
         Ok(())
     }
 

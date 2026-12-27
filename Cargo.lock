@@ -2407,6 +2407,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "mc-content"
+version = "0.1.0"
+
+[[package]]
 name = "mc-factory"
 version = "0.1.0"
 dependencies = [
@@ -2426,9 +2430,17 @@ name = "mc-nature"
 version = "0.1.0"
 
 [[package]]
+name = "mc-simulation"
+version = "0.1.0"
+dependencies = [
+ "mc-content",
+]
+
+[[package]]
 name = "mc-terrain"
 version = "0.1.0"
 dependencies = [
+ "mc-content",
  "mc-nature",
 ]
 
@@ -2486,7 +2498,9 @@ dependencies = [
  "glam",
  "image",
  "log",
+ "mc-content",
  "mc-nature",
+ "mc-simulation",
  "mc-terrain",
  "pollster",
  "rayon",

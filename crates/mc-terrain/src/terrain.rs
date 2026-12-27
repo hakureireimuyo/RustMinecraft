@@ -4,7 +4,6 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use crate::block::{self, BlockId};
 use crate::coords::{ChunkPos, GENERATION_PAGE_X, GENERATION_PAGE_Z};
 use crate::noise::Perlin;
 use crate::surface::{SolidSpan, Surface, SurfaceChunk};
@@ -12,6 +11,7 @@ use crate::units::DEFAULT_WORLD_HEIGHT;
 pub use biomes::Habitat;
 pub use climate::Biome;
 pub use features::CavePolicy;
+use mc_content::block::{self, BlockId};
 use volume::Volume;
 
 mod biomes;

@@ -10,6 +10,38 @@ impl Drop for TestWorld {
 }
 
 #[test]
+fn block_commands_and_inspection_work_before_graphics_initialization() {
+    let mut app = App::new(Launch {
+        entry: Entry::World,
+        map: MapKind::Superflat,
+        height: 512,
+        ..Launch::default()
+    });
+    assert!(app.graphics.is_none());
+    let set = crate::command::parse("/setblock 0 7 0 furnace[facing=east]").unwrap();
+    assert_eq!(app.run_command(set), "CHUNK NOT ACTIVE");
+    app.world.stream(
+        ChunkPos::new(0, 0),
+        0,
+        0,
+        16,
+        16,
+        Instant::now() + Duration::from_secs(10),
+    );
+    assert_eq!(app.run_command(set), "BLOCK UPDATED");
+    assert_eq!(app.run_command(set), "BLOCK UNCHANGED");
+    app.camera = Camera::new(glam::Vec3::new(0.5, 7.5, 3.5), 0., 0.);
+    assert_eq!(
+        app.run_command(crate::command::Command::Inspect),
+        "0 7 0 FURNACE[FACING=EAST]"
+    );
+    assert_eq!(
+        app.run_command(crate::command::Command::TimeQuery),
+        "RENDERER NOT READY"
+    );
+}
+
+#[test]
 #[ignore = "requires a headless graphics adapter, builds the default spawn region"]
 fn saved_play_spawn_edit_move_reopen() -> Result<(), Box<dyn std::error::Error>> {
     let log = diag::init(true).ok_or("无法启动运行日志")?;

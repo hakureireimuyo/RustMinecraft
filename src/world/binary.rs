@@ -1,3 +1,3 @@
-//! 兼容门面：游戏格式仍统一通过共享的二进制读写原语落盘。
+//! 游戏存档与内容资产共用同一组有界二进制读写原语。
 
-pub(crate) use mc_terrain::binary::*;
+pub(crate) use mc_content::binary::*;

@@ -108,7 +108,7 @@ fn creative_water_and_slab_selection() {
     assert_eq!(world.block_at(-5, 6, 3), block::STONE_SLAB);
     assert_eq!(
         world.target(eye, Vec3::NEG_Y, false).unwrap().normal,
-        IVec3::Y
+        [0, 1, 0]
     );
 }
 

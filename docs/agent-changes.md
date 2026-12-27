@@ -6,6 +6,13 @@
 
 ## 2026-12-27
 
+### 提取共享内容与无窗口模拟规则，统一方块操作和跨区块提交
+
+- [K1 实现](game/simulation.md#当前可运行的部分)将模型、类型化状态与共享二进制读写从地形库移到 `mc-content`。挂法、半砖高度、开关和朝向由合法属性组合产生。支撑与视线属性独立登记，沿用原有方块的支撑能力。没有更改存档或 Blender 资产格式。
+- `mc-simulation` 只依赖内容库。创造交互和管理员指令共用规则，统一计算上下和水平附着物变化。宿主按区块核对修改前的状态，一次提交后发布。旧命中、未就绪目标、存档冲突和写入失败均有反例。`/setblock` 和 `/inspect` 可以在创建图形设备前运行。昼夜指令仍使用渲染器，未加入多格对象或定时模拟。
+- `cargo test --locked` 通过 358 项。`cargo test --workspace --locked` 通过 440 项，默认忽略 41 项。另用软件 Vulkan 运行 `local_lights` 和 `transmission`，含默认忽略项共 10 项通过。两个新库的 `cargo fmt --check` 与 Clippy 全目标检查通过，未启动交互窗口。
+- 实际运行 `minecraft models` 和 `minecraft roster`。对照改动前的程序，51 行模型状态和 35 行材质名单逐项一致。`python3 tools/check_docs.py`、`git diff --check` 通过。
+
 ### 明确游戏模拟内核的世界数据归属与分阶段验收
 
 - [K0 设计](game/simulation.md)确定内容、模拟、宿主和表现的职责，说明世界修改、活动区、失败回滚和时间推进的约束。门、熔炼与生物分别作为 K2 至 K4 的验收场景。

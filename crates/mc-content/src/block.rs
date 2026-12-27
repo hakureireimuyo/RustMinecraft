@@ -15,7 +15,7 @@ pub use parts::{Bounds, MeshNode, Shape};
 mod model;
 pub use model::{AlphaMode, Geometry, GlassTint, Medium, Model, Placement, PointLight};
 mod state;
-pub use state::{BlockState, Facing, StateId};
+pub use state::{BlockState, Facing, Mount, Properties, StateId};
 
 pub type BlockId = u16;
 
@@ -70,36 +70,73 @@ pub struct BlockInfo {
     /// sRGB base color for missing textures and map previews.
     pub color: [u8; 3],
     pub name: &'static str,
-    /// 普通放置能否直接覆盖此格。管理员命令直接写入体素。
-    pub replaceable: bool,
     pub model: &'static Model,
     /// 邻居是它时，当前面是否被完全遮挡
     pub is_opaque: bool,
     /// 是否能阻断从相机到目标点的视线。
     pub blocks_sight: bool,
+    /// Coarse height layers can omit a fixture or use another block's surface.
+    pub distant_material: Option<BlockId>,
+    pub switchable: bool,
 }
 
 pub struct Definition {
     pub name: &'static str,
     pub color: [u8; 3],
+    pub replaceable: bool,
+    pub supports_attachment: bool,
+    pub blocks_sight: bool,
+    states: &'static [Properties],
 }
 
 const fn definition(name: &'static str, color: [u8; 3]) -> Definition {
-    Definition { name, color }
+    Definition {
+        name,
+        color,
+        replaceable: false,
+        supports_attachment: true,
+        blocks_sight: true,
+        states: &[Properties::Plain],
+    }
+}
+
+impl Definition {
+    const fn states(mut self, states: &'static [Properties]) -> Self {
+        self.states = states;
+        self
+    }
+
+    const fn replaceable(mut self) -> Self {
+        self.replaceable = true;
+        self
+    }
+
+    const fn no_support(mut self) -> Self {
+        self.supports_attachment = false;
+        self
+    }
+
+    const fn see_through(mut self) -> Self {
+        self.blocks_sight = false;
+        self
+    }
 }
 
 pub static INFO: [Definition; 38] = [
-    definition("air", [128, 128, 128]),
+    definition("air", [128, 128, 128])
+        .replaceable()
+        .no_support()
+        .see_through(),
     definition("stone", [124, 124, 126]),
     definition("dirt", [111, 82, 60]),
     definition("grass", [70, 115, 55]),
     definition("jungle_log", [121, 87, 54]),
-    definition("oak_leaves", [46, 106, 38]),
-    definition("glowstone", [228, 191, 118]),
+    definition("oak_leaves", [46, 106, 38]).see_through(),
+    definition("glowstone", [228, 191, 118]).states(&state::SWITCH),
     definition("sand", [181, 160, 124]),
     definition("basalt", [66, 66, 71]),
     definition("snow", [221, 223, 230]),
-    definition("ice", [149, 188, 206]),
+    definition("ice", [149, 188, 206]).see_through(),
     definition("dry_grass", [162, 152, 93]),
     definition("limestone", [196, 193, 170]),
     definition("sandstone", [198, 158, 104]),
@@ -112,21 +149,41 @@ pub static INFO: [Definition; 38] = [
     definition("moss", [86, 115, 53]),
     definition("ash", [130, 120, 115]),
     definition("granite", [137, 109, 104]),
-    definition("water", [36, 135, 178]),
+    definition("water", [36, 135, 178])
+        .replaceable()
+        .no_support()
+        .see_through(),
     definition("sandy_soil", [168, 136, 85]),
     definition("prairie_grass", [128, 148, 70]),
     definition("weathered_limestone", [159, 148, 124]),
     definition("obsidian", [39, 30, 56]),
     definition("solid_magma", [171, 61, 26]),
-    definition("glass", [200, 224, 232]),
-    definition("short_grass", [90, 142, 59]),
-    definition("lavender", [133, 86, 210]),
-    definition("stone_slab", [124, 124, 126]),
-    definition("torch", [228, 161, 76]),
-    definition("red_stained_glass", [225, 64, 50]),
-    definition("green_stained_glass", [65, 211, 95]),
-    definition("blue_stained_glass", [55, 130, 241]),
-    definition("furnace", [131, 116, 97]),
+    definition("glass", [200, 224, 232]).see_through(),
+    definition("short_grass", [90, 142, 59])
+        .states(&[Properties::Grounded])
+        .replaceable()
+        .no_support()
+        .see_through(),
+    definition("lavender", [133, 86, 210])
+        .states(&[Properties::Grounded])
+        .replaceable()
+        .no_support()
+        .see_through(),
+    definition("stone_slab", [124, 124, 126])
+        .states(&state::slab(STONE))
+        .no_support()
+        .see_through(),
+    definition("torch", [228, 161, 76])
+        .states(&state::MOUNTED)
+        .no_support()
+        .see_through(),
+    definition("red_stained_glass", [225, 64, 50]).see_through(),
+    definition("green_stained_glass", [65, 211, 95]).see_through(),
+    definition("blue_stained_glass", [55, 130, 241]).see_through(),
+    definition("furnace", [131, 116, 97])
+        .states(&state::HORIZONTAL)
+        .no_support()
+        .see_through(),
 ];
 
 /// 查表。未知 ID 一律按石头处理，避免越界 panic。
@@ -135,15 +192,21 @@ pub fn info(id: BlockId) -> &'static BlockInfo {
     let table = TABLE.get_or_init(|| {
         std::array::from_fn(|i| {
             let id = i as BlockId;
-            let model = StateId::default_for(id).unwrap().resolve().model;
+            let default = StateId::default_for(id).unwrap();
+            let model = catalog::model(default);
             let opaque = model.geometry == Geometry::Cube && model.alpha == AlphaMode::Opaque;
             BlockInfo {
                 name: INFO[i].name,
                 color: INFO[i].color,
-                replaceable: matches!(id, AIR | WATER) || is_plant(id),
                 model,
                 is_opaque: opaque,
-                blocks_sight: opaque,
+                blocks_sight: INFO[i].blocks_sight,
+                distant_material: match id {
+                    TORCH => None,
+                    STONE_SLAB => Some(STONE),
+                    _ => Some(id),
+                },
+                switchable: default.lit().is_some(),
             }
         })
     });
@@ -202,7 +265,12 @@ mod tests {
                 "{}",
                 b.name
             );
-            assert_eq!(b.replaceable, passable && id != TORCH, "{}", b.name);
+            assert_eq!(
+                INFO[id as usize].replaceable,
+                passable && id != TORCH,
+                "{}",
+                b.name
+            );
             assert_eq!(
                 accepts_opacity(id),
                 is_glass(id) || matches!(id, ICE | OAK_LEAVES)
@@ -216,6 +284,6 @@ mod tests {
         assert_eq!(info(GLASS).model.alpha, AlphaMode::Blend);
         assert_eq!(info(WATER).model.geometry, Geometry::Fluid);
         assert_eq!(info(AIR).model.geometry, Geometry::Invisible);
-        assert!(info(u16::MAX).model.collision == Shape::FullCube && !info(u16::MAX).replaceable);
+        assert!(info(u16::MAX).model.collision == Shape::FullCube);
     }
 }
