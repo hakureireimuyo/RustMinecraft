@@ -3,11 +3,13 @@ use crate::{
     render::hud::Hud,
     world::block::{self, StateId},
 };
+pub mod furnace;
 
 #[derive(Clone, Copy)]
 pub struct View<'a> {
     pub inventory: &'a Inventory,
     pub cursor: Option<(f64, f64)>,
+    pub furnace: Option<(mc_simulation::Bag, mc_simulation::Furnace)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -30,7 +32,7 @@ impl Layout {
             .min(64.)
             .max(1.);
         let grid = h * 0.5 - (rows + 1.) * size * 0.5;
-        let bar = if inv.open {
+        let bar = if inv.open() {
             grid + (rows + 0.75) * size
         } else {
             h - 1.2 * size
@@ -97,11 +99,7 @@ fn icon(hud: &mut Hud, x: f32, y: f32, size: f32, item: StateId) {
         } else {
             3.
         };
-        let light = if item.lit() == Some(false) {
-            0.45
-        } else {
-            1.
-        };
+        let light = if item.lit() == Some(false) { 0.45 } else { 1. };
         rect(3., top, 10., 13. - top, shade(light * 0.78));
         rect(3., top, 10., 2., shade(light));
         rect(11., top + 2., 2., 11. - top, shade(light * 0.55));
@@ -113,6 +111,10 @@ fn icon(hud: &mut Hud, x: f32, y: f32, size: f32, item: StateId) {
 }
 
 pub fn draw(hud: &mut Hud, screen: (u32, u32), view: View<'_>) {
+    if let Some((bag, machine)) = view.furnace {
+        furnace::draw(hud, screen, view.cursor, bag, machine);
+        return;
+    }
     let inv = view.inventory;
     let layout = Layout::new(screen, inv);
     let s = layout.size;
@@ -120,7 +122,7 @@ pub fn draw(hud: &mut Hud, screen: (u32, u32), view: View<'_>) {
     let scale = s / 32.;
     let hover = view
         .cursor
-        .filter(|_| inv.open)
+        .filter(|_| inv.open())
         .and_then(|p| layout.hit(inv, p));
     let name = match hover {
         Some(Slot::Item(i)) => inv.catalog[i],
@@ -135,7 +137,7 @@ pub fn draw(hud: &mut Hud, screen: (u32, u32), view: View<'_>) {
         label.push_str(" OFF");
     }
     let text_w = label.len() as f32 * 8. * scale;
-    if inv.open {
+    if inv.open() {
         hud.rect(0., 0., w, h, [0., 0., 0., 0.48]);
         hud.rect(
             layout.x - 0.25 * s,
@@ -173,7 +175,7 @@ pub fn draw(hud: &mut Hud, screen: (u32, u32), view: View<'_>) {
     );
     for slot in (0..SLOTS)
         .map(Slot::Bar)
-        .chain((0..if inv.open { inv.catalog.len() } else { 0 }).map(Slot::Item))
+        .chain((0..if inv.open() { inv.catalog.len() } else { 0 }).map(Slot::Item))
     {
         let (x, y) = layout.pos(slot);
         let selected = slot == Slot::Bar(inv.selected);
@@ -207,7 +209,7 @@ pub fn draw(hud: &mut Hud, screen: (u32, u32), view: View<'_>) {
 #[test]
 fn grid_and_click_share_coordinates() {
     let mut inv = Inventory {
-        open: true,
+        panel: crate::creative::Panel::Creative,
         ..Default::default()
     };
     for screen in [(320, 240), (1280, 720), (800, 1200)] {

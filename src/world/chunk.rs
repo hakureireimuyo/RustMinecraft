@@ -421,6 +421,7 @@ impl SectionColumn {
 pub struct Chunk {
     surface: std::sync::Arc<SurfaceChunk>,
     sections: SectionColumn,
+    pub(super) entities: std::collections::BTreeMap<mc_simulation::Cell, mc_simulation::Furnace>,
 }
 
 impl Chunk {
@@ -428,6 +429,7 @@ impl Chunk {
         Self {
             surface: surface.into(),
             sections,
+            entities: Default::default(),
         }
     }
 
@@ -462,6 +464,7 @@ impl Chunk {
         Self {
             surface: surface.into(),
             sections,
+            entities: Default::default(),
         }
     }
 

@@ -64,8 +64,14 @@ impl LocalLights {
         if self.controls != world.controls {
             let pages: std::collections::BTreeSet<_> = [&self.controls, &world.controls]
                 .into_iter()
-                .flat_map(|c| c.nodes.keys().chain(c.lights.keys()))
-                .map(|(p, _, _)| (p[0].div_euclid(SIDE), p[2].div_euclid(SIDE)))
+                .flat_map(|c| {
+                    c.nodes
+                        .keys()
+                        .chain(c.lights.keys())
+                        .map(|key| &key.0)
+                        .chain(c.powered.keys())
+                })
+                .map(|p| (p[0].div_euclid(SIDE), p[2].div_euclid(SIDE)))
                 .collect();
             for (x, z) in pages {
                 if (x - center.x).abs() <= RADIUS && (z - center.z).abs() <= RADIUS {

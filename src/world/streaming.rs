@@ -744,6 +744,13 @@ impl World {
                 .iter()
                 .filter_map(|(&p, d)| (d.target == GenerationTarget::Full).then_some(p))
                 .collect();
+            self.simulation.update_region(center, &active, &self.pinned);
+            if db.retiring_timers(&self.simulation.active)
+                && let Some(writer) = &self.stream.writer
+                && let Err(error) = writer.save_timers()
+            {
+                self.storage_error = Some(error);
+            }
             let (departed, arrived) =
                 db.update_active(active, (center, detail, load, self.terrain.is_flat()));
             for (p, changed) in departed {
@@ -1321,6 +1328,9 @@ impl World {
 
     fn discard_slot(&mut self, pos: ChunkPos) -> bool {
         if let Some(old) = self.chunks.remove(&pos) {
+            if let ChunkSlot::Full(chunk) = &old {
+                self.simulation.detach(&mut self.controls, chunk);
+            }
             self.memory_bytes = self.memory_bytes.saturating_sub(old.byte_size());
             match old.kind() {
                 ChunkKind::Full => self.full_count = self.full_count.saturating_sub(1),
@@ -1465,6 +1475,7 @@ impl World {
         }
         if let (Some(db), ChunkSlot::Full(chunk)) = (&self.database, &slot) {
             db.share(pos, chunk);
+            self.simulation.attach(&mut self.controls, chunk);
         }
         self.chunks.insert(pos, slot);
         if self.stream.published.len() == 1024 {
@@ -1629,6 +1640,9 @@ impl World {
                 .expect("卸载半径平方溢出");
             let keep = self.pinned.contains(pos) || d2_blocks <= r2;
             if !keep {
+                if let ChunkSlot::Full(chunk) = slot {
+                    self.simulation.detach(&mut self.controls, chunk);
+                }
                 match slot.kind() {
                     ChunkKind::Full => removed_full += 1,
                     ChunkKind::Surface => removed_surface += 1,

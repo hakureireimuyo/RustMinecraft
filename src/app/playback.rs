@@ -54,6 +54,80 @@ fn block_commands_and_inspection_work_before_graphics_initialization() {
 }
 
 #[test]
+fn furnace_panel_and_fixed_steps_replay_identically_without_a_renderer() {
+    use crate::{command::parse, creative::Panel};
+    use mc_simulation::{Item, Slot, Stack};
+    let cell = [0, 7, 0];
+    let mut expected = None;
+    for fps in [1, 30, 144] {
+        let mut app = App::new(Launch {
+            entry: Entry::World,
+            map: MapKind::Superflat,
+            height: 512,
+            ..Default::default()
+        });
+        app.world.stream(
+            ChunkPos::new(0, 0),
+            0,
+            0,
+            16,
+            16,
+            Instant::now() + Duration::from_secs(10),
+        );
+        assert_eq!(
+            app.run_command(parse("/setblock 0 7 0 furnace").unwrap()),
+            "BLOCK UPDATED"
+        );
+        assert_eq!(app.run_command(parse("/give sand 2").unwrap()), "1 SAND X2");
+        assert_eq!(
+            app.run_command(parse("/give jungle_log 1").unwrap()),
+            "1 SAND X2   2 JUNGLE_LOG X1"
+        );
+        app.camera = Camera::new(glam::Vec3::new(0.5, 7.5, 3.5), 0., 0.);
+        app.loading = None;
+        app.build_click(MouseButton::Right);
+        assert_eq!(app.inventory.panel, Panel::Furnace(cell));
+        app.furnace_click(cell, (600, 390), (60., 255.), true);
+        app.furnace_click(cell, (600, 390), (120., 255.), false);
+        assert_eq!(app.world.bag(), Default::default());
+        app.menu_open = true;
+        app.update_machines(Duration::from_secs(30));
+        app.menu_open = false;
+        app.free.toggle(&app.camera);
+        app.update_machines(Duration::from_secs(30));
+        app.free.toggle(&app.camera);
+        assert_eq!(app.world.furnace(cell).unwrap().burn(), 0);
+        let mut last = Duration::ZERO;
+        for frame in 1..=fps * 7 {
+            let t = Duration::from_nanos(frame * 1_000_000_000 / fps);
+            app.update_machines(t - last);
+            last = t;
+        }
+        let f = app.world.furnace(cell).unwrap();
+        assert_eq!(f.burn(), 60);
+        assert_eq!(f.cook(), 40);
+        assert_eq!(
+            f.stack(Slot::Output),
+            Some(Stack::new(Item::Glass, 1).unwrap())
+        );
+        app.furnace_click(cell, (600, 390), (540., 129.), true);
+        let snapshot = (app.world.bag(), app.world.furnace(cell).unwrap());
+        assert_eq!(*expected.get_or_insert(snapshot), snapshot);
+        assert!(app.build_key(PhysicalKey::Code(KeyCode::Escape)));
+        assert_eq!(app.inventory.panel, Panel::Closed);
+        assert_eq!(app.run_command(parse("/bag").unwrap()), "1 GLASS X1");
+        assert_eq!(
+            app.run_command(parse("/discard 1 2").unwrap()),
+            "NOT ENOUGH ITEMS"
+        );
+        assert!(
+            app.run_command(parse("/discard 1 1").unwrap())
+                .starts_with("BAG EMPTY")
+        );
+    }
+}
+
+#[test]
 #[ignore = "requires a headless graphics adapter, builds the default spawn region"]
 fn saved_play_spawn_edit_move_reopen() -> Result<(), Box<dyn std::error::Error>> {
     let log = diag::init(true).ok_or("无法启动运行日志")?;
@@ -168,7 +242,11 @@ fn saved_play_spawn_edit_move_reopen() -> Result<(), Box<dyn std::error::Error>>
         };
         for open in [true, false] {
             let inventory = crate::creative::Inventory {
-                open,
+                panel: if open {
+                    crate::creative::Panel::Creative
+                } else {
+                    crate::creative::Panel::Closed
+                },
                 ..Default::default()
             };
             renderer.render(
@@ -178,6 +256,7 @@ fn saved_play_spawn_edit_move_reopen() -> Result<(), Box<dyn std::error::Error>>
                     inventory: Some(crate::ui::inventory::View {
                         inventory: &inventory,
                         cursor: None,
+                        furnace: None,
                     }),
                     ..Default::default()
                 },

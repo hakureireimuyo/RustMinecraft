@@ -4,12 +4,19 @@
 
 use crate::render::{DAY_CYCLE_SECONDS, time_at_elevation};
 
-pub const HELP: &str = "/TIME SET <DAY|NOON|SUNSET|NIGHT|MIDNIGHT|SUNRISE|SECONDS>\n/TIME ADD <SECONDS>\n/TIME FREEZE [ON|OFF]\n/TIME QUERY\n/SETBLOCK X Y Z BLOCK\n/SETBLOCK 0 100 0 FURNACE[FACING=EAST]\n/INSPECT";
+pub const HELP: &str = "/TIME SET DAY|NOON|SUNSET|NIGHT|MIDNIGHT|SUNRISE|SECONDS
+/TIME ADD SECONDS  /TIME FREEZE ON|OFF  /TIME QUERY
+/INSPECT  /SETBLOCK 0 100 0 FURNACE[FACING=EAST]
+/GIVE SAND 2  /GIVE JUNGLE_LOG 1  /BAG  /DISCARD SLOT COUNT
+RIGHT CLICK FURNACE   LEFT MOVE ONE   RIGHT MOVE STACK";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Command {
     Help,
     Inspect,
+    Bag,
+    Give(mc_simulation::Stack),
+    Discard { index: usize, count: u8 },
     SetBlock([i32; 3], crate::world::block::StateId),
     TimeSet(f32),
     TimeAdd(f32),
@@ -25,6 +32,32 @@ pub fn parse(input: &str) -> Result<Command, String> {
     };
     match name.to_ascii_lowercase().as_str() {
         "inspect" if parts.len() == 1 => Ok(Command::Inspect),
+        "bag" if parts.len() == 1 => Ok(Command::Bag),
+        "give" => {
+            let [_, item, count] = parts.as_slice() else {
+                return Err("USAGE: /GIVE SAND 2 OR /GIVE JUNGLE_LOG 1".into());
+            };
+            let item = mc_simulation::Item::from_name(&item.to_ascii_lowercase())
+                .ok_or("USE SAND, JUNGLE_LOG OR GLASS")?;
+            Ok(Command::Give(mc_simulation::Stack::new(
+                item,
+                quantity(count)?,
+            )?))
+        }
+        "discard" => {
+            let [_, slot, count] = parts.as_slice() else {
+                return Err("USAGE: /DISCARD SLOT COUNT".into());
+            };
+            let slot = slot
+                .parse::<usize>()
+                .ok()
+                .filter(|s| (1..=9).contains(s))
+                .ok_or("BAG SLOT MUST BE 1 TO 9")?;
+            Ok(Command::Discard {
+                index: slot - 1,
+                count: quantity(count)?,
+            })
+        }
         "help" => Ok(Command::Help),
         "time" => parse_time(&parts[1..]),
         "setblock" => {
@@ -38,6 +71,13 @@ pub fn parse(input: &str) -> Result<Command, String> {
         }
         other => Err(format!("UNKNOWN COMMAND: {}", other.to_ascii_uppercase())),
     }
+}
+
+fn quantity(text: &str) -> Result<u8, String> {
+    text.parse()
+        .ok()
+        .filter(|n| (1..=mc_simulation::Item::LIMIT).contains(n))
+        .ok_or_else(|| "COUNT MUST BE 1 TO 64".into())
 }
 
 fn parse_time(args: &[&str]) -> Result<Command, String> {
@@ -66,7 +106,10 @@ fn parse_time(args: &[&str]) -> Result<Command, String> {
             Ok(Command::TimeFreeze(frozen))
         }
         "query" => Ok(Command::TimeQuery),
-        other => Err(format!("UNKNOWN TIME SUBCOMMAND: {}", other.to_ascii_uppercase())),
+        other => Err(format!(
+            "UNKNOWN TIME SUBCOMMAND: {}",
+            other.to_ascii_uppercase()
+        )),
     }
 }
 
@@ -87,7 +130,9 @@ pub fn time_value(text: &str) -> Result<f32, String> {
         })?,
     };
     if !seconds.is_finite() || !(0.0..DAY_CYCLE_SECONDS).contains(&seconds) {
-        return Err(format!("TIME MUST BE 0..{DAY_CYCLE_SECONDS:.0} SECONDS: {text}"));
+        return Err(format!(
+            "TIME MUST BE 0..{DAY_CYCLE_SECONDS:.0} SECONDS: {text}"
+        ));
     }
     Ok(seconds)
 }
@@ -95,6 +140,34 @@ pub fn time_value(text: &str) -> Result<f32, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finite_items_use_bounded_counts_and_one_based_slots() {
+        assert_eq!(parse("/bag"), Ok(Command::Bag));
+        assert_eq!(
+            parse("/GIVE JUNGLE_LOG 64"),
+            Ok(Command::Give(
+                mc_simulation::Stack::new(mc_simulation::Item::JungleLog, 64).unwrap()
+            ))
+        );
+        assert_eq!(
+            parse("/discard 9 2"),
+            Ok(Command::Discard { index: 8, count: 2 })
+        );
+        for bad in [
+            "/give sand 0",
+            "/give sand 65",
+            "/give air 1",
+            "/give sand 1 extra",
+            "/give sand",
+            "/bag more",
+            "/discard 0 1",
+            "/discard 10 1",
+            "/discard 1 0",
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn parses_absolute_block_edit() {

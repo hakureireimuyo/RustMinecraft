@@ -2,7 +2,7 @@
 use crate::world::{
     World,
     block::{Placement, StateId},
-    model_controls::MAX_TARGETS,
+    model_controls::{Controls, MAX_TARGETS},
 };
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Quat, Vec3};
@@ -28,6 +28,7 @@ impl Pose {
 pub(super) struct ModelPoses {
     pub buffer: wgpu::Buffer,
     data: Vec<Pose>,
+    controls: Controls,
     dirty: bool,
 }
 
@@ -49,20 +50,35 @@ impl ModelPoses {
         Self {
             buffer,
             data,
+            controls: Controls::default(),
             dirty: true,
         }
     }
 
     pub fn refresh(&mut self, world: &World) -> bool {
-        let nodes = &world.controls.nodes;
+        if self.controls.nodes == world.controls.nodes
+            && self.controls.powered == world.controls.powered
+        {
+            return false;
+        }
+        self.controls.nodes.clone_from(&world.controls.nodes);
+        self.controls.powered.clone_from(&world.controls.powered);
+        let nodes = self.controls.poses();
         let mut changed = self.data.len() != Self::BASE + nodes.len();
         self.data.resize(Self::BASE + nodes.len(), Pose::zeroed());
         self.data[0].key[1] = nodes.len() as i32;
         for (slot, (&([x, y, z], state, node), pose)) in
-            self.data[Self::BASE..].iter_mut().zip(nodes)
+            self.data[Self::BASE..].iter_mut().zip(&nodes)
         {
             let target = (state.slot() << 8) as i32 | i32::from(node);
-            let next = Pose::new([x, y, z, target], pose.transform, pose.emission);
+            let gain = pose.emission.unwrap_or_else(|| {
+                if self.controls.is_powered([x, y, z], state) {
+                    1.
+                } else {
+                    0.
+                }
+            });
+            let next = Pose::new([x, y, z, target], pose.transform, gain);
             changed |= *slot != next;
             *slot = next;
         }

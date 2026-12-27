@@ -14,6 +14,14 @@
 5. 运行 `cargo test --locked rejects_orphans`，核对只有根或只有成员的存档即使段校验和正确也会拒绝。运行 `cargo test --locked world::scene` 检查固定场景对占格、世界高度和状态键的限制。
 6. 运行 `cargo test --workspace --locked`，核查游戏行为、工厂和实验室的依赖边界。后续阶段的反例见[内核验收表](simulation.md#实施与验收)。
 
+### 熔炉、背包与恢复
+
+1. 运行 `cargo test --locked -p mc-simulation --test furnace` 和 `cargo test --locked furnace_panel_and_fixed_steps`。比较相同操作在每秒 1、30、144 帧下的槽位、余火与加工步数，另测长帧、输出满、原料取空和背包容量。
+2. 运行 `cargo test --locked gameplay` 和 `cargo test --locked database::containers`。检查离开计时区后仍驻留、卸载、折返和重开四种情况。跨区块两台炉子同时出料时令第二条更新失败，两台都应停在第 99 步。恢复写入后再推进一步，两台各有一块玻璃。错根、损坏记录和非法计时都应拒绝加载或恢复。
+3. 用未占用的名字执行 `minecraft new kiln --seed 42 --height 512 --algorithm superflat` 和 `minecraft play kiln`。放置熔炉，输入 `/give sand 2`、`/give jungle_log 1`，右键开炉，右键依次投入两栈。首件完成前退出，执行 `minecraft backup kiln` 并记下编号。重开后等燃尽并取走产物，`/bag` 应显示 `1 GLASS X2`。退出后检查空炉不再占用 `block_entities` 记录。
+4. 执行 `minecraft restore kiln --snapshot <编号>`，核对炉内两份沙子、原来的计时和空背包。再用命令返回的恢复前快照编号恢复，确认背包中有两块玻璃，炉内为空。每次恢复前都要退出游玩会话。
+5. 有离屏图形设备时运行 `cargo test --locked furnace_gpu -- --ignored --nocapture`。测试固定种子 42、午夜、增强光影、关闭太阳阴影、回退材质和 800×450 分辨率。相机为 `(32.5,7,35)`，偏航 0、俯仰 −0.2 弧度。[测试](../../src/render/local_lights/tests.rs)在 `target/furnace-study/` 写出 `cold.png`、`hot.png`、`panel.png`、`mask.png`、`out.png`，分别对应空炉、燃烧、开面板、只保留材质自发光和燃尽。任一 RGB 通道相差超过 10 计为变化像素。材质和局部灯应各改变超过 10 个像素，开面板超过 100 个，燃尽与空炉之间为零。
+
 ## Blender 方块资产
 
 1. 运行 `cargo run --locked -- roster --output <临时目录>/assets/pbr/materials.sqlite` 和 `cargo run --locked -- models`。重复同步保留已有材质和面绑定，模型名单与游戏状态一致。模型库缺失或损坏时命令必须返回非零状态。

@@ -1,10 +1,26 @@
 //! Gameplay rules. The host owns residency and commits the entire result of each operation.
 
 use mc_content::block::{Facing, Mount, Properties, StateId};
+mod furnace;
+pub use furnace::{Bag, COOK_STEPS, FUEL_STEPS, Furnace, Slot, Stack, Transfer};
+pub use mc_content::item::Item;
 mod occupancy;
 pub use occupancy::{Object, object_at};
 
 pub type Cell = [i32; 3];
+
+/// Session-local substep remainder. No conversion through a floating point frame time.
+#[derive(Default)]
+pub struct FixedStep(std::time::Duration);
+
+impl FixedStep {
+    pub fn advance(&mut self, elapsed: std::time::Duration) -> u64 {
+        const STEP_NS: u128 = 50_000_000;
+        let ns = self.0.as_nanos() + elapsed.as_nanos();
+        self.0 = std::time::Duration::from_nanos((ns % STEP_NS) as u64);
+        (ns / STEP_NS).min(u128::from(u64::MAX)) as u64
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReadError {

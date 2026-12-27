@@ -13,6 +13,60 @@ fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(10)
 }
 
+fn fuel(world: &mut World, cell: [i32; 3]) {
+    use mc_simulation::{Item, Stack, Transfer};
+    for (item, count) in [(Item::Sand, 2), (Item::JungleLog, 1)] {
+        world.give(Stack::new(item, count).unwrap()).unwrap();
+        world
+            .transfer(cell, Transfer::Deposit { index: 0, count })
+            .unwrap();
+    }
+}
+
+#[test]
+fn furnace_power_and_overrides_follow_one_machine_without_page_publication() {
+    let mut world = flat();
+    let page = ChunkPos::new(-1, 0);
+    world.stream(page, 0, 0, 16, 16, deadline());
+    let cell = [-4, 6, 3];
+    let other = [-3, 6, 3];
+    let state = block::StateId::from_command("furnace[facing=south]").unwrap();
+    for p in [cell, other] {
+        world.set_state(p, state).unwrap();
+    }
+    let mut grid = LocalLights::default();
+    let eye = Vec3::new(-4., 7., 5.);
+    grid.refresh(&world, eye);
+    assert!(grid.pages.is_empty());
+    let cursor = grid.cursor;
+    fuel(&mut world, cell);
+    world.advance_simulation(Duration::from_secs(1)).unwrap();
+    grid.refresh(&world, eye);
+    assert_eq!(grid.pages[&page].len(), 1);
+    assert_eq!(grid.cursor, cursor);
+    assert!(world.controls.is_powered(cell, state));
+    assert!(!world.controls.is_powered(other, state));
+    assert_eq!(world.controls.poses().len(), 1);
+    world
+        .pose_node(cell, "shell", glam::Quat::IDENTITY, Vec3::ZERO, Some(0.25))
+        .unwrap();
+    assert_eq!(
+        world.controls.poses()[&(cell, state, 0)].emission,
+        Some(0.25)
+    );
+    world.set_model_light(cell, "fire", 0.).unwrap();
+    grid.refresh(&world, eye);
+    assert!(grid.pages.is_empty());
+    world.clear_model_controls(cell);
+    grid.refresh(&world, eye);
+    assert_eq!(grid.pages[&page].len(), 1);
+    world.advance_simulation(Duration::from_secs(9)).unwrap();
+    grid.refresh(&world, eye);
+    assert!(grid.pages.is_empty());
+    assert!(world.controls.poses().is_empty());
+    assert_eq!(grid.cursor, cursor);
+}
+
 #[test]
 fn mounted_sources_follow_edits_unload_and_reload() {
     let mut world = flat();
@@ -359,6 +413,103 @@ fn node_animation_and_named_lamps_are_local_to_one_instance() {
     world.set_state(cell, state).unwrap();
     grid.refresh(&world, eye);
     assert!(grid.pages[&page] == original);
+}
+
+#[test]
+#[ignore = "requires a headless graphics adapter"]
+fn furnace_gpu_reuses_geometry_for_ignition_panel_and_extinction() {
+    use crate::{
+        camera::Camera,
+        creative::{Inventory, Panel},
+        ui::{UiFrame, inventory::View},
+    };
+    const W: u32 = 800;
+    const H: u32 = 450;
+    let (mut gpu, mut renderer, mut world, center) = night_scene::<W, H>();
+    let cell = [32, 6, 32];
+    world
+        .set_state(
+            cell,
+            block::StateId::from_command("furnace[facing=south]").unwrap(),
+        )
+        .unwrap();
+    let camera = Camera::new(Vec3::new(32.5, 7., 35.), 0., -0.2);
+    let end = deadline();
+    let refined = world.stream(center, 64, 128, 1024, 1024, end);
+    renderer.update(&gpu, &world, &refined, center, 64, 64, 128);
+    while !renderer
+        .clusters
+        .values()
+        .flatten()
+        .any(|m| m.origin == [0; 3])
+    {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(5));
+        renderer.update(&gpu, &world, &[], center, 64, 64, 128);
+    }
+    let inventory = Inventory {
+        panel: Panel::Furnace(cell),
+        ..Default::default()
+    };
+    let dir = std::path::Path::new("target/furnace-study");
+    std::fs::create_dir_all(dir).unwrap();
+    let mut render = |world: &World, label: &str| {
+        renderer.update_environment(world, camera.position);
+        renderer.render(
+            &mut gpu,
+            &camera,
+            UiFrame {
+                inventory: (label == "panel").then(|| View {
+                    inventory: &inventory,
+                    cursor: None,
+                    furnace: Some((world.bag(), world.furnace(cell).unwrap())),
+                }),
+                ..Default::default()
+            },
+        );
+        let (_, _, pixels) = renderer.read_capture(&gpu).unwrap();
+        image::save_buffer(
+            dir.join(format!("{label}.png")),
+            &pixels,
+            W,
+            H,
+            image::ColorType::Rgba8,
+        )
+        .unwrap();
+        pixels
+    };
+    let cold = render(&world, "cold");
+    fuel(&mut world, cell);
+    world.advance_simulation(Duration::from_secs(7)).unwrap();
+    let hot = render(&world, "hot");
+    let panel = render(&world, "panel");
+    world.set_model_light(cell, "fire", 0.).unwrap();
+    let mask = render(&world, "mask");
+    world.clear_model_controls(cell);
+    world.advance_simulation(Duration::from_secs(3)).unwrap();
+    let out = render(&world, "out");
+    let changed = |a: &[u8], b: &[u8]| {
+        a.chunks_exact(4)
+            .zip(b.chunks_exact(4))
+            .filter(|(a, b)| {
+                a[..3]
+                    .iter()
+                    .zip(b.iter())
+                    .any(|(x, y)| x.abs_diff(*y) > 10)
+            })
+            .count()
+    };
+    eprintln!(
+        "furnace pixels changed: mask={} lamp={} panel={} extinguished={}",
+        changed(&cold, &mask),
+        changed(&mask, &hot),
+        changed(&hot, &panel),
+        changed(&cold, &out)
+    );
+    assert!(changed(&cold, &mask) > 10);
+    assert!(changed(&mask, &hot) > 10);
+    assert!(changed(&hot, &panel) > 100);
+    assert_eq!(changed(&cold, &out), 0);
 }
 
 #[test]

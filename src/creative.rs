@@ -10,8 +10,16 @@ use glam::Vec3;
 use mc_simulation::{Intent, item_for};
 
 pub const SLOTS: usize = 9;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Panel {
+    Closed,
+    Creative,
+    Furnace(mc_simulation::Cell),
+}
+
 pub struct Inventory {
-    pub open: bool,
+    pub panel: Panel,
     pub selected: usize,
     pub slots: [StateId; SLOTS],
     pub catalog: Vec<StateId>,
@@ -21,7 +29,7 @@ impl Default for Inventory {
     fn default() -> Self {
         use block::*;
         Self {
-            open: false,
+            panel: Panel::Closed,
             selected: 0,
             slots: [
                 STONE, DIRT, GRASS, GLASS, JUNGLE_LOG, OAK_LEAVES, GLOWSTONE, STONE_SLAB, TORCH,
@@ -40,6 +48,10 @@ pub enum Action {
 }
 
 impl Inventory {
+    pub fn open(&self) -> bool {
+        self.panel != Panel::Closed
+    }
+
     pub fn held(&self) -> StateId {
         self.slots[self.selected]
     }

@@ -9,6 +9,7 @@ use std::thread::{self, JoinHandle};
 
 enum WriteRequest {
     Chunks(Vec<ComputeResult>),
+    Timers,
     Progress(WorldState, Option<Sender<Result<(), String>>>),
 }
 
@@ -42,6 +43,12 @@ impl StreamState {
                 for request in rx {
                     let batch = match request {
                         WriteRequest::Chunks(batch) => batch,
+                        WriteRequest::Timers => {
+                            if let Err(error) = writer.save_timers() {
+                                let _ = error_tx.send(error.to_string());
+                            }
+                            continue;
+                        }
                         WriteRequest::Progress(state, ack) => {
                             let result = writer.save_progress(state).map_err(|e| e.to_string());
                             log::info!(target: "runtime", "save elapsed_s={:.2} explicit={} result={result:?}",
@@ -115,6 +122,14 @@ impl World {
 }
 
 impl CommitWorker {
+    pub(super) fn save_timers(&self) -> Result<(), String> {
+        self.tx
+            .as_ref()
+            .unwrap()
+            .send(WriteRequest::Timers)
+            .map_err(|_| "世界写入线程已关闭".into())
+    }
+
     pub(super) fn poll_error(&self) -> Result<Option<String>, String> {
         match self.errors.lock().unwrap().try_recv() {
             Ok(error) => Ok(Some(format!("自动保存进度失败: {error}"))),

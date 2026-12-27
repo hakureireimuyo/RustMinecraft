@@ -1,8 +1,9 @@
+mod gameplay;
 mod generated;
 mod patches;
 #[cfg(test)]
 mod scale;
-use super::{Definition, Result, Session, Voxels, WorldState, surfaces};
+use super::{Changes, Definition, Result, Session, Voxels, WorldState, surfaces};
 use crate::world::{
     Chunk, ChunkPos, ChunkSlot, GenerationTarget, MapKind, SurfaceChunk, TerrainConfig, World,
     block, terrain::tile::TileKey,
@@ -19,6 +20,7 @@ type ReaderGate = Arc<Mutex<Weak<Mutex<Storage>>>>;
 
 pub(in crate::world) struct Runtime {
     storage: Arc<Mutex<Storage>>,
+    timers: Arc<Mutex<Changes>>,
     readers: ReaderGate,
     region: Arc<Mutex<Region>>,
     leaf_locks: Arc<[Mutex<()>; 32]>,
@@ -40,6 +42,7 @@ pub(in crate::world) struct CommitHandle(Arc<Mutex<Storage>>);
 pub(super) struct Storage {
     pub(super) session: Session,
     pub(super) cache: Option<rusqlite::Connection>,
+    timers: Arc<Mutex<Changes>>,
 }
 
 // The scheduler must not wait for a database transaction to move the activity window.
@@ -121,11 +124,9 @@ impl Runtime {
 impl CommitHandle {
     pub(in crate::world) fn save_progress(&self, state: WorldState) -> Result<()> {
         let _timer = crate::runtime_log::SAVE.start();
-        self.0
-            .lock()
-            .map_err(|_| "世界会话锁损坏")?
-            .session
-            .save(state)
+        let mut db = self.0.lock().map_err(|_| "世界会话锁损坏")?;
+        let bag = db.session.header.bag;
+        db.checkpoint(state, &mut [], bag, &Changes::new())
     }
 
     pub(in crate::world) fn publish(&self, batch: &[(ChunkPos, &Chunk)]) -> Result<()> {
@@ -161,7 +162,7 @@ impl ReaderHandle {
     ) -> Result<Option<ChunkSlot>> {
         match target {
             GenerationTarget::Full => {
-                let data = self.access(|db| db.session.load(p))?;
+                let data = self.access(|db| db.load_live(p))?;
                 data.map(|v| Ok(ChunkSlot::Full(Box::new(v.into_chunk(None)?))))
                     .transpose()
             }
@@ -223,8 +224,15 @@ impl World {
                 )
             })
             .map(Arc::new);
-        let storage = Arc::new(Mutex::new(Storage { session, cache }));
+        let bag = session.header.bag;
+        let timers = Arc::default();
+        let storage = Arc::new(Mutex::new(Storage {
+            session,
+            cache,
+            timers: Arc::clone(&timers),
+        }));
         let runtime = Runtime {
+            timers,
             readers: Arc::new(Mutex::new(Arc::downgrade(&storage))),
             storage,
             region: Default::default(),
@@ -234,6 +242,7 @@ impl World {
             baked,
         };
         let mut world = Self::with_map(config, kind);
+        world.simulation.bag = bag;
         world.stream.start_writer(runtime.writer())?;
         world.tiles.database = Some(runtime.reader());
         world.database = Some(runtime);
@@ -255,13 +264,17 @@ impl World {
                 .push(change);
         }
         let mut storage = db.storage.lock().map_err(|_| "世界会话锁损坏")?;
-        let session = &mut storage.session;
+        let mut bag = self.simulation.bag;
+        let mut entities = Changes::new();
         let mut batch = Vec::with_capacity(edits.len());
         let mut ready = Vec::with_capacity(edits.len());
         for ((x, z), changes) in edits {
             let pos = ChunkPos::new(x, z);
             let old = self.chunk(pos).ok_or("CHUNK NOT ACTIVE")?;
-            let mut data = session.load(pos)?.ok_or("活动区块缺失")?;
+            let mut data = storage.load_live(pos)?.ok_or("活动区块缺失")?;
+            if old.entities != data.entities {
+                return Err("方块实体与存档不一致，取消本次操作".into());
+            }
             let mut columns = std::collections::BTreeSet::new();
             for change in changes {
                 let [x, _, z] = change.cell;
@@ -270,14 +283,22 @@ impl World {
                         format!("体素状态与存档不一致，取消本次操作 {:?}", change.cell).into(),
                     );
                 }
+                if change.before.definition().entity != change.after.definition().entity
+                    && let Some(entity) = data.entities.remove(&change.cell)
+                {
+                    bag = entity.recover(bag)?;
+                    entities.insert(change.cell, (entity, Default::default()));
+                }
                 data.set_state(change.cell, change.after)?;
                 columns.insert((ChunkPos::local_x(x), ChunkPos::local_z(z)));
             }
             ready.push((pos, data.clone().into_chunk(Some((old, &columns)))?));
             batch.push(data);
         }
-        session.save_chunks(session.header.progress, &mut batch)?;
+        let progress = storage.session.header.progress;
+        storage.checkpoint(progress, &mut batch, bag, &entities)?;
         drop(storage);
+        self.simulation.bag = bag;
         for (pos, _) in &ready {
             db.mark_changed(*pos);
         }
@@ -294,6 +315,7 @@ mod tests {
     use super::*;
     use crate::world::database::tests::Temp;
     use std::time::{Duration, Instant};
+    mod gameplay;
     mod multi_cell;
 
     fn open(dir: &Path) -> Result<(World, f32)> {

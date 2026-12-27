@@ -4,7 +4,7 @@ use super::*;
 impl Definition {
     pub(super) fn resolve(&self, state: StateId, meshes: &MeshLibrary) -> Result<Model, String> {
         let mut model = self.base.clone();
-        model.powered = state.lit().unwrap_or(true);
+        model.powered = state.lit().unwrap_or(state.definition().entity.is_none());
         let pose = match state.properties() {
             Properties::Slab { upper: true, .. } => self.alternate,
             Properties::Mounted {

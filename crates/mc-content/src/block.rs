@@ -82,12 +82,18 @@ pub struct BlockInfo {
     pub switchable: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntityKind {
+    Furnace,
+}
+
 pub struct Definition {
     pub name: &'static str,
     pub color: [u8; 3],
     pub replaceable: bool,
     pub supports_attachment: bool,
     pub blocks_sight: bool,
+    pub entity: Option<EntityKind>,
     states: &'static [Properties],
 }
 
@@ -98,11 +104,17 @@ const fn definition(name: &'static str, color: [u8; 3]) -> Definition {
         replaceable: false,
         supports_attachment: true,
         blocks_sight: true,
+        entity: None,
         states: &[Properties::Plain],
     }
 }
 
 impl Definition {
+    const fn entity(mut self, kind: EntityKind) -> Self {
+        self.entity = Some(kind);
+        self
+    }
+
     pub fn can_attach_to_wall(&self) -> bool {
         self.states.iter().any(|p| {
             matches!(
@@ -195,6 +207,7 @@ pub static INFO: [Definition; 40] = [
     definition("green_stained_glass", [65, 211, 95]).see_through(),
     definition("blue_stained_glass", [55, 130, 241]).see_through(),
     definition("furnace", [131, 116, 97])
+        .entity(EntityKind::Furnace)
         .states(&state::HORIZONTAL)
         .no_support()
         .see_through(),

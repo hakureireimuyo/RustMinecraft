@@ -29,6 +29,7 @@ mod bake;
 mod binary;
 mod database;
 mod edit;
+mod simulation;
 pub(crate) use database::maintenance;
 pub use mc_content::block;
 pub mod chunk;
@@ -176,6 +177,7 @@ fn vegetation_world_id(seed: u32, height: usize, kind: &MapKind) -> u64 {
 
 pub struct World {
     pub(crate) controls: model_controls::Controls,
+    simulation: simulation::Simulation,
     chunks: HashMap<ChunkPos, ChunkSlot>,
     terrain: Arc<TerrainSource>,
     height: usize,
@@ -247,6 +249,7 @@ impl World {
         );
         Self {
             controls: Default::default(),
+            simulation: Default::default(),
             chunks: HashMap::new(),
             terrain,
             height,

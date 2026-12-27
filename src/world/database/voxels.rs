@@ -23,6 +23,7 @@ pub(super) struct Voxels {
     pub(super) revision: Option<i64>,
     pub(super) cubes: BTreeMap<usize, CubeBlocks>,
     pub(super) dirty: BTreeSet<usize>,
+    pub(super) entities: BTreeMap<mc_simulation::Cell, mc_simulation::Furnace>,
     layers: usize,
 }
 impl Voxels {
@@ -34,6 +35,7 @@ impl Voxels {
             revision: None,
             cubes: BTreeMap::new(),
             dirty: BTreeSet::new(),
+            entities: BTreeMap::new(),
             layers: h.definition.layers(),
         })
     }
@@ -200,6 +202,8 @@ impl Voxels {
                 sections.materialize(sy, cube)?;
             }
         }
-        Ok(Chunk::from_voxels(surface, sections))
+        let mut chunk = Chunk::from_voxels(surface, sections);
+        chunk.entities = self.entities;
+        Ok(chunk)
     }
 }

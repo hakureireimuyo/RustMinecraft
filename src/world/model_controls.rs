@@ -13,16 +13,41 @@ pub(crate) type Target = ([i32; 3], StateId, u8);
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct NodePose {
     pub transform: Placement,
-    pub emission: f32,
+    pub emission: Option<f32>,
 }
 
 #[derive(Clone, Default, PartialEq)]
 pub(crate) struct Controls {
     pub nodes: BTreeMap<Target, NodePose>,
     pub lights: BTreeMap<Target, f32>,
+    pub powered: BTreeMap<[i32; 3], StateId>,
 }
 
 impl Controls {
+    pub fn is_powered(&self, cell: [i32; 3], state: StateId) -> bool {
+        state.resolve().model.powered || self.powered.get(&cell) == Some(&state)
+    }
+
+    /// Explicit animations take priority over automatic poses in the GPU table.
+    pub fn poses(&self) -> BTreeMap<Target, NodePose> {
+        let mut poses = self.nodes.clone();
+        for (&cell, &state) in &self.powered {
+            let model = state.resolve().model;
+            if let Geometry::Mesh(nodes) = &model.geometry {
+                for i in 0..nodes.len() {
+                    if poses.len() >= MAX_TARGETS {
+                        return poses;
+                    }
+                    poses.entry((cell, state, i as u8)).or_insert(NodePose {
+                        transform: model.placement,
+                        emission: None,
+                    });
+                }
+            }
+        }
+        poses
+    }
+
     pub fn light(&self, cell: [i32; 3], state: StateId, index: u8) -> Option<(Vec3, f32)> {
         let model = state.resolve().model;
         let lamp = &model.lights[index as usize];
@@ -30,7 +55,13 @@ impl Controls {
             .lights
             .get(&(cell, state, index))
             .copied()
-            .unwrap_or(if model.powered { lamp.intensity } else { 0. });
+            .unwrap_or_else(|| {
+                if self.is_powered(cell, state) {
+                    lamp.intensity
+                } else {
+                    0.
+                }
+            });
         if intensity == 0. {
             return None;
         }
@@ -81,10 +112,9 @@ impl World {
             .ok_or("找不到网格节点")?;
         let node = &nodes[index];
         let key = (cell, state, index as u8);
-        let emission = emission.unwrap_or(if model.powered { 1. } else { 0. });
         if !rotation.is_normalized()
             || !translation.is_finite()
-            || !(0.0..=10000.).contains(&emission)
+            || emission.is_some_and(|gain| !(0.0..=10000.).contains(&gain))
         {
             return Err("节点旋转、位移或自发光倍率无效".into());
         }

@@ -856,6 +856,15 @@ impl App {
                 )
             }
             (Command::Help, _) => crate::command::HELP.into(),
+            (Command::Bag, _) => self.bag_text(),
+            (Command::Give(stack), _) => match self.world.give(stack) {
+                Ok(()) => self.bag_text(),
+                Err(error) => Self::item_error(error),
+            },
+            (Command::Discard { index, count }, _) => match self.world.discard(index, count) {
+                Ok(()) => self.bag_text(),
+                Err(error) => Self::item_error(error),
+            },
             (Command::SetBlock(point, id), _) => match self.world.set_state(point, id) {
                 Ok(true) if self.save_name.is_none() => "BLOCK UPDATED".into(),
                 Ok(true) => "BLOCK SAVED".into(),
@@ -1225,14 +1234,14 @@ impl ApplicationHandler for App {
                     }
                     return;
                 }
-                if self.can_build() && (self.inventory.open || event.state.is_pressed()) {
+                if self.can_build() && (self.inventory.open() || event.state.is_pressed()) {
                     if !event.repeat
                         && event.state.is_pressed()
                         && self.build_key(event.physical_key)
                     {
                         return;
                     }
-                    if self.inventory.open {
+                    if self.inventory.open() {
                         return;
                     }
                 }
@@ -1267,7 +1276,7 @@ impl ApplicationHandler for App {
             }
 
             WindowEvent::MouseWheel { delta, .. }
-                if self.can_build() && (self.grabbed || self.inventory.open) =>
+                if self.can_build() && (self.grabbed || self.inventory.open()) =>
             {
                 self.scroll_bar(delta);
             }
@@ -1275,7 +1284,7 @@ impl ApplicationHandler for App {
                 state: ElementState::Pressed,
                 button,
                 ..
-            } if self.can_build() && (self.grabbed || self.inventory.open) => {
+            } if self.can_build() && (self.grabbed || self.inventory.open()) => {
                 self.build_click(button);
             }
             // 左键点击 → 抓住光标，进入「视角控制」模式
@@ -1329,7 +1338,8 @@ impl ApplicationHandler for App {
             WindowEvent::RedrawRequested => {
                 // ---- 1. dt + FPS ----
                 let now = Instant::now();
-                let frame_time = (now - self.last_frame).as_secs_f32();
+                let elapsed = now - self.last_frame;
+                let frame_time = elapsed.as_secs_f32();
                 // 上限 0.1s：窗口被拖动/卡顿后不要让相机瞬移几十米
                 let dt = frame_time.min(0.1);
                 self.last_frame = now;
@@ -1408,6 +1418,7 @@ impl ApplicationHandler for App {
                 }
 
                 // ---- 3. 视角 ----
+                self.update_machines(elapsed);
                 let (dx, dy) = self.input.mouse_delta;
                 // ---- 4. 移动 ----
                 let speed = if self.input.is_held(KeyCode::ControlLeft) {
@@ -1419,7 +1430,7 @@ impl ApplicationHandler for App {
                 if !loading_active
                     && !self.advance_free_camera(axes, (dx, dy), speed, dt)
                     && !self.menu_open
-                    && !self.inventory.open
+                    && !self.inventory.open()
                     && self.console.is_none()
                 {
                     if self.grabbed && (dx != 0.0 || dy != 0.0) {
@@ -1620,6 +1631,12 @@ impl ApplicationHandler for App {
                     .then_some(crate::ui::inventory::View {
                         inventory: &self.inventory,
                         cursor: self.cursor,
+                        furnace: match self.inventory.panel {
+                            crate::creative::Panel::Furnace(cell) => {
+                                world.furnace(cell).ok().map(|f| (world.bag(), f))
+                            }
+                            _ => None,
+                        },
                     }),
                     overlay,
                     trends: self.show_trends.then_some(&self.trends),

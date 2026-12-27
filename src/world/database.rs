@@ -13,6 +13,8 @@ mod runtime;
 mod surfaces;
 pub(super) use runtime::{CommitHandle, Patch, ReaderHandle, Runtime, TileBuild, TileInput};
 mod chunks;
+mod containers;
+pub(super) use containers::Changes;
 mod section;
 mod voxels;
 use voxels::Voxels;
@@ -21,7 +23,7 @@ mod definition;
 mod tests;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const APP: i64 = 0x4d435744;
-const SCHEMA: i64 = 3;
+const SCHEMA: i64 = 4;
 
 #[derive(Debug, Clone, PartialEq)]
 struct Header {
@@ -30,6 +32,7 @@ struct Header {
     epoch: i64,
     definition: Definition,
     progress: WorldState,
+    bag: mc_simulation::Bag,
 }
 struct Session {
     db: Connection,
@@ -50,8 +53,9 @@ fn read(db: &Connection) -> Result<Header> {
     db.prepare("SELECT cx,cz,generation,revision,mask FROM chunks LIMIT 0")?;
     db.prepare("SELECT cx,cz,sy,payload,checksum FROM sections LIMIT 0")?;
     db.prepare("SELECT depth,x,z,revision FROM spatial_revisions LIMIT 0")?;
+    db.prepare("SELECT cx,cz,x,y,z,payload FROM block_entities LIMIT 0")?;
     let mut stmt =
-        db.prepare("SELECT slot,world_id,revision,definition,progress,epoch FROM world")?;
+        db.prepare("SELECT slot,world_id,revision,definition,progress,epoch,bag FROM world")?;
     let mut rows = stmt.query([])?;
     let row = rows.next()?.ok_or("世界头缺失")?;
     let id = row.get_ref(1)?.as_blob()?.try_into()?;
@@ -63,6 +67,7 @@ fn read(db: &Connection) -> Result<Header> {
     let definition = Definition::decode(row.get_ref(3)?.as_blob()?)?;
     let progress = WorldState::from_bytes(row.get_ref(4)?.as_blob()?)
         .map_err(|_| "世界进度损坏或版本不兼容")?;
+    let bag = containers::decode_bag(row.get_ref(6)?.as_blob()?)?;
     if rows.next()?.is_some() {
         return Err("世界头重复".into());
     }
@@ -72,6 +77,7 @@ fn read(db: &Connection) -> Result<Header> {
         epoch,
         definition,
         progress,
+        bag,
     })
 }
 fn inspect(path: &Path) -> Result<Header> {
@@ -111,13 +117,20 @@ impl Session {
             slot INTEGER PRIMARY KEY CHECK(slot=1),
             world_id BLOB NOT NULL CHECK(length(world_id)=16),
             revision INTEGER NOT NULL CHECK(revision>=0),
-            definition BLOB NOT NULL, progress BLOB NOT NULL, epoch INTEGER NOT NULL CHECK(epoch>=0)
+            definition BLOB NOT NULL, progress BLOB NOT NULL, epoch INTEGER NOT NULL CHECK(epoch>=0),
+            bag BLOB NOT NULL
         ) STRICT;",
         )?;
         tx.execute_batch(chunks::TABLES)?;
+        tx.execute_batch(containers::TABLE)?;
         tx.execute(
-            "INSERT INTO world VALUES(1,?,0,?,?,0)",
-            params![id, data, WorldState::default().to_bytes()?],
+            "INSERT INTO world VALUES(1,?,0,?,?,0,?)",
+            params![
+                id,
+                data,
+                WorldState::default().to_bytes()?,
+                containers::encode_bag(Default::default())
+            ],
         )?;
         tx.commit()?;
         Ok(())
@@ -172,12 +185,22 @@ impl Session {
             chunks::load(&self.db, &self.header, p).map_err(|e| format!("区块 {p:?}: {e}").into())
         })
     }
+    #[cfg(test)]
     fn save(&mut self, progress: WorldState) -> Result<()> {
         self.save_chunks(progress, &mut [])
     }
     fn save_chunks(&mut self, progress: WorldState, batch: &mut [Voxels]) -> Result<()> {
+        self.save_batch(progress, batch, self.header.bag, &Changes::new())
+    }
+    fn save_batch(
+        &mut self,
+        progress: WorldState,
+        batch: &mut [Voxels],
+        bag: mc_simulation::Bag,
+        entities: &Changes,
+    ) -> Result<()> {
         let mut changed = vec![];
-        self.commit(progress, None, |tx, h, revision| {
+        self.commit(progress, bag, None, |tx, h, revision| {
             let mut parents = chunks::Parents::new();
             let mut positions = std::collections::HashSet::new();
             for c in batch.iter() {
@@ -185,6 +208,9 @@ impl Session {
                     return Err("同一批次含重复区块".into());
                 }
                 changed.push(chunks::write(tx, h, c, revision, &mut parents)?);
+            }
+            for (&cell, &(old, next)) in entities {
+                containers::write(tx, cell, old, next)?;
             }
             chunks::flush(tx, parents, revision)
         })?;
@@ -209,6 +235,7 @@ impl Session {
     fn commit(
         &mut self,
         progress: WorldState,
+        bag: mc_simulation::Bag,
         restore: Option<i64>,
         apply: impl FnOnce(&Connection, &Header, i64) -> Result<()>,
     ) -> Result<()> {
@@ -231,11 +258,20 @@ impl Session {
             if n != 1 {
                 return Err("世界身份或修订号已变化，请重新加载".into());
             }
+            if bag != h.bag
+                && tx.execute(
+                    "UPDATE world SET bag=? WHERE slot=1 AND bag=?",
+                    params![containers::encode_bag(bag), containers::encode_bag(h.bag)],
+                )? != 1
+            {
+                return Err("玩家背包与存档不一致，操作已取消".into());
+            }
             apply(&tx, h, revision)?;
             tx.commit()?;
             h.revision = revision;
             h.epoch = epoch;
             h.progress = progress;
+            h.bag = bag;
             Ok(())
         })
     }
@@ -262,6 +298,7 @@ impl Session {
         self.backup(before)?;
         self.commit(
             snapshot.progress,
+            snapshot.bag,
             Some(snapshot.revision),
             |tx, h, revision| {
                 at(source, || {

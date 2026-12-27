@@ -79,6 +79,7 @@ pub(super) fn load(db: &Connection, h: &Header, p: ChunkPos) -> Result<Option<Vo
     if !multi.is_empty() {
         ownership::verify(db, h, &chunk, &multi)?;
     }
+    super::containers::load(db, &mut chunk)?;
     Ok(metadata.map(|(rev, _)| {
         chunk.revision = Some(rev);
         chunk
@@ -208,9 +209,9 @@ pub(super) fn restore(
     revision: i64,
 ) -> Result<()> {
     if source.prepare("PRAGMA foreign_key_check")?.exists([])? {
-        return Err("备份包含孤立的体素段".into());
+        return Err("备份包含孤立的体素段或方块实体".into());
     }
-    db.execute_batch("DELETE FROM sections;DELETE FROM chunks;DELETE FROM spatial_revisions;")?;
+    db.execute_batch("DELETE FROM block_entities;DELETE FROM sections;DELETE FROM chunks;DELETE FROM spatial_revisions;")?;
     let mut stmt = source.prepare("SELECT cx,cz FROM chunks")?;
     let positions = stmt.query_map([], |r| Ok(ChunkPos::new(r.get(0)?, r.get(1)?)))?;
     for pos in positions {
@@ -220,6 +221,9 @@ pub(super) fn restore(
         c.dirty.extend(c.cubes.keys().copied());
         let mut parents = Parents::new();
         write(db, h, &c, revision, &mut parents)?;
+        for (&cell, &entity) in &c.entities {
+            super::containers::write(db, cell, Default::default(), entity)?;
+        }
         flush(db, parents, revision)?;
     }
     Ok(())

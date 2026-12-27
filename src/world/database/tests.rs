@@ -131,6 +131,9 @@ fn invalid_headers_do_not_start_sessions() -> Result<()> {
     for (i, sql) in [
         "PRAGMA application_id=0",
         "PRAGMA user_version=42",
+        "PRAGMA user_version=3",
+        "DROP TABLE block_entities",
+        "UPDATE world SET bag=x'00'",
         "DROP TABLE world",
         "DROP TABLE sections",
         "DROP TABLE spatial_revisions",
