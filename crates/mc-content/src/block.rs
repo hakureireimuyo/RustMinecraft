@@ -8,8 +8,8 @@
 //!
 mod catalog;
 pub use catalog::{
-    MAX_MODEL_BYTES, MeshLibrary, MeshTriangle, install_models, mesh_library,
-    validate_glb_for_block, validate_models,
+    GlbImage, MAX_MODEL_BYTES, MeshLibrary, MeshTriangle, inspect_glb_images, install_models,
+    mesh_library, validate_glb_for_block, validate_models,
 };
 mod parts;
 pub use parts::{Bounds, MeshNode, Shape};

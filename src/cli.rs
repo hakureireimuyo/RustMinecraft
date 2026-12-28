@@ -28,6 +28,7 @@ const USAGE: &str = "\
   minecraft maps                             列出生成算法和可加载的固定地图
   minecraft roster [选项]                    同步材质与模型状态名单（默认 assets/pbr/materials.sqlite）
   minecraft models [模型.glb]               校验内置 glTF 模型，或按文件名对应的方块校验单个 .glb
+  minecraft pack <import|list|check|export>  操作 v2 标准文件 SQLite 资源包（阶段二原件容器）
   minecraft delete <名字>                    删除世界参数、体素、进度和缓存
   minecraft play [<名字>] [选项]             以游戏模式打开；省略名字表示临时世界
   minecraft open <名字>                      加载已保存的世界
@@ -100,6 +101,7 @@ const COMMANDS: &[&str] = &[
     "maps",
     "roster",
     "models",
+    "pack",
     "delete",
     "play",
     "open",
@@ -137,6 +139,20 @@ pub fn help(topic: Option<&str>) -> Result<String, String> {
         "maps" => "用法：minecraft maps\n\n列出可用的世界生成算法和 assets/scenes 里的固定地图。",
         "models" => {
             "用法：minecraft models [模型.glb]\n\n不带参数时校验内置的标准 glTF 2.0 模型。给出 .glb 时按文件名取方块 ID，\n检查网格、UV、材质名、节点原点、collision/selection 交互框和 KHR_lights_punctual 点光源是否符合该方块的注册规则。\n示例：minecraft models exports/torch.glb"
+        }
+        "pack" => {
+            "用法：\n  \
+minecraft pack import <包.sqlite> <源目录>\n  \
+minecraft pack import <包.sqlite> <源文件> --as <逻辑路径>\n  \
+minecraft pack list <包.sqlite>\n  \
+minecraft pack check <包.sqlite>\n  \
+minecraft pack export <包.sqlite> <输出目录> [--path <逻辑路径>]\n\n\
+管理 v2 标准文件 SQLite 资源包（SQLAR 未压缩普通文件子集）：按规范相对路径原样存取 .glb 与 .png，\n\
+批量导入在同一事务中原子校验提交，导出直接写回原始字节。\n\
+示例：\n  \
+minecraft pack import sample.sqlite crates/mc-content/models/door.glb --as models/blocks/door.glb\n  \
+minecraft pack check sample.sqlite\n  \
+minecraft pack export sample.sqlite out_dir"
         }
         "roster" => {
             "用法：minecraft roster [--output <文件.sqlite>]\n\n\
@@ -203,6 +219,7 @@ pub enum Request {
     List,
     Maps,
     Models(Option<PathBuf>),
+    Pack(PackAction),
     Roster {
         output: Option<PathBuf>,
     },
@@ -272,6 +289,26 @@ pub struct Edit {
     pub name: String,
     pub overrides: Overrides,
     pub force: bool,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum PackAction {
+    Import {
+        pack: PathBuf,
+        source: PathBuf,
+        logical_path: Option<String>,
+    },
+    List {
+        pack: PathBuf,
+    },
+    Check {
+        pack: PathBuf,
+    },
+    Export {
+        pack: PathBuf,
+        output_dir: PathBuf,
+        logical_path: Option<String>,
+    },
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -392,6 +429,7 @@ pub fn parse(args: &[OsString]) -> Result<Request, String> {
             }
             _ => Err("请使用 minecraft models [模型.glb]".into()),
         },
+        "pack" => parse_pack_command(rest),
         "roster" => {
             let (world, flags) = parse_flags(rest)?;
             if let Some(extra) = world {
@@ -887,6 +925,10 @@ pub fn run(request: Request) -> Result<Option<Launch>, String> {
             sync_roster(output)?;
             Ok(None)
         }
+        Request::Pack(action) => {
+            run_pack(action)?;
+            Ok(None)
+        }
         Request::Maintenance(name, action) => {
             println!(
                 "{}",
@@ -1304,6 +1346,158 @@ fn export(open: Open, output: Option<PathBuf>, step: Option<usize>) -> Result<()
 #[cfg(not(feature = "rerun"))]
 fn export(_open: Open, _output: Option<PathBuf>, _step: Option<usize>) -> Result<(), String> {
     Err("当前构建没有启用 Rerun。请改用：\n  cargo run --release --features rerun -- export rerun [<名字>] [--output <文件>]".into())
+}
+
+fn parse_pack_command(rest: &[OsString]) -> Result<Request, String> {
+    let usage = "请使用 minecraft pack <import|list|check|export> ...（详见 minecraft help pack）";
+    let Some((sub, tail)) = rest.split_first() else {
+        return Err(usage.into());
+    };
+    let Some(sub) = sub.to_str() else {
+        return Err(usage.into());
+    };
+    let plain_path = |arg: &OsString, label: &str| -> Result<PathBuf, String> {
+        let s = arg.to_string_lossy();
+        if s.is_empty() || s.starts_with('-') {
+            return Err(format!("pack {sub} 缺少有效的{label}"));
+        }
+        Ok(PathBuf::from(arg))
+    };
+    let sqlite_pack = |arg: &OsString| -> Result<PathBuf, String> {
+        let path = plain_path(arg, "资源包路径（.sqlite）")?;
+        if path.extension().and_then(|s| s.to_str()) != Some("sqlite") {
+            return Err(format!(
+                "{}: 资源包文件必须使用 .sqlite 后缀",
+                path.display()
+            ));
+        }
+        Ok(path)
+    };
+    let action = match sub {
+        "list" => match tail {
+            [pack] => PackAction::List {
+                pack: sqlite_pack(pack)?,
+            },
+            _ => return Err("请使用 minecraft pack list <包.sqlite>".into()),
+        },
+        "check" => match tail {
+            [pack] => PackAction::Check {
+                pack: sqlite_pack(pack)?,
+            },
+            _ => return Err("请使用 minecraft pack check <包.sqlite>".into()),
+        },
+        "import" => match tail {
+            [pack, source] => PackAction::Import {
+                pack: sqlite_pack(pack)?,
+                source: plain_path(source, "源目录")?,
+                logical_path: None,
+            },
+            [pack, source, flag, logical] if flag == "--as" => {
+                let logical = logical
+                    .to_str()
+                    .filter(|s| !s.is_empty() && !s.starts_with('-'))
+                    .ok_or("pack import --as 需要有效的 UTF-8 逻辑路径")?;
+                PackAction::Import {
+                    pack: sqlite_pack(pack)?,
+                    source: plain_path(source, "源文件")?,
+                    logical_path: Some(logical.to_owned()),
+                }
+            }
+            _ => {
+                return Err(
+                    "请使用 minecraft pack import <包.sqlite> <源目录> 或 <源文件> --as <逻辑路径>"
+                        .into(),
+                );
+            }
+        },
+        "export" => match tail {
+            [pack, out] => PackAction::Export {
+                pack: sqlite_pack(pack)?,
+                output_dir: plain_path(out, "输出目录")?,
+                logical_path: None,
+            },
+            [pack, out, flag, logical] if flag == "--path" => {
+                let logical = logical
+                    .to_str()
+                    .filter(|s| !s.is_empty() && !s.starts_with('-'))
+                    .ok_or("pack export --path 需要有效的 UTF-8 逻辑路径")?;
+                PackAction::Export {
+                    pack: sqlite_pack(pack)?,
+                    output_dir: plain_path(out, "输出目录")?,
+                    logical_path: Some(logical.to_owned()),
+                }
+            }
+            _ => {
+                return Err(
+                    "请使用 minecraft pack export <包.sqlite> <输出目录> [--path <逻辑路径>]"
+                        .into(),
+                );
+            }
+        },
+        _ => return Err(usage.into()),
+    };
+    Ok(Request::Pack(action))
+}
+
+fn run_pack(action: PackAction) -> Result<(), String> {
+    use crate::assets::pack;
+    match action {
+        PackAction::Import {
+            pack: pack_path,
+            source,
+            logical_path,
+        } => {
+            let entries = pack::import_from_disk(&pack_path, &source, logical_path.as_deref())?;
+            let total: usize = entries.iter().map(|e| e.size).sum();
+            println!(
+                "已导入 {} 个原件（{} 字节）→ {}",
+                entries.len(),
+                total,
+                pack_path.display()
+            );
+            for entry in entries {
+                println!("  {} ({} B)", entry.name, entry.size);
+            }
+        }
+        PackAction::List { pack: pack_path } => {
+            let entries = pack::list_entries(&pack_path)?;
+            let total: usize = entries.iter().map(|e| e.size).sum();
+            println!(
+                "{}: {} 个原件，共 {} 字节",
+                pack_path.display(),
+                entries.len(),
+                total
+            );
+            for entry in entries {
+                println!("  {} ({} B)", entry.name, entry.size);
+            }
+        }
+        PackAction::Check { pack: pack_path } => {
+            let entries = pack::check_pack(&pack_path)?;
+            let total: usize = entries.iter().map(|e| e.size).sum();
+            println!(
+                "v2 资源包校验通过 {}: {} 个原件，共 {} 字节",
+                pack_path.display(),
+                entries.len(),
+                total
+            );
+        }
+        PackAction::Export {
+            pack: pack_path,
+            output_dir,
+            logical_path,
+        } => {
+            let entries = pack::export_originals(&pack_path, &output_dir, logical_path.as_deref())?;
+            let total: usize = entries.iter().map(|e| e.size).sum();
+            println!(
+                "已导出 {} 个原件（{} 字节）→ {}",
+                entries.len(),
+                total,
+                output_dir.display()
+            );
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

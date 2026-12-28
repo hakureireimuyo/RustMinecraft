@@ -64,6 +64,49 @@ pub fn validate_glb_for_block(block: &str, glb: &[u8]) -> Result<(), String> {
     validate_models(&[(block, glb)])
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GlbImage {
+    Uri(String),
+    EmbeddedPng(Vec<u8>),
+}
+
+/// Extract declared image sources from a `.glb` so the host can resolve relative URIs and decode PNGs.
+pub fn inspect_glb_images(glb: &[u8]) -> Result<Vec<GlbImage>, String> {
+    if glb.len() > MAX_MODEL_BYTES {
+        return Err("模型超过 8 MiB".into());
+    }
+    let parsed = gltf::Gltf::from_slice(glb)
+        .map_err(|e| format!("不是有效的 glTF 2.0 二进制（.glb）: {e}"))?;
+    let blob = parsed.blob.as_deref().unwrap_or(&[]);
+    let mut images = Vec::new();
+    for image in parsed.document.images() {
+        match image.source() {
+            gltf::image::Source::Uri { uri, mime_type } => {
+                if let Some(mime) = mime_type
+                    && mime != "image/png"
+                {
+                    return Err(format!("不支持的图片 MIME 类型 `{mime}`，只允许 image/png"));
+                }
+                images.push(GlbImage::Uri(uri.to_owned()));
+            }
+            gltf::image::Source::View { view, mime_type } => {
+                if mime_type != "image/png" {
+                    return Err(format!(
+                        "内嵌图片 MIME 类型 `{mime_type}` 不受支持，只允许 image/png"
+                    ));
+                }
+                let start = view.offset();
+                let end = start
+                    .checked_add(view.length())
+                    .filter(|&e| e <= blob.len())
+                    .ok_or_else(|| "内嵌图片 bufferView 越界".to_owned())?;
+                images.push(GlbImage::EmbeddedPng(blob[start..end].to_vec()));
+            }
+        }
+    }
+    Ok(images)
+}
+
 fn library() -> &'static Catalog {
     // Terrain-only tools and unit tests use the very same bundled models without I/O.
     MODELS.get_or_init(|| build(&[]).expect("invalid bundled glTF models"))
@@ -327,7 +370,9 @@ impl Parse<'_> {
         let position = transform.w_axis.truncate();
         let linear_rgb = Vec3::from_array(light.color());
         let intensity = light.intensity();
-        let range = light.range().ok_or("点光源需要有限的 range（不超过 16 格）")?;
+        let range = light
+            .range()
+            .ok_or("点光源需要有限的 range（不超过 16 格）")?;
         let max_cells = Vec3::from_array(self.cells.map(f32::from));
         if !position.cmpge(Vec3::ZERO).all()
             || !position.cmple(max_cells).all()
@@ -337,7 +382,9 @@ impl Parse<'_> {
             || !(range > 0. && range <= 16.)
             || !(0.0..=range).contains(&source_radius)
         {
-            return Err(format!("点光源 `{name}` 的位置、颜色、强度、范围或半径无效"));
+            return Err(format!(
+                "点光源 `{name}` 的位置、颜色、强度、范围或半径无效"
+            ));
         }
         self.lights.push(PointLight {
             name: name.into(),

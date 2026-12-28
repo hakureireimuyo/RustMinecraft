@@ -6,6 +6,12 @@
 
 ## 2026-12-28
 
+### 实现资产协议 2A：v2 SQLAR 标准原件容器与 pack 导入导出校验
+
+- 依据[资产公共协议阶段二](game/asset-protocol.md#容器约定)新增 [`src/assets/pack.rs`](../src/assets/pack.rs) 与 `minecraft pack <import|list|check|export>`，`mc-content` 补充 `inspect_glb_images` 向宿主返回 GLB 声明的相对图片 URI 或内嵌 PNG 切片（根包不直接依赖 `gltf`）。按 `format_version = 2`、`kind = pack` 和 `sqlar` 未压缩普通文件子集原样存取 `.glb` 与静态 8 位正方形 `.png`，枚举目录只读元数据不加载 BLOB。
+- 批量导入在单事务内原子校验提交，任一项失败或提交异常完整回滚且不改写既有 v1 库；校验覆盖规范路径、相对 URI 越根、保留设备名、伪后缀、PNG 块链 CRC32/逐字节截断/尾随多余字节/APNG、同材质贴图尺寸冲突、SQLAR 压缩行与非普通文件 `mode`、导入导出符号链接越界。现行渲染、默认 `roster` 与发行脚本仍保持 v1，留待 2B 至 2D 切换。
+- `cargo test --workspace --locked` 全部通过（游戏本体 383 项，含 5 组容器往返、逐字节截断与回滚单测及 CLI 解析单测）。实跑 `minecraft pack import/list/check/export` 导入 `door.glb`（12,540 字节）与带自定义 `tEXt` 块的 PNG（425 字节），并用 SQLite CLI 3.45.1 `-readonly` 执行 `.archive -t` 与 `.archive -x` 独立提取，两组输出与输入原件 `cmp` 逐字节一致。`python3 -m unittest tools.test_package_release` 3 项、`python3 tools/check_docs.py` 和 `git diff --cached --check` 通过。
+
 ### 将标准 GLB 与 PNG 原件及 SQLite 轻量资源包列为下一开发主线
 
 - 新增[资产公共协议阶段二](game/asset-protocol.md)，明确制作文件、SQLite 文件索引与绑定、运行时编译的分工。记录九种材质属性的映射、引用与多包覆盖、原件导出、v1 切换和四步验收。同步导航、架构、进度、验收与规范来源，修正插件模型发布和发行包说明。

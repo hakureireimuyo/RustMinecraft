@@ -427,8 +427,10 @@ fn storage_commands_require_named_world_and_explicit_snapshot_id() {
     }
     assert!(parse(&["restore", "hills", "--snapshot", "../old.sqlite"]).is_err());
     let id = "14-0123456789abcdef";
-    assert_eq!(parse(&["restore", "hills", "--snapshot", id]).unwrap(),
-        Request::Maintenance("hills".into(), Maintenance::Restore(id.into())));
+    assert_eq!(
+        parse(&["restore", "hills", "--snapshot", id]).unwrap(),
+        Request::Maintenance("hills".into(), Maintenance::Restore(id.into()))
+    );
 }
 
 #[test]
@@ -436,7 +438,11 @@ fn runtime_log_is_independent_of_metrics() {
     assert!(parse(&["--runtime-log"]).unwrap().runtime_log());
     assert!(!parse(&["play", "--metrics"]).unwrap().runtime_log());
     for mode in ["play", "open"] {
-        assert!(parse(&[mode, "hills", "--runtime-log"]).unwrap().runtime_log());
+        assert!(
+            parse(&[mode, "hills", "--runtime-log"])
+                .unwrap()
+                .runtime_log()
+        );
     }
     let both = parse(&["play", "hills", "--runtime-log", "--metrics"]).unwrap();
     assert!(both.runtime_log());
@@ -456,4 +462,72 @@ fn models_accepts_only_an_optional_glb_path() {
     assert!(parse(&["models", "--output"]).is_err());
     assert!(run(parse(&["models"]).unwrap()).unwrap().is_none());
     assert!(run(Request::Models(Some("custom.mcmodel".into()))).is_err());
+}
+
+#[test]
+fn pack_subcommands_parse_explicit_actions_and_reject_ambiguous_flags() {
+    assert!(help(Some("pack")).unwrap().contains("minecraft pack"));
+    assert_eq!(
+        parse(&["pack", "list", "sample.sqlite"]).unwrap(),
+        Request::Pack(PackAction::List {
+            pack: "sample.sqlite".into(),
+        })
+    );
+    assert_eq!(
+        parse(&["pack", "check", "sample.sqlite"]).unwrap(),
+        Request::Pack(PackAction::Check {
+            pack: "sample.sqlite".into(),
+        })
+    );
+    assert_eq!(
+        parse(&["pack", "import", "sample.sqlite", "input_dir"]).unwrap(),
+        Request::Pack(PackAction::Import {
+            pack: "sample.sqlite".into(),
+            source: "input_dir".into(),
+            logical_path: None,
+        })
+    );
+    assert_eq!(
+        parse(&[
+            "pack",
+            "import",
+            "sample.sqlite",
+            "door.glb",
+            "--as",
+            "models/blocks/door.glb"
+        ])
+        .unwrap(),
+        Request::Pack(PackAction::Import {
+            pack: "sample.sqlite".into(),
+            source: "door.glb".into(),
+            logical_path: Some("models/blocks/door.glb".into()),
+        })
+    );
+    assert_eq!(
+        parse(&[
+            "pack",
+            "export",
+            "sample.sqlite",
+            "out_dir",
+            "--path",
+            "models/blocks/door.glb"
+        ])
+        .unwrap(),
+        Request::Pack(PackAction::Export {
+            pack: "sample.sqlite".into(),
+            output_dir: "out_dir".into(),
+            logical_path: Some("models/blocks/door.glb".into()),
+        })
+    );
+    for bad in [
+        vec!["pack"],
+        vec!["pack", "unknown", "sample.sqlite"],
+        vec!["pack", "list", "not_sqlite.db"],
+        vec!["pack", "import", "sample.sqlite"],
+        vec!["pack", "import", "sample.sqlite", "door.glb", "--path", "x"],
+        vec!["pack", "export", "sample.sqlite"],
+        vec!["pack", "export", "sample.sqlite", "--output", "out"],
+    ] {
+        assert!(parse(&bad).is_err(), "expected rejection for {bad:?}");
+    }
 }
