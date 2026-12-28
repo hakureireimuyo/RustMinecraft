@@ -24,9 +24,11 @@
 
 ## Blender 方块资产
 
-1. 运行 `cargo run --locked -- roster --output <临时目录>/assets/pbr/materials.sqlite` 和 `cargo run --locked -- models`。重复同步保留已有材质和面绑定，模型名单与游戏状态一致。模型库缺失或损坏时命令必须返回非零状态。
+以下为现行 v1 材质和内置 GLB 的检查。下一主线的原件往返、PNG 编译、模型引用与资源包发行另按[阶段二分步验收](asset-protocol.md#实施顺序与验收)执行。插件 5.1 的 MCMD 往返只验证制作工具，不能代替游戏的 GLB 校验。
+
+1. 运行 `cargo run --locked -- roster --output <临时目录>/assets/pbr/materials.sqlite`。重复同步保留已有材质和面绑定，模型名单与游戏状态一致。运行 `cargo run --locked -- models` 校验内置模型，再用 `cargo run --locked -- models crates/mc-content/models/door.glb` 校验单个文件。传入缺失或损坏的 GLB 时命令必须返回非零状态。
 2. 在独立插件仓库按其 README 运行 `scripts/build_examples.py --all-models` 和 `tests/blender_integration.py`。核对 36 个方块定义在一个场景往返后字节相同，隐藏框保持根空间坐标，未绑定补光不进入资产。整格碰撞的凹网格应保留炉膛，切石机的选取范围可高于其底座碰撞。门的四向开关与长凳的四向预览都须在声明的占格内。
-3. 在独立资产目录以相同相机、种子、时间和 `--no-post` 对照默认库与测试库。检查近景模型顶点、投影和逐面材质，记录材质失败数、实际提交量与共享页占用。未注册名称只在测试副本借用状态，禁止将替换后的测试模型库打入发行包。
+3. 在独立资产目录以相同相机、种子、时间和 `--no-post` 对照默认材质与测试材质库。检查近景模型顶点、投影和逐面材质，记录材质失败数、实际提交量与共享页占用。当前 `models` 命令不安装外部 GLB，比较不同模型须使用分别内置对应模型的测试构建。
 4. 在命名世界同一段内放四个朝向的熔炉。用 `/inspect` 核对炉口朝向，退出重开再查。`furnace_direction_survives_a_real_save_and_reopen` 覆盖此流程。非法键 `furnace[facing=up]` 必须拒绝。
 5. 切换同一支火把的落地和四面挂墙姿态，核对与支撑面接触、头部点灯和斜向选取。程序只改变一个实例的 `body` 与 `flame`，同页其他实例保持原状。`local_lights` 的离屏测试验证动作与遮罩改变不重建地形，区块卸载应释放临时控制。
 6. 运行 `minecraft play --map door-study`，从门的上下两格试验开关、取样和拆除。使用下列命令记录近景。场景包含打开和关闭的同款门、中柱的墙挂火把及两台熔炉。固定三秒只用于观察近景，远景收敛另测。

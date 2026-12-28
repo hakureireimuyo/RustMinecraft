@@ -176,11 +176,11 @@ cargo run --release -- capture --map grass-parallax --time noon --output capture
 
 ## 用 Blender 制作方块
 
-配套插件 `MinecraftPbrBlenderExpand` 5.1 在 Blender 5.1 的 3D 视图侧栏提供「MC PBR」。在游戏目录执行 `cargo run -- roster`，选择生成的 `assets/pbr/materials.sqlite`。按方块 ID 载入模型，或从整块、半砖、火把、网格模板开始建模。在同一场景中摆放实例并预览不同朝向。设置占格、碰撞、选取和显式绑定的点光源。发布材质和模型后，运行 `cargo run -- models` 校验并重启游戏。
+配套插件 `MinecraftPbrBlenderExpand` 5.1 在 Blender 5.1 的 3D 视图侧栏提供「MC PBR」。在游戏目录执行 `cargo run -- roster`，选择生成的 `assets/pbr/materials.sqlite`，发布 v1 材质后重启游戏。**插件 5.1 的模型发布仍使用 MCMD，当前游戏不再读取这种格式。**
 
-使用包含 `door` 和 `bench` 的完整模型库。制作门时把 `panel` 的物体原点放在铰链轴，勾选「预览开门」后生成方向实例即可对照开关。占格按游戏 XYZ 填写，门为 `(1,2,1)`，长凳为 `(2,1,1)`。每种只发布一份几何，放置时由游戏同步变换网格、框和绑定灯。
+制作门时把 `panel` 的物体原点放在铰链轴，勾选「预览开门」后生成方向实例即可对照开关。占格按游戏 XYZ 填写，门为 `(1,2,1)`，长凳为 `(2,1,1)`。每种只制作一份几何，放置时由游戏同步变换网格、框和绑定灯。
 
-方块模型采用公共协议 Khronos glTF 2.0 二进制（`.glb`），内置在 [crates/mc-content/models](crates/mc-content/models/)。普通六面方块没有模型文件，保留合并建网；其他静态造型使用网格和 UV。用 Blender 内置导出器导出以方块 ID 命名的 `.glb` 后，运行 `cargo run -- models exports/torch.glb` 校验。制作与运行时边界见[模型格式与坐标](docs/game/block-architecture.md#gltf-模型库)和[材质协议](docs/game/materials.md)。
+方块模型采用公共协议 Khronos glTF 2.0 二进制（`.glb`），内置在 [crates/mc-content/models](crates/mc-content/models/)。普通六面方块没有模型文件，保留合并建网。用 Blender 内置导出器导出以方块 ID 命名的 `.glb` 后，运行 `cargo run -- models exports/torch.glb` 校验单个文件；不传路径则校验内置模型。**校验不会安装模型。** 当前制作要求见[模型格式与坐标](docs/game/block-architecture.md#gltf-模型库)和[材质协议](docs/game/materials.md)。用一个 SQLite 包分发标准 GLB 和 PNG 原件是[下一开发主线](docs/game/asset-protocol.md)，尚未接入游戏。
 
 ## 携带材质的发行包
 
@@ -190,7 +190,7 @@ cargo run --release -- capture --map grass-parallax --time noon --output capture
 python tools/package_release.py --pack assets/pbr/materials.sqlite
 ```
 
-脚本用本次构建的游戏校验模型库快照，并把同一份模型库放入 `dist/minecraft.zip`。如有多个包，重复传 `--pack`：后一个只覆盖它声明的面。玩家将 ZIP 解压后直接运行，不需要 Git、Python、环境变量或联网下载。程序不记录材质版本。
+脚本校验并打包同一批 SQLite 材质库快照，另用本次构建的 `minecraft models` 检查内置模型。模型随可执行文件进入 `dist/minecraft.zip`，无需单独的模型库。如有多个包，重复传 `--pack`：后一个只覆盖它声明的面。玩家将 ZIP 解压后直接运行，不需要 Git、Python、环境变量或联网下载。程序不记录材质版本。
 
 ## 固定场景：离线生成，运行时只读
 

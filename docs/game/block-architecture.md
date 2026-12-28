@@ -16,7 +16,9 @@
 
 模型按[公共协议优先](../architecture.md#资产采用公共协议)采用 Khronos glTF 2.0 二进制（`.glb`），不再使用自定义的 MCMD 格式。游戏保留名单、行为、支撑、介质、透明管线、占格、第二放置姿态和回退材质；`.glb` 只提供几何、UV、材质名、节点原点、交互框和点光源。普通六面方块没有模型文件，直接作为默认立方体参与贪心合并。玻璃、冰和树叶限定默认立方体。
 
-当前 6 个模型作为内置默认值放在 [crates/mc-content/models](../../crates/mc-content/models/)：`glowstone`（只有点光源的立方体）、`stone_slab`、`torch`、`furnace`、`door` 和 `bench`。[解码器](../../crates/mc-content/src/block/catalog.rs)在启动工作线程前编译全部模型，测试和独立地形工具使用同一份内置资产。后续由 SQLite 资产库的 `.glb` BLOB 覆盖内置值（见[进度](progress.md)）。`minecraft models` 校验内置模型，`minecraft models exports/torch.glb` 按文件名对应的方块规则校验单个导出文件。
+当前 6 个模型作为内置默认值放在 [crates/mc-content/models](../../crates/mc-content/models/)：`glowstone`（只有点光源的立方体）、`stone_slab`、`torch`、`furnace`、`door` 和 `bench`。[解码器](../../crates/mc-content/src/block/catalog.rs)在启动工作线程前编译全部模型，测试和独立地形工具使用同一份内置资产。`minecraft models` 校验内置模型，`minecraft models exports/torch.glb` 按文件名对应的方块规则校验单个导出文件，不安装该文件。
+
+当前网格按材质名查找游戏贴图；例如门与长凳共享 `timber`，并没有在 GLB 中引用图片。通过 SQLite 覆盖内置 GLB、解析标准纹理引用以及区分具名材质与显式图片依赖，属于[资产公共协议阶段二](asset-protocol.md#模型与材质如何关联)。
 
 ### 建模空间与交互
 
