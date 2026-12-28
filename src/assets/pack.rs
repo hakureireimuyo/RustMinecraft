@@ -522,7 +522,7 @@ pub fn list_entries(path: &Path) -> Result<Vec<ArchiveEntry>, String> {
     list_entries_on(&conn, path)
 }
 
-fn list_entries_on(conn: &Connection, path: &Path) -> Result<Vec<ArchiveEntry>, String> {
+pub(crate) fn list_entries_on(conn: &Connection, path: &Path) -> Result<Vec<ArchiveEntry>, String> {
     let mut stmt = conn
         .prepare(
             "SELECT name, mode, mtime, sz, typeof(data), length(data) FROM sqlar ORDER BY name",
@@ -621,7 +621,11 @@ pub fn read_original(path: &Path, logical_path: &str) -> Result<Vec<u8>, String>
     read_original_on(&conn, path, logical_path)
 }
 
-fn read_original_on(conn: &Connection, path: &Path, logical_path: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn read_original_on(
+    conn: &Connection,
+    path: &Path,
+    logical_path: &str,
+) -> Result<Vec<u8>, String> {
     let (_, kind) =
         parse_logical_path(logical_path).map_err(|e| format!("{}: {e}", path.display()))?;
     let max_allowed = match kind {
@@ -1137,6 +1141,112 @@ fn write_atomic_new(dest: &Path, bytes: &[u8]) -> Result<(), String> {
         return Err(format!("写出原件 {} 失败: {err}", dest.display()));
     }
     Ok(())
+}
+
+/// 在 v2 资源包中设置整块材质绑定（`material` 为空表示本包不声明覆盖）。
+pub fn set_block_all(pack_path: &Path, block_id: &str, material: &str) -> Result<(), String> {
+    validate_identifier(block_id, "方块名")?;
+    let mat = material.trim();
+    if !mat.is_empty() {
+        validate_identifier(mat, "材质名")?;
+    }
+    let (mut conn, created_new) = open_or_init_writable(pack_path)?;
+    let outcome = (|| -> Result<(), String> {
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("{}: 开启绑定事务失败: {e}", pack_path.display()))?;
+        let is_trans = i64::from(block::id_named(block_id).is_some_and(block::accepts_opacity));
+        let next_order: i64 = tx
+            .query_row(
+                "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM block_roster",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| format!("{}: 查询排序号失败: {e}", pack_path.display()))?;
+        tx.execute(
+            "INSERT INTO block_roster (block_id, sort_order, mode, all_material, translucent)
+             VALUES (?1, ?2, 'all', ?3, ?4)
+             ON CONFLICT(block_id) DO UPDATE SET mode = 'all', all_material = excluded.all_material, translucent = excluded.translucent",
+            rusqlite::params![block_id, next_order, mat, is_trans],
+        )
+        .map_err(|e| format!("{}: 更新 `{block_id}` 整块绑定失败: {e}", pack_path.display()))?;
+        tx.execute("DELETE FROM block_faces WHERE block_id = ?1", [block_id])
+            .map_err(|e| {
+                format!(
+                    "{}: 清理 `{block_id}` 旧逐面绑定失败: {e}",
+                    pack_path.display()
+                )
+            })?;
+        tx.commit()
+            .map_err(|e| format!("{}: 提交整块绑定事务失败: {e}", pack_path.display()))
+    })();
+    if outcome.is_err() && created_new {
+        drop(conn);
+        let _ = fs::remove_file(pack_path);
+    }
+    outcome
+}
+
+/// 在 v2 资源包中以 `faces` 模式设置指定面的材质选择（`material == ""` 表示显式清空下层绑定）。
+pub fn set_block_faces(
+    pack_path: &Path,
+    block_id: &str,
+    faces: &[(&str, &str)],
+) -> Result<(), String> {
+    const ALLOWED_FACES: [&str; 6] = ["right", "left", "top", "bottom", "front", "back"];
+    validate_identifier(block_id, "方块名")?;
+    for &(face, mat) in faces {
+        if !ALLOWED_FACES.contains(&face) {
+            return Err(format!(
+                "未知方块面 `{face}`（允许 right/left/top/bottom/front/back）"
+            ));
+        }
+        let m = mat.trim();
+        if !m.is_empty() {
+            validate_identifier(m, "材质名")?;
+        }
+    }
+    let (mut conn, created_new) = open_or_init_writable(pack_path)?;
+    let outcome = (|| -> Result<(), String> {
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("{}: 开启逐面绑定事务失败: {e}", pack_path.display()))?;
+        let is_trans = i64::from(block::id_named(block_id).is_some_and(block::accepts_opacity));
+        let next_order: i64 = tx
+            .query_row(
+                "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM block_roster",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| format!("{}: 查询排序号失败: {e}", pack_path.display()))?;
+        tx.execute(
+            "INSERT INTO block_roster (block_id, sort_order, mode, all_material, translucent)
+             VALUES (?1, ?2, 'faces', '', ?3)
+             ON CONFLICT(block_id) DO UPDATE SET mode = 'faces', all_material = '', translucent = excluded.translucent",
+            rusqlite::params![block_id, next_order, is_trans],
+        )
+        .map_err(|e| format!("{}: 切换 `{block_id}` 为 faces 模式失败: {e}", pack_path.display()))?;
+        for &(face, mat) in faces {
+            tx.execute(
+                "INSERT INTO block_faces (block_id, face, material) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(block_id, face) DO UPDATE SET material = excluded.material",
+                rusqlite::params![block_id, face, mat.trim()],
+            )
+            .map_err(|e| {
+                format!(
+                    "{}: 设置 `{block_id}.{face}` 绑定失败: {e}",
+                    pack_path.display()
+                )
+            })?;
+        }
+        tx.commit()
+            .map_err(|e| format!("{}: 提交逐面绑定事务失败: {e}", pack_path.display()))
+    })();
+    if outcome.is_err() && created_new {
+        drop(conn);
+        let _ = fs::remove_file(pack_path);
+    }
+    outcome
 }
 
 #[cfg(test)]

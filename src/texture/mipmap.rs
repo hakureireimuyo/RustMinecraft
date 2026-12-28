@@ -40,8 +40,10 @@ pub enum Kind {
     Color,
     /// R/G 法线（128 中心）、B 材质 AO、A 高度（128 中性）。
     NormalHeight,
-    /// R 光滑度、G 反射参数、B 金属标志、A 自发光，全部按线性标量过滤。
+    /// R 光滑度、G 反射参数、B 金属标志、A 保留标量，全部按线性标量过滤。
     Surface,
+    /// sRGB 彩色自发光：在线性辐射率域直接求平均再编码回 sRGB，不做 Alpha 裁剪重排。
+    Emissive,
 }
 
 /// 生成完整的 mip 链（含 level 0 原图），默认按颜色/透明度语义过滤。
@@ -68,6 +70,7 @@ fn downsample_half(src: &RgbaImage, kind: Kind) -> RgbaImage {
         Kind::Color => downsample_color(src),
         Kind::NormalHeight => downsample_normal_height(src),
         Kind::Surface => downsample_surface(src),
+        Kind::Emissive => downsample_emissive(src),
     }
 }
 
@@ -90,7 +93,7 @@ pub(super) fn srgb_to_linear(byte: u8) -> f32 {
     }
 }
 
-fn linear_to_srgb(value: f32) -> u8 {
+pub(super) fn linear_to_srgb(value: f32) -> u8 {
     let c = value.clamp(0.0, 1.0);
     let encoded = if c <= 0.0031308 {
         c * 12.92
@@ -105,10 +108,7 @@ fn downsample_color(src: &RgbaImage) -> RgbaImage {
     let dst_h = (src.height() / 2).max(1);
     let mut dst = RgbaImage::new(dst_w, dst_h);
 
-    let source_covered = src
-        .pixels()
-        .filter(|pixel| pixel[3] >= 128)
-        .count() as f32
+    let source_covered = src.pixels().filter(|pixel| pixel[3] >= 128).count() as f32
         / (src.width() * src.height()).max(1) as f32;
 
     for y in 0..dst_h {
@@ -151,6 +151,38 @@ fn downsample_color(src: &RgbaImage) -> RgbaImage {
     }
 
     preserve_alpha_coverage(&mut dst, source_covered);
+    dst
+}
+
+fn downsample_emissive(src: &RgbaImage) -> RgbaImage {
+    let dst_w = (src.width() / 2).max(1);
+    let dst_h = (src.height() / 2).max(1);
+    let mut dst = RgbaImage::new(dst_w, dst_h);
+
+    for y in 0..dst_h {
+        for x in 0..dst_w {
+            let mut linear = [0.0f32; 3];
+            let mut count = 0.0f32;
+            for p in block_samples(src, x, y) {
+                linear[0] += srgb_to_linear(p[0]);
+                linear[1] += srgb_to_linear(p[1]);
+                linear[2] += srgb_to_linear(p[2]);
+                count += 1.0;
+            }
+            let inv = 1.0 / count.max(1.0);
+            dst.put_pixel(
+                x,
+                y,
+                image::Rgba([
+                    linear_to_srgb(linear[0] * inv),
+                    linear_to_srgb(linear[1] * inv),
+                    linear_to_srgb(linear[2] * inv),
+                    255,
+                ]),
+            );
+        }
+    }
+
     dst
 }
 
@@ -256,20 +288,11 @@ fn downsample_surface(src: &RgbaImage) -> RgbaImage {
                 }
                 count += 1.0;
             }
-            let average = |channel: usize| {
-                (sums[channel] / count)
-                    .round()
-                    .clamp(0.0, 255.0) as u8
-            };
+            let average = |channel: usize| (sums[channel] / count).round().clamp(0.0, 255.0) as u8;
             dst.put_pixel(
                 x,
                 y,
-                image::Rgba([
-                    average(0),
-                    average(1),
-                    average(2),
-                    average(3),
-                ]),
+                image::Rgba([average(0), average(1), average(2), average(3)]),
             );
         }
     }

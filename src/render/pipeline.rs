@@ -94,16 +94,18 @@ fn create_sky_pipeline(
     gpu: &GpuContext,
     globals_layout: &wgpu::BindGroupLayout,
 ) -> wgpu::RenderPipeline {
-    let shader = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("sky-shader"),
-        source: scene_shader(concat!(
-            include_str!("../../shaders/lighting.wgsl"),
-            "\n",
-            include_str!("../../shaders/cloud.wgsl"),
-            "\n",
-            include_str!("../../shaders/sky.wgsl")
-        )),
-    });
+    let shader = gpu
+        .device
+        .create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("sky-shader"),
+            source: scene_shader(concat!(
+                include_str!("../../shaders/lighting.wgsl"),
+                "\n",
+                include_str!("../../shaders/cloud.wgsl"),
+                "\n",
+                include_str!("../../shaders/sky.wgsl")
+            )),
+        });
     let sky_layout = gpu
         .device
         .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -369,6 +371,7 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                texture_entry(8),
             ],
         });
 
@@ -509,10 +512,24 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
     };
     let classic = classic_pipeline(true);
     let classic_snapshot = classic_pipeline(false);
-    let translucent_pipeline =
-        create_mode_pipeline(&gpu.device, &shader, &layout, "fs_translucent", None, false, true);
-    let translucent_snapshot_pipeline =
-        create_mode_pipeline(&gpu.device, &shader, &layout, "fs_translucent", None, false, false);
+    let translucent_pipeline = create_mode_pipeline(
+        &gpu.device,
+        &shader,
+        &layout,
+        "fs_translucent",
+        None,
+        false,
+        true,
+    );
+    let translucent_snapshot_pipeline = create_mode_pipeline(
+        &gpu.device,
+        &shader,
+        &layout,
+        "fs_translucent",
+        None,
+        false,
+        false,
+    );
     let classic_translucent = create_mode_pipeline(
         &gpu.device,
         &shader,

@@ -12,7 +12,7 @@ use std::{
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 /// Indexed in WGSL face order: 0=+X(right), 1=-X(left), 2=+Y_mc/+Z_bl(top), 3=bottom, 4=front, 5=back.
-const FACE_NAMES: [&str; 6] = ["right", "left", "top", "bottom", "front", "back"];
+pub(super) const FACE_NAMES: [&str; 6] = ["right", "left", "top", "bottom", "front", "back"];
 
 enum ChannelGrid<const K: usize> {
     Constant([u8; K]),
@@ -91,15 +91,15 @@ struct MaterialRecord {
     channels: HashMap<String, RawChannel>,
 }
 
-struct BlockBindingRecord {
-    id: String,
-    mode: String,
-    all_material: String,
-    faces: HashMap<String, String>,
+pub(super) struct BlockBindingRecord {
+    pub(super) id: String,
+    pub(super) mode: String,
+    pub(super) all_material: String,
+    pub(super) faces: HashMap<String, String>,
 }
 
 #[derive(Clone, Copy)]
-enum FaceAction<'a> {
+pub(super) enum FaceAction<'a> {
     Unchanged,
     Clear,
     Bind(&'a str),
@@ -108,7 +108,7 @@ enum FaceAction<'a> {
 impl BlockBindingRecord {
     /// Unassigned blocks or omitted face rows preserve lower-priority packs;
     /// an explicit empty face row in `faces` mode clears to solid fallback color.
-    fn resolved_faces(&self) -> [FaceAction<'_>; 6] {
+    pub(super) fn resolved_faces(&self) -> [FaceAction<'_>; 6] {
         if self.mode == "faces" {
             if self.faces.is_empty() {
                 return [FaceAction::Unchanged; 6];
@@ -133,15 +133,17 @@ impl BlockBindingRecord {
     }
 }
 
-struct Tile {
-    color: RgbaImage,
-    normal: RgbaImage,
-    surface: RgbaImage,
-    has_height: bool,
-    has_normal_ao: bool,
+pub(super) struct Tile {
+    pub(super) color: RgbaImage,
+    pub(super) normal: RgbaImage,
+    pub(super) surface: RgbaImage,
+    pub(super) emissive: RgbaImage,
+    pub(super) has_height: bool,
+    pub(super) has_normal_ao: bool,
+    pub(super) has_opacity: bool,
 }
 
-fn roughness_byte_to_smoothness(byte: u8) -> u8 {
+pub(super) fn roughness_byte_to_smoothness(byte: u8) -> u8 {
     // Neutral authoring roughness 128 represents 0.5 -> smoothness 75.
     let r = if byte == 128 {
         0.5_f32
@@ -152,20 +154,22 @@ fn roughness_byte_to_smoothness(byte: u8) -> u8 {
 }
 
 impl Tile {
-    fn missing() -> Self {
+    pub(super) fn missing() -> Self {
         let pixel = |rgba| RgbaImage::from_pixel(1, 1, Rgba(rgba));
         Self {
             color: pixel([128, 128, 128, 255]),
             normal: pixel([128, 128, 255, 128]),
             surface: pixel([75, 10, 0, 0]),
+            emissive: pixel([0, 0, 0, 255]),
             has_height: false,
             has_normal_ao: false,
+            has_opacity: false,
         }
     }
 
     // Match the editable Blender starter tiles when no SQLite pack is installed.
     // Every named mesh material, including the entire torch, occupies one layer.
-    fn mesh_fallback(name: &str) -> Option<Self> {
+    pub(super) fn mesh_fallback(name: &str) -> Option<Self> {
         let rgb = match name {
             "torch" => [129, 79, 42],
             "stone_slab" => [124, 124, 126],
@@ -191,11 +195,28 @@ impl Tile {
                 Rgba([r, g, b, 255])
             }),
             surface: RgbaImage::from_fn(16, 16, |_, y| Rgba([75, 10, 0, emission(y)])),
+            emissive: RgbaImage::from_fn(16, 16, |_, y| {
+                let e = emission(y);
+                if e == 0 {
+                    Rgba([0, 0, 0, 255])
+                } else {
+                    let base = if name == "torch" && y < 4 {
+                        [255, 188, 75]
+                    } else {
+                        rgb
+                    };
+                    let scale = f32::from(e) / 255.0;
+                    let [er, eg, eb] = base.map(|c| {
+                        super::mipmap::linear_to_srgb(super::mipmap::srgb_to_linear(c) * scale)
+                    });
+                    Rgba([er, eg, eb, 255])
+                }
+            }),
             ..Self::missing()
         })
     }
 
-    fn transparent_fallback(id: crate::world::block::BlockId) -> Self {
+    pub(super) fn transparent_fallback(id: crate::world::block::BlockId) -> Self {
         use crate::world::block;
         let [r, g, b] = block::info(id).color;
         let color = RgbaImage::from_fn(16, 16, |x, y| {
@@ -226,6 +247,7 @@ impl Tile {
         });
         Self {
             color,
+            has_opacity: true,
             ..Self::missing()
         }
     }
@@ -250,15 +272,19 @@ impl Tile {
         let mut color = RgbaImage::new(n, n);
         let mut normal = RgbaImage::new(n, n);
         let mut surface = RgbaImage::new(n, n);
+        let mut emissive = RgbaImage::new(n, n);
+        let mut has_opacity = false;
 
-        for (idx, ((cp, np), sp)) in color
+        for (idx, (((cp, np), sp), ep)) in color
             .pixels_mut()
             .zip(normal.pixels_mut())
             .zip(surface.pixels_mut())
+            .zip(emissive.pixels_mut())
             .enumerate()
         {
             let [r, g, b] = color_ch.at(idx);
             let [a] = opacity_ch.at(idx);
+            has_opacity |= a < 255;
             *cp = Rgba([r, g, b, a]);
 
             let [nx, ny_up] = normal_ch.at(idx);
@@ -271,16 +297,27 @@ impl Tile {
             let [rough] = roughness_ch.at(idx);
             let [f0] = f0_ch.at(idx);
             let [metal] = metallic_ch.at(idx);
-            let [emissive] = emissive_ch.at(idx);
-            *sp = Rgba([roughness_byte_to_smoothness(rough), f0, metal, emissive]);
+            let [em] = emissive_ch.at(idx);
+            *sp = Rgba([roughness_byte_to_smoothness(rough), f0, metal, em]);
+            if em == 0 {
+                *ep = Rgba([0, 0, 0, 255]);
+            } else {
+                let scale = f32::from(em) / 255.0;
+                let [er, eg, eb] = [r, g, b].map(|c| {
+                    super::mipmap::linear_to_srgb(super::mipmap::srgb_to_linear(c) * scale)
+                });
+                *ep = Rgba([er, eg, eb, 255]);
+            }
         }
 
         Ok(Self {
             color,
             normal,
             surface,
+            emissive,
             has_height: height_ch.differs([128]),
             has_normal_ao: normal_ch.differs([128, 128]) || ao_ch.differs([255]),
+            has_opacity,
         })
     }
 }
@@ -456,6 +493,9 @@ impl MaterialLibrary {
     }
 
     fn with_mesh_slots(blocks: &[&'static str], roots: Vec<PathBuf>, custom: &[String]) -> Self {
+        if super::v2::has_v2_pack(&roots) {
+            return super::v2::compile_resilient(blocks, roots, custom);
+        }
         let mut packs = Vec::new();
         let mut reports = Vec::new();
         let mut slots: Vec<Vec<(usize, String)>> =
@@ -624,6 +664,7 @@ impl MaterialLibrary {
             colors: vec![],
             normals: vec![],
             surfaces: vec![],
+            emissives: vec![],
             faces,
             report,
         };
@@ -631,13 +672,14 @@ impl MaterialLibrary {
             result.colors.push(fit(t.color));
             result.normals.push(fit(t.normal));
             result.surfaces.push(fit(t.surface));
+            result.emissives.push(fit(t.emissive));
         }
         result
     }
 }
 
 // Pack linear RGB for WGSL unpack4x8unorm without allocating texture array layers.
-fn fallback_color(name: &str, face: usize) -> u32 {
+pub(super) fn fallback_color(name: &str, face: usize) -> u32 {
     use crate::world::block;
     let id = block::id_named(name).unwrap_or(block::STONE);
     let rgb = if id == block::DRY_GRASS && FACE_NAMES[face] != "top" {

@@ -50,11 +50,7 @@ fn cutout_coverage_is_preserved_across_mips() {
     for y in 0..8 {
         for x in 0..8 {
             let opaque = (x + y * 2) % 4 == 0;
-            tile.put_pixel(
-                x,
-                y,
-                Rgba([10, 200, 20, if opaque { 255 } else { 0 }]),
-            );
+            tile.put_pixel(x, y, Rgba([10, 200, 20, if opaque { 255 } else { 0 }]));
         }
     }
     let mips = generate_kind(&tile, Kind::Color);
@@ -83,10 +79,12 @@ fn normal_filter_normalizes_averaged_vectors() {
 
     // 归一化前平均向量长度 0.8，归一化后回到 1.0。
     let before = [0.0, 0.0, 0.8f32];
-    let before_length = (before[0] * before[0] + before[1] * before[1] + before[2] * before[2]).sqrt();
+    let before_length =
+        (before[0] * before[0] + before[1] * before[1] + before[2] * before[2]).sqrt();
     assert!((before_length - 0.8).abs() < 1e-6);
     let decoded = decode_normal(pixel);
-    let after_length = (decoded[0] * decoded[0] + decoded[1] * decoded[1] + decoded[2] * decoded[2]).sqrt();
+    let after_length =
+        (decoded[0] * decoded[0] + decoded[1] * decoded[1] + decoded[2] * decoded[2]).sqrt();
     assert!((after_length - 1.0).abs() < 0.01);
 }
 
@@ -111,8 +109,19 @@ fn surface_channels_filter_as_linear_scalars() {
 fn mip_chain_halves_until_one_pixel() {
     let mips = generate_kind(&solid(16, 16, [128, 128, 128, 255]), Kind::Color);
     let sizes: Vec<_> = mips.iter().map(|mip| (mip.width(), mip.height())).collect();
-    assert_eq!(
-        sizes,
-        vec![(16, 16), (8, 8), (4, 4), (2, 2), (1, 1)]
-    );
+    assert_eq!(sizes, vec![(16, 16), (8, 8), (4, 4), (2, 2), (1, 1)]);
+}
+
+#[test]
+fn emissive_mips_preserve_chromatic_hue_and_linear_radiance() {
+    let mut tile = RgbaImage::new(2, 2);
+    tile.put_pixel(0, 0, Rgba([0, 64, 255, 255]));
+    tile.put_pixel(1, 0, Rgba([0, 64, 255, 255]));
+    tile.put_pixel(0, 1, Rgba([0, 0, 0, 255]));
+    tile.put_pixel(1, 1, Rgba([0, 0, 0, 255]));
+    let mips = generate_kind(&tile, Kind::Emissive);
+    let p = mips[1].get_pixel(0, 0).0;
+    assert_eq!(p[0], 0, "red must remain zero without grayscale bleed");
+    assert!(p[2] > p[1] && (i32::from(p[2]) - 188).abs() <= 1, "p={p:?}");
+    assert_eq!(p[3], 255);
 }

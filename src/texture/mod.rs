@@ -5,6 +5,7 @@ mod model_vertices;
 pub mod roster;
 pub(crate) mod schema;
 mod source;
+pub mod v2;
 
 use bytemuck::{Pod, Zeroable};
 use image::RgbaImage;
@@ -66,6 +67,7 @@ pub struct MaterialLibrary {
     colors: Vec<RgbaImage>,
     normals: Vec<RgbaImage>,
     surfaces: Vec<RgbaImage>,
+    emissives: Vec<RgbaImage>,
     faces: Vec<FaceBinding>,
     report: MaterialReport,
 }
@@ -89,7 +91,7 @@ impl MaterialLibrary {
             side = (side / 2).max(1);
         }
         let layers = self.colors.len() as u64;
-        layers * pixels_per_layer * 4 * 3
+        layers * pixels_per_layer * 4 * 4
     }
 
     pub fn bind(
@@ -123,6 +125,13 @@ impl MaterialLibrary {
             &self.surfaces,
             wgpu::TextureFormat::Rgba8Unorm,
             mipmap::Kind::Surface,
+        );
+        let emissive = gpu::upload(
+            device,
+            queue,
+            &self.emissives,
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+            mipmap::Kind::Emissive,
         );
         let faces = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("block-face-materials"),
@@ -165,6 +174,10 @@ impl MaterialLibrary {
                 wgpu::BindGroupEntry {
                     binding: 7,
                     resource: poses.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: wgpu::BindingResource::TextureView(&emissive),
                 },
             ],
         })

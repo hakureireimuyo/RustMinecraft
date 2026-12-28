@@ -480,6 +480,12 @@ fn pack_subcommands_parse_explicit_actions_and_reject_ambiguous_flags() {
         })
     );
     assert_eq!(
+        parse(&["pack", "check", "--combine", "base.sqlite", "wood.sqlite"]).unwrap(),
+        Request::Pack(PackAction::CheckCombined {
+            packs: vec!["base.sqlite".into(), "wood.sqlite".into()],
+        })
+    );
+    assert_eq!(
         parse(&["pack", "import", "sample.sqlite", "input_dir"]).unwrap(),
         Request::Pack(PackAction::Import {
             pack: "sample.sqlite".into(),

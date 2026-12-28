@@ -2,7 +2,7 @@
 
 **当前进度** · [文档导航](../README.md)
 
-2026-12-28 **资产公共协议阶段二推进至 2A（[协议说明](asset-protocol.md)）。** 已实现 [v2 SQLAR 原件容器](../../src/assets/pack.rs)与 `minecraft pack <import|list|check|export>`：按规范相对路径原样存取 `.glb` 与 `.png`，目录枚举不加载媒体 BLOB，批量导入单事务原子回滚，拦截伪后缀、逐字节截断、尾随多余字节、APNG、压缩行、v1 库与符号链接越界。内置 `door.glb` 与带自定义块的 PNG 经 `minecraft pack` 和 SQLite CLI `.archive -x` 双向提取均逐字节一致。游戏渲染与默认 `roster` 仍使用 v1 材质库和内置模型，下一步 2B 接入标准 PNG 材质解码与运行时编译。
+2026-12-28 **资产公共协议阶段二推进至 2B（[协议说明](asset-protocol.md)）。** 在 2A [v2 SQLAR 原件容器](../../src/assets/pack.rs)基础上，已接入 [v2 PNG 材质编译器](../../src/texture/v2.rs)、第四张 `Rgba8UnormSrgb` 真彩色自发光纹理数组与 `minecraft pack check --combine` 多包叠加检查。合并逻辑目录后再按需读取胜出 PNG（被覆盖文件不读 BLOB），普通方块面与模型材质槽共享同一纹理层，保留非对称法线单次翻转、未预乘半透明边缘、ORM 通道、独立 F0、高度视差和真彩色发光 mip。下一步 2C 接入 GLB 模型覆盖、标准纹理引用与带依赖导出，2D 正式切换默认 `roster` 与发行打包并移除 v1 读取器。
 
 2026-12-28 已按[自研与第三方库的分工](../architecture.md#自研与第三方库的分工)收口工作区公共依赖并接入 `glyphon` 文字排版。`src/render/hud.rs` 移除源码硬编码的 5×7 ASCII 点阵表与单通道字符图集，内置开源矢量字体 `DejaVu Sans Mono`，禁用宿主机系统字体扫描以保证跨机器渲染一致。纯色底板与性能折线保留无纹理 2D 几何通道，并按调用顺序与各文字层交替混合，界面层仍为无 GPU 依赖的纯状态视图。后续依次推进 SQLite 资产库公共协议阶段二、`parry3d` 连续几何查询与 `hecs` 实体容器。
 
@@ -32,7 +32,7 @@
 
 | 主题 | 已落地 | 待办与依据 |
 | --- | --- | --- |
-| 资产公共协议（下一主线） | 内置 GLB、单文件校验及 2A SQLAR 原件容器（`minecraft pack` 导入/列举/检查/导出）已落地 | [2B 材质编译 → 2C 模型与引用 → 2D 正式切换](asset-protocol.md#实施顺序与验收) |
+| 资产公共协议（下一主线） | 内置 GLB、2A SQLAR 原件容器与 2B 标准 PNG 多包材质编译（含真彩色自发光纹理数组）已落地 | [2C 模型与引用 → 2D 正式切换](asset-protocol.md#实施顺序与验收) |
 | 世界持久化 | 命名游玩已接入 [SQLite 存档](persistence.md)、[活动区加载与体素段修改](section-persistence.md)，可用 `/setblock` 验证 | 新区块和定时进度已接入[后台写入](../../src/world/streaming/writer.rs)，支持[命令行备份、恢复与缓存清理](persistence.md#正式维护入口)，主库损坏后的独立副本救援待实现 |
 | 逐级 LOD | 近景和远景共用[无损叶节点](lod-storage.md#近景和远景共用的叶节点)，跨区块网格按需逐级合并，冷缓存重建可分批暂停和恢复。已完成[无窗口路线实测](lod-storage.md#无窗口路线实测) | [算法瓦片缓存](lod-storage.md#未生成区域的算法瓦片缓存)已支持跨会话复用，混合瓦片仍需采样未知部分。每个采样点保留最上方四层，细小结构可能被略过，侧壁和接缝在绘制前生成 |
 | 地形生成 | [生成库](mc-terrain.md)按地貌归集精细与简化规则，水域先塑形再填水 | 粗格点漏采与摘要层数仍限制远景覆盖。回归范围见[提交台账](../agent-changes.md) |

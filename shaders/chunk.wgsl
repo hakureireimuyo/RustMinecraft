@@ -106,6 +106,7 @@ struct ModelPose {
     offset_emission: vec4<f32>,
 };
 @group(1) @binding(7) var<storage, read> model_poses: array<ModelPose>;
+@group(1) @binding(8) var emissive_textures: texture_2d_array<f32>;
 
 fn pose_for(cell: vec3<i32>, packed: u32, node: u32) -> ModelPose {
     let state = (packed >> 8u) & 0xffffu;

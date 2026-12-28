@@ -6,6 +6,12 @@
 
 ## 2026-12-28
 
+### 实现资产协议 2B：v2 标准 PNG 多包材质编译与真彩色自发光纹理数组
+
+- 依据[资产公共协议阶段二](game/asset-protocol.md#png-与九种材质属性)：为材质管线新增第四张 `Rgba8UnormSrgb` 真彩色自发光纹理数组（`@group(1) @binding(8)`，`shaders/chunk.wgsl` 与 `shaders/material.wgsl`）及线性辐射率域平均的 `mipmap::Kind::Emissive`，替代原先 `albedo * scalar` 的单通道近似，内置回退与现行 v1 兼容路径保持亮度等价。
+- 新增 [`src/texture/v2.rs`](../src/texture/v2.rs) 及 `minecraft pack check --combine <包...>`：先按包顺序合并逻辑路径与面绑定（`faces` 模式显式空材质切断下层继承且不再回查下层），仅按需读取并解码最终胜出的原件（被覆盖文件不读 BLOB）；解码 `basecolor`（未预乘 Alpha，不透明方块拒绝含透明像素材质）、`normal`（正半球 Z 校验、仅翻转一次 Y→V）、`orm`（`R=AO, G=Roughness, B=Metallic`）、彩色 `emissive`、灰度 `height` 与独立 `f0`，普通方块面与模型具名槽共享同一纹理层，拒绝跨包同套贴图尺寸冲突。
+- `cargo test --workspace --locked` 全部通过（游戏本体 386 项，新增彩色发光 mip、六通道标准 PNG 编译与普通/模型槽共享、多包增量继承/被覆盖 BLOB 跳过/显式清空绑定/尺寸冲突单测）。实跑 `minecraft pack check` 单包与 `--combine` 增量包叠加校验、`python3 -m unittest tools.test_package_release` 3 项、`python3 tools/check_docs.py` 与 `git diff --cached --check` 均通过。
+
 ### 实现资产协议 2A：v2 SQLAR 标准原件容器与 pack 导入导出校验
 
 - 依据[资产公共协议阶段二](game/asset-protocol.md#容器约定)新增 [`src/assets/pack.rs`](../src/assets/pack.rs) 与 `minecraft pack <import|list|check|export>`，`mc-content` 补充 `inspect_glb_images` 向宿主返回 GLB 声明的相对图片 URI 或内嵌 PNG 切片（根包不直接依赖 `gltf`）。按 `format_version = 2`、`kind = pack` 和 `sqlar` 未压缩普通文件子集原样存取 `.glb` 与静态 8 位正方形 `.png`，枚举目录只读元数据不加载 BLOB。

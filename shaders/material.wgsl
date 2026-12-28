@@ -137,6 +137,18 @@ fn sample_surface_blended(uv: vec2<f32>, layer: u32, dx: vec2<f32>, dy: vec2<f32
     return mix(sharp, filtered, weight);
 }
 
+fn sample_emissive_blended(uv: vec2<f32>, layer: u32, dx: vec2<f32>, dy: vec2<f32>, weight: f32) -> vec4<f32> {
+    if weight <= 0.0 {
+        return textureSampleGrad(emissive_textures, block_sampler, uv, layer, dx, dy);
+    }
+    let filtered = textureSampleGrad(emissive_textures, block_linear_sampler, uv, layer, dx, dy);
+    if weight >= 1.0 {
+        return filtered;
+    }
+    let sharp = textureSampleGrad(emissive_textures, block_sampler, uv, layer, dx, dy);
+    return mix(sharp, filtered, weight);
+}
+
 // ---------------- 模式 0：最终画面 ----------------
 // Layer zero is the missing texture. Keep resource pack colors on bound faces;
 // blocks without a material pack fall back to a flat linear color.
@@ -244,7 +256,8 @@ fn shade_textured_surface(in: VertexOutput, alpha_blend: bool) -> vec4<f32> {
         let specular = specular_sun(surface_normal, view, roughness, f0)
             * visibility * transmission * (1.0 - smoothstep(80.0, 220.0, dist));
         let base_lit = diffuse * (1.0 - p.b) * (1.0 - f0);
-        let additive = specular + albedo * p.a * in.emission_gain;
+        let emissive = sample_emissive_blended(uv, in.layer, dx, dy, linear_weight).rgb;
+        let additive = specular + emissive * in.emission_gain;
         if alpha_blend {
             let add_peak = max(additive.r, max(additive.g, additive.b));
             out_alpha = clamp(texel.a + add_peak, 0.0, 1.0);

@@ -146,13 +146,14 @@ minecraft pack import <包.sqlite> <源目录>\n  \
 minecraft pack import <包.sqlite> <源文件> --as <逻辑路径>\n  \
 minecraft pack list <包.sqlite>\n  \
 minecraft pack check <包.sqlite>\n  \
+minecraft pack check --combine <底包.sqlite> [<覆盖包.sqlite> ...]\n  \
 minecraft pack export <包.sqlite> <输出目录> [--path <逻辑路径>]\n\n\
 管理 v2 标准文件 SQLite 资源包（SQLAR 未压缩普通文件子集）：按规范相对路径原样存取 .glb 与 .png，\n\
-批量导入在同一事务中原子校验提交，导出直接写回原始字节。\n\
+check 检查单包结构与原件，check --combine 按显式叠加顺序编译校验完整材质引用与面绑定。\n\
 示例：\n  \
-minecraft pack import sample.sqlite crates/mc-content/models/door.glb --as models/blocks/door.glb\n  \
-minecraft pack check sample.sqlite\n  \
-minecraft pack export sample.sqlite out_dir"
+minecraft pack import base.sqlite assets_dir\n  \
+minecraft pack check base.sqlite\n  \
+minecraft pack check --combine base.sqlite wood.sqlite"
         }
         "roster" => {
             "用法：minecraft roster [--output <文件.sqlite>]\n\n\
@@ -303,6 +304,9 @@ pub enum PackAction {
     },
     Check {
         pack: PathBuf,
+    },
+    CheckCombined {
+        packs: Vec<PathBuf>,
     },
     Export {
         pack: PathBuf,
@@ -1381,10 +1385,22 @@ fn parse_pack_command(rest: &[OsString]) -> Result<Request, String> {
             _ => return Err("请使用 minecraft pack list <包.sqlite>".into()),
         },
         "check" => match tail {
+            [flag, packs @ ..] if flag == "--combine" && !packs.is_empty() => {
+                let packs = packs
+                    .iter()
+                    .map(sqlite_pack)
+                    .collect::<Result<Vec<_>, _>>()?;
+                PackAction::CheckCombined { packs }
+            }
             [pack] => PackAction::Check {
                 pack: sqlite_pack(pack)?,
             },
-            _ => return Err("请使用 minecraft pack check <包.sqlite>".into()),
+            _ => {
+                return Err(
+                    "请使用 minecraft pack check <包.sqlite> 或 minecraft pack check --combine <包1.sqlite> [<包2.sqlite> ...]"
+                        .into(),
+                );
+            }
         },
         "import" => match tail {
             [pack, source] => PackAction::Import {
@@ -1476,10 +1492,33 @@ fn run_pack(action: PackAction) -> Result<(), String> {
             let entries = pack::check_pack(&pack_path)?;
             let total: usize = entries.iter().map(|e| e.size).sum();
             println!(
-                "v2 资源包校验通过 {}: {} 个原件，共 {} 字节",
+                "v2 资源包结构校验通过 {}: {} 个原件，共 {} 字节",
                 pack_path.display(),
                 entries.len(),
                 total
+            );
+        }
+        PackAction::CheckCombined { packs } => {
+            for p in &packs {
+                pack::check_pack(p)?;
+            }
+            let blocks: Vec<&str> = crate::world::block::names().collect();
+            let (lib, stats) = crate::texture::v2::compile_strict(
+                &blocks,
+                &packs,
+                &crate::world::block::mesh_library().materials,
+            )?;
+            let report = lib.report();
+            println!(
+                "v2 组合校验通过（{} 个资源包）：绑定面 {}/{}，解码材质 {} 套（读取 {} 个原件 / {} B），生成 {} 层 × {}px",
+                packs.len(),
+                report.bound_faces,
+                report.total_faces,
+                stats.materials_decoded,
+                stats.files_read,
+                stats.bytes_read,
+                report.layers,
+                report.tile_size
             );
         }
         PackAction::Export {
