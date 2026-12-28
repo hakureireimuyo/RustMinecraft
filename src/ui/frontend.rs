@@ -1636,7 +1636,7 @@ fn vtext_shadow(hud: &mut Hud, c: Canvas, x: f32, y: f32, scale: f32, color: [f3
 }
 
 fn centered(hud: &mut Hud, c: Canvas, rect: Rect, text: &str, scale: f32, color: [f32; 4]) {
-    let text_width = text.chars().count() as f32 * 8.0 * scale;
+    let text_width = hud.text_width(scale, text);
     let text_height = 8.0 * scale;
     vtext(
         hud,

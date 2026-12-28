@@ -70,7 +70,7 @@ pub fn draw(hud: &mut Hud, screen: (u32, u32), view: LoadingView<'_>) {
         rect(hud, 142.0, 172.0, fill, 12.0, [0.92, 0.7, 0.27, 1.0]);
     }
     let percent = format!("{}%", (progress * 100.0).round() as u32);
-    let percent_x = 320.0 - percent.len() as f32 * 8.0 * 0.76 / 2.0;
+    let percent_x = 320.0 - hud.text_width(0.76, &percent) * 0.5;
     text(
         hud,
         percent_x + 1.0,
@@ -97,9 +97,10 @@ pub fn draw(hud: &mut Hud, screen: (u32, u32), view: LoadingView<'_>) {
         &ascii(view.status),
     );
     let elapsed = format!("{:.1}S", view.elapsed.max(0.0));
+    let elapsed_x = 480.0 - hud.text_width(0.68, &elapsed);
     text(
         hud,
-        480.0 - elapsed.len() as f32 * 8.0 * 0.68,
+        elapsed_x,
         199.0,
         0.68,
         [0.55, 0.66, 0.68, 1.0],

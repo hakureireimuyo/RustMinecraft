@@ -210,7 +210,10 @@ impl Renderer {
         } = ViewBasis::new(camera, gpu.aspect_ratio());
         // 水面和植被用连续时间；天空、天气与云只用分钟步进的视觉时间。
         let animation_time = self.clock.now();
-        let visual_time = self.clock.visual_elapsed().rem_euclid(super::DAY_CYCLE_SECONDS);
+        let visual_time = self
+            .clock
+            .visual_elapsed()
+            .rem_euclid(super::DAY_CYCLE_SECONDS);
         let time_seconds = if freeze_time {
             *self.held_time.get_or_insert(animation_time)
         } else {
@@ -930,8 +933,11 @@ impl Renderer {
                 let scale = 2.0f32;
                 let line_h = 8.0 * scale + 2.0;
                 let pad = 6.0f32;
-                let max_chars = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
-                let box_w = max_chars as f32 * 8.0 * scale + pad * 2.0;
+                let text_w = lines
+                    .iter()
+                    .map(|l| self.hud.text_width(scale, l))
+                    .fold(0.0_f32, f32::max);
+                let box_w = text_w + pad * 2.0;
                 let box_h = lines.len() as f32 * line_h + pad * 2.0;
 
                 self.hud.rect(8.0, 8.0, box_w, box_h, [0.0, 0.0, 0.0, 0.55]);
@@ -956,7 +962,7 @@ impl Renderer {
                 };
                 crate::ui::console::draw(&mut self.hud, (w, bottom), console);
             }
-            self.hud.finish(&gpu.queue);
+            self.hud.finish(&gpu.device, &gpu.queue);
 
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("hud-pass"),
@@ -1082,10 +1088,7 @@ fn lighting_toggle_restores_classic_sky_and_releases_shadow_maps() {
         settings.enhanced_lighting = enhanced;
         renderer.apply_settings(&gpu, &settings);
         renderer.update_environment(&world, camera.position);
-        assert_eq!(
-            renderer.aerial_perspective().is_some(),
-            enhanced
-        );
+        assert_eq!(renderer.aerial_perspective().is_some(), enhanced);
         assert_eq!(renderer.enhanced.is_some(), enhanced);
         assert_eq!(
             renderer.memory_usage().gpu_bytes_estimate > classic_bytes,

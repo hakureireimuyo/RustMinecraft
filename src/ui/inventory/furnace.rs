@@ -143,11 +143,11 @@ pub(super) fn draw(
                 StateId::default_for(item.item().block()).unwrap(),
             );
             let count = item.count().to_string();
-            let width = 0.2 * s * count.len() as f32;
+            let width = hud.text_width(scale, &count);
             hud.rect(
-                l + 0.9 * s - width,
+                l + 0.92 * s - width - 0.04 * s,
                 t + 0.65 * s,
-                width + 0.05 * s,
+                width + 0.08 * s,
                 0.3 * s,
                 DARK,
             );

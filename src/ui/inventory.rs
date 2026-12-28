@@ -136,7 +136,7 @@ pub fn draw(hud: &mut Hud, screen: (u32, u32), view: View<'_>) {
     if name.lit() == Some(false) {
         label.push_str(" OFF");
     }
-    let text_w = label.len() as f32 * 8. * scale;
+    let text_w = hud.text_width(scale, &label);
     if inv.open() {
         hud.rect(0., 0., w, h, [0., 0., 0., 0.48]);
         hud.rect(

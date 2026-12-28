@@ -4,6 +4,14 @@
 
 每次独立改动对应一个提交；本文件记录提交标题、范围、行为变化和验证结果。
 
+## 2026-12-28
+
+### 收口工作区公共依赖，HUD 文字排版换用 glyphon 与内置矢量字体
+
+- 依据[自研与第三方库的分工](architecture.md#自研与第三方库的分工)：将 `wgpu`、`winit`、`bytemuck`、`image`、`log`、`env_logger`、`pollster`、`serde` 收口至根 `[workspace.dependencies]`，统一游戏本体、`mc-factory` 与 `space-lab` 的依赖声明，并在 `boundaries.rs` 将 `glyphon`、`kira`、`cpal` 列入底层库禁用的宿主依赖黑名单。
+- 根包引入 `glyphon 0.12`（与 `wgpu 30.0` 同版本共享），删除 `src/render/hud.rs` 的 5×7 `"0/1"` ASCII 位图表和 128×64 字符贴图，精简 `shaders/hud.wgsl` 为无纹理纯色几何通道。内置 `assets/fonts/DejaVuSansMono.ttf` 及许可证，不扫描宿主机系统字体目录；按绘制顺序归并连续矩形与连续文字图层，保留弹窗遮罩、背包、熔炉和控制台背景板对底层文字的半透明遮盖关系。主界面、暂停菜单、加载页、背包角标与 F3 面板改用 `Hud::text_width` 实测排版宽度。
+- `cargo test --workspace --locked` 通过 468 项（其中游戏本体 377 项，新增矢量字体整形光栅化、线性缩放度量与交错图层顺序单测；无头 GPU 忽略项 42 项，当前服务器未安装 Vulkan ICD 驱动）。`cargo check --locked -p minecraft --features rerun`、`cargo fmt --check`、`python3 tools/check_docs.py`、`python3 -m unittest tools.test_package_release` 3 项和 `git diff --check` 均通过。
+
 ## 2026-12-27
 
 ### 下沉 glam 数学库，方块模型改用标准 glTF 2.0 二进制

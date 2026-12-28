@@ -1,136 +1,36 @@
-//! HUD：屏幕空间文字（F3 调试面板）。
+//! HUD：屏幕空间 2D 几何底板与 `glyphon` 矢量文字排版。
 //!
-//! # 为什么不引外部字体库
-//!
-//! 拉不到依赖时也能跑：字体用 **5×7 位图**直接写在源码里，
-//! 每个字符用 7 行 `"0/1"` 字符串描述，肉眼可校对、随时能改。
-//! 启动时展开成一张 128×64 的单通道纹理（16 列 × 8 行，每格 8×8）。
-//!
-//! # 渲染方式
-//!
-//! 文字 = 一堆带纹理的屏幕空间四边形：
-//!
-//! ```text
-//! 字符 → 图集里的格子 UV → 两个三角形 → NDC 坐标 → 无深度测试直接叠在画面上
-//! ```
-//!
-//! 顶点坐标在 CPU 上就从「像素」转成 NDC，shader 里什么都不用算。
-//!
-//! # 混合
-//!
-//! `BlendState::ALPHA_BLENDING`（SrcAlpha / OneMinusSrcAlpha）。
-//! 背景板用一个 alpha=0.5 的纯色矩形，文字用 alpha=1 的白色 ——
-//! 两者共用同一条管线，只是顶点色不同。
+//! - 纯色矩形与性能趋势折线走无纹理的 2D 三角形管线（[`shaders/hud.wgsl`]）；
+//! - 文字整形、字形光栅化与动态图集交给 `glyphon`（`cosmic-text` + `etagere`）；
+//! - 内置开源等宽矢量字体 `DejaVu Sans Mono`，不扫描宿主机系统字体目录，保证跨环境渲染与离屏测试一致；
+//! - 按实际调用顺序把连续矩形与连续文字归并成交替图层（[`Layer`]），在同一 RenderPass 内按序混合，
+//!   保证弹窗遮罩、背包面板和控制台背景板严格覆盖底层文字。
 
+use std::{ops::Range, sync::Arc};
 use wgpu::util::DeviceExt;
 
 mod trends;
 
-const CELL: u32 = 8;
-const COLS: u32 = 16;
-const ROWS: u32 = 8;
-/// 纯白色格子（做背景板用），放在图集最后一格
-const SOLID_CELL: u32 = COLS * ROWS - 1;
-
-/// 字符 → 7 行 × 5 列的点阵，`/` 分隔行。
-/// 只收 ASCII 里调试面板会用到的字符，其余字符按空格处理。
-const GLYPHS: &[(char, &str)] = &[
-    (' ', "00000/00000/00000/00000/00000/00000/00000"),
-    ('A', "01110/10001/10001/11111/10001/10001/10001"),
-    ('B', "11110/10001/10001/11110/10001/10001/11110"),
-    ('C', "01110/10001/10000/10000/10000/10001/01110"),
-    ('D', "11110/10001/10001/10001/10001/10001/11110"),
-    ('E', "11111/10000/10000/11110/10000/10000/11111"),
-    ('F', "11111/10000/10000/11110/10000/10000/10000"),
-    ('G', "01110/10001/10000/10111/10001/10001/01111"),
-    ('H', "10001/10001/10001/11111/10001/10001/10001"),
-    ('I', "01110/00100/00100/00100/00100/00100/01110"),
-    ('J', "00111/00010/00010/00010/00010/10010/01100"),
-    ('K', "10001/10010/10100/11000/10100/10010/10001"),
-    ('L', "10000/10000/10000/10000/10000/10000/11111"),
-    ('M', "10001/11011/10101/10101/10001/10001/10001"),
-    ('N', "10001/11001/10101/10011/10001/10001/10001"),
-    ('O', "01110/10001/10001/10001/10001/10001/01110"),
-    ('P', "11110/10001/10001/11110/10000/10000/10000"),
-    ('Q', "01110/10001/10001/10001/10101/10010/01101"),
-    ('R', "11110/10001/10001/11110/10100/10010/10001"),
-    ('S', "01111/10000/10000/01110/00001/00001/11110"),
-    ('T', "11111/00100/00100/00100/00100/00100/00100"),
-    ('U', "10001/10001/10001/10001/10001/10001/01110"),
-    ('V', "10001/10001/10001/10001/10001/01010/00100"),
-    ('W', "10001/10001/10001/10101/10101/11011/10001"),
-    ('X', "10001/10001/01010/00100/01010/10001/10001"),
-    ('Y', "10001/10001/01010/00100/00100/00100/00100"),
-    ('Z', "11111/00001/00010/00100/01000/10000/11111"),
-    ('a', "00000/00000/01110/00001/01111/10001/01111"),
-    ('b', "10000/10000/11110/10001/10001/10001/11110"),
-    ('c', "00000/00000/01111/10000/10000/10000/01111"),
-    ('d', "00001/00001/01111/10001/10001/10001/01111"),
-    ('e', "00000/00000/01110/10001/11111/10000/01110"),
-    ('f', "00110/01001/01000/11100/01000/01000/01000"),
-    ('g', "00000/01111/10001/10001/01111/00001/01110"),
-    ('h', "10000/10000/11110/10001/10001/10001/10001"),
-    ('i', "00100/00000/01100/00100/00100/00100/01110"),
-    ('j', "00010/00000/00110/00010/00010/10010/01100"),
-    ('k', "10000/10000/10010/10100/11000/10100/10010"),
-    ('l', "01100/00100/00100/00100/00100/00100/01110"),
-    ('m', "00000/00000/11010/10101/10101/10101/10101"),
-    ('n', "00000/00000/11110/10001/10001/10001/10001"),
-    ('o', "00000/00000/01110/10001/10001/10001/01110"),
-    ('p', "00000/11110/10001/10001/11110/10000/10000"),
-    ('q', "00000/01111/10001/10001/01111/00001/00001"),
-    ('r', "00000/00000/10110/11001/10000/10000/10000"),
-    ('s', "00000/00000/01111/10000/01110/00001/11110"),
-    ('t', "01000/01000/11100/01000/01000/01001/00110"),
-    ('u', "00000/00000/10001/10001/10001/10011/01101"),
-    ('v', "00000/00000/10001/10001/10001/01010/00100"),
-    ('w', "00000/00000/10001/10001/10101/10101/01010"),
-    ('x', "00000/00000/10001/01010/00100/01010/10001"),
-    ('y', "00000/10001/10001/10001/01111/00001/01110"),
-    ('z', "00000/00000/11111/00010/00100/01000/11111"),
-    ('0', "01110/10001/10011/10101/11001/10001/01110"),
-    ('1', "00100/01100/00100/00100/00100/00100/01110"),
-    ('2', "01110/10001/00001/00010/00100/01000/11111"),
-    ('3', "11111/00010/00100/00010/00001/10001/01110"),
-    ('4', "00010/00110/01010/10010/11111/00010/00010"),
-    ('5', "11111/10000/11110/00001/00001/10001/01110"),
-    ('6', "00110/01000/10000/11110/10001/10001/01110"),
-    ('7', "11111/00001/00010/00100/01000/01000/01000"),
-    ('8', "01110/10001/10001/01110/10001/10001/01110"),
-    ('9', "01110/10001/10001/01111/00001/00010/01100"),
-    ('.', "00000/00000/00000/00000/00000/01100/01100"),
-    (':', "00000/01100/01100/00000/01100/01100/00000"),
-    ('-', "00000/00000/00000/11111/00000/00000/00000"),
-    ('_', "00000/00000/00000/00000/00000/00000/11111"),
-    ('/', "00001/00010/00010/00100/01000/01000/10000"),
-    ('(', "00010/00100/01000/01000/01000/00100/00010"),
-    (')', "01000/00100/00010/00010/00010/00100/01000"),
-    ('%', "11001/11010/00010/00100/01000/01011/10011"),
-    (',', "00000/00000/00000/00000/01100/01100/01000"),
-    ('<', "00010/00100/01000/10000/01000/00100/00010"),
-    ('>', "01000/00100/00010/00001/00010/00100/01000"),
-    ('|', "00100/00100/00100/00100/00100/00100/00100"),
-    ('[', "01110/01000/01000/01000/01000/01000/01110"),
-    (']', "01110/00010/00010/00010/00010/00010/01110"),
-    ('+', "00000/00100/00100/11111/00100/00100/00000"),
-    ('!', "00100/00100/00100/00100/00100/00000/00100"),
-    ('?', "01110/10001/00001/00010/00100/00000/00100"),
-    ('=', "00000/11111/00000/11111/00000/00000/00000"),
-    ('#', "01010/11111/01010/01010/11111/01010/00000"),
-    ('*', "00000/10101/01110/11111/01110/10101/00000"),
-];
+const BUILTIN_FONT: &[u8] = include_bytes!("../../assets/fonts/DejaVuSansMono.ttf");
+const FONT_FAMILY: &str = "DejaVu Sans Mono";
+/// 既有界面按 `8.0 * scale` 设计单行高度；`9.6 * scale` 字号下大写字母高约 `7.0 * scale`。
+const LINE_BOX: f32 = 8.0;
+const FONT_PX: f32 = 9.6;
+const INITIAL_RECT_VERTICES: usize = 8192;
+/// `glyphon` 初始分配一张 256² 单通道遮罩图集与一张 256² 彩色图集。
+const INITIAL_ATLAS_BYTES: usize = 256 * 256 * (1 + 4);
+const RENDERER_BUFFER_BYTES: usize = 4096;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct HudVertex {
+struct RectVertex {
     pos: [f32; 2],
-    uv: [f32; 2],
     color: [f32; 4],
 }
 
-impl HudVertex {
-    const ATTRS: [wgpu::VertexAttribute; 3] =
-        wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4];
+impl RectVertex {
+    const ATTRS: [wgpu::VertexAttribute; 2] =
+        wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x4];
 
     fn layout() -> wgpu::VertexBufferLayout<'static> {
         wgpu::VertexBufferLayout {
@@ -141,134 +41,68 @@ impl HudVertex {
     }
 }
 
-const MAX_VERTICES: u32 = 24576;
+struct TextItem {
+    left: f32,
+    top: f32,
+    color: glyphon::Color,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Layer {
+    Rects(Range<u32>),
+    Text {
+        items: Range<usize>,
+        renderer: usize,
+    },
+}
 
 pub struct Hud {
-    pipeline: wgpu::RenderPipeline,
-    bind_group: wgpu::BindGroup,
-    vertex_buffer: wgpu::Buffer,
-    vertex_count: u32,
-    vertices: Vec<HudVertex>,
-    /// 字符 → 图集格子编号（-1 表示不支持）
-    lookup: [i16; 128],
+    rect_pipeline: wgpu::RenderPipeline,
+    rect_buffer: wgpu::Buffer,
+    rect_capacity: usize,
+    rect_vertices: Vec<RectVertex>,
+
+    font_system: glyphon::FontSystem,
+    swash_cache: glyphon::SwashCache,
+    viewport: glyphon::Viewport,
+    atlas: glyphon::TextAtlas,
+    text_renderers: Vec<glyphon::TextRenderer>,
+    active_text_renderers: usize,
+
+    buffers: Vec<glyphon::Buffer>,
+    measure_buffer: glyphon::Buffer,
+    items: Vec<TextItem>,
+    layers: Vec<Layer>,
     screen: (f32, f32),
 }
 
 impl Hud {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
-        let (atlas, lookup) = build_font();
-
-        let width = COLS * CELL;
-        let height = ROWS * CELL;
-
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("hud-font-atlas"),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            // 单通道就够：只需要「有没有像素」这一个信息
-            format: wgpu::TextureFormat::R8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            &atlas,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(width),
-                rows_per_image: Some(height),
-            },
-            wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-        );
-
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("hud-font-sampler"),
-            mag_filter: wgpu::FilterMode::Nearest,
-            min_filter: wgpu::FilterMode::Nearest,
-            ..Default::default()
-        });
-
-        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("hud-bind-group-layout"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
-        });
-
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("hud-bind-group"),
-            layout: &bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&sampler),
-                },
-            ],
-        });
-
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("hud-shader"),
+            label: Some("hud-rect-shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("../../shaders/hud.wgsl").into()),
         });
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("hud-pipeline-layout"),
-            bind_group_layouts: &[Some(&bind_group_layout)],
+            label: Some("hud-rect-pipeline-layout"),
+            bind_group_layouts: &[],
             immediate_size: 0,
         });
 
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("hud-pipeline"),
+        let rect_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("hud-rect-pipeline"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),
                 compilation_options: Default::default(),
-                buffers: &[Some(HudVertex::layout())],
+                buffers: &[Some(RectVertex::layout())],
             },
             primitive: wgpu::PrimitiveState {
                 topology: wgpu::PrimitiveTopology::TriangleList,
-                // 屏幕空间矩形不需要剔除（正反面都可能出现）
                 cull_mode: None,
                 ..Default::default()
             },
-            // 不做深度测试：HUD 永远在最上层
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
             fragment: Some(wgpu::FragmentState {
@@ -285,130 +119,267 @@ impl Hud {
             cache: None,
         });
 
-        let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("hud-vertices"),
-            contents: &vec![0u8; (MAX_VERTICES as usize) * std::mem::size_of::<HudVertex>()],
+        let rect_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("hud-rect-vertices"),
+            contents: &vec![0u8; INITIAL_RECT_VERTICES * std::mem::size_of::<RectVertex>()],
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         });
 
+        let mut font_system = build_font_system();
+        let swash_cache = glyphon::SwashCache::new();
+        let cache = glyphon::Cache::new(device);
+        let viewport = glyphon::Viewport::new(device, &cache);
+        // 既有 UI 颜色直接以渲染目标线性空间给出；ColorMode::Web 原样输出 u8/255，不重复做 sRGB 幂变换。
+        let atlas = glyphon::TextAtlas::with_color_mode(
+            device,
+            queue,
+            &cache,
+            format,
+            glyphon::ColorMode::Web,
+        );
+        let measure_buffer = new_line_buffer(&mut font_system);
+
         Self {
-            pipeline,
-            bind_group,
-            vertex_buffer,
-            vertex_count: 0,
-            vertices: Vec::with_capacity(4096),
-            lookup,
+            rect_pipeline,
+            rect_buffer,
+            rect_capacity: INITIAL_RECT_VERTICES,
+            rect_vertices: Vec::with_capacity(4096),
+            font_system,
+            swash_cache,
+            viewport,
+            atlas,
+            text_renderers: Vec::new(),
+            active_text_renderers: 0,
+            buffers: Vec::new(),
+            measure_buffer,
+            items: Vec::new(),
+            layers: Vec::new(),
             screen: (1.0, 1.0),
         }
     }
 
     pub(crate) fn byte_size(&self) -> usize {
-        self.vertex_buffer.size() as usize + (COLS * CELL * ROWS * CELL) as usize
+        self.rect_buffer.size() as usize
+            + INITIAL_ATLAS_BYTES
+            + self.text_renderers.len() * RENDERER_BUFFER_BYTES
     }
 
-    /// 开始新一帧（`screen` 是物理像素尺寸）
+    /// 开始新一帧（`screen` 是物理像素尺寸）。
     pub fn begin(&mut self, screen: (f32, f32)) {
-        self.vertices.clear();
+        self.rect_vertices.clear();
+        self.items.clear();
+        self.layers.clear();
+        self.active_text_renderers = 0;
         self.screen = screen;
+        self.atlas.trim();
     }
 
-    /// 画一个半透明矩形（背景板）
+    /// 测量单行文字在给定 `scale` 下的排版宽度（与 `text` 使用完全一致的字号与整形参数）。
+    pub fn text_width(&mut self, scale: f32, text: &str) -> f32 {
+        measure_text_width(&mut self.font_system, &mut self.measure_buffer, scale, text)
+    }
+
+    /// 画一个半透明或实心矩形（背景板、图标色块、折线段）。
     pub fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, color: [f32; 4]) {
-        let (u0, v0, u1, v1) = cell_uv(SOLID_CELL);
-        self.push_quad(x, y, w, h, u0, v0, u1, v1, color);
-    }
-
-    /// 画一行字（左上角定位，`scale` = 每个像素放大几倍）
-    pub fn text(&mut self, x: f32, y: f32, scale: f32, color: [f32; 4], text: &str) {
-        let advance = CELL as f32 * scale;
-        let mut pen_x = x;
-
-        for ch in text.chars() {
-            let idx = ch as usize;
-            if idx < self.lookup.len() {
-                let cell = self.lookup[idx];
-                if cell >= 0 {
-                    let (u0, v0, u1, v1) = cell_uv(cell as u32);
-                    self.push_quad(pen_x, y, advance, advance, u0, v0, u1, v1, color);
-                }
-            }
-            pen_x += advance;
-        }
-    }
-
-    fn push_quad(
-        &mut self,
-        x: f32,
-        y: f32,
-        w: f32,
-        h: f32,
-        u0: f32,
-        v0: f32,
-        u1: f32,
-        v1: f32,
-        color: [f32; 4],
-    ) {
-        if self.vertices.len() as u32 + 6 > MAX_VERTICES {
+        if w <= 0.0 || h <= 0.0 {
             return;
         }
-
-        let (sw, sh) = self.screen;
-        // 像素 → NDC
-        let ndc = |px: f32, py: f32| -> [f32; 2] {
-            [2.0 * px / sw.max(1.0) - 1.0, 1.0 - 2.0 * py / sh.max(1.0)]
-        };
+        let start = self.rect_vertices.len() as u32;
+        let (sw, sh) = (self.screen.0.max(1.0), self.screen.1.max(1.0));
+        let ndc = |px: f32, py: f32| -> [f32; 2] { [2.0 * px / sw - 1.0, 1.0 - 2.0 * py / sh] };
 
         let p0 = ndc(x, y);
         let p1 = ndc(x + w, y);
         let p2 = ndc(x + w, y + h);
         let p3 = ndc(x, y + h);
 
-        let mut push = |pos: [f32; 2], uv: [f32; 2]| {
-            self.vertices.push(HudVertex { pos, uv, color });
-        };
-
-        push(p0, [u0, v0]);
-        push(p1, [u1, v0]);
-        push(p2, [u1, v1]);
-        push(p0, [u0, v0]);
-        push(p2, [u1, v1]);
-        push(p3, [u0, v1]);
+        self.rect_vertices.extend_from_slice(&[
+            RectVertex { pos: p0, color },
+            RectVertex { pos: p1, color },
+            RectVertex { pos: p2, color },
+            RectVertex { pos: p0, color },
+            RectVertex { pos: p2, color },
+            RectVertex { pos: p3, color },
+        ]);
+        let end = self.rect_vertices.len() as u32;
+        push_rect_layer(&mut self.layers, start..end);
     }
 
-    /// 把本帧的顶点上传到 GPU
-    pub fn finish(&mut self, queue: &wgpu::Queue) {
-        self.vertex_count = self.vertices.len() as u32;
-        if self.vertex_count > 0 {
+    /// 画单行矢量文字（左上角 `(x, y)` 对应 `8.0 * scale` 行盒顶部）。
+    pub fn text(&mut self, x: f32, y: f32, scale: f32, color: [f32; 4], text: &str) {
+        if scale <= 0.0 || !text.chars().any(|ch| !ch.is_whitespace()) {
+            return;
+        }
+        let index = self.items.len();
+        if index == self.buffers.len() {
+            self.buffers.push(new_line_buffer(&mut self.font_system));
+        }
+        shape_line(&mut self.buffers[index], &mut self.font_system, scale, text);
+
+        self.items.push(TextItem {
+            left: x,
+            top: y - (FONT_PX - LINE_BOX) * 0.1 * scale,
+            color: to_glyphon_color(color),
+        });
+        push_text_layer(&mut self.layers, &mut self.active_text_renderers, index);
+    }
+
+    /// 上传矩形顶点并光栅化本帧各文字层的字形图集。
+    pub fn finish(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        if self.rect_vertices.len() > self.rect_capacity {
+            self.rect_capacity = self.rect_vertices.len().next_power_of_two();
+            self.rect_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("hud-rect-vertices"),
+                size: (self.rect_capacity * std::mem::size_of::<RectVertex>()) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+        }
+        if !self.rect_vertices.is_empty() {
             queue.write_buffer(
-                &self.vertex_buffer,
+                &self.rect_buffer,
                 0,
-                bytemuck::cast_slice(&self.vertices),
+                bytemuck::cast_slice(&self.rect_vertices),
             );
+        }
+
+        let width = (self.screen.0.round() as u32).max(1);
+        let height = (self.screen.1.round() as u32).max(1);
+        self.viewport
+            .update(queue, glyphon::Resolution { width, height });
+
+        while self.text_renderers.len() < self.active_text_renderers {
+            self.text_renderers.push(glyphon::TextRenderer::new(
+                &mut self.atlas,
+                device,
+                wgpu::MultisampleState::default(),
+                None,
+            ));
+        }
+
+        let bounds = glyphon::TextBounds {
+            left: 0,
+            top: 0,
+            right: width as i32,
+            bottom: height as i32,
+        };
+        for layer in &self.layers {
+            let Layer::Text { items, renderer } = layer else {
+                continue;
+            };
+            let areas = items.clone().map(|i| glyphon::TextArea {
+                buffer: &self.buffers[i],
+                left: self.items[i].left,
+                top: self.items[i].top,
+                scale: 1.0,
+                bounds,
+                default_color: self.items[i].color,
+                custom_glyphs: &[],
+            });
+            self.text_renderers[*renderer]
+                .prepare(
+                    device,
+                    queue,
+                    &mut self.font_system,
+                    &mut self.atlas,
+                    &self.viewport,
+                    areas,
+                    &mut self.swash_cache,
+                )
+                .expect("prepare HUD glyphon text layer");
         }
     }
 
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        if self.vertex_count == 0 {
-            return;
+        for layer in &self.layers {
+            match layer {
+                Layer::Rects(range) => {
+                    pass.set_pipeline(&self.rect_pipeline);
+                    pass.set_vertex_buffer(0, self.rect_buffer.slice(..));
+                    pass.draw(range.clone(), 0..1);
+                }
+                Layer::Text { renderer, .. } => {
+                    self.text_renderers[*renderer]
+                        .render(&self.atlas, &self.viewport, pass)
+                        .expect("render HUD glyphon text layer");
+                }
+            }
         }
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &self.bind_group, &[]);
-        pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
-        pass.draw(0..self.vertex_count, 0..1);
     }
 }
 
-/// 图集里某个格子的 UV 范围
-fn cell_uv(cell: u32) -> (f32, f32, f32, f32) {
-    let col = cell % COLS;
-    let row = cell / COLS;
-    let (w, h) = (COLS as f32, ROWS as f32);
-    (
-        col as f32 / w,
-        row as f32 / h,
-        (col + 1) as f32 / w,
-        (row + 1) as f32 / h,
-    )
+fn build_font_system() -> glyphon::FontSystem {
+    let mut db = glyphon::fontdb::Database::new();
+    db.load_font_source(glyphon::fontdb::Source::Binary(Arc::new(BUILTIN_FONT)));
+    db.set_monospace_family(FONT_FAMILY);
+    db.set_sans_serif_family(FONT_FAMILY);
+    glyphon::FontSystem::new_with_locale_and_db("en-US".to_owned(), db)
+}
+
+fn new_line_buffer(font_system: &mut glyphon::FontSystem) -> glyphon::Buffer {
+    let mut buffer = glyphon::Buffer::new(font_system, glyphon::Metrics::new(FONT_PX, FONT_PX));
+    buffer.set_wrap(glyphon::Wrap::None);
+    buffer.set_size(None, None);
+    buffer
+}
+
+fn shape_line(
+    buffer: &mut glyphon::Buffer,
+    font_system: &mut glyphon::FontSystem,
+    scale: f32,
+    text: &str,
+) {
+    let font_size = (FONT_PX * scale).max(0.5);
+    buffer.set_metrics(glyphon::Metrics::new(font_size, font_size));
+    let attrs = glyphon::Attrs::new().family(glyphon::Family::Name(FONT_FAMILY));
+    buffer.set_text(text, &attrs, glyphon::Shaping::Advanced, None);
+    buffer.shape_until_scroll(font_system, false);
+}
+
+fn measure_text_width(
+    font_system: &mut glyphon::FontSystem,
+    buffer: &mut glyphon::Buffer,
+    scale: f32,
+    text: &str,
+) -> f32 {
+    if scale <= 0.0 || text.is_empty() {
+        return 0.0;
+    }
+    shape_line(buffer, font_system, scale, text);
+    buffer
+        .layout_runs()
+        .map(|run| run.line_w)
+        .fold(0.0, f32::max)
+}
+
+fn to_glyphon_color([r, g, b, a]: [f32; 4]) -> glyphon::Color {
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    glyphon::Color::rgba(byte(r), byte(g), byte(b), byte(a))
+}
+
+fn push_rect_layer(layers: &mut Vec<Layer>, vertices: Range<u32>) {
+    if let Some(Layer::Rects(existing)) = layers.last_mut()
+        && existing.end == vertices.start
+    {
+        existing.end = vertices.end;
+    } else {
+        layers.push(Layer::Rects(vertices));
+    }
+}
+
+fn push_text_layer(layers: &mut Vec<Layer>, active_renderers: &mut usize, index: usize) {
+    if let Some(Layer::Text { items, .. }) = layers.last_mut()
+        && items.end == index
+    {
+        items.end = index + 1;
+    } else {
+        let renderer = *active_renderers;
+        *active_renderers += 1;
+        layers.push(Layer::Text {
+            items: index..index + 1,
+            renderer,
+        });
+    }
 }
 
 #[cfg(test)]
@@ -416,54 +387,78 @@ mod tests {
     use super::*;
 
     #[test]
-    fn console_text_has_a_glyph_for_every_character() {
-        let (_, lookup) = build_font();
+    fn bundled_vector_font_shapes_and_rasterizes_without_missing_glyphs() {
+        let mut font_system = build_font_system();
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut buffer = new_line_buffer(&mut font_system);
         let mut text = String::from(crate::command::HELP);
-        text.push_str("abcdefghijklmnopqrstuvwxyz0123456789 :/-()%,<>|+");
-        for ch in text.chars().filter(|ch| *ch != '\n') {
-            assert!(lookup[ch as usize] >= 0, "missing glyph for {ch:?}");
-        }
-    }
-}
-
-/// 把字符串点阵展开成图集位图，同时建立「字符 → 格子」查找表。
-fn build_font() -> (Vec<u8>, [i16; 128]) {
-    let width = COLS * CELL;
-    let height = ROWS * CELL;
-    let mut atlas = vec![0u8; (width * height) as usize];
-    let mut lookup = [-1i16; 128];
-
-    let mut put = |x: u32, y: u32| {
-        atlas[(y * width + x) as usize] = 255;
-    };
-
-    for (i, (ch, art)) in GLYPHS.iter().enumerate() {
-        let cell = i as u32;
-        if cell >= SOLID_CELL {
-            break;
-        }
-        lookup[*ch as usize] = cell as i16;
-
-        let cx = (cell % COLS) * CELL;
-        let cy = (cell / COLS) * CELL;
-
-        for (row, line) in art.split('/').enumerate() {
-            for (col, c) in line.chars().enumerate() {
-                if c == '1' && row < CELL as usize && col < CELL as usize {
-                    put(cx + col as u32, cy + row as u32);
+        text.push_str(" abcdefghijklmnopqrstuvwxyz0123456789 :/-()%,<>|+[]!?=#*_Δ→×°");
+        for line in text.lines().filter(|l| !l.is_empty()) {
+            shape_line(&mut buffer, &mut font_system, 1.0, line);
+            let glyphs: Vec<_> = buffer
+                .layout_runs()
+                .flat_map(|run| run.glyphs.iter().cloned())
+                .collect();
+            assert!(!glyphs.is_empty(), "expected shaped glyphs for {line:?}");
+            for glyph in glyphs {
+                assert_ne!(
+                    glyph.glyph_id, 0,
+                    "bundled font returned .notdef glyph for {line:?}"
+                );
+                let slice = &line[glyph.start..glyph.end];
+                if slice.chars().all(char::is_whitespace) {
+                    continue;
                 }
+                let physical = glyph.physical((0.0, 0.0), 2.0);
+                let image = swash_cache
+                    .get_image(&mut font_system, physical.cache_key)
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("failed to rasterize glyph {slice:?}"));
+                assert!(
+                    image.placement.width > 0 && image.data.iter().any(|&a| a > 0),
+                    "rasterized glyph {slice:?} produced empty alpha mask"
+                );
             }
         }
     }
 
-    // 最后一格整块填满，用作纯色背景板
-    let sx = (SOLID_CELL % COLS) * CELL;
-    let sy = (SOLID_CELL / COLS) * CELL;
-    for y in 0..CELL {
-        for x in 0..CELL {
-            put(sx + x, sy + y);
-        }
+    #[test]
+    fn text_width_scales_linearly_and_is_monotonic_in_length() {
+        let mut font_system = build_font_system();
+        let mut buffer = new_line_buffer(&mut font_system);
+        let w_short = measure_text_width(&mut font_system, &mut buffer, 1.0, "PLAY");
+        let w_long = measure_text_width(&mut font_system, &mut buffer, 1.0, "SETTINGS");
+        let w_2x = measure_text_width(&mut font_system, &mut buffer, 2.0, "PLAY");
+        assert!(w_short > 0.0);
+        assert!((w_long - 2.0 * w_short).abs() < 0.05);
+        assert!((w_2x - 2.0 * w_short).abs() < 0.05);
     }
 
-    (atlas, lookup)
+    #[test]
+    fn interleaved_rects_and_text_preserve_draw_order_while_coalescing_runs() {
+        let mut layers = Vec::new();
+        let mut renderers = 0;
+        push_rect_layer(&mut layers, 0..6);
+        push_rect_layer(&mut layers, 6..12);
+        push_text_layer(&mut layers, &mut renderers, 0);
+        push_text_layer(&mut layers, &mut renderers, 1);
+        push_rect_layer(&mut layers, 12..18);
+        push_text_layer(&mut layers, &mut renderers, 2);
+        assert_eq!(renderers, 2);
+        assert_eq!(
+            layers,
+            vec![
+                Layer::Rects(0..12),
+                Layer::Text {
+                    items: 0..2,
+                    renderer: 0,
+                },
+                Layer::Rects(12..18),
+                Layer::Text {
+                    items: 2..3,
+                    renderer: 1,
+                },
+            ]
+        );
+    }
 }

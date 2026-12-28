@@ -75,8 +75,11 @@ fn foundation_crates_have_no_upward_or_platform_dependencies() {
     );
 
     let platform_crates: BTreeSet<String> = [
+        "cpal",
         "env_logger",
+        "glyphon",
         "image",
+        "kira",
         "pollster",
         "rerun",
         "rusqlite",

@@ -36,7 +36,7 @@ pub fn render(gpu: &mut GpuContext, hud: &mut Hud, view: FrontendView<'_>) {
 
     hud.begin((width as f32, height as f32));
     frontend::draw(hud, (width, height), view);
-    hud.finish(&gpu.queue);
+    hud.finish(&gpu.device, &gpu.queue);
 
     {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

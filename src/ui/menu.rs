@@ -52,11 +52,15 @@ impl Action {
         let on = |b| if b { "ON" } else { "OFF" };
         match self {
             Self::Atmosphere => format!("< ATMOSPHERE: {:?} >", s.atmosphere).to_uppercase(),
-            Self::Aerial => format!(
-                "AERIAL PERSPECTIVE: {}",
-                on(s.aerial_perspective)
+            Self::Aerial => format!("AERIAL PERSPECTIVE: {}", on(s.aerial_perspective)),
+            Self::Lighting => format!(
+                "LIGHTING: {} (F7)",
+                if s.enhanced_lighting {
+                    "ENHANCED"
+                } else {
+                    "CLASSIC"
+                }
             ),
-            Self::Lighting => format!("LIGHTING: {} (F7)", if s.enhanced_lighting { "ENHANCED" } else { "CLASSIC" }),
             Self::Parallax => format!("HEIGHT PARALLAX: {}", on(s.parallax)),
             Self::Surface => format!("PBR SURFACE: {}", on(s.surface_shading)),
             Self::Hiz => format!("HI-Z OCCLUSION: {}", on(s.hiz)),
@@ -119,9 +123,28 @@ pub struct MenuView<'a> {
 pub fn draw(hud: &mut Hud, screen: (u32, u32), view: MenuView<'_>) {
     let MenuLayout { x, y, scale: s } = MenuLayout::new(screen);
     let width = MenuLayout::WIDTH;
-    hud.rect(0.0, 0.0, screen.0 as f32, screen.1 as f32, [0.0, 0.0, 0.0, 0.5]);
-    hud.rect(x, y, width * s, MenuLayout::HEIGHT * s, [0.06, 0.07, 0.09, 0.95]);
-    hud.text(x + (width - 48.0) * s / 2.0, y + 5.0 * s, s, [1.0; 4], "PAUSED");
+    hud.rect(
+        0.0,
+        0.0,
+        screen.0 as f32,
+        screen.1 as f32,
+        [0.0, 0.0, 0.0, 0.5],
+    );
+    hud.rect(
+        x,
+        y,
+        width * s,
+        MenuLayout::HEIGHT * s,
+        [0.06, 0.07, 0.09, 0.95],
+    );
+    let title_w = hud.text_width(s, "PAUSED");
+    hud.text(
+        x + (width * s - title_w) * 0.5,
+        y + 5.0 * s,
+        s,
+        [1.0; 4],
+        "PAUSED",
+    );
     for (i, action) in Action::ROWS.into_iter().enumerate() {
         let top = y + (MenuLayout::HEADER + i as f32 * MenuLayout::ROW) * s;
         let disabled = action.needs_enhanced_lighting() && !view.settings.enhanced_lighting;
@@ -130,10 +153,27 @@ pub fn draw(hud: &mut Hud, screen: (u32, u32), view: MenuView<'_>) {
         } else {
             [0.16, 0.18, 0.2, 1.0]
         };
-        hud.rect(x + 4.0 * s, top, (width - 8.0) * s, (MenuLayout::ROW - 2.0) * s, color);
+        hud.rect(
+            x + 4.0 * s,
+            top,
+            (width - 8.0) * s,
+            (MenuLayout::ROW - 2.0) * s,
+            color,
+        );
         let label = action.label(view.settings);
-        let ink = if disabled { [0.6, 0.6, 0.6, 1.0] } else { [1.0; 4] };
-        hud.text(x + (width - 8.0 * label.len() as f32) * s / 2.0, top + 4.0 * s, s, ink, &label);
+        let ink = if disabled {
+            [0.6, 0.6, 0.6, 1.0]
+        } else {
+            [1.0; 4]
+        };
+        let label_w = hud.text_width(s, &label);
+        hud.text(
+            x + (width * s - label_w) * 0.5,
+            top + 4.0 * s,
+            s,
+            ink,
+            &label,
+        );
     }
 }
 

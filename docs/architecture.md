@@ -62,7 +62,8 @@
 | 占格静态方块（半砖、火把、门、熔炉） | 保持现有体素管线，几何改由公共协议 glTF 提供（见下节） |
 | 移动实体、骨骼与动画 | 资产采用 glTF 的 `Skin` 与 `Animation`，在 wgpu 中新增与地形并行、共享光照和阴影缓冲的标准网格通道 |
 | 向量、矩阵、四元数 | `glam`，已下沉到 `mc-content` 与 `mc-simulation` |
-| 实体容器、连续空间碰撞查询、文字排版、音频 | 按阶段接入单点库（候选 `hecs`、`parry3d`、`glyphon`、`kira`），只使用几何查询，不引入黑盒刚体动力学 |
+| 屏幕文字排版 | `glyphon`，已替换手写 5×7 点阵 HUD，内置矢量字体 `DejaVu Sans Mono`，不扫描宿主机字体目录 |
+| 实体容器、连续空间碰撞查询、音频 | 按阶段接入单点库（候选 `hecs`、`parry3d`、`kira`），只使用几何查询，不引入黑盒刚体动力学 |
 
 底层库（`mc-content`、`mc-simulation`、`mc-nature`、`mc-terrain`）允许使用与平台无关的纯计算和纯数据结构库，禁止依赖窗口、GPU、SQLite、图像解码和日志等宿主能力，由[依赖测试](../labs/space-lab/tests/boundaries.rs)守卫。
 

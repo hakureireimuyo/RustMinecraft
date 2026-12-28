@@ -52,7 +52,7 @@ fn capture(name: &str, frontend: &mut Frontend, settings: &crate::settings::Sett
             cursor: None,
         },
     );
-    hud.finish(&gpu.queue);
+    hud.finish(&gpu.device, &gpu.queue);
     let mut encoder = gpu
         .device
         .create_command_encoder(&wgpu::CommandEncoderDescriptor {
