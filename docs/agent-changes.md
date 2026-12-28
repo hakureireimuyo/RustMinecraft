@@ -6,6 +6,11 @@
 
 ## 2026-12-28
 
+### 记录体素世界与传统 3D 物理网格的桥接架构方向
+
+- 在[远期目标与扩展边界](game/future.md#体素世界与传统-3d-物理网格的桥接)与[项目架构](architecture.md#自研与第三方库的分工)明确机械结构与航空载具的表征分离方向：静态地形保持现有体素存储与建网管线，动态组装结构从体素原子抽离为标准 3D 网格与 3D 物理刚体。
+- 记录体素世界兼容传统 3D 物理世界所需的四个对接核心（基于 `parry3d::shape::Voxels` 消除内部接缝的静态地形碰撞桥、方块簇与 3D 网格/复合刚体的原子烘焙协议、统一射线拾取与活动区局部物理锚点、共享深度/PBR 材质/太阳阴影/近景点光源的标准 3D 渲染通道），以及前期 `parry3d` + 远期同源确定性 `rapier3d` 的分步接入边界。仅更新文档，不提前引入未使用的运行时模块；`python3 tools/check_docs.py` 与 `git diff --check` 通过。
+
 ### 收口工作区公共依赖，HUD 文字排版换用 glyphon 与内置矢量字体
 
 - 依据[自研与第三方库的分工](architecture.md#自研与第三方库的分工)：将 `wgpu`、`winit`、`bytemuck`、`image`、`log`、`env_logger`、`pollster`、`serde` 收口至根 `[workspace.dependencies]`，统一游戏本体、`mc-factory` 与 `space-lab` 的依赖声明，并在 `boundaries.rs` 将 `glyphon`、`kira`、`cpal` 列入底层库禁用的宿主依赖黑名单。
