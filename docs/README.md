@@ -13,6 +13,7 @@
 | 做模型和贴图、打发行包 | [资产制作](guide/assets.md) |
 | 开始参与开发 | [项目架构](architecture.md) → [工程规范](dev/conventions.md) → 相关设计页 |
 | 拿到新目标，不知道该先做什么 | [实验室、组装工厂与游戏](dev/workflow.md)：选择最小验证环境，明确何时接入游戏 |
+| 判断新状态该放在格子、对象还是模拟系统里 | [体素、对象与模拟的职责边界](design/world-state.md)：空间占用、状态归属与整批修改 |
 | 不知道从哪里验证世界模拟 | [从一台熔炉开始](dev/simulation-validation.md)：第一组对照、停止条件和架构反例 |
 | 找到某样东西的代码 | [代码地图](architecture.md#代码地图)，或下表各设计页的「代码入口」 |
 | 了解当前在做什么 | [当前进度](status/progress.md) · [远期方向](status/roadmap.md) |
@@ -37,7 +38,7 @@
 
 - [按需模拟与 16³ 活动段](design/simulation-scheduling.md)：让远方设备按需运行，区分更新、只读和休眠。
 - [红石激活信号与动态连接](design/redstone.md)：信号传播、设备响应、活塞改线和机载反馈。
-- [运动中的可建造世界](design/voxel-spaces.md)：机械装置、局部格网与载具。
+- [运动中的可建造世界](design/voxel-spaces.md)：实例域内的建造、交互与更新，实体化与解组，平级实体之间的约束。
 
 ## 开发工具（`tools/`）
 
