@@ -39,6 +39,8 @@
 - [按需模拟与 16³ 活动段](design/simulation-scheduling.md)：让远方设备按需运行，区分更新、只读和休眠。
 - [红石激活信号与动态连接](design/redstone.md)：信号传播、设备响应、活塞改线和机载反馈。
 - [运动中的可建造世界](design/voxel-spaces.md)：实例域内的建造、交互与更新，实体化与解组，平级实体之间的约束。
+- [物品、容器与资源守恒](design/item-transfer.md)：物品状态、共享库存、端口权限和原子交接。
+- [物流、生产与自动合成](design/logistics.md)：订单预留、配方依赖、独立货箱运输与箱内物品交接。
 
 ## 开发工具（`tools/`）
 
