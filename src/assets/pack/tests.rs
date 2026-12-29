@@ -354,12 +354,23 @@ fn rolls_back_entire_batch_on_last_item_error_or_commit_failure() {
 fn rejects_v1_packs_foreign_databases_compressed_sqlar_rows_and_symlinks() {
     let tmp = TempDir::new("tamper");
 
-    // 1. 现行 v1 材质库必须明确报错且原库不被改动。
-    let v1_path = tmp.path().join("v1.sqlite");
-    crate::texture::roster::sync(&v1_path, &["stone"]).unwrap();
+    // A real v1 database has a version but no SQLAR table.
+    let v1_path = tmp.path().join("old.sqlite");
+    Connection::open(&v1_path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO meta VALUES ('format_version','1'),('kind','pack');",
+        )
+        .unwrap();
     let v1_before = fs::read(&v1_path).unwrap();
     let v1_err = list_entries(&v1_path).unwrap_err();
-    assert!(v1_err.contains("v1") || v1_err.contains("format_version"));
+    assert!(v1_err.contains("v1") && v1_err.contains("备份") && v1_err.contains("pack import"));
+    assert!(
+        crate::texture::roster::sync(&v1_path, &["stone"])
+            .unwrap_err()
+            .contains("v1")
+    );
     assert!(
         import_staged(
             &v1_path,

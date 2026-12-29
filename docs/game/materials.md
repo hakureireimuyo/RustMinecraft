@@ -1,12 +1,12 @@
-# 方块身份与 SQLite 二进制材质库
+# 方块身份与 SQLite 资源包
 
 **局部设计** · [文档导航](../README.md)
 
-**运行时已接入 v2，名单写入和发行仍使用 v1。** [资源定位器](../../src/assets.rs)只选择一次来源。发现 v2 包后只按 v2 规则组合，旧库不参与；没有 v2 包时使用内置模型和原有 v1 材质路径。两种路径都无需外部包即可启动。
+**名单、导入、运行时和发行只使用 v2。** [资源定位器](../../src/assets.rs)优先使用可执行文件旁的 `assets/`，没有该目录时才使用工作目录的 `assets/`。从 `scenes/` 读取固定场景，从 `pbr/` 发现资源包。没有包也能运行，程序不会创建空库或改写旧库。
 
 火把只引用一套 `torch` 材质，16×16 模板的顶端四行是发光区域。`lit=false` 将表面发光倍率和默认灯强度置零。石半砖使用 `stone_slab`，熔炉使用 `brick`、`soot`、`iron` 和 `embers`。门和长凳共享 `timber`，门的金属件复用 `iron`。这七套 UV 材质在缺少外部资产时有内置初始贴图。萤石的两种状态共享 `glowstone` 材质。PBR 自发光贴图只改变表面亮度，替换贴图不会修改模型的光源列表。世界光源和光学属性的归属见[方块状态、模型与光照](block-architecture.md)。
 
-游戏默认在 `assets/pbr/materials.sqlite` 查找本地材质资源库（代码仓库不携带任何 `.sqlite` 数据库、`.blend` 工程或 `.zip` 打包文件；材质数据仅在本地制作期生成，并在构建发行版时随压缩包分发）。[资源定位器](../../src/assets.rs)统一从 `assets/` 查找场景（`assets/scenes/`）和材质（`assets/pbr/`），模型以标准 glTF 内置于程序（见 [glTF 模型库](block-architecture.md#gltf-模型库)）。无本地材质库、未绑定或解码失败的面使用无高度回退材质，树叶、各色玻璃和冰按方块 ID 各共享一层内置 16 × 16 贴图，其余默认立方体按 ID 显示纯色。
+没有外部绑定时，树叶、各色玻璃和冰按方块 ID 各共享一层内置 16×16 贴图，其余默认立方体按 ID 显示纯色。显式绑定指向缺失或损坏的文件不是合法回退。游戏在安装模型目录前完成整批校验，不在绘制期间查库。
 
 六面配对使用[方块注册表](../../crates/mc-content/src/block.rs)中的稳定名称，例 `dry_grass`。模型按方块 ID 发布。默认立方体使用方块名与面方向查找材质。运行时槽位和纹理层号都不写入模型文件。
 
@@ -16,46 +16,44 @@
 
 - 具名套装以 `textures/<名称>/basecolor.png` 为入口；`normal`、`orm`、`emissive`、`height` 和 `f0` 可选。普通面和已约定的无纹理模型槽共用同一套装。详见[贴图映射](asset-protocol.md#png-与九种材质属性)。
 - GLB 显式引用的纹理按 glTF 槽位和因子解释。相对 URI 从模型目录解析，内嵌图随模型保留；同一路径的像素可以复用，但同名、不同因子的材质不会共用解释结果。只支持 `TEXCOORD_0`、`OPAQUE` 或阈值 0.5 的 `MASK`。标准材质未声明的槽不从同名套装补齐。
-- [编译器](../../src/texture/v2.rs)先合并路径及面绑定，再按需解码。自动发现的包若有可归因的错误，会整包隔离并重新选择模型和贴图；显式包出错或无法归因到单个包的组合冲突直接报错，不保留半套资源。校验与导出示例见[运行手册](../../README.md#试用-v2-模型和贴图)。
+- [编译器](../../src/texture/v2.rs)先合并路径及面绑定，再按需解码。自动发现的包若有可归因的错误，会整包隔离并重新选择模型和贴图；显式包出错或无法归因到单个包的组合冲突直接报错，不保留半套资源。校验与导出示例见[运行手册](../../README.md#使用-v2-模型和贴图)。
 
-## v1 双 SQLite 数据库工作流
+## 名单与面绑定
 
-Blender 插件（`tools/mc_pbr_manager` 独立子仓库，四层模块化架构 `mc_pbr_manager/{domain,storage,studio,ui}`）与游戏运行时共用**相同的 SQLite 材质表结构（[`src/texture/schema.rs`](../../src/texture/schema.rs)，`format_version = 1`）与 9 通道原始二进制像素协议**，全链路不经过任何 PNG 编码器、色彩空间转换或 JSON 清单文件：
+`minecraft roster` 默认创建或维护 `assets/pbr/materials.sqlite`。用 `minecraft roster --output base.sqlite` 指定新包。`pack import` 可以直接创建 v2 包，不要求先同步名单。
 
-1. **游戏资源库 `assets/pbr/materials.sqlite`**（Git 忽略，本地生成并随发行包校验分发）：
-   - 运行 `cargo run -- roster`（或 `--output <文件.sqlite>`）会将已注册的 37 个材质槽及其是否可绑定透明度贴图的声明（`translucent`，如 `glass`、`oak_leaves`、`ice`）增量同步进 `block_roster` 表（见 [`src/texture/roster.rs`](../../src/texture/roster.rs)）。库中已有的面材质配对、保留方块条目及已发布的材质二进制数据原样不动。
-   - 游戏在同一事务中刷新 `model_roster(state_key, block_id, mode)`。插件将 63 个公开非空气状态按方块 ID 合并，三个多格成员引用不参与制作。`block` 允许普通方块定义，`cube` 限定完整方块，`procedural` 沿用专用渲染。插件只读此表，详见 [glTF 模型库](block-architecture.md#gltf-模型库)。
-   - **游戏运行时直接读取**：启动时 [`src/texture/source.rs`](../../src/texture/source.rs) 通过内置静态编译的 `rusqlite` 只读打开 `.sqlite` 库，直接解压原始通道字节构建 GPU 纹理数组；多面共用同一材质时（如草方块的四个侧面共用 `grass_side_2`）自动共享同一个 GPU 纹理数组层。
-2. **制作资产母库 `assets/blender/library.sqlite`**（位于 Git 忽略的 `assets/blender/` 下，亦可指向任意跨项目路径）：
-   - **插件放弃自定义方块并校验半透明资格**：插件从 `materials.sqlite` 只读同步 `block_roster` 的材质槽与 `translucent` 声明，未注册模型可另存草稿；只有游戏中声明允许透明度的方块才允许绑定启用了 `opacity` 半透明通道的材质，普通不透明方块严格禁止绑定半透明材质。
-   - **纯内存绘制与同构持久化**：Blender 绘制时仅操作内存 `bpy.types.Image`；所有已完成、未完成草稿及未分配材质的通道数据按同一套底层表结构存入 `library.sqlite`。点击「发布到游戏库」时，插件在单个 SQLite 事务内把本地草稿面绑定和已引用的材质二进制行（包括场景中 UV 网格使用的 PBR 套装）同步写入 `materials.sqlite`，未绑定的半成品留在 `library.sqlite` 内。
+- [名单同步](../../src/texture/roster.rs)在一个事务内按注册顺序追加缺少的方块、更新 `translucent` 并刷新 `model_roster(state_key, block_id, mode)`。现有排序、未知方块、绑定和 SQLAR 原件保留。`translucent` 是制作提示，不能越过 Rust 注册规则。模型状态资格见 [glTF 模型库](block-architecture.md#gltf-模型库)。
+- `block_roster.mode = 'all'` 时，非空 `all_material` 绑定整块，空值不覆盖下层。`mode = 'faces'` 时，只看 `block_faces`：缺行继承下层，空字符串显式清空，非空值是具名套装名。同步名单本身不会分配新纹理层。未知方块可以保留在名单中，但不能声明生效的绑定。
+- `roster` 的“已配对”按库内有非空绑定的方块计数。`pack check --combine` 和启动日志按最终生效的六面及模型材质槽计数。例如只有 `torch` 套装时，没有手工配对也能替换火把的具名槽。
 
-插件可以提交网格引用的 v1 PBR 材质。游戏模型已改用标准 glTF，不再读取插件 5.1 发布的 MCMD。阶段二先让标准文件脱离插件完成导入和发行，阶段三再调整插件的发布流程。
+例如用 `roster` 建库并导入 `textures/granite/basecolor.png` 后，可用 SQLite 工具在这个新包中设置石头顶面；同名绑定已存在时，下例会更新该面。其他未声明的面仍可继承底包。
 
-## v1 的 9 个独立逻辑通道与底层二进制布局
+```sql
+BEGIN;
+UPDATE block_roster SET mode = 'faces' WHERE block_id = 'stone';
+INSERT INTO block_faces(block_id, face, material) VALUES ('stone', 'top', 'granite')
+ON CONFLICT(block_id, face) DO UPDATE SET material = excluded.material;
+COMMIT;
+```
 
-每个材质在 `material_channels` 表中拥有 9 条独立记录，消除了旧 LabPBR PNG 将金属度与电介质 F0 挤占同一绿色通道的量程截断问题。
+再用 `minecraft pack check --combine base.sqlite` 校验实际组合。模型按方块名发布，导入同名 PNG 不会给普通立方体自动配对。
 
-- **常数折叠**：整图同值时 `state = 'default' | 'constant'`，仅存 1～3 字节 `const_value`，`data_blob = NULL`。
-- **原始栅格**：有逐像素变化时 `state = 'texture'`，`data_blob` 存放经标准 `zlib` 无损压缩的**顶行到底行、左列到右列（Top-Down Row-Major）**连续 `u8` 字节流（长度严格等于 `resolution² × 通道字节数`）。
+## 从旧库重新发布
 
-| `channel` | 字节宽 | `default` 中性值 | 运行时加载与着色用途 |
-| --- | ---: | --- | --- |
-| `color` | 3 | `[128, 128, 128]` | sRGB 基础色，写入颜色数组 `RGB` |
-| `opacity` | 1 | `[255]` | 线性不透明度，写入颜色数组 `A`（树叶按 0.5 裁剪，玻璃和冰按 Alpha 混合。玻璃的太阳光透射由模型单独定义） |
-| `normal_xy` | 2 | `[128, 128]` | 切线空间法线 XY（+X 右、+Y 上，128 为零偏转；上传顶行优先 UV 时翻转为 +V 向下并由着色器重建正 Z） |
-| `ao` | 1 | `[255]` | 环境光遮蔽（255 无遮蔽，0 全遮蔽），写入法线高度数组 `B` |
-| `height` | 1 | `[128]` | 有符号像素高度（程序与插件固定共同基准：128 原位，0/255 对应向内/向外各 1/64 方块），写入法线高度数组 `A` |
-| `roughness` | 1 | `[128]` | 线性粗糙度（128 对应 0.5），加载时映射为感知光滑度 `1 - sqrt(r)` 写入表面数组 `R` |
-| `metallic` | 1 | `[0]` | 独立金属度（0 非金属，255 金属），写入表面数组 `B` |
-| `f0` | 1 | `[10]` | 独立电介质反射率 F0（完整 0–255 量程，默认 10 ≈ 0.04），写入表面数组 `G` |
-| `emissive` | 1 | `[0]` | 自发光强度（完整 0–255 量程），写入表面数组 `A` |
+1. 先备份 v1 游戏库、制作母库和 `.blend` 工程。库仍在使用时用 SQLite 备份接口，不能只复制主文件而漏掉 WAL。不要改版本号冒充 v2，也不要把旧库当作新包的写入目标。
+2. 从制作端重新导出 GLB 与 PNG。旧的颜色和不透明度合为非预乘的基础色图，法线 XY 补正 Z，AO、粗糙度和金属度按 RGB 排列。旧发光强度要乘**线性**基础色，再编码为 sRGB 彩色发光图。缺省可选图可以省略。见[逐项映射和中性值](asset-protocol.md#png-与九种材质属性)。
+3. 在新路径运行 `minecraft roster --output base.sqlite`、`minecraft pack import base.sqlite <原件目录>`。核对并重新建立整块绑定、逐面选择和显式清空，再做组合检查和[固定机位对照](acceptance.md#v2-名单与发行)。仅导出文件目录不能备份这些关系。
+4. 确认后再将新包用于运行或发行，保留原工程。旧插件 5.1 的 MCMD 和 v1 通道发布不适用于 v2；独立插件改造属于阶段三。游戏不提供旧库解码、自动升级或双写。
 
 ## 多库叠加与发行打包
 
 开发时可用 `MC_RESOURCE_PACK` 指向任意外部 `.sqlite` 资源库。游戏会自动发现 `assets/pbr/` 下的 `.sqlite` 文件，按 `base.sqlite` → `local.sqlite` → `materials.sqlite` → 其余按文件名排序叠加，环境变量指定的库最后覆盖。未绑定任何面的方块以及 `faces` 模式下未声明的面均保留低优先级库的绑定；在已启用多面模式的方块上显式存入空材质名的面则清除绑定并使用内置回退材质。
 
-[发行脚本](../../tools/package_release.py)通过 SQLite 备份接口为每个只读源库创建独立快照，包含已提交但仍在 WAL 中的修改。脚本校验快照的版本号、表结构、材质引用与压缩通道字节长度，再将同一批快照按顺序写入发行 ZIP 的 `assets/pbr/0000.sqlite` 等路径。模型随可执行文件内置，由本次构建的 `minecraft models` 单独校验。ZIP 不再携带独立模型库，也不携带制作工程或草稿库。
+[发行脚本](../../tools/package_release.py)只接收显式 `--pack` 列表。每个只读源库经 SQLite 备份接口生成包含已提交 WAL 页的独立快照，关闭快照后由本次构建的游戏执行 `pack check --combine`。检查覆盖每包全部原件、胜出贴图的尺寸、最终模型依赖和面绑定。制作库、额外用户表和旧包均被拒绝。多库不是同一个事务；有相互依赖的更新时，应在发布前协调好源库版本。
+
+校验后不再读取源库。相同快照按顺序写入 ZIP 的 `assets/pbr/0000.sqlite` 等路径，另含游戏程序、固定场景及内置字体许可；临时 ZIP 完成后才替换成品。见[发行命令](../../README.md#携带材质的发行包)。
+
+## 运行时材质效果
 
 - **P：高度视差**。使用线性的法线高度纹理 `A` 分量；128 为零，0/255 是向内/向外各 1/64 方块（固定物理基准，不可调强度）。没有高度变化的面不追踪。此效果不改变轮廓、碰撞和阴影贴图几何。
 - **O：表面光照**。解码切线法线、材质 AO、粗糙度、金属/F0 和自发光。关闭不会关掉地形日照、阴影或顶点 AO。`oak_leaves` 裁剪透明像素，其余像素写深度。`glass`、三种染色玻璃和 `ice` 走 Alpha 混合通道，水体使用专用着色器。金属高光来自太阳，没有环境反射探针。

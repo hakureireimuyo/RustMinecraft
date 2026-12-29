@@ -430,7 +430,6 @@ mod tests {
     use crate::render::Renderer;
     use crate::settings::Settings;
     use crate::texture::MaterialLibrary;
-    use std::path::Path;
 
     #[test]
     fn dirty_cluster_lookup_matches_expanded_tile_bounds() {
@@ -473,8 +472,7 @@ mod tests {
     #[ignore = "需要可用的 wgpu 离屏设备"]
     fn tile_upload_rollback_and_recovery_across_camera_jumps() {
         let gpu = GpuContext::headless(320, 180);
-        let names: Vec<_> = crate::world::block::names().collect();
-        let materials = MaterialLibrary::load(&names, Path::new("assets"), None).unwrap();
+        let materials = MaterialLibrary::builtins();
         let mut renderer = Renderer::new(
             &gpu,
             materials,

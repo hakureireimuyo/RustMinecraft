@@ -26,7 +26,7 @@ const USAGE: &str = "\
   minecraft clear-cache <名字>               清理可重建的 SQLite 远景缓存
   minecraft list                             列出 worlds/ 里的世界
   minecraft maps                             列出生成算法和可加载的固定地图
-  minecraft roster [选项]                    同步材质与模型状态名单（默认 assets/pbr/materials.sqlite）
+  minecraft roster [选项]                    创建或同步 v2 资源包名单（默认 assets/pbr/materials.sqlite）
   minecraft models [模型.glb]               校验内置 glTF 模型，或按文件名对应的方块校验单个 .glb
   minecraft pack <import|list|check|export|export-model>  管理 v2 SQLite 资源包、模型和贴图
   minecraft delete <名字>                    删除世界参数、体素、进度和缓存
@@ -160,9 +160,10 @@ minecraft pack export-model out models/blocks/door.glb base.sqlite wood.sqlite"
         }
         "roster" => {
             "用法：minecraft roster [--output <文件.sqlite>]\n\n\
-增量维护 SQLite 的 block_roster 材质槽，并刷新 model_roster 合法状态名单，默认维护 assets/pbr/materials.sqlite。\n\
-已有条目的面材质配对、附加方块及已发布的材质二进制数据原样保留，只追加尚未记录的新方块。\n\n\
-示例：\n  minecraft roster\n  minecraft roster --output assets/pbr/materials.sqlite"
+创建或同步 v2 SQLite 资源包，默认维护 assets/pbr/materials.sqlite。\n\
+补齐 block_roster、更新透明度资格并刷新 model_roster；保留已有绑定、附加方块与 GLB/PNG 原件。\n\
+不升级 v1 旧库。请先备份原库和制作工程，再指定新路径并用 pack import 重新发布。\n\n\
+示例：\n  minecraft roster\n  minecraft roster --output base.sqlite\n  minecraft pack import base.sqlite assets_dir"
         }
         "storage" => "minecraft storage <名字>\n\n列出世界库、缓存库和备份大小及快照编号。",
         "backup" => {
@@ -892,6 +893,7 @@ impl Request {
 pub fn start(
     request: Request,
 ) -> Result<Option<(Launch, crate::texture::MaterialLibrary)>, String> {
+    let startup = std::time::Instant::now();
     let needs_assets = matches!(
         request,
         Request::Menu { .. }
@@ -907,7 +909,7 @@ pub fn start(
     };
     let materials = materials.ok_or("启动渲染前未准备资源")?;
     if let Some(capture) = launch.capture.take() {
-        crate::capture::render(launch, capture, materials)?;
+        crate::capture::render(launch, capture, materials, startup)?;
         Ok(None)
     } else {
         Ok(Some((launch, materials)))
@@ -1310,7 +1312,7 @@ fn sync_roster(output: Option<PathBuf>) -> Result<(), String> {
         "已同步方块材质名单"
     };
     println!(
-        "{action}: {}（共 {} 个方块，已配对 {} 个，本次新增 {} 个）",
+        "{action}: {}（v2 资源包，共 {} 个方块，已配对 {} 个，本次新增 {} 个）",
         report.path.display(),
         report.total,
         report.bound,

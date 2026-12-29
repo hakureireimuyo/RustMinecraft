@@ -149,12 +149,7 @@ fn night_scene<const W: u32, const H: u32>() -> (
         hiz: false,
         ..Default::default()
     };
-    let materials = MaterialLibrary::load(
-        &block::names().collect::<Vec<_>>(),
-        std::path::Path::new("target/no-light-test-assets"),
-        None,
-    )
-    .unwrap();
+    let materials = MaterialLibrary::builtins();
     let mut renderer = Renderer::new(
         &gpu,
         materials,

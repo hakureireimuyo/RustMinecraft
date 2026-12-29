@@ -5,6 +5,8 @@ use crate::texture::mipmap;
 use image::{ExtendedColorType, GrayImage, ImageEncoder, Rgb, RgbImage, Rgba, RgbaImage};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+mod release;
+
 static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
 
 struct TempDir(PathBuf);

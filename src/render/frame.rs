@@ -1064,11 +1064,10 @@ fn view_basis_always_tracks_the_camera_being_rendered() {
 fn lighting_toggle_restores_classic_sky_and_releases_shadow_maps() {
     use crate::settings::{Air, Settings};
     use crate::texture::MaterialLibrary;
-    use crate::world::{World, block};
+    use crate::world::World;
 
     let mut gpu = GpuContext::headless(320, 180);
-    let names: Vec<_> = block::names().collect();
-    let materials = MaterialLibrary::load(&names, std::path::Path::new("assets"), None).unwrap();
+    let materials = MaterialLibrary::builtins();
     let mut settings = Settings {
         atmosphere: Air::Fog,
         ..Settings::default()
@@ -1126,11 +1125,9 @@ fn lighting_toggle_restores_classic_sky_and_releases_shadow_maps() {
 fn snapshot_replays_frozen_submission_from_the_observer_camera() {
     use crate::settings::Settings;
     use crate::texture::MaterialLibrary;
-    use crate::world::block;
 
     let mut gpu = GpuContext::headless(320, 180);
-    let names: Vec<_> = block::names().collect();
-    let materials = MaterialLibrary::load(&names, std::path::Path::new("assets"), None).unwrap();
+    let materials = MaterialLibrary::builtins();
     let settings = Settings::default();
     let options = super::RendererOptions {
         greedy: true,
@@ -1175,11 +1172,10 @@ fn snapshot_replays_frozen_submission_from_the_observer_camera() {
 fn snapshot_geometry_is_not_recullled_or_captured_for_the_observer() {
     use crate::settings::Settings;
     use crate::texture::MaterialLibrary;
-    use crate::world::{MapKind, World, block, terrain::TerrainConfig};
+    use crate::world::{MapKind, World, terrain::TerrainConfig};
 
     let mut gpu = GpuContext::headless(320, 180);
-    let names: Vec<_> = block::names().collect();
-    let materials = MaterialLibrary::load(&names, std::path::Path::new("assets"), None).unwrap();
+    let materials = MaterialLibrary::builtins();
     let settings = Settings::default();
     let options = super::RendererOptions {
         greedy: true,

@@ -139,11 +139,7 @@ fn saved_play_spawn_edit_move_reopen() -> Result<(), Box<dyn std::error::Error>>
     spec.save(&name, false)?;
     let _cleanup = TestWorld(name.clone());
     let mut gpu = GpuContext::headless(256, 144);
-    let materials = crate::texture::MaterialLibrary::load(
-        &crate::world::block::names().collect::<Vec<_>>(),
-        &crate::assets::root(),
-        None,
-    )?;
+    let materials = crate::texture::MaterialLibrary::builtins();
     let point = [0, i32::from(spec.height) - 8, 206];
     let mut expected_pixel = None;
     for reopen in [false, true] {

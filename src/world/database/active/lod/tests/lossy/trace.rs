@@ -79,11 +79,7 @@ fn trace_terrain_uv() -> Result<()> {
 }
 
 fn run(terrain: bool) -> Result<()> {
-    let lib = crate::texture::MaterialLibrary::load(
-        &block::names().collect::<Vec<_>>(),
-        std::path::Path::new("assets"),
-        None,
-    )?;
+    let lib = crate::texture::MaterialLibrary::builtins();
     eprintln!("material report {:?}", lib.report());
     let mut helper = Command::new("python3")
         .args(["tools/lod_simplify.py", "--trace"])

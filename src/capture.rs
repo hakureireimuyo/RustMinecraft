@@ -63,6 +63,7 @@ pub fn render(
     launch: Launch,
     capture: Capture,
     materials: crate::texture::MaterialLibrary,
+    startup: Instant,
 ) -> Result<(), String> {
     let settings = config::load_settings(config::SETTINGS_FILE.as_ref());
     let kind = launch.map;
@@ -194,6 +195,12 @@ pub fn render(
         let submit_started = Instant::now();
         renderer.render(&mut gpu, &camera, UiFrame::default());
         submit_samples.push(submit_started.elapsed().as_secs_f32() * 1000.0);
+        if frames == 0 {
+            log::info!(
+                "capture startup: first_submit_ms={:.2}",
+                startup.elapsed().as_secs_f64() * 1000.0
+            );
+        }
         for (index, value) in renderer.stats.gpu_ms.iter().enumerate() {
             if *value >= 0.0 {
                 gpu_totals[index] += f64::from(*value);

@@ -48,9 +48,7 @@ pub fn compile_packs(roots: &[PathBuf], selection: Selection<'_>) -> Result<Comp
     let (mut set, mut skipped) = pack::PackSet::open(roots, strict)?;
     let explicit = match selection {
         Selection::Strict => {
-            for member in set.members() {
-                pack::check_member(member)?;
-            }
+            set.check_originals()?;
             None
         }
         Selection::Runtime { explicit } => explicit,
@@ -89,31 +87,28 @@ pub(crate) fn prepare_roots(
     roots: Vec<PathBuf>,
     explicit: Option<&Path>,
 ) -> Result<MaterialLibrary, String> {
-    let (catalog, materials) = if texture::has_v2_pack(&roots) {
-        let compiled = compile_packs(&roots, Selection::Runtime { explicit })?;
-        let report = compiled.materials.report();
-        log::info!(
-            "v2 模型覆盖 [{}]，绑定面 {}/{}，回退 {}，失败 {}，{} 层 × {}px，读取 {} 张外部贴图 / {} B",
-            compiled.overrides.join(", "),
-            report.bound_faces,
-            report.total_faces,
-            report.fallback_faces,
-            report.failed_decodes,
-            report.layers,
-            report.tile_size,
-            compiled.stats.files_read,
-            compiled.stats.bytes_read
-        );
-        (compiled.catalog, compiled.materials)
-    } else {
-        let catalog = block::ModelCatalog::prepare(&[])?;
-        let names: Vec<_> = block::names().collect();
-        let materials = MaterialLibrary::load_legacy(&names, roots, explicit, catalog.materials())?;
-        (catalog, materials)
-    };
+    let compiled = compile_packs(&roots, Selection::Runtime { explicit })?;
+    let report = compiled.materials.report();
+    for pack in report.loaded_packs() {
+        log::info!("已加载 v2 资源包: {}", pack.root.display());
+    }
+    log::info!(
+        "v2 模型覆盖 [{}]，绑定面 {}/{}，回退 {}，隔离 {} 个包，{} 层 × {}px，读取 {} 张外部贴图 / {} B，编译 {} 套材质，含 mip 纹理 {} B",
+        compiled.overrides.join(", "),
+        report.bound_faces,
+        report.total_faces,
+        report.fallback_faces,
+        report.skipped_packs(),
+        report.layers,
+        report.tile_size,
+        compiled.stats.files_read,
+        compiled.stats.bytes_read,
+        compiled.stats.materials_decoded,
+        compiled.materials.gpu_bytes_estimate()
+    );
     // Sole publication point: no fallible resource work remains after this call.
-    catalog.install()?;
-    Ok(materials)
+    compiled.catalog.install()?;
+    Ok(compiled.materials)
 }
 
 /// Validate one standard `.glb`. The file stem names the block, e.g. `torch.glb`.

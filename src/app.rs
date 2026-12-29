@@ -381,11 +381,7 @@ pub struct App {
 impl App {
     #[cfg(test)]
     fn new(launch: Launch) -> Self {
-        let names: Vec<_> = crate::world::block::names().collect();
-        Self::with_materials(
-            launch,
-            crate::texture::MaterialLibrary::from_roots(&names, vec![]),
-        )
+        Self::with_materials(launch, crate::texture::MaterialLibrary::builtins())
     }
 
     pub fn with_materials(launch: Launch, materials: crate::texture::MaterialLibrary) -> Self {
@@ -1029,12 +1025,11 @@ impl ApplicationHandler for App {
         let material_summary = {
             let r = self.materials.report();
             format!(
-                "bound={} total={} fallback={} missing={} failed={} layers={} size={} packs={}",
+                "bound={} total={} fallback={} skipped_packs={} layers={} size={} packs={}",
                 r.bound_faces,
                 r.total_faces,
                 r.fallback_faces,
-                r.missing_bindings,
-                r.failed_decodes,
+                r.skipped_packs(),
                 r.layers,
                 r.tile_size,
                 r.loaded_packs().count()

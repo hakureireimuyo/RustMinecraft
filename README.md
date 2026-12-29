@@ -10,7 +10,7 @@
 
 默认使用经典光照，按方块朝向和昼夜亮度显示材质原色，使用方形日月与透明水面。云层、雾、大气透视、实时阴影、视差、PBR 和泛光仅在增强模式下生效。按 **F7** 或在 Esc 暂停菜单的 **LIGHTING** 一行切换 `CLASSIC` / `ENHANCED`，选择会保存。截图对照可设置 `MC_LIGHTING=classic` 或 `MC_LIGHTING=enhanced`。
 
-所有地图共用 [SQLite 二进制材质库](docs/game/materials.md)。草块使用 Blender 发布的颜色与高度，无绑定或缺失贴图的方块按方块 ID 显示纯色回退（石头、泥土、草、沙、玄武岩、雪、冰等），不依赖材质库。增强光影开启时，**P** 切换像素高度视差，**O** 切换表面光照（法线、材质 AO、反射、发光），菜单中可单独切换太阳阴影；后处理会叠加基于场景深度的接触遮蔽。
+所有地图共用 [v2 SQLite 资源包](docs/game/materials.md)。无需外部包即可启动：普通方块按方块 ID 显示回退色，特殊模型、树叶、玻璃和冰有内置资源。增强光影开启时，**P** 切换像素高度视差，**O** 切换表面光照（法线、材质 AO、反射、发光），菜单中可单独切换太阳阴影；后处理会叠加基于场景深度的接触遮蔽。
 
 ## 快速开始
 
@@ -70,7 +70,7 @@ cargo run --release -- help
 | `set <名字>` | 修改已有世界的参数 |
 | `show <名字>` / `list` / `delete <名字>` | 查看、列出、删除世界（`delete` 连同体素、进度和缓存一起删） |
 | `maps` | 列出生成算法和 `assets/scenes` 里的固定地图 |
-| `roster` | 增量同步材质槽并刷新模型状态名单（默认 `assets/pbr/materials.sqlite`），保留已有配对与材质 |
+| `roster` | 创建或同步 v2 包（默认 `assets/pbr/materials.sqlite`），刷新材质资格和模型状态，保留绑定及原件 |
 | `models [模型.glb]` | 校验内置的标准 glTF 模型，或按文件名对应的方块校验单个 .glb，无需启动窗口 |
 | `play [<名字>]` | 流式加载、无限世界的游戏模式 |
 | `open <名字>` | 加载命名世界并进入游戏 |
@@ -176,17 +176,18 @@ cargo run --release -- capture --map grass-parallax --time noon --output capture
 
 ## 用 Blender 制作方块
 
-配套插件 `MinecraftPbrBlenderExpand` 5.1 在 Blender 5.1 的 3D 视图侧栏提供「MC PBR」。在游戏目录执行 `cargo run -- roster`，选择生成的 `assets/pbr/materials.sqlite`，发布 v1 材质后重启游戏。**插件 5.1 的模型发布仍使用 MCMD，当前游戏不再读取这种格式。**
+**游戏只读取 v2 资源包。** 旧插件 `MinecraftPbrBlenderExpand` 5.1 发布的 MCMD 和 v1 裸通道库不能直接使用。先备份旧库、制作母库和 `.blend` 工程，再从制作端导出标准 GLB 和 PNG，按[迁移说明](docs/game/materials.md#从旧库重新发布)另建新包。不要把 v2 包交给旧插件写入。
 
 制作门时把 `panel` 的物体原点放在铰链轴，勾选「预览开门」后生成方向实例即可对照开关。占格按游戏 XYZ 填写，门为 `(1,2,1)`，长凳为 `(2,1,1)`。每种只制作一份几何，放置时由游戏同步变换网格、框和绑定灯。
 
 方块模型采用 Khronos glTF 2.0 二进制（`.glb`）。[六个内置模型](crates/mc-content/models/)无需资源包即可使用。用 Blender 内置导出器导出以方块 ID 命名的 `.glb` 后，运行 `cargo run -- models exports/torch.glb` 校验单个文件；不传路径则校验内置模型。**校验不会安装模型。** 见[模型格式与坐标](docs/game/block-architecture.md#gltf-模型库)和[材质协议](docs/game/materials.md)。
 
-### 试用 v2 模型和贴图
+### 使用 v2 模型和贴图
 
-`pack import` 可以直接创建 v2 SQLite 包。下面用内置门验证从原件导入到导出；输出目录中已有同名文件时不会覆盖。
+在仓库根目录用内置门走一遍名单、导入、组合检查和导出。选择尚未使用的包名和输出目录；导出不会覆盖同名文件。
 
 ```bash
+cargo run --locked -- roster --output door.sqlite
 cargo run --locked -- pack import door.sqlite crates/mc-content/models/door.glb --as models/blocks/door.glb
 cargo run --locked -- pack check --combine door.sqlite
 cargo run --locked -- pack export-model exported models/blocks/door.glb door.sqlite
@@ -195,17 +196,17 @@ MC_RESOURCE_PACK=door.sqlite cargo run --locked -- play --map door-study
 
 `pack check` 检查单个包的原件；`pack check --combine base.sqlite door.sqlite` 按从低到高的优先级校验模型、绑定和贴图。`pack export-model exported models/blocks/door.glb base.sqlite door.sqlite` 按同一顺序导出有效 GLB 及相对 URI 引用的 PNG。内嵌图保留在 GLB 内；内置门的 `timber` 是游戏约定的材质名，不是 URI，单独导出该门不会附带木纹。
 
-可把 v2 包放进 `assets/pbr/`，或用 `MC_RESOURCE_PACK` 指定优先级最高的文件（PowerShell：`$env:MC_RESOURCE_PACK = 'door.sqlite'`）。修改后重启。只要发现 v2 包就按 v2 组合，不混用 v1；现阶段 `roster` 和发行脚本仍使用 v1，不要用它们改写 v2 包。详见[阶段二](docs/game/asset-protocol.md)。
+用 `pack import door.sqlite <源目录>` 可批量导入按 `models/blocks/`、`textures/<材质名>/` 排列的原件。`pack import` 也能直接建包；`roster` 用于补齐制作名单，不会自动建立面绑定。把包放进 `assets/pbr/`，或用 `MC_RESOURCE_PACK` 指定最后覆盖的包（PowerShell：`$env:MC_RESOURCE_PACK = 'door.sqlite'`），修改后重启。自动发现的旧库会报警并跳过；显式指定旧库、对其写入或用于发行均会失败。详见[资源包协议](docs/game/asset-protocol.md)。
 
 ## 携带材质的发行包
 
-代码仓库不携带 `.sqlite` 材质数据库等二进制数据文件（纯净克隆直接编译运行时按方块 ID 显示纯色回退）。本地通过 `cargo run -- roster` 初始化方块名册并由 Blender 插件发布材质后，运行以下命令可将 `.sqlite` 资源库校验并打入发行 ZIP：
+下面发布刚生成的 `door.sqlite`。要叠加其他包，按从低到高的优先级重复传 `--pack`，例如 `--pack base.sqlite --pack door.sqlite`。不自动加入开发目录或环境变量指定的包。
 
 ```powershell
-python tools/package_release.py --pack assets/pbr/materials.sqlite
+python tools/package_release.py --pack door.sqlite --output dist/minecraft.zip
 ```
 
-脚本校验并打包同一批 SQLite 材质库快照，另用本次构建的 `minecraft models` 检查内置模型。模型随可执行文件进入 `dist/minecraft.zip`，无需单独的模型库。如有多个包，重复传 `--pack`：后一个只覆盖它声明的面。玩家将 ZIP 解压后直接运行，不需要 Git、Python、环境变量或联网下载。程序不记录材质版本。
+脚本通过 SQLite 备份接口读取已提交的内容（包括 WAL），用本次构建的 `minecraft pack check --combine` 校验所有快照和最终引用，再将同一批快照依次写入 ZIP 的 `assets/pbr/0000.sqlite` 等文件。制作母库、草稿表或缺失依赖都会阻止发布，失败不会替换上一版 ZIP。解压后保留程序旁的 `assets/` 目录，运行 `minecraft`，不需要 Git、Python 或联网下载。
 
 ## 固定场景：离线生成，运行时只读
 

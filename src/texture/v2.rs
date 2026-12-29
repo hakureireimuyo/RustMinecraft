@@ -21,10 +21,12 @@ use crate::{
     world::block::{self, ImageSource, MaterialSource, MeshMaterial, StandardMaterial},
 };
 use image::{ColorType, Rgba, RgbaImage, imageops};
-use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use rusqlite::Connection;
+#[cfg(test)]
+use std::path::PathBuf;
 use std::{
-    collections::HashMap,
-    path::{Path, PathBuf},
+    collections::{HashMap, HashSet},
+    path::Path,
     sync::Arc,
 };
 
@@ -48,31 +50,6 @@ pub struct CompileStats {
 struct BoundFace {
     material: String,
     member: usize,
-}
-
-/// 探测给定路径列表中是否存在 `format_version = 2` 的资源包。
-pub(crate) fn has_v2_pack(roots: &[PathBuf]) -> bool {
-    roots.iter().any(|path| {
-        if !path.is_file() {
-            return false;
-        }
-        let Ok(conn) = Connection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        ) else {
-            return false;
-        };
-        let version: Option<String> = conn
-            .query_row(
-                "SELECT value FROM meta WHERE key = 'format_version'",
-                [],
-                |r| r.get(0),
-            )
-            .optional()
-            .ok()
-            .flatten();
-        version.as_deref() == Some(pack::FORMAT_VERSION)
-    })
 }
 
 #[cfg(test)]
@@ -131,6 +108,12 @@ fn read_block_bindings(conn: &Connection, root: &Path) -> Result<Vec<BlockBindin
         .map_err(|e| format!("{}: 检查 {name} 失败: {e}", root.display()))
     };
     if !table("block_roster")? {
+        if table("block_faces")? {
+            return Err(format!(
+                "{}: block_faces 缺少对应的 block_roster 表",
+                root.display()
+            ));
+        }
         return Ok(Vec::new());
     }
     let mut faces_by_block: HashMap<String, HashMap<String, String>> = HashMap::new();
@@ -155,10 +138,11 @@ fn read_block_bindings(conn: &Connection, root: &Path) -> Result<Vec<BlockBindin
                     root.display()
                 ));
             }
-            faces_by_block
-                .entry(block_id)
-                .or_default()
-                .insert(face, material);
+            let faces = faces_by_block.entry(block_id.clone()).or_default();
+            if faces.contains_key(&face) {
+                return Err(format!("{}: `{block_id}.{face}` 重复绑定", root.display()));
+            }
+            faces.insert(face, material);
         }
     }
     let mut stmt = conn
@@ -176,8 +160,15 @@ fn read_block_bindings(conn: &Connection, root: &Path) -> Result<Vec<BlockBindin
         })
         .map_err(|e| format!("{}: 遍历 block_roster 失败: {e}", root.display()))?;
     let mut blocks = Vec::new();
+    let mut seen = HashSet::new();
     for row in rows {
         let (id, mode, all_material) = row.map_err(|e| format!("{}: {e}", root.display()))?;
+        if id.trim().is_empty() || !seen.insert(id.clone()) {
+            return Err(format!(
+                "{}: block_roster 的方块名 `{id}` 为空或重复",
+                root.display()
+            ));
+        }
         if mode != "all" && mode != "faces" {
             return Err(format!(
                 "{}: 方块 `{id}` 的绑定模式 `{mode}` 无效",
@@ -185,12 +176,29 @@ fn read_block_bindings(conn: &Connection, root: &Path) -> Result<Vec<BlockBindin
             ));
         }
         let faces = faces_by_block.remove(&id).unwrap_or_default();
+        let active = if mode == "all" {
+            !all_material.trim().is_empty()
+        } else {
+            !faces.is_empty()
+        };
+        if active && !block::material_names().any(|name| name == id) {
+            return Err(format!(
+                "{}: 方块 `{id}` 不在可绑定的材质名单中",
+                root.display()
+            ));
+        }
         blocks.push(BlockBindingRecord {
             id,
             mode,
             all_material,
             faces,
         });
+    }
+    if let Some(id) = faces_by_block.keys().next() {
+        return Err(format!(
+            "{}: block_faces 的方块 `{id}` 不在 block_roster 中",
+            root.display()
+        ));
     }
     Ok(blocks)
 }
@@ -242,7 +250,6 @@ fn build_library(
     let mut named_cache: HashMap<String, usize> = HashMap::new();
 
     let mut faces = Vec::with_capacity(blocks.len() * 6 + custom.len());
-    let mut missing_bindings = 0usize;
     let mut bound_faces = 0usize;
     let mut height_faces = 0usize;
     let mut normal_ao_faces = 0usize;
@@ -293,10 +300,7 @@ fn build_library(
                 bound_faces += 1;
                 layer
             }
-            None => {
-                missing_bindings += 1;
-                0
-            }
+            None => 0,
         };
         let layer = match (layer, block_id) {
             (0, Some(id)) if block::accepts_opacity(id) => {
@@ -341,7 +345,6 @@ fn build_library(
                     bound_faces += 1;
                     layer
                 } else {
-                    missing_bindings += 1;
                     0
                 };
                 if layer == 0
@@ -388,6 +391,32 @@ fn build_library(
         });
     }
 
+    // A standalone map may be used directly by a glTF slot. Otherwise it is a named
+    // overlay and needs a base image even when no block currently selects the set.
+    for (index, member) in set.members().iter().enumerate() {
+        for entry in &member.entries {
+            let key = &entry.name;
+            if !key.starts_with("textures/")
+                || set.source(key) != Some(index)
+                || images.files.contains_key(key)
+                || key.ends_with("/basecolor.png")
+            {
+                continue;
+            }
+            let (dir, _) = key.rsplit_once('/').unwrap();
+            let base = format!("{dir}/basecolor.png");
+            if !set.contains(&base) {
+                return Err(PackError::at(
+                    index,
+                    format!(
+                        "{}: 增量贴图 `{key}` 缺少 `{base}`，请同时提供底包",
+                        member.root.display()
+                    ),
+                ));
+            }
+        }
+    }
+
     let limit = wgpu::Limits::default().max_texture_array_layers as usize;
     if tiles.len() > limit {
         return Err(format!(
@@ -412,8 +441,6 @@ fn build_library(
         total_faces,
         bound_faces,
         fallback_faces: total_faces - bound_faces,
-        missing_bindings,
-        failed_decodes: 0,
         layers: tiles.len(),
         tile_size: size,
         height_faces,

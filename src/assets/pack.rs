@@ -38,8 +38,6 @@ const WINDOWS_RESERVED: [&str; 22] = [
 
 /// SQLAR 表保持与 SQLite CLI `.archive` 完全一致的列定义；另附 v2 最小元数据与绑定关系表。
 pub const DDL: &str = "
-PRAGMA foreign_keys = ON;
-
 CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -414,43 +412,51 @@ fn validate_png_chunks(label: &str, bytes: &[u8]) -> Result<(), String> {
     }
 }
 
-/// 打开或初始化可写的 v2 SQLite 资源包。若已是其他版本（如 v1）或任意未知 SQLite 库，显式拒绝且不改动文件。
-fn open_or_init_writable(path: &Path) -> Result<(Connection, bool), String> {
-    if path.exists() {
-        reject_symlink(path)?;
-        let conn = Connection::open(path)
+/// 版本检查、补建可选名单表和调用方的修改共用事务；失败只清理本次新建的文件。
+pub(crate) fn write_pack<T>(
+    path: &Path,
+    edit: impl FnOnce(&Transaction<'_>, bool) -> Result<T, String>,
+) -> Result<T, String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        ensure_dir_no_symlink_escape(parent)?;
+    }
+    reject_symlink(path)?;
+    let created = match fs::File::create_new(path) {
+        Ok(_) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => false,
+        Err(e) => return Err(format!("{}: 创建资源包失败: {e}", path.display())),
+    };
+    let result = (|| {
+        let mut conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
             .map_err(|e| format!("{}: 打开资源包失败: {e}", path.display()))?;
-        verify_pack_header(&conn, path)?;
-        conn.execute_batch("PRAGMA foreign_keys = ON;")
+        conn.execute_batch("PRAGMA foreign_keys = ON")
             .map_err(|e| format!("{}: 启用外键失败: {e}", path.display()))?;
-        conn.execute_batch(DDL)
-            .map_err(|e| format!("{}: 核对表结构失败: {e}", path.display()))?;
-        Ok((conn, false))
-    } else {
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            ensure_dir_no_symlink_escape(parent)?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| format!("{}: 开启资源包事务失败: {e}", path.display()))?;
+        if !created {
+            verify_pack_header(&tx, path)?;
         }
-        let conn = Connection::open(path)
-            .map_err(|e| format!("{}: 创建资源包失败: {e}", path.display()))?;
-        let init = (|| -> Result<(), String> {
-            conn.execute_batch(DDL)
-                .map_err(|e| format!("{}: 初始化 v2 表结构失败: {e}", path.display()))?;
-            conn.execute(
+        tx.execute_batch(DDL)
+            .map_err(|e| format!("{}: 初始化 v2 表结构失败: {e}", path.display()))?;
+        if created {
+            tx.execute(
                 "INSERT INTO meta (key, value) VALUES ('format_version', ?1), ('kind', ?2)",
                 [FORMAT_VERSION, PACK_KIND],
             )
             .map_err(|e| format!("{}: 写入资源包版本元数据失败: {e}", path.display()))?;
-            Ok(())
-        })();
-        if let Err(err) = init {
-            drop(conn);
-            let _ = fs::remove_file(path);
-            return Err(err);
         }
-        Ok((conn, true))
+        let value = edit(&tx, created)?;
+        tx.commit()
+            .map_err(|e| format!("{}: 提交资源包事务失败: {e}", path.display()))?;
+        Ok(value)
+    })();
+    if created && result.is_err() {
+        let _ = fs::remove_file(path);
     }
+    result
 }
 
 pub fn open_readonly(path: &Path) -> Result<Connection, String> {
@@ -478,15 +484,15 @@ pub fn verify_pack_header(conn: &Connection, path: &Path) -> Result<(), String> 
         )
         .map_err(|e| format!("{}: 不是有效的 SQLite 数据库: {e}", path.display()))
     };
-    if !has_table("meta")? || !has_table("sqlar")? {
+    if !has_table("meta")? {
         return Err(format!(
-            "{}: 缺少 v2 资源包必需的 meta 或 sqlar 表（不能将任意 SQLite 或归档库直接当作游戏资源包）",
+            "{}: 缺少 v2 资源包必需的 meta 表（不能将任意 SQLite 或归档库直接当作游戏资源包）",
             path.display()
         ));
     }
     let version: Option<String> = conn
         .query_row(
-            "SELECT value FROM meta WHERE key = 'format_version'",
+            "SELECT value FROM meta WHERE key = 'format_version' GROUP BY key HAVING count(*) = 1",
             [],
             |row| row.get(0),
         )
@@ -496,7 +502,7 @@ pub fn verify_pack_header(conn: &Connection, path: &Path) -> Result<(), String> 
         Some(FORMAT_VERSION) => {}
         Some("1") => {
             return Err(format!(
-                "{}: 检测到旧版 v1 材质库（format_version = 1）；v2 不自动改写旧库，请保留原件并用标准 GLB/PNG 重新导入新包",
+                "{}: 检测到旧版 v1 材质库（format_version = 1）；请备份原库和制作工程，用 roster --output 新包.sqlite 创建 v2 包，再用 pack import 重新发布标准 GLB/PNG",
                 path.display()
             ));
         }
@@ -507,20 +513,44 @@ pub fn verify_pack_header(conn: &Connection, path: &Path) -> Result<(), String> 
             ));
         }
         None => {
-            return Err(format!("{}: meta 表缺少 format_version", path.display()));
+            return Err(format!(
+                "{}: meta 中的 format_version 缺失或重复",
+                path.display()
+            ));
         }
     }
     let kind: Option<String> = conn
-        .query_row("SELECT value FROM meta WHERE key = 'kind'", [], |row| {
-            row.get(0)
-        })
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'kind' GROUP BY key HAVING count(*) = 1",
+            [],
+            |row| row.get(0),
+        )
         .optional()
         .map_err(|e| format!("{}: 读取 kind 失败: {e}", path.display()))?;
     if kind.as_deref() != Some(PACK_KIND) {
         return Err(format!(
-            "{}: 资源包角色 kind = {:?} 无效（期望 `{PACK_KIND}`）",
+            "{}: 资源包角色 kind = {:?} 无效（期望 `{PACK_KIND}`），请从制作库另行发布游戏包",
             path.display(),
             kind
+        ));
+    }
+    if !has_table("sqlar")? {
+        return Err(format!("{}: v2 资源包缺少 sqlar 表", path.display()));
+    }
+    // A SQLite backup copies every table, including drafts accidentally left in a game pack.
+    let extra: Option<String> = conn
+        .query_row(
+            "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT GLOB 'sqlite_*'
+             AND name NOT IN ('meta', 'sqlar', 'block_roster', 'block_faces', 'model_roster') LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("{}: 无法检查资源包表: {e}", path.display()))?;
+    if let Some(table) = extra {
+        return Err(format!(
+            "{}: v2 游戏包包含额外表 `{table}`，请将制作数据与草稿留在母库，另行发布纯游戏包",
+            path.display()
         ));
     }
     Ok(())
@@ -700,15 +730,17 @@ pub fn check_pack(path: &Path) -> Result<Vec<ArchiveEntry>, String> {
     Ok(member.entries)
 }
 
-pub(super) fn check_member(member: &PackMember) -> Result<(), String> {
+fn check_member(member: &PackMember) -> Result<Vec<(&str, u32)>, String> {
     let path = &member.root;
     let mut material_sizes: HashMap<String, (String, u32)> = HashMap::new();
+    let mut textures = Vec::new();
     for entry in &member.entries {
         let (_, kind) = parse_logical_path(&entry.name).unwrap();
         let bytes = read_original_on(&member.conn, path, &entry.name)?;
         let res = validate_asset_bytes(&entry.name, &kind, &bytes)
             .map_err(|e| format!("{}: {e}", path.display()))?;
         if let (AssetKind::MaterialTexture { material, .. }, Some(w)) = (kind, res) {
+            textures.push((entry.name.as_str(), w));
             if let Some((first_path, first_w)) = material_sizes.get(&material) {
                 if *first_w != w {
                     return Err(format!(
@@ -722,7 +754,7 @@ pub(super) fn check_member(member: &PackMember) -> Result<(), String> {
             }
         }
     }
-    Ok(())
+    Ok(textures)
 }
 
 /// 从磁盘目录（或单个文件 + 显式 `--as` 逻辑路径）导入原件到 v2 资源包。
@@ -890,12 +922,8 @@ pub(crate) fn import_staged_with_hook(
     }
 
     // 2. 在单个 SQLite 事务内校验与包内既有条目的冲突并整批写入。
-    let (mut conn, created_new) = open_or_init_writable(pack_path)?;
-    let outcome = (|| -> Result<Vec<ArchiveEntry>, String> {
-        let tx = conn
-            .transaction()
-            .map_err(|e| format!("{}: 开启导入事务失败: {e}", pack_path.display()))?;
-        let existing = list_entries_on(&tx, pack_path)?;
+    write_pack(pack_path, |tx, _| {
+        let existing = list_entries_on(tx, pack_path)?;
         let mut existing_folded: HashMap<String, String> = existing
             .iter()
             .map(|e| (e.name.to_ascii_lowercase(), e.name.clone()))
@@ -959,9 +987,7 @@ pub(crate) fn import_staged_with_hook(
             }
         }
 
-        after_writes(&tx)?;
-        tx.commit()
-            .map_err(|e| format!("{}: 提交导入事务失败: {e}", pack_path.display()))?;
+        after_writes(tx)?;
 
         Ok(files
             .iter()
@@ -970,13 +996,7 @@ pub(crate) fn import_staged_with_hook(
                 size: f.bytes.len(),
             })
             .collect())
-    })();
-
-    if outcome.is_err() && created_new {
-        drop(conn);
-        let _ = fs::remove_file(pack_path);
-    }
-    outcome
+    })
 }
 
 /// 从 v2 资源包按逻辑路径导出原始字节到指定目录（保持包内相对目录结构，拒绝符号链接越界与目标冲突）。
@@ -1178,11 +1198,7 @@ pub fn set_block_all(pack_path: &Path, block_id: &str, material: &str) -> Result
     if !mat.is_empty() {
         validate_identifier(mat, "材质名")?;
     }
-    let (mut conn, created_new) = open_or_init_writable(pack_path)?;
-    let outcome = (|| -> Result<(), String> {
-        let tx = conn
-            .transaction()
-            .map_err(|e| format!("{}: 开启绑定事务失败: {e}", pack_path.display()))?;
+    write_pack(pack_path, |tx, _| {
         let is_trans = i64::from(block::id_named(block_id).is_some_and(block::accepts_opacity));
         let next_order: i64 = tx
             .query_row(
@@ -1205,14 +1221,8 @@ pub fn set_block_all(pack_path: &Path, block_id: &str, material: &str) -> Result
                     pack_path.display()
                 )
             })?;
-        tx.commit()
-            .map_err(|e| format!("{}: 提交整块绑定事务失败: {e}", pack_path.display()))
-    })();
-    if outcome.is_err() && created_new {
-        drop(conn);
-        let _ = fs::remove_file(pack_path);
-    }
-    outcome
+        Ok(())
+    })
 }
 
 /// 在 v2 资源包中以 `faces` 模式设置指定面的材质选择（`material == ""` 表示显式清空下层绑定）。
@@ -1234,11 +1244,7 @@ pub fn set_block_faces(
             validate_identifier(m, "材质名")?;
         }
     }
-    let (mut conn, created_new) = open_or_init_writable(pack_path)?;
-    let outcome = (|| -> Result<(), String> {
-        let tx = conn
-            .transaction()
-            .map_err(|e| format!("{}: 开启逐面绑定事务失败: {e}", pack_path.display()))?;
+    write_pack(pack_path, |tx, _| {
         let is_trans = i64::from(block::id_named(block_id).is_some_and(block::accepts_opacity));
         let next_order: i64 = tx
             .query_row(
@@ -1267,14 +1273,8 @@ pub fn set_block_faces(
                 )
             })?;
         }
-        tx.commit()
-            .map_err(|e| format!("{}: 提交逐面绑定事务失败: {e}", pack_path.display()))
-    })();
-    if outcome.is_err() && created_new {
-        drop(conn);
-        let _ = fs::remove_file(pack_path);
-    }
-    outcome
+        Ok(())
+    })
 }
 
 /// 一个已打开并固定读取快照的 v2 资源包。
@@ -1349,7 +1349,7 @@ impl PackSet {
             match open_member(root) {
                 Ok(member) => members.push(member),
                 Err(reason) if !strict => {
-                    log::warn!("跳过资源包 {}: {reason}", root.display());
+                    log::warn!("跳过资源包: {reason}");
                     skipped.push(SkippedPack {
                         root: root.clone(),
                         reason,
@@ -1377,6 +1377,30 @@ impl PackSet {
 
     pub fn members(&self) -> &[PackMember] {
         &self.members
+    }
+
+    /// Strict release checks read all originals, including hidden files. Compare dimensions
+    /// across packs only for winning paths, even if no block uses that set yet.
+    pub(super) fn check_originals(&self) -> Result<(), String> {
+        let mut sizes = HashMap::new();
+        for (index, member) in self.members.iter().enumerate() {
+            for (key, width) in check_member(member)? {
+                if self.source(key) != Some(index) {
+                    continue;
+                }
+                let (dir, _) = key.rsplit_once('/').unwrap();
+                if let Some((other, previous)) = sizes.insert(dir, (key, width))
+                    && previous != width
+                {
+                    return Err(format!(
+                        "材质 `{dir}` 贴图尺寸冲突：`{}` 为 {previous}x{previous}，`{}` 为 {width}x{width}",
+                        self.label(other),
+                        self.label(key)
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// 提供该逻辑路径最终生效原件的成员序号。

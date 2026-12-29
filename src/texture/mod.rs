@@ -3,11 +3,9 @@ pub mod gpu;
 pub mod mipmap;
 mod model_vertices;
 pub mod roster;
-pub(crate) mod schema;
 mod source;
 pub mod v2;
 pub(crate) use source::discover_packs;
-pub(crate) use v2::has_v2_pack;
 
 use bytemuck::{Pod, Zeroable};
 use image::RgbaImage;
@@ -46,10 +44,6 @@ pub struct MaterialReport {
     pub total_faces: usize,
     pub bound_faces: usize,
     pub fallback_faces: usize,
-    /// 没有任何资源库为这个面声明绑定。
-    pub missing_bindings: usize,
-    /// 有声明但最高优先级的可用材质全部解码失败。
-    pub failed_decodes: usize,
     pub layers: usize,
     pub tile_size: u32,
     pub height_faces: usize,
@@ -57,6 +51,10 @@ pub struct MaterialReport {
 }
 
 impl MaterialReport {
+    pub fn skipped_packs(&self) -> usize {
+        self.packs.len() - self.loaded_packs().count()
+    }
+
     pub fn loaded_packs(&self) -> impl Iterator<Item = &PackReport> {
         self.packs
             .iter()
@@ -75,6 +73,15 @@ pub struct MaterialLibrary {
 }
 
 impl MaterialLibrary {
+    /// Render fixtures share the process-wide built-in mesh slots, not local development packs.
+    #[cfg(test)]
+    pub(crate) fn builtins() -> Self {
+        let names: Vec<_> = crate::world::block::names().collect();
+        let slots = &crate::world::block::mesh_library().materials;
+        let (set, _) = crate::assets::pack::PackSet::open(&[], true).unwrap();
+        v2::compile_set(&names, &set, &[], slots).unwrap().0
+    }
+
     pub fn report(&self) -> &MaterialReport {
         &self.report
     }

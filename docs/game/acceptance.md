@@ -24,11 +24,11 @@
 
 ## Blender 方块资产
 
-以下为 v1 制作路径、内置 GLB 和场景检查。标准原件往返、PNG 编译、模型引用与发行另按[阶段二分步验收](asset-protocol.md#实施顺序与验收)执行。插件 5.1 的 MCMD 往返只验证制作工具，不能代替游戏的 GLB 校验。
+以下为内置 GLB、制作工具和场景检查。标准原件往返、PNG 编译、模型引用与发行另按[阶段二分步验收](asset-protocol.md#实施顺序与验收)执行。插件 5.1 的 MCMD 及 v1 材质往返只验证旧制作工具，不能代替游戏的 GLB 和 v2 包校验。
 
 1. 运行 `cargo run --locked -- roster --output <临时目录>/assets/pbr/materials.sqlite`。重复同步保留已有材质和面绑定，模型名单与游戏状态一致。运行 `cargo run --locked -- models` 校验内置模型，再用 `cargo run --locked -- models crates/mc-content/models/door.glb` 校验单个文件。传入缺失或损坏的 GLB 时命令必须返回非零状态。
 2. 在独立插件仓库按其 README 运行 `scripts/build_examples.py --all-models` 和 `tests/blender_integration.py`。核对 36 个方块定义在一个场景往返后字节相同，隐藏框保持根空间坐标，未绑定补光不进入资产。整格碰撞的凹网格应保留炉膛，切石机的选取范围可高于其底座碰撞。门的四向开关与长凳的四向预览都须在声明的占格内。
-3. 在独立资产目录以相同相机、种子、时间和 `--no-post` 对照默认材质与测试材质库。检查近景模型顶点、投影和逐面材质，记录材质失败数、实际提交量与共享页占用。`models` 命令不安装外部 GLB；用 v2 资源包和 `MC_RESOURCE_PACK` 在同一构建上对照。
+3. 在独立资产目录以相同相机、种子、时间和 `--no-post` 对照默认材质与测试材质库。检查近景模型顶点、投影和逐面材质，记录绑定面、回退面、隔离包数、实际提交量与共享页占用。`models` 命令不安装外部 GLB；用 v2 资源包和 `MC_RESOURCE_PACK` 在同一构建上对照。
 4. 在命名世界同一段内放四个朝向的熔炉。用 `/inspect` 核对炉口朝向，退出重开再查。`furnace_direction_survives_a_real_save_and_reopen` 覆盖此流程。非法键 `furnace[facing=up]` 必须拒绝。
 5. 切换同一支火把的落地和四面挂墙姿态，核对与支撑面接触、头部点灯和斜向选取。程序只改变一个实例的 `body` 与 `flame`，同页其他实例保持原状。`local_lights` 的离屏测试验证动作与遮罩改变不重建地形，区块卸载应释放临时控制。
 6. 运行 `minecraft play --map door-study`，从门的上下两格试验开关、取样和拆除。使用下列命令记录近景。场景包含打开和关闭的同款门、中柱的墙挂火把及两台熔炉。固定三秒只用于观察近景，远景收敛另测。
@@ -44,6 +44,14 @@ MC_LIGHTING=enhanced minecraft capture --map door-study --seed 42 \
 1. `cargo test --locked -p mc-content block::catalog` 核对所有姿态的交互约束、绑定灯、材质因子与不支持的特性。`cargo test --locked texture::v2::tests` 核对模型覆盖、面清空、读快照、整包隔离、显式包报错、失败后重试和带依赖导出。
 2. 在独立目录放好 `assets/scenes/`。准备 `base.sqlite`（含 `textures/timber/basecolor.png`、`textures/walnut/basecolor.png`）和 `override.sqlite`（含内置长凳及修改后的门）。门的 `timber` 材质显式引用 `../../textures/walnut/basecolor.png`，另嵌入一张自发光 PNG。用 `minecraft pack check --combine base.sqlite override.sqlite` 检查，再用 `minecraft pack export-model out models/blocks/door.glb base.sqlite override.sqlite` 导出。应只有门和胡桃木基础色两个原件，分别与输入逐字节相同。缺失底包应失败且不创建输出目录。
 3. 先在无包目录用上面的 `door-study` 命令截图，再将底包放进 `assets/pbr/` 并设置 `MC_RESOURCE_PACK` 指向覆盖包，换输出名复拍。对照场景改用 `--map grass-parallax --camera 8,33,17,14,-27`，其余参数保持一致。记录任一 RGB 通道绝对差超过 10 的像素数；三秒固定等待不能证明远景已收敛。另跑[熔炉离屏检查](#熔炉背包与恢复)。
+
+### v2 名单与发行
+
+1. 运行 `cargo test --locked texture::roster`、`cargo test --locked texture::v2::tests::release` 与 `python3 -m unittest tools.test_package_release`。在空目录运行 `minecraft roster --output base.sqlite`，导入[模型与引用](#v2-模型与引用)的底包原件，按[逐面绑定示例](materials.md#名单与面绑定)设置配对。再次同步，确认 SQLAR 原件、面绑定、显式清空和旧排序不变；`model_roster` 应与当前状态一致。
+2. 从仓库根目录执行 `python3 tools/package_release.py --pack <底包.sqlite> --pack <覆盖包.sqlite> --output <临时目录>/game.zip`。让写入程序保持 WAL 连接，提交一个尚未检查点落盘的绑定。应按传入顺序校验 `0000.sqlite`、`0001.sqlite`，不引入本机 `assets/pbr/` 或 `MC_RESOURCE_PACK`。自动化测试会在构建中和校验后修改源库，逐字节比较检查过的快照与 ZIP 条目。
+3. 解压到新目录，在不含 `assets/` 的其他工作目录运行解包程序的 `models`、`pack check --combine <解包目录>/assets/pbr/0000.sqlite <解包目录>/assets/pbr/0001.sqlite` 及门场景截图。检查快照有已提交的绑定、无旁路日志依赖，包内仅有指定快照、程序、场景和字体许可。用 `pack export-model` 再次比对原件。
+4. 保留成功 ZIP 的哈希。分别用 v1、`kind=library`、带草稿表的包、无效绑定及缺底包的覆盖包重新发布，命令均须失败且旧 ZIP 哈希不变。单独自动发现 v1 应报警、隔离并使用内置回退；显式指定 v1 启动应在创建设备前失败。用 `roster` 和 `pack import` 写入旧库也应失败，原库哈希不变。
+5. 用同一份 release 程序、同一机位各测无包、单包、多包。启动日志记录入选来源、隔离数、外部 PNG 读取量、编译套数、四张数组含 mip 的估算字节和素材准备耗时。`capture startup: first_submit_ms` 从 CLI 启动准备开始算到首帧提交返回，包含资源、设备和场景初始化，不是 GPU 完成时间。Linux 下可用 `/usr/bin/time -v` 记录整个进程的峰值 RSS。固定等待时长不保证远景收敛，一次观测不用于比较性能优劣。
 
 ## 重复测量
 

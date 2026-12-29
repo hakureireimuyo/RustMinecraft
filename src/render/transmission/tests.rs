@@ -241,12 +241,7 @@ fn stained_glass_filters_sunlight_on_the_ground_and_removal_restores_it() {
         hiz: false,
         ..Default::default()
     };
-    let materials = MaterialLibrary::load(
-        &block::names().collect::<Vec<_>>(),
-        std::path::Path::new("target/no-glass-test-assets"),
-        None,
-    )
-    .unwrap();
+    let materials = MaterialLibrary::builtins();
     let mut renderer = Renderer::new(
         &gpu,
         materials,
