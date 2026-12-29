@@ -28,7 +28,7 @@ const USAGE: &str = "\
   minecraft maps                             列出生成算法和可加载的固定地图
   minecraft roster [选项]                    同步材质与模型状态名单（默认 assets/pbr/materials.sqlite）
   minecraft models [模型.glb]               校验内置 glTF 模型，或按文件名对应的方块校验单个 .glb
-  minecraft pack <import|list|check|export>  操作 v2 标准文件 SQLite 资源包（阶段二原件容器）
+  minecraft pack <import|list|check|export|export-model>  管理 v2 SQLite 资源包、模型和贴图
   minecraft delete <名字>                    删除世界参数、体素、进度和缓存
   minecraft play [<名字>] [选项]             以游戏模式打开；省略名字表示临时世界
   minecraft open <名字>                      加载已保存的世界
@@ -147,13 +147,16 @@ minecraft pack import <包.sqlite> <源文件> --as <逻辑路径>\n  \
 minecraft pack list <包.sqlite>\n  \
 minecraft pack check <包.sqlite>\n  \
 minecraft pack check --combine <底包.sqlite> [<覆盖包.sqlite> ...]\n  \
-minecraft pack export <包.sqlite> <输出目录> [--path <逻辑路径>]\n\n\
+minecraft pack export <包.sqlite> <输出目录> [--path <逻辑路径>]\n  \
+minecraft pack export-model <输出目录> <models/blocks/方块.glb> <底包.sqlite> [<覆盖包.sqlite> ...]\n\n\
 管理 v2 标准文件 SQLite 资源包（SQLAR 未压缩普通文件子集）：按规范相对路径原样存取 .glb 与 .png，\n\
-check 检查单包结构与原件，check --combine 按显式叠加顺序编译校验完整材质引用与面绑定。\n\
+check 检查单包结构与原件，check --combine 按显式叠加顺序校验模型覆盖、完整材质引用与面绑定，\n\
+export-model 从组合中导出模型原件及其相对 URI 引用的贴图（内嵌图片随 GLB 保留）。\n\
 示例：\n  \
 minecraft pack import base.sqlite assets_dir\n  \
 minecraft pack check base.sqlite\n  \
-minecraft pack check --combine base.sqlite wood.sqlite"
+minecraft pack check --combine base.sqlite wood.sqlite\n  \
+minecraft pack export-model out models/blocks/door.glb base.sqlite wood.sqlite"
         }
         "roster" => {
             "用法：minecraft roster [--output <文件.sqlite>]\n\n\
@@ -312,6 +315,11 @@ pub enum PackAction {
         pack: PathBuf,
         output_dir: PathBuf,
         logical_path: Option<String>,
+    },
+    ExportModel {
+        output_dir: PathBuf,
+        model: String,
+        packs: Vec<PathBuf>,
     },
 }
 
@@ -881,8 +889,10 @@ impl Request {
 }
 
 /// Load the entire library before any world or render worker can cache a block lookup.
-pub fn start(request: Request) -> Result<Option<Launch>, String> {
-    if matches!(
+pub fn start(
+    request: Request,
+) -> Result<Option<(Launch, crate::texture::MaterialLibrary)>, String> {
+    let needs_assets = matches!(
         request,
         Request::Menu { .. }
             | Request::Play { .. }
@@ -890,13 +900,21 @@ pub fn start(request: Request) -> Result<Option<Launch>, String> {
             | Request::Capture { .. }
             | Request::Bake { .. }
             | Request::Export { .. }
-    ) {
-        crate::assets::install_models()?;
+    );
+    let materials = needs_assets.then(crate::assets::prepare).transpose()?;
+    let Some(mut launch) = run(request)? else {
+        return Ok(None);
+    };
+    let materials = materials.ok_or("启动渲染前未准备资源")?;
+    if let Some(capture) = launch.capture.take() {
+        crate::capture::render(launch, capture, materials)?;
+        Ok(None)
+    } else {
+        Ok(Some((launch, materials)))
     }
-    run(request)
 }
 
-/// 执行不需要窗口的命令；游戏返回交给 [`crate::app::App`] 的启动意图。
+/// 执行工具命令，或返回窗口与离屏渲染共用的启动意图。
 pub fn run(request: Request) -> Result<Option<Launch>, String> {
     match request {
         Request::Menu { .. } => Ok(Some(Launch::default())),
@@ -995,9 +1013,8 @@ pub fn run(request: Request) -> Result<Option<Launch>, String> {
                 converge_frame,
                 flight_x,
             };
-            launch.capture = Some(capture.clone());
-            crate::capture::render(launch, capture)?;
-            Ok(None)
+            launch.capture = Some(capture);
+            Ok(Some(launch))
         }
         Request::Export { open, output, step } => {
             export(open, output, step)?;
@@ -1353,7 +1370,7 @@ fn export(_open: Open, _output: Option<PathBuf>, _step: Option<usize>) -> Result
 }
 
 fn parse_pack_command(rest: &[OsString]) -> Result<Request, String> {
-    let usage = "请使用 minecraft pack <import|list|check|export> ...（详见 minecraft help pack）";
+    let usage = "请使用 minecraft pack <import|list|check|export|export-model> ...（详见 minecraft help pack）";
     let Some((sub, tail)) = rest.split_first() else {
         return Err(usage.into());
     };
@@ -1450,6 +1467,28 @@ fn parse_pack_command(rest: &[OsString]) -> Result<Request, String> {
                 );
             }
         },
+        "export-model" => match tail {
+            [out, model, packs @ ..] if !packs.is_empty() => {
+                let model = model
+                    .to_str()
+                    .filter(|s| !s.is_empty() && !s.starts_with('-'))
+                    .ok_or("pack export-model 需要有效的 UTF-8 模型逻辑路径")?;
+                PackAction::ExportModel {
+                    output_dir: plain_path(out, "输出目录")?,
+                    model: model.to_owned(),
+                    packs: packs
+                        .iter()
+                        .map(sqlite_pack)
+                        .collect::<Result<Vec<_>, _>>()?,
+                }
+            }
+            _ => {
+                return Err(
+                    "请使用 minecraft pack export-model <输出目录> <models/blocks/方块.glb> <底包.sqlite> [<覆盖包.sqlite> ...]"
+                        .into(),
+                );
+            }
+        },
         _ => return Err(usage.into()),
     };
     Ok(Request::Pack(action))
@@ -1499,19 +1538,13 @@ fn run_pack(action: PackAction) -> Result<(), String> {
             );
         }
         PackAction::CheckCombined { packs } => {
-            for p in &packs {
-                pack::check_pack(p)?;
-            }
-            let blocks: Vec<&str> = crate::world::block::names().collect();
-            let (lib, stats) = crate::texture::v2::compile_strict(
-                &blocks,
-                &packs,
-                &crate::world::block::mesh_library().materials,
-            )?;
-            let report = lib.report();
+            let compiled = crate::assets::compile_packs(&packs, crate::assets::Selection::Strict)?;
+            let report = compiled.materials.report();
+            let stats = compiled.stats;
             println!(
-                "v2 组合校验通过（{} 个资源包）：绑定面 {}/{}，解码材质 {} 套（读取 {} 个原件 / {} B），生成 {} 层 × {}px",
+                "v2 组合校验通过（{} 个资源包）：模型覆盖 [{}]，绑定面 {}/{}，解码材质 {} 套（读取 {} 个贴图 / {} B），生成 {} 层 × {}px",
                 packs.len(),
+                compiled.overrides.join(", "),
                 report.bound_faces,
                 report.total_faces,
                 stats.materials_decoded,
@@ -1520,6 +1553,23 @@ fn run_pack(action: PackAction) -> Result<(), String> {
                 report.layers,
                 report.tile_size
             );
+        }
+        PackAction::ExportModel {
+            output_dir,
+            model,
+            packs,
+        } => {
+            let entries = pack::export_model_with_deps(&packs, &model, &output_dir)?;
+            let total: usize = entries.iter().map(|e| e.size).sum();
+            println!(
+                "已导出模型及依赖 {} 个原件（{} 字节）→ {}",
+                entries.len(),
+                total,
+                output_dir.display()
+            );
+            for entry in entries {
+                println!("  {} ({} B)", entry.name, entry.size);
+            }
         }
         PackAction::Export {
             pack: pack_path,

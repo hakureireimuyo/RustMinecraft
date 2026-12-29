@@ -180,7 +180,22 @@ cargo run --release -- capture --map grass-parallax --time noon --output capture
 
 制作门时把 `panel` 的物体原点放在铰链轴，勾选「预览开门」后生成方向实例即可对照开关。占格按游戏 XYZ 填写，门为 `(1,2,1)`，长凳为 `(2,1,1)`。每种只制作一份几何，放置时由游戏同步变换网格、框和绑定灯。
 
-方块模型采用公共协议 Khronos glTF 2.0 二进制（`.glb`），内置在 [crates/mc-content/models](crates/mc-content/models/)。普通六面方块没有模型文件，保留合并建网。用 Blender 内置导出器导出以方块 ID 命名的 `.glb` 后，运行 `cargo run -- models exports/torch.glb` 校验单个文件；不传路径则校验内置模型。**校验不会安装模型。** 当前制作要求见[模型格式与坐标](docs/game/block-architecture.md#gltf-模型库)和[材质协议](docs/game/materials.md)。用一个 SQLite 包分发标准 GLB 和 PNG 原件是[下一开发主线](docs/game/asset-protocol.md)，尚未接入游戏。
+方块模型采用 Khronos glTF 2.0 二进制（`.glb`）。[六个内置模型](crates/mc-content/models/)无需资源包即可使用。用 Blender 内置导出器导出以方块 ID 命名的 `.glb` 后，运行 `cargo run -- models exports/torch.glb` 校验单个文件；不传路径则校验内置模型。**校验不会安装模型。** 见[模型格式与坐标](docs/game/block-architecture.md#gltf-模型库)和[材质协议](docs/game/materials.md)。
+
+### 试用 v2 模型和贴图
+
+`pack import` 可以直接创建 v2 SQLite 包。下面用内置门验证从原件导入到导出；输出目录中已有同名文件时不会覆盖。
+
+```bash
+cargo run --locked -- pack import door.sqlite crates/mc-content/models/door.glb --as models/blocks/door.glb
+cargo run --locked -- pack check --combine door.sqlite
+cargo run --locked -- pack export-model exported models/blocks/door.glb door.sqlite
+MC_RESOURCE_PACK=door.sqlite cargo run --locked -- play --map door-study
+```
+
+`pack check` 检查单个包的原件；`pack check --combine base.sqlite door.sqlite` 按从低到高的优先级校验模型、绑定和贴图。`pack export-model exported models/blocks/door.glb base.sqlite door.sqlite` 按同一顺序导出有效 GLB 及相对 URI 引用的 PNG。内嵌图保留在 GLB 内；内置门的 `timber` 是游戏约定的材质名，不是 URI，单独导出该门不会附带木纹。
+
+可把 v2 包放进 `assets/pbr/`，或用 `MC_RESOURCE_PACK` 指定优先级最高的文件（PowerShell：`$env:MC_RESOURCE_PACK = 'door.sqlite'`）。修改后重启。只要发现 v2 包就按 v2 组合，不混用 v1；现阶段 `roster` 和发行脚本仍使用 v1，不要用它们改写 v2 包。详见[阶段二](docs/game/asset-protocol.md)。
 
 ## 携带材质的发行包
 

@@ -665,7 +665,7 @@ mod tests {
                 if slot == torch.slot() {
                     wall += 1;
                     assert_eq!(
-                        block::mesh_library().materials[tri.material as usize],
+                        block::mesh_library().materials[tri.material as usize].name,
                         "torch"
                     );
                 } else {

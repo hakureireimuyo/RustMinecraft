@@ -1,13 +1,20 @@
 //! Decode standard glTF 2.0 binaries once before world creation.
 //!
 //! Gameplay facts (footprint, alternate placements, optics) belong to the registry. A glTF
-//! file only supplies geometry, UVs, material names, node origins, interaction boxes and
+//! file only supplies geometry, UVs, materials, node origins, interaction boxes and
 //! `KHR_lights_punctual` point lights. Only validated, immutable models reach the hot path.
+//! A replacement model may change appearance only: footprint, collision, selection, control
+//! nodes and bound lights must match the bundled model (or the default cube) state by state.
 use super::*;
 use glam::{DVec2, DVec3, Mat4, Vec3};
 use gltf::json::Extras;
 use std::{collections::HashMap, sync::OnceLock};
+mod material;
 mod placement;
+pub use material::{ImageSource, MaterialSource, MeshMaterial, StandardMaterial};
+
+/// The only glTF extension the game interprets; anything else could silently change results.
+const SUPPORTED_EXTENSIONS: &[&str] = &["KHR_lights_punctual"];
 
 pub const MAX_MODEL_BYTES: usize = 8 * 1024 * 1024;
 const MAX_NODES: usize = 64;
@@ -27,14 +34,15 @@ const BUILTIN: &[(&str, &[u8])] = &[
     ("bench", include_bytes!("../../models/bench.glb")),
 ];
 
-struct Catalog {
+/// A checked, unpublished catalog. The host can compile its slots without touching `MODELS`.
+pub struct Catalog {
     models: Vec<Model>,
     meshes: MeshLibrary,
 }
 
 #[derive(Debug, Default)]
 pub struct MeshLibrary {
-    pub materials: Vec<String>,
+    pub materials: Vec<MeshMaterial>,
     pub triangles: Vec<MeshTriangle>,
 }
 
@@ -49,14 +57,30 @@ pub struct MeshTriangle {
 static MODELS: OnceLock<Catalog> = OnceLock::new();
 
 /// Install the bundled models with `overrides` (block name, `.glb` bytes) replacing them.
+/// Must run before anything queries a model; the catalog is immutable afterwards.
 pub fn install_models(overrides: &[(&str, &[u8])]) -> Result<(), String> {
-    MODELS
-        .set(build(overrides)?)
-        .map_err(|_| "模型库已经初始化，请重新启动游戏".to_owned())
+    Catalog::prepare(overrides)?.install()
 }
 
 pub fn validate_models(overrides: &[(&str, &[u8])]) -> Result<(), String> {
-    build(overrides).map(|_| ())
+    Catalog::prepare(overrides).map(|_| ())
+}
+
+impl Catalog {
+    pub fn prepare(overrides: &[(&str, &[u8])]) -> Result<Self, String> {
+        build_checked(overrides)
+    }
+
+    pub fn materials(&self) -> &[MeshMaterial] {
+        &self.meshes.materials
+    }
+
+    /// Publish exactly the catalog whose material indices were compiled by the host.
+    pub fn install(self) -> Result<(), String> {
+        MODELS.set(self).map_err(|_| {
+            "模型库已经初始化（内置目录已被读取），请在任何模型查询前安装资源包模型".to_owned()
+        })
+    }
 }
 
 /// Check one standard `.glb` against the registered rules of `block`.
@@ -120,8 +144,8 @@ pub(super) fn model(state: StateId) -> &'static Model {
     &library().models[state.slot()]
 }
 
-fn optics(state: StateId) -> (AlphaMode, Medium) {
-    match state.block() {
+pub(super) fn optics(id: BlockId) -> (AlphaMode, Medium) {
+    match id {
         AIR | TORCH | DOOR | BENCH => (AlphaMode::Opaque, Medium::Clear),
         WATER => (AlphaMode::Blend, Medium::Water),
         SHORT_GRASS | LAVENDER => (AlphaMode::Mask, Medium::Clear),
@@ -186,6 +210,8 @@ struct Definition {
 /// Everything read from one document, still in model space.
 struct Parse<'a> {
     blob: Option<&'a [u8]>,
+    /// Texture-less material names that keep the named-set meaning for this block.
+    agreed: &'a [String],
     cells: [u8; 3],
     nodes: Vec<MeshNode>,
     collision: Vec<Bounds>,
@@ -199,7 +225,7 @@ impl Parse<'_> {
         &self,
         node: &gltf::Node,
         transform: Mat4,
-        mut visit: impl FnMut(Option<&str>, [[f32; 5]; 3]) -> Result<(), String>,
+        mut visit: impl FnMut(&gltf::Material<'_>, [[f32; 5]; 3]) -> Result<(), String>,
     ) -> Result<(), String> {
         let Some(mesh) = node.mesh() else {
             return Ok(());
@@ -228,7 +254,7 @@ impl Parse<'_> {
             if indices.len() % 3 != 0 {
                 return Err("三角形索引数量不是 3 的倍数".into());
             }
-            let material = primitive.material().name();
+            let material = primitive.material();
             for tri in indices.chunks_exact(3) {
                 let mut corners = [[0.; 5]; 3];
                 for (corner, &index) in corners.iter_mut().zip(tri) {
@@ -240,7 +266,7 @@ impl Parse<'_> {
                 if flip {
                     corners.swap(1, 2);
                 }
-                visit(material, corners)?;
+                visit(&material, corners)?;
             }
         }
         Ok(())
@@ -314,11 +340,21 @@ impl Parse<'_> {
             let start = meshes.triangles.len();
             let cells = self.cells;
             let first = self.first_triangle;
+            let (blob, agreed) = (self.blob, self.agreed);
+            let mut interned: HashMap<Option<usize>, u32> = HashMap::new();
             self.primitives(&node, transform, |material, corners| {
                 if meshes.triangles.len() - first >= MAX_TRIANGLES {
                     return Err("单个模型最多 2048 个三角形".into());
                 }
-                push_triangle(meshes, index, material, corners, cells)
+                let slot = match interned.get(&material.index()) {
+                    Some(&slot) => slot,
+                    None => {
+                        let slot = intern(meshes, material::convert(material, blob, agreed)?)?;
+                        interned.insert(material.index(), slot);
+                        slot
+                    }
+                };
+                push_triangle(meshes, index, slot, corners, cells)
             })?;
             if meshes.triangles.len() == start {
                 return Err(format!("网格节点 `{name}` 没有三角形"));
@@ -400,26 +436,25 @@ impl Parse<'_> {
     }
 }
 
+/// Share a slot only between identical descriptions; equal names alone never merge.
+fn intern(meshes: &mut MeshLibrary, material: MeshMaterial) -> Result<u32, String> {
+    if let Some(i) = meshes.materials.iter().position(|m| *m == material) {
+        return Ok(i as u32);
+    }
+    if meshes.materials.len() >= MAX_MATERIALS {
+        return Err("网格材质超过 128 套".into());
+    }
+    meshes.materials.push(material);
+    Ok((meshes.materials.len() - 1) as u32)
+}
+
 fn push_triangle(
     meshes: &mut MeshLibrary,
     node: u8,
-    material: Option<&str>,
+    material: u32,
     corners: [[f32; 5]; 3],
     cells: [u8; 3],
 ) -> Result<(), String> {
-    let name = material
-        .filter(|n| !n.trim().is_empty())
-        .ok_or("网格图元缺少材质名")?;
-    let material = match meshes.materials.iter().position(|s| s == name) {
-        Some(i) => i,
-        None => {
-            if meshes.materials.len() >= MAX_MATERIALS {
-                return Err("网格材质超过 128 套".into());
-            }
-            meshes.materials.push(name.to_owned());
-            meshes.materials.len() - 1
-        }
-    };
     let max = Vec3::from_array(cells.map(f32::from));
     for v in &corners {
         let p = Vec3::new(v[0], v[1], v[2]);
@@ -442,7 +477,7 @@ fn push_triangle(
     }
     meshes.triangles.push(MeshTriangle {
         node,
-        material: material as u32,
+        material,
         corners: corners.map(|v| {
             let p = Vec3::new(v[0], v[1], v[2]).clamp(Vec3::ZERO, max);
             [p.x, p.y, p.z, v[3], v[4]]
@@ -451,12 +486,28 @@ fn push_triangle(
     Ok(())
 }
 
-fn record(bytes: &[u8], state: StateId, meshes: &mut MeshLibrary) -> Result<Definition, String> {
+fn record(
+    bytes: &[u8],
+    state: StateId,
+    meshes: &mut MeshLibrary,
+    agreed: &[String],
+) -> Result<Definition, String> {
     if bytes.len() > MAX_MODEL_BYTES {
         return Err("模型超过 8 MiB".into());
     }
     let gltf = gltf::Gltf::from_slice(bytes)
         .map_err(|e| format!("不是有效的 glTF 2.0 二进制（.glb）: {e}"))?;
+    if let Some(ext) = gltf
+        .document
+        .extensions_used()
+        .chain(gltf.document.extensions_required())
+        .find(|ext| !SUPPORTED_EXTENSIONS.contains(ext))
+    {
+        return Err(format!(
+            "不支持的 glTF 扩展 `{ext}`，只接受 {}；请在导出时关闭该扩展",
+            SUPPORTED_EXTENSIONS.join(", ")
+        ));
+    }
     if gltf
         .document
         .buffers()
@@ -471,6 +522,7 @@ fn record(bytes: &[u8], state: StateId, meshes: &mut MeshLibrary) -> Result<Defi
         .ok_or("glTF 没有场景")?;
     let mut parse = Parse {
         blob: gltf.blob.as_deref(),
+        agreed,
         cells: state.definition().footprint,
         nodes: Vec::new(),
         collision: Vec::new(),
@@ -498,7 +550,7 @@ fn record(bytes: &[u8], state: StateId, meshes: &mut MeshLibrary) -> Result<Defi
         Geometry::Mesh(parse.nodes.into())
     };
     let selection = (!parse.selection.is_empty()).then(|| shape(parse.selection));
-    let (alpha, medium) = optics(state);
+    let (alpha, medium) = optics(state.block());
     Ok(Definition {
         alternate: alternate_placement(state.block()),
         base: Model {
@@ -526,7 +578,7 @@ fn cube(state: StateId) -> Result<Definition, String> {
     if needs_mesh || state.definition().footprint != [1; 3] {
         return Err("缺少 glTF 模型，请导入该方块的 .glb".into());
     }
-    let (alpha, medium) = optics(state);
+    let (alpha, medium) = optics(state.block());
     Ok(Definition {
         alternate: Placement::default(),
         base: Model {
@@ -564,7 +616,7 @@ fn build(overrides: &[(&str, &[u8])]) -> Result<Catalog, String> {
             continue;
         }
         let definition = match sources.get(&id) {
-            Some(bytes) => record(bytes, state, &mut meshes),
+            Some(bytes) => record(bytes, state, &mut meshes, &agreed_named_slots(id)),
             None => cube(state),
         }
         .map_err(|e| format!("{}: {e}", INFO[id as usize].name))?;
@@ -574,7 +626,7 @@ fn build(overrides: &[(&str, &[u8])]) -> Result<Catalog, String> {
         .map(|state| {
             let id = state.block();
             if state.model_mode() == "procedural" || state.member_offset().is_some() {
-                let (alpha, medium) = optics(state);
+                let (alpha, medium) = optics(id);
                 return Ok(Model {
                     geometry: match id {
                         _ if state.member_offset().is_some() => Geometry::Invisible,
@@ -600,6 +652,84 @@ fn build(overrides: &[(&str, &[u8])]) -> Result<Catalog, String> {
         })
         .collect::<Result<_, String>>()?;
     Ok(Catalog { models, meshes })
+}
+
+/// Material names the bundled model of this block already uses as named game sets.
+fn agreed_named_slots(id: BlockId) -> Vec<String> {
+    let name = INFO[id as usize].name;
+    BUILTIN
+        .iter()
+        .find(|(n, _)| *n == name)
+        .and_then(|(_, bytes)| gltf::Gltf::from_slice(bytes).ok())
+        .map(|g| {
+            g.document
+                .materials()
+                .filter_map(|m| m.name().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn build_checked(overrides: &[(&str, &[u8])]) -> Result<Catalog, String> {
+    let catalog = build(overrides)?;
+    if !overrides.is_empty() {
+        let baseline = build(&[])?;
+        for &(name, _) in overrides {
+            check_contract(name, &baseline, &catalog)?;
+        }
+    }
+    Ok(catalog)
+}
+
+/// Appearance may change; footprint, interaction shapes, control nodes and bound lights may not.
+fn check_contract(name: &str, baseline: &Catalog, candidate: &Catalog) -> Result<(), String> {
+    let id = id_named(name).ok_or_else(|| format!("未知方块 `{name}`"))?;
+    let node_names = |m: &Model| -> Vec<String> {
+        match &m.geometry {
+            Geometry::Mesh(nodes) => nodes.iter().map(|n| n.name.clone()).collect(),
+            _ => Vec::new(),
+        }
+    };
+    let lights = |m: &Model, nodes: &[String]| {
+        let mut v: Vec<(String, Option<String>)> = m
+            .lights
+            .iter()
+            .map(|l| {
+                (
+                    l.name.to_string(),
+                    l.node.map(|i| nodes[i as usize].clone()),
+                )
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    for state in StateId::all().filter(|s| s.block() == id && s.member_offset().is_none()) {
+        let (old, new) = (
+            &baseline.models[state.slot()],
+            &candidate.models[state.slot()],
+        );
+        if old.cells != new.cells {
+            return Err(format!("{name}: 替换模型改变了 `{}` 的占格", state.key()));
+        }
+        if old.collision != new.collision || old.selection() != new.selection() {
+            return Err(format!(
+                "{name}: 替换模型改变了 `{}` 的碰撞或选取框；资源包只能替换外观，改变交互需另行立项",
+                state.key()
+            ));
+        }
+        let (old_nodes, new_nodes) = (node_names(old), node_names(new));
+        if let Some(missing) = old_nodes.iter().find(|n| !new_nodes.contains(n)) {
+            return Err(format!("{name}: 替换模型缺少程序控制节点 `{missing}`"));
+        }
+        if lights(old, &old_nodes) != lights(new, &new_nodes) {
+            return Err(format!(
+                "{name}: 替换模型的绑定灯名称或所属节点与内置约定不一致（期望 {:?}）",
+                lights(old, &old_nodes)
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

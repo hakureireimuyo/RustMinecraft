@@ -1,31 +1,31 @@
-//! 资产公共协议阶段二（2B）：v2 SQLAR 标准 PNG 材质解码、多包路径合并与运行时编译。
+//! 资产公共协议阶段二：v2 资源包的材质编译（2B 具名套装 + 2C 标准 glTF 材质）。
 //!
 //! 规则（见 `docs/game/asset-protocol.md`）：
-//! 1. 先按资源包优先级合并逻辑路径索引，再解析材质套装；被上层覆盖的原件不读取 BLOB、不解码；
+//! 1. 资源包组合由 [`PackSet`] 固定读取快照；先合并逻辑路径与面绑定，再只读取最终胜出的原件；
 //! 2. 文件覆盖与面绑定独立合并：`faces` 模式下显式空材质名清除下层绑定并回到内置回退，绝不回查下层包；
 //! 3. 具名材质套装以 `textures/<材质>/basecolor.png` 为入口，同套内继承与覆盖的 PNG 尺寸必须一致；
-//! 4. 按用途解码六类标准 PNG：
-//!    - `basecolor.png`：sRGB 基础色 + 线性不透明度（不预乘 Alpha；普通不透明方块拒绝绑定含透明像素的材质）；
-//!    - `normal.png`：线性 RGB 切线空间法线（+X 右、+Y 上、+Z 外），仅在此处翻转一次 Y→V；
-//!    - `orm.png`：线性 RGB（`R = AO`、`G = Roughness` 换算光滑度、`B = Metallic`）；
-//!    - `emissive.png`：sRGB 彩色自发光（进入独立 `Rgba8UnormSrgb` 纹理数组，不转灰）；
-//!    - `height.png`：线性灰度（128 为零平面）；
-//!    - `f0.png`：线性灰度（独立电介质反射率，缺省 10 ≈ 0.04）。
+//!    六类 PNG 按用途解码：`basecolor`（未预乘 Alpha）、`normal`（仅翻转一次 Y→V）、
+//!    `orm`（R=AO、G=Roughness、B=Metallic）、彩色 `emissive`、灰度 `height` 与独立 `f0`；
+//! 4. 标准 glTF 材质只按其自身的纹理槽与因子解释：相对 URI 以 `models/blocks/` 为基准、内嵌 PNG
+//!    取自 GLB；因子在线性域相乘，未声明的因子取 glTF 规范默认值；绝不与同名具名套装合并。
 
 use super::{
-    FaceBinding, MaterialLibrary, MaterialReport, PackReport, PackStatus,
+    FaceBinding, MaterialLibrary, MaterialReport, PackReport, PackStatus, mipmap,
     source::{
         BlockBindingRecord, FACE_NAMES, FaceAction, Tile, fallback_color,
         roughness_byte_to_smoothness,
     },
 };
-use crate::{assets::pack, world::block};
-use image::{ColorType, ImageDecoder, Rgba, RgbaImage, imageops};
+use crate::{
+    assets::pack::{self, PackError, PackSet, SkippedPack},
+    world::block::{self, ImageSource, MaterialSource, MeshMaterial, StandardMaterial},
+};
+use image::{ColorType, Rgba, RgbaImage, imageops};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use std::{
     collections::HashMap,
-    io::Cursor,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 const SLOTS: [&str; 6] = [
@@ -44,25 +44,14 @@ pub struct CompileStats {
     pub materials_decoded: usize,
 }
 
-struct OpenPack {
-    root: PathBuf,
-    conn: Connection,
-    blocks: Vec<BlockBindingRecord>,
-}
-
-#[derive(Clone, Copy)]
-struct FileSource {
-    pack_index: usize,
-}
-
 #[derive(Clone)]
 struct BoundFace {
     material: String,
-    pack_index: usize,
+    member: usize,
 }
 
 /// 探测给定路径列表中是否存在 `format_version = 2` 的资源包。
-pub(super) fn has_v2_pack(roots: &[PathBuf]) -> bool {
+pub(crate) fn has_v2_pack(roots: &[PathBuf]) -> bool {
     roots.iter().any(|path| {
         if !path.is_file() {
             return false;
@@ -86,149 +75,66 @@ pub(super) fn has_v2_pack(roots: &[PathBuf]) -> bool {
     })
 }
 
-/// 严格校验并编译一组按覆盖顺序排列的 v2 资源包（供 CLI `pack check` 与发行检查使用）。
-pub fn compile_strict(
+#[cfg(test)]
+fn compile_strict(
     blocks: &[&str],
     roots: &[PathBuf],
-    custom: &[String],
+    custom: &[MeshMaterial],
 ) -> Result<(MaterialLibrary, CompileStats), String> {
-    let mut open_packs = Vec::with_capacity(roots.len());
-    let mut reports = Vec::with_capacity(roots.len());
-    let mut merged_files: HashMap<String, FileSource> = HashMap::new();
+    let (set, _) = PackSet::open(roots, true)?;
+    compile_set(blocks, &set, &[], custom).map_err(|error| error.reason)
+}
 
-    for (pack_index, root) in roots.iter().enumerate() {
-        let (opened, entries) = open_v2_pack(root)?;
-        for entry in entries {
-            merged_files.insert(entry.name, FileSource { pack_index });
-        }
-        reports.push(PackReport {
-            root: root.clone(),
+/// 从固定快照的资源包组合编译材质。`skipped` 只用于报告被隔离的包。
+pub fn compile_set(
+    blocks: &[&str],
+    set: &PackSet,
+    skipped: &[SkippedPack],
+    custom: &[MeshMaterial],
+) -> Result<(MaterialLibrary, CompileStats), PackError> {
+    let mut bindings = Vec::with_capacity(set.members().len());
+    for (index, member) in set.members().iter().enumerate() {
+        bindings.push(
+            read_block_bindings(&member.conn, &member.root)
+                .map_err(|reason| PackError::at(index, reason))?,
+        );
+    }
+    let mut bound = vec![0usize; set.members().len()];
+    let face_bindings = merge_face_bindings(blocks, &bindings);
+    let (mut library, stats) = build_library(blocks, custom, set, &face_bindings, &mut bound)?;
+    let mut packs: Vec<PackReport> = set
+        .members()
+        .iter()
+        .zip(bound)
+        .map(|(member, bound_faces)| PackReport {
+            root: member.root.clone(),
             status: PackStatus::Loaded,
-            bound_faces: 0,
-        });
-        open_packs.push(opened);
-    }
-
-    let face_bindings = merge_face_bindings(blocks, &open_packs, &mut reports)?;
-    let (library, stats) = build_library(
-        blocks,
-        custom,
-        &open_packs,
-        &merged_files,
-        &face_bindings,
-        reports,
-        true,
-    )?;
-    let limit = wgpu::Limits::default().max_texture_array_layers as usize;
-    if library.colors.len() > limit {
-        return Err(format!(
-            "资源包组合需要 {} 个纹理层，超过渲染上限 {limit}",
-            library.colors.len()
-        ));
-    }
+            bound_faces,
+        })
+        .collect();
+    packs.extend(skipped.iter().map(|s| PackReport {
+        root: s.root.clone(),
+        status: PackStatus::Skipped(s.reason.clone()),
+        bound_faces: 0,
+    }));
+    library.report.packs = packs;
     Ok((library, stats))
 }
 
-/// 容错编译一组资源包（自动发现坏包或非 v2 包时隔离跳过，单个损坏材质回退而不中断启动）。
-pub(super) fn compile_resilient(
-    blocks: &[&'static str],
-    roots: Vec<PathBuf>,
-    custom: &[String],
-) -> MaterialLibrary {
-    let mut open_packs = Vec::new();
-    let mut reports = Vec::with_capacity(roots.len());
-    let mut pack_to_report = Vec::new();
-    let mut merged_files: HashMap<String, FileSource> = HashMap::new();
-
-    for root in roots {
-        match open_v2_pack(&root) {
-            Ok((opened, entries)) => {
-                let pack_index = open_packs.len();
-                for entry in entries {
-                    merged_files.insert(entry.name, FileSource { pack_index });
-                }
-                pack_to_report.push(reports.len());
-                reports.push(PackReport {
-                    root,
-                    status: PackStatus::Loaded,
-                    bound_faces: 0,
-                });
-                open_packs.push(opened);
-            }
-            Err(err) => {
-                log::warn!("Skipping v2 resource pack {}: {err}", root.display());
-                reports.push(PackReport {
-                    root,
-                    status: PackStatus::Skipped(err),
-                    bound_faces: 0,
-                });
-            }
-        }
-    }
-
-    let mut active_reports: Vec<PackReport> = pack_to_report
-        .iter()
-        .map(|&idx| reports[idx].clone())
-        .collect();
-    let face_bindings = match merge_face_bindings(blocks, &open_packs, &mut active_reports) {
-        Ok(bindings) => bindings,
-        Err(err) => {
-            log::warn!("面绑定合并异常，回退默认材质: {err}");
-            vec![None; blocks.len() * 6]
-        }
-    };
-    for (pack_idx, &report_idx) in pack_to_report.iter().enumerate() {
-        reports[report_idx].bound_faces = active_reports[pack_idx].bound_faces;
-    }
-
-    let (library, _) = build_library(
-        blocks,
-        custom,
-        &open_packs,
-        &merged_files,
-        &face_bindings,
-        reports,
-        false,
-    )
-    .expect("resilient material compilation never fails fatally");
-    library
-}
-
-fn open_v2_pack(root: &Path) -> Result<(OpenPack, Vec<pack::ArchiveEntry>), String> {
-    let conn = pack::open_readonly(root)?;
-    let entries = pack::list_entries_on(&conn, root)?;
-    let blocks = read_block_bindings(&conn, root)?;
-    Ok((
-        OpenPack {
-            root: root.to_path_buf(),
-            conn,
-            blocks,
-        },
-        entries,
-    ))
-}
-
 fn read_block_bindings(conn: &Connection, root: &Path) -> Result<Vec<BlockBindingRecord>, String> {
-    let has_roster: bool = conn
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'block_roster')",
-            [],
+    let table = |name: &str| -> Result<bool, String> {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+            [name],
             |r| r.get(0),
         )
-        .map_err(|e| format!("{}: 检查 block_roster 失败: {e}", root.display()))?;
-    if !has_roster {
+        .map_err(|e| format!("{}: 检查 {name} 失败: {e}", root.display()))
+    };
+    if !table("block_roster")? {
         return Ok(Vec::new());
     }
-
     let mut faces_by_block: HashMap<String, HashMap<String, String>> = HashMap::new();
-    let has_faces: bool = conn
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'block_faces')",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(|e| format!("{}: 检查 block_faces 失败: {e}", root.display()))?;
-    if has_faces {
+    if table("block_faces")? {
         let mut stmt = conn
             .prepare("SELECT block_id, face, material FROM block_faces")
             .map_err(|e| format!("{}: 读取 block_faces 失败: {e}", root.display()))?;
@@ -255,7 +161,6 @@ fn read_block_bindings(conn: &Connection, root: &Path) -> Result<Vec<BlockBindin
                 .insert(face, material);
         }
     }
-
     let mut stmt = conn
         .prepare(
             "SELECT block_id, mode, all_material FROM block_roster ORDER BY sort_order, block_id",
@@ -292,13 +197,11 @@ fn read_block_bindings(conn: &Connection, root: &Path) -> Result<Vec<BlockBindin
 
 fn merge_face_bindings(
     blocks: &[&str],
-    packs: &[OpenPack],
-    reports: &mut [PackReport],
-) -> Result<Vec<Option<BoundFace>>, String> {
+    bindings: &[Vec<BlockBindingRecord>],
+) -> Vec<Option<BoundFace>> {
     let mut merged: Vec<Option<BoundFace>> = vec![None; blocks.len() * 6];
-    for (pack_index, pack) in packs.iter().enumerate() {
-        let mut pack_touched = 0usize;
-        for record in &pack.blocks {
+    for (member, records) in bindings.iter().enumerate() {
+        for record in records {
             let resolved = record.resolved_faces();
             if resolved.iter().all(|a| matches!(a, FaceAction::Unchanged)) {
                 continue;
@@ -310,113 +213,91 @@ fn merge_face_bindings(
                 let slot = &mut merged[block_idx * 6 + face];
                 match action {
                     FaceAction::Unchanged => {}
-                    FaceAction::Clear => {
-                        // 显式清空直接切断下层继承，后续不再回查下层包。
-                        *slot = None;
-                    }
+                    // 显式清空直接切断下层继承，后续不再回查下层包。
+                    FaceAction::Clear => *slot = None,
                     FaceAction::Bind(material) => {
                         *slot = Some(BoundFace {
                             material: material.to_owned(),
-                            pack_index,
+                            member,
                         });
-                        pack_touched += 1;
                     }
                 }
             }
         }
-        // 统计本包在合并路径中提供的模型具名材质覆盖。
-        if let Some(report) = reports.get_mut(pack_index) {
-            report.bound_faces = pack_touched;
-        }
     }
-    Ok(merged)
+    merged
 }
 
 fn build_library(
     blocks: &[&str],
-    custom: &[String],
-    packs: &[OpenPack],
-    merged_files: &HashMap<String, FileSource>,
+    custom: &[MeshMaterial],
+    set: &PackSet,
     face_bindings: &[Option<BoundFace>],
-    mut reports: Vec<PackReport>,
-    strict: bool,
-) -> Result<(MaterialLibrary, CompileStats), String> {
-    let mut stats = CompileStats::default();
+    bound: &mut [usize],
+) -> Result<(MaterialLibrary, CompileStats), PackError> {
+    let mut images = PngCache::default();
     let mut tiles = vec![Tile::missing()];
     let mut defaults: HashMap<block::BlockId, usize> = HashMap::new();
-    let mut decoded_cache: HashMap<String, Result<usize, String>> = HashMap::new();
+    // 只缓存具名套装；标准 glTF 材质已由内容库按完整描述去重，不按名字共享。
+    let mut named_cache: HashMap<String, usize> = HashMap::new();
 
     let mut faces = Vec::with_capacity(blocks.len() * 6 + custom.len());
     let mut missing_bindings = 0usize;
-    let mut failed_decodes = 0usize;
     let mut bound_faces = 0usize;
     let mut height_faces = 0usize;
     let mut normal_ao_faces = 0usize;
 
-    let mut resolve_material =
-        |material: &str, requester: &str, tiles: &mut Vec<Tile>| -> Result<usize, String> {
-            if let Some(cached) = decoded_cache.get(material) {
-                return cached.clone();
-            }
-            let result =
-                decode_material_set(material, packs, merged_files, &mut stats).map(|tile| {
-                    tiles.push(tile);
-                    tiles.len() - 1
-                });
-            decoded_cache.insert(material.to_owned(), result.clone());
-            result.map_err(|e| format!("{requester}: {e}"))
-        };
+    let mut resolve_named = |material: &str,
+                             requester: &str,
+                             tiles: &mut Vec<Tile>,
+                             images: &mut PngCache|
+     -> Result<usize, PackError> {
+        if let Some(&cached) = named_cache.get(material) {
+            return Ok(cached);
+        }
+        let tile = decode_named_set(material, set, images).map_err(|e| e.context(requester))?;
+        let layer = tiles.len();
+        tiles.push(tile);
+        named_cache.insert(material.to_owned(), layer);
+        Ok(layer)
+    };
 
-    // 1. 解析普通方块六面绑定。
-    for (slot, bound) in face_bindings.iter().enumerate() {
+    // 1. 普通方块六面绑定。
+    for (slot, bound_face) in face_bindings.iter().enumerate() {
         let block_name = blocks[slot / 6];
         let face_name = FACE_NAMES[slot % 6];
         let block_id = block::id_named(block_name);
         let allows_opacity = block_id.is_some_and(block::accepts_opacity);
 
-        let layer = match bound {
-            Some(BoundFace {
-                material,
-                pack_index,
-            }) => {
-                let source_pack = &packs[*pack_index].root;
+        let layer = match bound_face {
+            Some(BoundFace { material, member }) => {
                 let requester = format!(
                     "{} 绑定的 `{block_name}.{face_name}` -> `{material}`",
-                    source_pack.display()
+                    set.members()[*member].root.display()
                 );
-                match resolve_material(material, &requester, &mut tiles) {
-                    Ok(layer_idx) => {
-                        if tiles[layer_idx].has_opacity && !allows_opacity {
-                            let msg = format!(
-                                "{requester}: 方块 `{block_name}` 不允许透明或裁剪材质，但 `textures/{material}/basecolor.png` 含有 Alpha < 255 的像素"
-                            );
-                            if strict {
-                                return Err(msg);
-                            }
-                            log::warn!("{msg}");
-                            failed_decodes += 1;
-                            0
-                        } else {
-                            bound_faces += 1;
-                            layer_idx
-                        }
-                    }
-                    Err(err) => {
-                        if strict {
-                            return Err(err);
-                        }
-                        log::warn!("{err}");
-                        failed_decodes += 1;
-                        0
-                    }
+                let key = format!("textures/{material}/basecolor.png");
+                let source = set.source(&key).ok_or_else(|| {
+                    PackError::at(*member, format!("{requester}: 缺少入口基础色贴图 `{key}`"))
+                })?;
+                let layer = resolve_named(material, &requester, &mut tiles, &mut images)?;
+                if tiles[layer].has_opacity && !allows_opacity {
+                    return Err(PackError {
+                        member: (source == *member).then_some(source),
+                        reason: format!(
+                            "{requester}: 方块不允许透明或裁剪材质，但 `{}` 含有 Alpha < 255 的像素",
+                            set.label(&key)
+                        ),
+                    });
                 }
+                bound[*member] += 1;
+                bound_faces += 1;
+                layer
             }
             None => {
                 missing_bindings += 1;
                 0
             }
         };
-
         let layer = match (layer, block_id) {
             (0, Some(id)) if block::accepts_opacity(id) => {
                 *defaults.entry(id).or_insert_with(|| {
@@ -439,48 +320,60 @@ fn build_library(
         });
     }
 
-    // 2. 解析模型具名材质槽（与方块六面共享同一材质缓存与纹理层）。
-    for name in custom {
-        let has_any_file = SLOTS
-            .iter()
-            .any(|file| merged_files.contains_key(&format!("textures/{name}/{file}")));
-        let layer = if has_any_file {
-            if let Some(src) = merged_files.get(&format!("textures/{name}/basecolor.png"))
-                && let Some(r) = reports
-                    .iter_mut()
-                    .find(|r| r.root == packs[src.pack_index].root)
-            {
-                r.bound_faces += 1;
-            }
-            let requester = format!("模型材质槽 `{name}`");
-            match resolve_material(name, &requester, &mut tiles) {
-                Ok(layer_idx) => {
-                    bound_faces += 1;
-                    layer_idx
-                }
-                Err(err) => {
-                    if strict {
-                        return Err(err);
+    // 2. 模型材质槽：具名套装与方块六面共享缓存与纹理层；标准 glTF 材质独立编译。
+    for material in custom {
+        let name = material.name.as_str();
+        let layer = match &material.source {
+            MaterialSource::Named => {
+                let has_any_file = SLOTS
+                    .iter()
+                    .any(|file| set.contains(&format!("textures/{name}/{file}")));
+                let layer = if has_any_file {
+                    if let Some(member) = set.source(&format!("textures/{name}/basecolor.png")) {
+                        bound[member] += 1;
                     }
-                    log::warn!("{err}");
-                    failed_decodes += 1;
+                    let layer = resolve_named(
+                        name,
+                        &format!("模型材质槽 `{name}`"),
+                        &mut tiles,
+                        &mut images,
+                    )?;
+                    bound_faces += 1;
+                    layer
+                } else {
+                    missing_bindings += 1;
                     0
+                };
+                if layer == 0
+                    && let Some(tile) = Tile::mesh_fallback(name)
+                {
+                    tiles.push(tile);
+                    tiles.len() - 1
+                } else {
+                    layer
                 }
             }
-        } else {
-            missing_bindings += 1;
-            0
-        };
-
-        let layer = if layer == 0 {
-            if let Some(tile) = Tile::mesh_fallback(name) {
+            MaterialSource::Standard(standard) => {
+                let mut load = |source: &ImageSource| -> Result<DecodedPng, PackError> {
+                    match source {
+                        ImageSource::Uri(uri) => {
+                            let key = pack::resolve_block_model_uri(uri)?;
+                            images.read(set, &key).map_err(|e| {
+                                e.context(&format!("模型材质 `{name}` 引用的 `{uri}`"))
+                            })
+                        }
+                        ImageSource::Embedded(bytes) => {
+                            decode_png(&format!("模型材质 `{name}` 的内嵌图片"), bytes)
+                                .map_err(Into::into)
+                        }
+                    }
+                };
+                let tile = decode_standard(name, standard, &mut load)?;
+                images.stats.materials_decoded += 1;
+                bound_faces += 1;
                 tiles.push(tile);
                 tiles.len() - 1
-            } else {
-                0
             }
-        } else {
-            layer
         };
         let tile = &tiles[layer];
         height_faces += usize::from(tile.has_height);
@@ -495,6 +388,16 @@ fn build_library(
         });
     }
 
+    let limit = wgpu::Limits::default().max_texture_array_layers as usize;
+    if tiles.len() > limit {
+        return Err(format!(
+            "资源包组合需要 {} 个纹理层，超过渲染上限 {limit}",
+            tiles.len()
+        )
+        .into());
+    }
+    let stats = images.stats;
+    drop(images);
     let total_faces = faces.len();
     let size = tiles.iter().map(|t| t.color.width()).max().unwrap_or(16);
     let fit = |img: RgbaImage| {
@@ -505,12 +408,12 @@ fn build_library(
         }
     };
     let report = MaterialReport {
-        packs: reports,
+        packs: Vec::new(),
         total_faces,
         bound_faces,
         fallback_faces: total_faces - bound_faces,
         missing_bindings,
-        failed_decodes,
+        failed_decodes: 0,
         layers: tiles.len(),
         tile_size: size,
         height_faces,
@@ -533,191 +436,347 @@ fn build_library(
     Ok((library, stats))
 }
 
-struct DecodedPng {
+#[derive(Clone)]
+pub(super) struct DecodedPng {
     width: u32,
     color_type: ColorType,
-    raw: Vec<u8>,
-    source_pack: PathBuf,
-    logical_path: String,
+    raw: Arc<[u8]>,
+    member: Option<usize>,
+    /// 报告用：最终来源包与逻辑路径，或模型内嵌图片的描述。
+    label: String,
 }
 
-fn decode_material_set(
+pub(super) fn decode_png(label: &str, bytes: &[u8]) -> Result<DecodedPng, String> {
+    let (width, color_type, raw) = pack::decode_png_bytes(label, bytes)?;
+    Ok(DecodedPng {
+        width,
+        color_type,
+        raw: raw.into(),
+        member: None,
+        label: label.to_owned(),
+    })
+}
+
+// Cache pixels, not material interpretations: one ORM can feed several different glTF slots.
+#[derive(Default)]
+struct PngCache {
+    files: HashMap<String, DecodedPng>,
+    stats: CompileStats,
+}
+
+impl PngCache {
+    fn read(&mut self, set: &PackSet, key: &str) -> Result<DecodedPng, PackError> {
+        if let Some(png) = self.files.get(key) {
+            return Ok(png.clone());
+        }
+        let member = set
+            .source(key)
+            .ok_or_else(|| format!("资源包组合中不存在 `{key}`"))?;
+        let bytes = set
+            .read(key)
+            .map_err(|reason| PackError::at(member, reason))?;
+        let mut png =
+            decode_png(&set.label(key), &bytes).map_err(|reason| PackError::at(member, reason))?;
+        png.member = Some(member);
+        self.stats.files_read += 1;
+        self.stats.bytes_read += bytes.len();
+        self.files.insert(key.to_owned(), png.clone());
+        Ok(png)
+    }
+}
+
+impl DecodedPng {
+    fn error(&self, reason: String) -> PackError {
+        PackError {
+            member: self.member,
+            reason,
+        }
+    }
+
+    fn check_size(&self, first: &Self, material: &str) -> Result<(), PackError> {
+        if self.width != first.width {
+            return Err(PackError {
+                member: self.member.filter(|_| self.member == first.member),
+                reason: format!(
+                    "材质 `{material}` 贴图尺寸冲突：`{}` 为 {}x{}，`{}` 为 {}x{}",
+                    first.label, first.width, first.width, self.label, self.width, self.width
+                ),
+            });
+        }
+        Ok(())
+    }
+}
+
+fn decode_named_set(
     material: &str,
-    packs: &[OpenPack],
-    merged_files: &HashMap<String, FileSource>,
-    stats: &mut CompileStats,
-) -> Result<Tile, String> {
-    let mut load_slot = |slot_file: &str| -> Result<Option<DecodedPng>, String> {
+    set: &PackSet,
+    images: &mut PngCache,
+) -> Result<Tile, PackError> {
+    let mut load_slot = |slot_file: &str| -> Result<Option<DecodedPng>, PackError> {
         let key = format!("textures/{material}/{slot_file}");
-        let Some(&FileSource { pack_index }) = merged_files.get(&key) else {
+        if !set.contains(&key) {
             return Ok(None);
-        };
-        let pack = &packs[pack_index];
-        let bytes = pack::read_original_on(&pack.conn, &pack.root, &key)?;
-        stats.files_read += 1;
-        stats.bytes_read += bytes.len();
-        let label = format!("{} -> {key}", pack.root.display());
-        let width = pack::validate_png_bytes(&label, &bytes)?;
-        let decoder = image::codecs::png::PngDecoder::new(Cursor::new(&bytes))
-            .map_err(|e| format!("{label}: PNG 解码失败: {e}"))?;
-        let color_type = decoder.color_type();
-        let mut raw = vec![0u8; decoder.total_bytes() as usize];
-        decoder
-            .read_image(&mut raw)
-            .map_err(|e| format!("{label}: PNG 像素读取失败: {e}"))?;
-        Ok(Some(DecodedPng {
-            width,
-            color_type,
-            raw,
-            source_pack: pack.root.clone(),
-            logical_path: key,
-        }))
+        }
+        images.read(set, &key).map(Some)
     };
 
     let basecolor = load_slot("basecolor.png")?.ok_or_else(|| {
-        format!("材质 `{material}` 缺少入口基础色贴图 `textures/{material}/basecolor.png`")
+        let mut sources = SLOTS
+            .iter()
+            .filter_map(|file| set.source(&format!("textures/{material}/{file}")));
+        PackError {
+            member: sources.next().filter(|first| sources.all(|i| i == *first)),
+            reason: format!(
+                "材质 `{material}` 缺少入口基础色贴图 `textures/{material}/basecolor.png`"
+            ),
+        }
     })?;
     let n = basecolor.width;
-
     let normal_map = load_slot("normal.png")?;
     let orm_map = load_slot("orm.png")?;
     let emissive_map = load_slot("emissive.png")?;
     let height_map = load_slot("height.png")?;
     let f0_map = load_slot("f0.png")?;
 
-    for map in [
-        normal_map.as_ref(),
-        orm_map.as_ref(),
-        emissive_map.as_ref(),
-        height_map.as_ref(),
-        f0_map.as_ref(),
-    ]
-    .into_iter()
-    .flatten()
+    for map in [&normal_map, &orm_map, &emissive_map, &height_map, &f0_map]
+        .into_iter()
+        .flatten()
     {
-        if map.width != n {
-            return Err(format!(
-                "材质 `{material}` 跨包或同套贴图尺寸冲突：`{}`（来自 {}）为 {n}x{n}，`{}`（来自 {}）为 {}x{}",
-                basecolor.logical_path,
-                basecolor.source_pack.display(),
-                map.logical_path,
-                map.source_pack.display(),
-                map.width,
-                map.width
-            ));
-        }
+        map.check_size(&basecolor, material)?;
     }
 
     let texels = (n * n) as usize;
     let base_rgba = extract_rgba_unpremultiplied(&basecolor, texels)?;
-    let normal_xy = match &normal_map {
-        Some(png) => Some(extract_tangent_normal_xy(png, texels)?),
-        None => None,
-    };
-    let orm_rgb = match &orm_map {
-        Some(png) => Some(extract_rgb_required(
-            png,
-            texels,
-            "orm.png 需要线性 RGB 贴图（R=AO, G=Roughness, B=Metallic）",
-        )?),
-        None => None,
-    };
-    let emissive_rgb = match &emissive_map {
-        Some(png) => Some(extract_rgb_or_luma(png, texels)?),
-        None => None,
-    };
-    let height_gray = match &height_map {
-        Some(png) => Some(extract_strict_grayscale(
-            png,
-            texels,
-            "height.png 需要线性灰度贴图",
-        )?),
-        None => None,
-    };
-    let f0_gray = match &f0_map {
-        Some(png) => Some(extract_strict_grayscale(
-            png,
-            texels,
-            "f0.png 需要线性灰度贴图",
-        )?),
-        None => None,
-    };
+    let normal_xy = normal_map
+        .as_ref()
+        .map(|png| extract_tangent_normal_xy(png, texels).map_err(|e| png.error(e)))
+        .transpose()?;
+    let orm_rgb = orm_map
+        .as_ref()
+        .map(|png| {
+            extract_rgb_required(
+                png,
+                texels,
+                "orm.png 需要线性 RGB 贴图（R=AO, G=Roughness, B=Metallic）",
+            )
+            .map_err(|e| png.error(e))
+        })
+        .transpose()?;
+    let emissive_rgb = emissive_map
+        .as_ref()
+        .map(|png| extract_rgb_or_luma(png, texels))
+        .transpose()?;
+    let height_gray = height_map
+        .as_ref()
+        .map(|png| {
+            extract_strict_grayscale(png, texels, "height.png 需要线性灰度贴图")
+                .map_err(|e| png.error(e))
+        })
+        .transpose()?;
+    let f0_gray = f0_map
+        .as_ref()
+        .map(|png| {
+            extract_strict_grayscale(png, texels, "f0.png 需要线性灰度贴图")
+                .map_err(|e| png.error(e))
+        })
+        .transpose()?;
 
-    let mut color = RgbaImage::new(n, n);
-    let mut normal = RgbaImage::new(n, n);
-    let mut surface = RgbaImage::new(n, n);
-    let mut emissive = RgbaImage::new(n, n);
-    let mut has_opacity = false;
-    let mut has_height = false;
-    let mut has_normal_ao = false;
-
-    for (idx, (((cp, np), sp), ep)) in color
-        .pixels_mut()
-        .zip(normal.pixels_mut())
-        .zip(surface.pixels_mut())
-        .zip(emissive.pixels_mut())
-        .enumerate()
-    {
+    let mut tile = blank_tile(n);
+    for idx in 0..texels {
         let rgba = base_rgba[idx];
-        has_opacity |= rgba[3] < 255;
-        *cp = Rgba(rgba);
-
         let [nx, ny_wgpu] = normal_xy.as_ref().map_or([128, 128], |v| v[idx]);
         let [ao, rough, metal] = orm_rgb.as_ref().map_or([255, 128, 0], |v| v[idx]);
         let h = height_gray.as_ref().map_or(128, |v| v[idx]);
         let f0 = f0_gray.as_ref().map_or(10, |v| v[idx]);
         let [er, eg, eb] = emissive_rgb.as_ref().map_or([0, 0, 0], |v| v[idx]);
-
-        has_height |= h != 128;
-        has_normal_ao |= nx != 128 || ny_wgpu != 128 || ao != 255;
-
-        *np = Rgba([nx, ny_wgpu, ao, h]);
-        *sp = Rgba([roughness_byte_to_smoothness(rough), f0, metal, 0]);
-        *ep = Rgba([er, eg, eb, 255]);
+        tile.put(
+            idx,
+            rgba,
+            [nx, ny_wgpu, ao, h],
+            [roughness_byte_to_smoothness(rough), f0, metal, 0],
+            [er, eg, eb],
+        );
     }
+    images.stats.materials_decoded += 1;
+    Ok(tile)
+}
 
-    stats.materials_decoded += 1;
-    Ok(Tile {
-        color,
-        normal,
-        surface,
-        emissive,
-        has_height,
-        has_normal_ao,
-        has_opacity,
-    })
+/// 按 glTF 2.0 金属度-粗糙度规范编译一个标准材质。`load` 负责取得并解码引用的 PNG。
+pub(super) fn decode_standard(
+    name: &str,
+    m: &StandardMaterial,
+    load: &mut dyn FnMut(&ImageSource) -> Result<DecodedPng, PackError>,
+) -> Result<Tile, PackError> {
+    let mut fetch = |source: &Option<ImageSource>| source.as_ref().map(&mut *load).transpose();
+    let base = fetch(&m.base_color)?;
+    let mr = fetch(&m.metallic_roughness)?;
+    let normal = fetch(&m.normal)?;
+    let occlusion = fetch(&m.occlusion)?;
+    let emissive = fetch(&m.emissive)?;
+
+    let present: Vec<&DecodedPng> = [&base, &mr, &normal, &occlusion, &emissive]
+        .into_iter()
+        .flatten()
+        .collect();
+    // 纯因子材质没有贴图，使用最小的合法图层尺寸。
+    let n = present.first().map_or(16, |p| p.width);
+    if let Some((first, rest)) = present.split_first() {
+        for png in rest {
+            png.check_size(first, name)?;
+        }
+    }
+    let texels = (n * n) as usize;
+    let base_px = base
+        .as_ref()
+        .map(|p| extract_rgba_unpremultiplied(p, texels))
+        .transpose()?;
+    let mr_px = mr
+        .as_ref()
+        .map(|p| {
+            extract_rgb_required(
+                p,
+                texels,
+                "metallicRoughnessTexture 需要线性 RGB 贴图（G=Roughness, B=Metallic）",
+            )
+            .map_err(|e| p.error(e))
+        })
+        .transpose()?;
+    let normal_px = normal
+        .as_ref()
+        .map(|p| {
+            extract_rgb_required(p, texels, "normalTexture 需要线性 RGB 切线空间法线贴图")
+                .map_err(|e| p.error(e))
+        })
+        .transpose()?;
+    let occlusion_px = occlusion
+        .as_ref()
+        .map(|p| extract_rgb_or_luma(p, texels))
+        .transpose()?;
+    let emissive_px = emissive
+        .as_ref()
+        .map(|p| extract_rgb_or_luma(p, texels))
+        .transpose()?;
+
+    let lin = mipmap::srgb_to_linear;
+    let enc = mipmap::linear_to_srgb;
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let unit = |b: u8| f32::from(b) / 255.0;
+    let [fr, fg, fb, fa] = m.base_color_factor;
+    let [er, eg, eb] = m.emissive_factor;
+
+    let mut tile = blank_tile(n);
+    for idx in 0..texels {
+        let [r, g, b, a] = base_px.as_ref().map_or([255; 4], |v| v[idx]);
+        let alpha = if m.alpha_mask {
+            byte(unit(a) * fa)
+        } else {
+            255
+        };
+        let color = [enc(lin(r) * fr), enc(lin(g) * fg), enc(lin(b) * fb), alpha];
+
+        let [nx, ny] = match &normal_px {
+            Some(v) => {
+                let [x, y, z] = v[idx];
+                if z < 127 {
+                    let png = normal.as_ref().expect("normal pixels require a normal map");
+                    return Err(png.error(format!(
+                        "模型材质 `{name}` 的法线贴图 `{}` Z 分量 ({z}) 指向表面内部",
+                        png.label
+                    )));
+                }
+                encode_gltf_normal(x, y, z, m.normal_scale)
+            }
+            None => [128, 128],
+        };
+        let ao = occlusion_px.as_ref().map_or(255, |v| {
+            byte(1.0 + m.occlusion_strength * (unit(v[idx][0]) - 1.0))
+        });
+        let (rough, metal) = match &mr_px {
+            Some(v) => {
+                let [_, g, b] = v[idx];
+                (unit(g) * m.roughness_factor, unit(b) * m.metallic_factor)
+            }
+            None => (m.roughness_factor, m.metallic_factor),
+        };
+        let emission = match &emissive_px {
+            Some(v) => {
+                let [x, y, z] = v[idx];
+                [lin(x) * er, lin(y) * eg, lin(z) * eb]
+            }
+            None => [er, eg, eb],
+        };
+        tile.put(
+            idx,
+            color,
+            [nx, ny, ao, 128],
+            // glTF 没有独立 F0：电介质固定 0.04（字节 10），高度视差不启用。
+            [
+                roughness_byte_to_smoothness(byte(rough)),
+                10,
+                byte(metal),
+                0,
+            ],
+            emission.map(enc),
+        );
+    }
+    Ok(tile)
+}
+
+/// glTF 法线贴图同为 +X 右、+Y 上；缩放 1 时原样保留字节，只翻转一次 Y→V。
+fn encode_gltf_normal(x: u8, y: u8, z: u8, scale: f32) -> [u8; 2] {
+    let flip = |y_up: u8| if y_up == 128 { 128 } else { 255 - y_up };
+    if (scale - 1.0).abs() < 1e-6 {
+        return [x, flip(y)];
+    }
+    let decode = |b: u8| f32::from(b) / 255.0 * 2.0 - 1.0;
+    let v = glam::Vec3::new(decode(x) * scale, decode(y) * scale, decode(z))
+        .normalize_or(glam::Vec3::Z);
+    let encode = |c: f32| (128.0 + c * 127.0).round().clamp(0.0, 255.0) as u8;
+    [encode(v.x), flip(encode(v.y))]
+}
+
+fn blank_tile(n: u32) -> Tile {
+    Tile {
+        color: RgbaImage::new(n, n),
+        normal: RgbaImage::new(n, n),
+        surface: RgbaImage::new(n, n),
+        emissive: RgbaImage::new(n, n),
+        has_height: false,
+        has_normal_ao: false,
+        has_opacity: false,
+    }
+}
+
+impl Tile {
+    fn put(
+        &mut self,
+        idx: usize,
+        color: [u8; 4],
+        normal: [u8; 4],
+        surface: [u8; 4],
+        emissive: [u8; 3],
+    ) {
+        let n = self.color.width();
+        let (x, y) = (idx as u32 % n, idx as u32 / n);
+        self.has_opacity |= color[3] < 255;
+        self.has_height |= normal[3] != 128;
+        self.has_normal_ao |= normal[0] != 128 || normal[1] != 128 || normal[2] != 255;
+        self.color.put_pixel(x, y, Rgba(color));
+        self.normal.put_pixel(x, y, Rgba(normal));
+        self.surface.put_pixel(x, y, Rgba(surface));
+        let [r, g, b] = emissive;
+        self.emissive.put_pixel(x, y, Rgba([r, g, b, 255]));
+    }
 }
 
 fn extract_rgba_unpremultiplied(png: &DecodedPng, texels: usize) -> Result<Vec<[u8; 4]>, String> {
     let mut out = Vec::with_capacity(texels);
     match png.color_type {
-        ColorType::Rgba8 => {
-            for px in png.raw.chunks_exact(4) {
-                out.push([px[0], px[1], px[2], px[3]]);
-            }
-        }
-        ColorType::Rgb8 => {
-            for px in png.raw.chunks_exact(3) {
-                out.push([px[0], px[1], px[2], 255]);
-            }
-        }
-        ColorType::La8 => {
-            for px in png.raw.chunks_exact(2) {
-                out.push([px[0], px[0], px[0], px[1]]);
-            }
-        }
-        ColorType::L8 => {
-            for &l in &png.raw {
-                out.push([l, l, l, 255]);
-            }
-        }
-        other => {
-            return Err(format!(
-                "{} -> {}: 不支持的色彩格式 {other:?}",
-                png.source_pack.display(),
-                png.logical_path
-            ));
-        }
+        ColorType::Rgba8 => out.extend(png.raw.chunks_exact(4).map(|p| [p[0], p[1], p[2], p[3]])),
+        ColorType::Rgb8 => out.extend(png.raw.chunks_exact(3).map(|p| [p[0], p[1], p[2], 255])),
+        ColorType::La8 => out.extend(png.raw.chunks_exact(2).map(|p| [p[0], p[0], p[0], p[1]])),
+        ColorType::L8 => out.extend(png.raw.iter().map(|&l| [l, l, l, 255])),
+        other => return Err(format!("{}: 不支持的色彩格式 {other:?}", png.label)),
     }
     Ok(out)
 }
@@ -732,9 +791,8 @@ fn extract_tangent_normal_xy(png: &DecodedPng, texels: usize) -> Result<Vec<[u8;
     for [nx, ny_up, nz] in rgb {
         if nz < 127 {
             return Err(format!(
-                "{} -> {}: 法线贴图 Z 分量 ({nz}) 指向表面内部，请检查 +Z 朝外约定",
-                png.source_pack.display(),
-                png.logical_path
+                "{}: 法线贴图 Z 分量 ({nz}) 指向表面内部，请检查 +Z 朝外约定",
+                png.label
             ));
         }
         // 标准原图保持 +Y 向上不变；仅在编译进 wgpu 顶行优先 UV 数组时翻转一次 Y→V。
@@ -751,23 +809,9 @@ fn extract_rgb_required(
 ) -> Result<Vec<[u8; 3]>, String> {
     let mut out = Vec::with_capacity(texels);
     match png.color_type {
-        ColorType::Rgb8 => {
-            for px in png.raw.chunks_exact(3) {
-                out.push([px[0], px[1], px[2]]);
-            }
-        }
-        ColorType::Rgba8 => {
-            for px in png.raw.chunks_exact(4) {
-                out.push([px[0], px[1], px[2]]);
-            }
-        }
-        _ => {
-            return Err(format!(
-                "{} -> {}: {reason}",
-                png.source_pack.display(),
-                png.logical_path
-            ));
-        }
+        ColorType::Rgb8 => out.extend(png.raw.chunks_exact(3).map(|p| [p[0], p[1], p[2]])),
+        ColorType::Rgba8 => out.extend(png.raw.chunks_exact(4).map(|p| [p[0], p[1], p[2]])),
+        _ => return Err(format!("{}: {reason}", png.label)),
     }
     Ok(out)
 }
@@ -775,33 +819,11 @@ fn extract_rgb_required(
 fn extract_rgb_or_luma(png: &DecodedPng, texels: usize) -> Result<Vec<[u8; 3]>, String> {
     let mut out = Vec::with_capacity(texels);
     match png.color_type {
-        ColorType::Rgb8 => {
-            for px in png.raw.chunks_exact(3) {
-                out.push([px[0], px[1], px[2]]);
-            }
-        }
-        ColorType::Rgba8 => {
-            for px in png.raw.chunks_exact(4) {
-                out.push([px[0], px[1], px[2]]);
-            }
-        }
-        ColorType::L8 => {
-            for &l in &png.raw {
-                out.push([l, l, l]);
-            }
-        }
-        ColorType::La8 => {
-            for px in png.raw.chunks_exact(2) {
-                out.push([px[0], px[0], px[0]]);
-            }
-        }
-        other => {
-            return Err(format!(
-                "{} -> {}: 不支持的色彩格式 {other:?}",
-                png.source_pack.display(),
-                png.logical_path
-            ));
-        }
+        ColorType::Rgb8 => out.extend(png.raw.chunks_exact(3).map(|p| [p[0], p[1], p[2]])),
+        ColorType::Rgba8 => out.extend(png.raw.chunks_exact(4).map(|p| [p[0], p[1], p[2]])),
+        ColorType::L8 => out.extend(png.raw.iter().map(|&l| [l, l, l])),
+        ColorType::La8 => out.extend(png.raw.chunks_exact(2).map(|p| [p[0], p[0], p[0]])),
+        other => return Err(format!("{}: 不支持的色彩格式 {other:?}", png.label)),
     }
     Ok(out)
 }
@@ -812,46 +834,30 @@ fn extract_strict_grayscale(
     reason: &str,
 ) -> Result<Vec<u8>, String> {
     let mut out = Vec::with_capacity(texels);
+    let gray = |px: &[u8]| -> Result<u8, String> {
+        if px[0] != px[1] || px[1] != px[2] {
+            return Err(format!(
+                "{}: {reason}（检测到非等灰彩色像素 {:?}）",
+                png.label,
+                &px[..3]
+            ));
+        }
+        Ok(px[0])
+    };
     match png.color_type {
         ColorType::L8 => out.extend_from_slice(&png.raw),
-        ColorType::La8 => {
-            for px in png.raw.chunks_exact(2) {
-                out.push(px[0]);
-            }
-        }
+        ColorType::La8 => out.extend(png.raw.chunks_exact(2).map(|p| p[0])),
         ColorType::Rgb8 => {
             for px in png.raw.chunks_exact(3) {
-                if px[0] != px[1] || px[1] != px[2] {
-                    return Err(format!(
-                        "{} -> {}: {reason}（检测到非等灰彩色 RGB 像素 {:?}）",
-                        png.source_pack.display(),
-                        png.logical_path,
-                        px
-                    ));
-                }
-                out.push(px[0]);
+                out.push(gray(px)?);
             }
         }
         ColorType::Rgba8 => {
             for px in png.raw.chunks_exact(4) {
-                if px[0] != px[1] || px[1] != px[2] {
-                    return Err(format!(
-                        "{} -> {}: {reason}（检测到非等灰彩色 RGBA 像素 {:?}）",
-                        png.source_pack.display(),
-                        png.logical_path,
-                        &px[..3]
-                    ));
-                }
-                out.push(px[0]);
+                out.push(gray(px)?);
             }
         }
-        other => {
-            return Err(format!(
-                "{} -> {}: 不支持的色彩格式 {other:?}",
-                png.source_pack.display(),
-                png.logical_path
-            ));
-        }
+        other => return Err(format!("{}: 不支持的色彩格式 {other:?}", png.label)),
     }
     Ok(out)
 }

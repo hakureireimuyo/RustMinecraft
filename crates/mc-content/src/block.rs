@@ -8,8 +8,9 @@
 //!
 mod catalog;
 pub use catalog::{
-    GlbImage, MAX_MODEL_BYTES, MeshLibrary, MeshTriangle, inspect_glb_images, install_models,
-    mesh_library, validate_glb_for_block, validate_models,
+    Catalog as ModelCatalog, GlbImage, ImageSource, MAX_MODEL_BYTES, MaterialSource, MeshLibrary,
+    MeshMaterial, MeshTriangle, StandardMaterial, inspect_glb_images, install_models, mesh_library,
+    validate_glb_for_block, validate_models,
 };
 mod parts;
 pub use parts::{Bounds, MeshNode, Shape};
@@ -62,7 +63,8 @@ pub const DOOR: BlockId = 38;
 pub const BENCH: BlockId = 39;
 
 pub fn is_glass(id: BlockId) -> bool {
-    matches!(info(id).model.medium, Medium::Glass(_))
+    // Material compilation runs before a model catalog is installed.
+    matches!(catalog::optics(id).1, Medium::Glass(_))
 }
 
 pub fn is_plant(id: BlockId) -> bool {

@@ -218,7 +218,7 @@ impl Tile {
 
     pub(super) fn transparent_fallback(id: crate::world::block::BlockId) -> Self {
         use crate::world::block;
-        let [r, g, b] = block::info(id).color;
+        let [r, g, b] = block::INFO[id as usize].color;
         let color = RgbaImage::from_fn(16, 16, |x, y| {
             let alpha = match id {
                 block::OAK_LEAVES => {
@@ -446,45 +446,46 @@ impl Pack {
 }
 
 impl MaterialLibrary {
-    /// `blocks` 是按方块 ID 排序的名字表；`extra` 是最高优先级的额外 `.sqlite` 资源库。
+    #[cfg(test)]
     pub fn load(blocks: &[&'static str], assets_root: &Path, extra: Option<&Path>) -> Result<Self> {
-        log::info!("材质资源根目录: {}", assets_root.display());
-        let directory = assets_root.join("pbr");
-        let mut roots = Vec::new();
-        if directory.is_dir() {
-            for entry in std::fs::read_dir(directory)? {
-                let path = entry?.path();
-                if path.is_file() && path.extension().and_then(|s| s.to_str()) == Some("sqlite") {
-                    roots.push(path);
-                }
+        let roots = discover_packs(assets_root, extra)?;
+        Ok(Self::load_legacy(
+            blocks,
+            roots,
+            extra,
+            &crate::world::block::mesh_library().materials,
+        )?)
+    }
+
+    pub(crate) fn load_legacy(
+        blocks: &[&'static str],
+        roots: Vec<PathBuf>,
+        extra: Option<&Path>,
+        custom: &[crate::world::block::MeshMaterial],
+    ) -> std::result::Result<Self, String> {
+        let library = Self::with_mesh_slots(blocks, roots, custom);
+        for pack in &library.report.packs {
+            if extra == Some(pack.root.as_path())
+                && let PackStatus::Skipped(reason) = &pack.status
+            {
+                return Err(format!(
+                    "显式指定的资源包 {} 无法使用: {reason}",
+                    pack.root.display()
+                ));
             }
-            roots.sort_by_cached_key(|p| {
-                let priority = match p.file_name().and_then(|s| s.to_str()) {
-                    Some("base.sqlite") => 0,
-                    Some("local.sqlite") => 1,
-                    Some("materials.sqlite") => 2,
-                    _ => 3,
-                };
-                (priority, p.clone())
-            });
         }
-        if let Some(root) = extra {
-            roots.retain(|path| path != root);
-            roots.push(root.to_path_buf());
-        }
-        let library = Self::from_roots(blocks, roots);
         let limit = wgpu::Limits::default().max_texture_array_layers as usize;
         if library.colors.len() > limit {
             return Err(format!(
                 "材质包需要 {} 个纹理层，超过渲染上限 {limit}，请在 Blender 中复用材质",
                 library.colors.len()
-            )
-            .into());
+            ));
         }
         Ok(library)
     }
 
-    pub(super) fn from_roots(blocks: &[&'static str], roots: Vec<PathBuf>) -> Self {
+    #[cfg(test)]
+    pub(crate) fn from_roots(blocks: &[&'static str], roots: Vec<PathBuf>) -> Self {
         Self::with_mesh_slots(
             blocks,
             roots,
@@ -492,10 +493,11 @@ impl MaterialLibrary {
         )
     }
 
-    fn with_mesh_slots(blocks: &[&'static str], roots: Vec<PathBuf>, custom: &[String]) -> Self {
-        if super::v2::has_v2_pack(&roots) {
-            return super::v2::compile_resilient(blocks, roots, custom);
-        }
+    fn with_mesh_slots(
+        blocks: &[&'static str],
+        roots: Vec<PathBuf>,
+        custom: &[crate::world::block::MeshMaterial],
+    ) -> Self {
         let mut packs = Vec::new();
         let mut reports = Vec::new();
         let mut slots: Vec<Vec<(usize, String)>> =
@@ -515,9 +517,10 @@ impl MaterialLibrary {
                 }
             };
             let mut pack_bound_faces = 0usize;
-            for (i, name) in custom.iter().enumerate() {
-                if pack.materials.contains_key(name) {
-                    slots[blocks.len() * 6 + i].push((packs.len(), name.clone()));
+            for (i, material) in custom.iter().enumerate() {
+                // 标准 glTF 材质只按自身描述编译，不会被同名的具名套装覆盖。
+                if material.standard().is_none() && pack.materials.contains_key(&material.name) {
+                    slots[blocks.len() * 6 + i].push((packs.len(), material.name.clone()));
                     pack_bound_faces += 1;
                 }
             }
@@ -567,28 +570,56 @@ impl MaterialLibrary {
 
         for (slot, candidates) in slots.into_iter().enumerate() {
             let had_binding = !candidates.is_empty();
-            let layer = candidates
-                .into_iter()
-                .rev()
-                .find_map(|key| {
-                    *cache.entry(key.clone()).or_insert_with(|| {
-                        let pack = &packs[key.0];
-                        match pack.decode(&key.1) {
-                            Ok(tile) => {
-                                tiles.push(tile);
-                                Some(tiles.len() - 1)
+            let standard = slot
+                .checked_sub(blocks.len() * 6)
+                .and_then(|i| custom[i].standard().map(|m| (custom[i].name.as_str(), m)));
+            let layer = if let Some((name, material)) = standard {
+                // v1 库不提供逻辑路径；标准材质只能使用 GLB 内嵌的 PNG 或纯因子。
+                let mut load = |source: &crate::world::block::ImageSource| {
+                    match source {
+                    crate::world::block::ImageSource::Embedded(bytes) => {
+                        super::v2::decode_png(&format!("模型材质 `{name}` 的内嵌图片"), bytes)
+                            .map_err(Into::into)
+                    }
+                    crate::world::block::ImageSource::Uri(uri) => Err(format!(
+                        "模型材质 `{name}` 引用了 `{uri}`，v1 材质库无法解析 glTF 相对图片，请改用 v2 资源包"
+                    ).into()),
+                }
+                };
+                match super::v2::decode_standard(name, material, &mut load) {
+                    Ok(tile) => {
+                        tiles.push(tile);
+                        tiles.len() - 1
+                    }
+                    Err(err) => {
+                        log::warn!("{}", err.reason);
+                        0
+                    }
+                }
+            } else {
+                candidates
+                    .into_iter()
+                    .rev()
+                    .find_map(|key| {
+                        *cache.entry(key.clone()).or_insert_with(|| {
+                            let pack = &packs[key.0];
+                            match pack.decode(&key.1) {
+                                Ok(tile) => {
+                                    tiles.push(tile);
+                                    Some(tiles.len() - 1)
+                                }
+                                Err(err) => {
+                                    log::warn!("{} / {}: {err}", pack.root.display(), key.1);
+                                    None
+                                }
                             }
-                            Err(err) => {
-                                log::warn!("{} / {}: {err}", pack.root.display(), key.1);
-                                None
-                            }
-                        }
+                        })
                     })
-                })
-                .unwrap_or(0);
+                    .unwrap_or(0)
+            };
             if layer > 0 {
                 bound_faces += 1;
-            } else if had_binding {
+            } else if had_binding || standard.is_some() {
                 failed_decodes += 1;
             } else {
                 missing_bindings += 1;
@@ -603,8 +634,8 @@ impl MaterialLibrary {
                         tiles.len() - 1
                     })
                 }
-                (0, None) if slot >= blocks.len() * 6 => {
-                    if let Some(tile) = Tile::mesh_fallback(&custom[slot - blocks.len() * 6]) {
+                (0, None) if slot >= blocks.len() * 6 && standard.is_none() => {
+                    if let Some(tile) = Tile::mesh_fallback(&custom[slot - blocks.len() * 6].name) {
                         tiles.push(tile);
                         tiles.len() - 1
                     } else {
@@ -685,11 +716,51 @@ pub(super) fn fallback_color(name: &str, face: usize) -> u32 {
     let rgb = if id == block::DRY_GRASS && FACE_NAMES[face] != "top" {
         [142, 129, 80]
     } else {
-        block::info(id).color
+        block::INFO[id as usize].color
     };
     let [r, g, b] =
         rgb.map(|channel| (super::mipmap::srgb_to_linear(channel) * 255.0).round() as u8);
     u32::from_le_bytes([r, g, b, 255])
+}
+
+/// The one resource-pack selection rule shared by model installation and material loading:
+/// `base.sqlite`, `local.sqlite`, `materials.sqlite`, then the rest by file name; an explicit
+/// pack (`MC_RESOURCE_PACK`) is applied last and never loaded twice.
+pub(crate) fn discover_packs(
+    assets_root: &Path,
+    extra: Option<&Path>,
+) -> std::io::Result<Vec<PathBuf>> {
+    log::info!("材质资源根目录: {}", assets_root.display());
+    let directory = assets_root.join("pbr");
+    let mut roots = Vec::new();
+    if directory.is_dir() {
+        for entry in std::fs::read_dir(directory)? {
+            let path = entry?.path();
+            if path.is_file() && path.extension().and_then(|s| s.to_str()) == Some("sqlite") {
+                roots.push(path);
+            }
+        }
+        roots.sort_by_cached_key(|p| {
+            let priority = match p.file_name().and_then(|s| s.to_str()) {
+                Some("base.sqlite") => 0,
+                Some("local.sqlite") => 1,
+                Some("materials.sqlite") => 2,
+                _ => 3,
+            };
+            (priority, p.clone())
+        });
+    }
+    if let Some(root) = extra {
+        let explicit = root.canonicalize().ok();
+        roots.retain(|path| {
+            path != root
+                && !explicit
+                    .as_ref()
+                    .is_some_and(|p| path.canonicalize().is_ok_and(|resolved| resolved == *p))
+        });
+        roots.push(root.to_path_buf());
+    }
+    Ok(roots)
 }
 
 #[cfg(test)]

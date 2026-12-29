@@ -63,8 +63,8 @@ pub struct MeshNode {
 mod tests {
     use super::*;
     use crate::block::{
-        FURNACE, Facing, GLASS, Geometry, OAK_LEAVES, STONE_SLAB, StateId, TORCH, info,
-        mesh_library,
+        FURNACE, Facing, GLASS, Geometry, MeshMaterial, OAK_LEAVES, STONE_SLAB, StateId, TORCH,
+        info, mesh_library,
     };
 
     #[test]
@@ -98,7 +98,7 @@ mod tests {
         assert!(
             triangles
                 .iter()
-                .all(|t| library.materials[t.material as usize] == "torch")
+                .all(|t| library.materials[t.material as usize] == MeshMaterial::named("torch"))
         );
         for state in StateId::all().filter(|s| s.block() == TORCH) {
             let model = state.resolve().model;

@@ -4,6 +4,15 @@
 
 每次独立改动对应一个提交；本文件记录提交标题、范围、行为变化和验证结果。
 
+## 2026-12-29
+
+### 实现资产协议 2C：校验后安装 GLB 覆盖，按标准材质引用导出依赖
+
+- [内容库](../crates/mc-content/src/block/catalog.rs)区分具名套装与有独立槽位、图片和因子的标准材质，逐姿态核对占格、碰撞、选取、控制节点及绑定灯。[宿主](../src/assets.rs)从同一批只读快照准备模型目录和纹理层，校验后才发布目录并把材质直接交给窗口或离屏渲染。可定位的自动发现坏包整包隔离后重算；显式包错误和无法归因的组合冲突拒绝启动。
+- 实跑 `minecraft models`、`pack import`、`pack check --combine` 和 `pack export-model`。底包提供 `timber` 和 `walnut` 基础色，覆盖包提供门、长凳；导出的门（含内嵌自发光 PNG，12,936 字节）和相对路径引用的基础色（95 字节）均经 `cmp` 验证。Khronos glTF Validator 2.0.0-dev.3.10 读取导出文件与相对依赖，0 错误、0 警告、2 条提示。单独显式指定缺图覆盖包时，`capture` 在创建设备前失败且未写图。
+- [固定机位](game/acceptance.md#v2-模型与引用)使用 Vulkan llvmpipe、增强光影、种子 42、正午、960×540、`--wait 3 --no-post`。无包 → 双包：绑定 0/247 → 2/248，回退 247 → 246，解码失败均为 0，纹理层 14 → 15；双包读取 2 张外部图共 190 字节。任一 RGB 通道差超过 10：`door-study` 26,407 像素，`grass-parallax` 0（逐像素相同）。门场景提交 38 → 59 次，近景共享池均为 98,160 字节、2 页；远景未收敛，不据此推断硬件性能或美术质量。截图在本地 `captures/asset-2c/`。
+- `cargo test --workspace --locked` 489 通过、42 跳过；另跑 `cargo test --locked furnace_gpu -- --ignored --nocapture` 通过，自发光、灯、面板、燃尽分别变化 2,059、111,131、329,719、0 像素。`python3 -m unittest tools.test_package_release` 3 项通过。改动的 Rust 文件通过 `rustfmt --check`，`python3 tools/check_docs.py` 与 `git diff --cached --check` 通过。Blender 实机导入、实际显卡帧耗与视觉确认待测；`roster` 和发行仍为 v1。
+
 ## 2026-12-28
 
 ### 实现资产协议 2B：v2 标准 PNG 多包材质编译与真彩色自发光纹理数组

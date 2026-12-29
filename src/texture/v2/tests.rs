@@ -1,5 +1,6 @@
 use super::*;
 use crate::assets::pack::{self, StagedFile};
+use crate::assets::{Selection, compile_packs};
 use crate::texture::mipmap;
 use image::{ExtendedColorType, GrayImage, ImageEncoder, Rgb, RgbImage, Rgba, RgbaImage};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -142,7 +143,10 @@ fn compiles_six_standard_pngs_preserving_asymmetric_normal_orm_f0_alpha_and_chro
     pack::set_block_all(&db, "glass", "stained_panel").unwrap();
 
     let blocks = block_names();
-    let custom = vec!["stained_panel".to_owned(), "timber".to_owned()];
+    let custom = vec![
+        MeshMaterial::named("stained_panel"),
+        MeshMaterial::named("timber"),
+    ];
     let (lib, stats) = compile_strict(&blocks, std::slice::from_ref(&db), &custom).unwrap();
     assert_eq!(stats.materials_decoded, 1);
     assert_eq!(stats.files_read, 6);
@@ -262,7 +266,7 @@ fn multi_pack_overlay_inherits_unmodified_maps_skips_overridden_blobs_and_honors
     }
 
     let blocks = block_names();
-    let custom = vec!["timber".to_owned()];
+    let custom = vec![MeshMaterial::named("timber")];
     let (lib, stats) =
         compile_strict(&blocks, &[base_db.clone(), wood_db.clone()], &custom).unwrap();
     // 只应读取 3 个文件（wood 的 basecolor + base 的 normal + base 的 orm）；granite 因 stone.top 被清空也不读取！
@@ -296,4 +300,409 @@ fn multi_pack_overlay_inherits_unmodified_maps_skips_overridden_blobs_and_honors
     .unwrap();
     let err = compile_strict(&blocks, &[base_db, conflict_db], &custom).unwrap_err();
     assert!(err.contains("尺寸冲突"));
+}
+
+// ---------------------------------------------------------------------------------------------
+// 2C：标准 glTF 材质、模型覆盖与带依赖导出
+// ---------------------------------------------------------------------------------------------
+
+fn bundled(block_name: &str) -> Vec<u8> {
+    std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("crates/mc-content/models/{block_name}.glb")),
+    )
+    .unwrap()
+}
+
+/// Rewrite the JSON chunk of a GLB (and optionally append to BIN), keeping everything else.
+fn restyle(bytes: &[u8], edit: impl FnOnce(&mut serde_json::Value, &mut Vec<u8>)) -> Vec<u8> {
+    let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+    let json_len = word(12);
+    let mut doc: serde_json::Value = serde_json::from_slice(&bytes[20..20 + json_len]).unwrap();
+    let at = 20 + json_len;
+    let mut bin = if bytes.len() > at {
+        bytes[at + 8..at + 8 + word(at)].to_vec()
+    } else {
+        Vec::new()
+    };
+    edit(&mut doc, &mut bin);
+    doc["buffers"][0]["byteLength"] = serde_json::json!(bin.len());
+    let mut text = serde_json::to_vec(&doc).unwrap();
+    while text.len() % 4 != 0 {
+        text.push(b' ');
+    }
+    while bin.len() % 4 != 0 {
+        bin.push(0);
+    }
+    let total = 12 + 8 + text.len() + 8 + bin.len();
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(b"glTF");
+    out.extend_from_slice(&2u32.to_le_bytes());
+    out.extend_from_slice(&(total as u32).to_le_bytes());
+    out.extend_from_slice(&(text.len() as u32).to_le_bytes());
+    out.extend_from_slice(b"JSON");
+    out.extend_from_slice(&text);
+    out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+    out.extend_from_slice(b"BIN\0");
+    out.extend_from_slice(&bin);
+    out
+}
+
+fn push_json(doc: &mut serde_json::Value, key: &str, item: serde_json::Value) -> usize {
+    if doc.get(key).is_none() {
+        doc[key] = serde_json::json!([]);
+    }
+    let list = doc[key].as_array_mut().unwrap();
+    list.push(item);
+    list.len() - 1
+}
+
+/// The bundled door whose `timber` material now reads `uri` as its base color, optionally with
+/// an embedded emissive PNG.
+fn restyled_door(uri: &str, embedded_emissive: Option<&[u8]>) -> Vec<u8> {
+    restyle(&bundled("door"), |doc, bin| {
+        let image = push_json(doc, "images", serde_json::json!({"uri": uri}));
+        let texture = push_json(doc, "textures", serde_json::json!({"source": image}));
+        let m = doc["materials"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|m| m["name"] == "timber")
+            .unwrap();
+        doc["materials"][m]["pbrMetallicRoughness"]["baseColorTexture"] =
+            serde_json::json!({"index": texture});
+        if let Some(png) = embedded_emissive {
+            while bin.len() % 4 != 0 {
+                bin.push(0);
+            }
+            let views = doc["bufferViews"].as_array_mut().unwrap();
+            views.push(
+                serde_json::json!({"buffer": 0, "byteOffset": bin.len(), "byteLength": png.len()}),
+            );
+            let view = views.len() - 1;
+            bin.extend_from_slice(png);
+            let image = push_json(
+                doc,
+                "images",
+                serde_json::json!({"bufferView": view, "mimeType": "image/png"}),
+            );
+            let texture = push_json(doc, "textures", serde_json::json!({"source": image}));
+            doc["materials"][m]["emissiveTexture"] = serde_json::json!({"index": texture});
+            doc["materials"][m]["emissiveFactor"] = serde_json::json!([1.0, 1.0, 1.0]);
+        }
+    })
+}
+
+/// Bypass import validation to simulate an old or hand-edited pack.
+fn insert_raw(db: &Path, logical: &str, bytes: &[u8]) {
+    let conn = Connection::open(db).unwrap();
+    conn.execute(
+        "INSERT OR REPLACE INTO sqlar (name, mode, mtime, sz, data) VALUES (?1, ?2, 0, ?3, ?4)",
+        rusqlite::params![logical, pack::REGULAR_FILE_MODE, bytes.len() as i64, bytes],
+    )
+    .unwrap();
+}
+
+fn standard(name: &str, edit: impl FnOnce(&mut StandardMaterial)) -> MeshMaterial {
+    let mut m = StandardMaterial {
+        base_color_factor: [1.0; 4],
+        base_color: None,
+        metallic_factor: 1.0,
+        roughness_factor: 1.0,
+        metallic_roughness: None,
+        normal: None,
+        normal_scale: 1.0,
+        occlusion: None,
+        occlusion_strength: 1.0,
+        emissive_factor: [0.0; 3],
+        emissive: None,
+        alpha_mask: false,
+    };
+    edit(&mut m);
+    MeshMaterial {
+        name: name.to_owned(),
+        source: MaterialSource::Standard(Box::new(m)),
+    }
+}
+
+#[test]
+fn standard_gltf_materials_apply_spec_factors_and_never_borrow_a_same_named_set() {
+    let tmp = TempDir::new("standard");
+    let db = tmp.path().join("pack.sqlite");
+    pack::import_staged(
+        &db,
+        &[
+            StagedFile {
+                logical_path: "textures/oak/basecolor.png".into(),
+                bytes: encode_rgb(&RgbImage::from_pixel(16, 16, Rgb([10, 200, 10]))),
+            },
+            StagedFile {
+                logical_path: "textures/walnut/basecolor.png".into(),
+                bytes: encode_rgb(&RgbImage::from_pixel(16, 16, Rgb([200, 100, 50]))),
+            },
+        ],
+    )
+    .unwrap();
+    let occlusion = encode_gray(&GrayImage::from_pixel(16, 16, image::Luma([0])));
+    let emissive = encode_rgb(&RgbImage::from_pixel(16, 16, Rgb([255, 255, 255])));
+    let custom = vec![
+        // Same name as the pack's `oak` set, but its own description must win untouched.
+        standard("oak", |m| {
+            m.base_color = Some(ImageSource::Uri(
+                "../../textures/walnut/basecolor.png".into(),
+            ));
+            m.base_color_factor = [0.5, 0.5, 0.5, 1.0];
+            m.occlusion = Some(ImageSource::Embedded(occlusion.as_slice().into()));
+            m.occlusion_strength = 0.5;
+            // glTF: an emissive texture without emissiveFactor emits nothing.
+            m.emissive = Some(ImageSource::Embedded(emissive.as_slice().into()));
+        }),
+        MeshMaterial::named("oak"),
+        standard("glow", |m| m.emissive_factor = [1.0, 0.5, 0.0]),
+    ];
+    let blocks = block_names();
+    let (lib, stats) = compile_strict(&blocks, std::slice::from_ref(&db), &custom).unwrap();
+    let base = blocks.len() * 6;
+    let [walnut, oak, glow] = [0, 1, 2].map(|i| lib.faces[base + i].layer as usize);
+    assert!(walnut != oak && walnut != 0 && oak != 0, "no merge by name");
+    assert_eq!(stats.materials_decoded, 3);
+
+    let lin = mipmap::srgb_to_linear;
+    let enc = mipmap::linear_to_srgb;
+    let expected = [
+        enc(lin(200) * 0.5),
+        enc(lin(100) * 0.5),
+        enc(lin(50) * 0.5),
+        255,
+    ];
+    assert_eq!(
+        lib.colors[walnut][(3, 3)].0,
+        expected,
+        "factor multiplies in linear space once"
+    );
+    assert_eq!(
+        lib.colors[oak][(3, 3)].0,
+        [10, 200, 10, 255],
+        "named set keeps its own pixels"
+    );
+    // occlusion R=0 at strength 0.5 -> 0.5; no normal map -> flat; no height.
+    assert_eq!(lib.normals[walnut][(3, 3)].0, [128, 128, 128, 128]);
+    // Undeclared metallic/roughness use glTF defaults 1.0: roughness 1 -> smoothness 0.
+    assert_eq!(lib.surfaces[walnut][(3, 3)].0, [0, 10, 255, 0]);
+    assert_eq!(lib.emissives[walnut][(3, 3)].0, [0, 0, 0, 255]);
+    assert_eq!(lib.emissives[glow][(0, 0)].0, [255, enc(0.5), 0, 255]);
+    assert_eq!(lib.colors[glow][(0, 0)].0, [255, 255, 255, 255]);
+
+    let missing = vec![standard("ghost", |m| {
+        m.base_color = Some(ImageSource::Uri(
+            "../../textures/absent/basecolor.png".into(),
+        ));
+    })];
+    let err = compile_strict(&blocks, std::slice::from_ref(&db), &missing).unwrap_err();
+    assert!(err.contains("textures/absent/basecolor.png"), "{err}");
+}
+
+#[test]
+fn model_overrides_follow_pack_order_and_isolate_packs_that_break_rules() {
+    let tmp = TempDir::new("models");
+    let base = tmp.path().join("base.sqlite");
+    let broken = tmp.path().join("broken.sqlite");
+    let dangling = tmp.path().join("dangling.sqlite");
+    let walnut = encode_rgb(&RgbImage::from_pixel(16, 16, Rgb([200, 100, 50])));
+    let good_door = restyled_door("../../textures/walnut/basecolor.png", None);
+    pack::import_staged(
+        &base,
+        &[
+            StagedFile {
+                logical_path: "textures/walnut/basecolor.png".into(),
+                bytes: walnut.clone(),
+            },
+            StagedFile {
+                logical_path: "models/blocks/door.glb".into(),
+                bytes: good_door.clone(),
+            },
+        ],
+    )
+    .unwrap();
+
+    // A thinner collision slab changes gameplay; import refuses it, so plant it directly.
+    let thin_door = restyle(&bundled("door"), |doc, _| {
+        let c = doc["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|n| n["name"] == "collision")
+            .unwrap();
+        doc["nodes"][c]["scale"] = serde_json::json!([1.0, 1.0, 2.0 / 3.0]);
+    });
+    assert!(
+        pack::import_staged(
+            &broken,
+            &[StagedFile {
+                logical_path: "models/blocks/door.glb".into(),
+                bytes: thin_door.clone(),
+            }]
+        )
+        .is_err()
+    );
+    pack::import_staged(
+        &broken,
+        &[StagedFile {
+            logical_path: "textures/filler/basecolor.png".into(),
+            bytes: walnut.clone(),
+        }],
+    )
+    .unwrap();
+    insert_raw(&broken, "models/blocks/door.glb", &thin_door);
+
+    // Syntactically valid, but its texture exists in no pack of the combination.
+    pack::import_staged(
+        &dangling,
+        &[StagedFile {
+            logical_path: "models/blocks/door.glb".into(),
+            bytes: restyled_door("../../textures/absent/basecolor.png", None),
+        }],
+    )
+    .unwrap();
+
+    let roots = vec![base.clone(), dangling.clone(), broken.clone()];
+    let compiled = compile_packs(&roots, Selection::Runtime { explicit: None }).unwrap();
+    assert_eq!(compiled.overrides, ["door"]);
+    let lib = compiled.materials;
+    let reasons: Vec<_> = lib
+        .report()
+        .packs
+        .iter()
+        .filter_map(|p| match &p.status {
+            PackStatus::Skipped(reason) => Some((p.root.clone(), reason.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reasons.len(), 2, "{reasons:?}");
+    assert!(
+        reasons[0].0 == broken && reasons[0].1.contains("碰撞"),
+        "{reasons:?}"
+    );
+    assert!(
+        reasons[1].0 == dangling && reasons[1].1.contains("不存在"),
+        "{reasons:?}"
+    );
+
+    // Strict checks and an explicitly selected bad pack fail instead of isolating.
+    assert!(compile_packs(&roots, Selection::Strict).is_err());
+    assert!(
+        compile_packs(
+            &roots,
+            Selection::Runtime {
+                explicit: Some(&broken)
+            }
+        )
+        .is_err()
+    );
+
+    // The surviving combination compiles the restyled door material from the base pack.
+    let expected = block::ModelCatalog::prepare(&[("door", &good_door)]).unwrap();
+    let materials = expected.materials();
+    let blocks = block_names();
+    let slot = materials
+        .iter()
+        .position(|m| m.name == "timber" && m.standard().is_some())
+        .unwrap();
+    let layer = lib.faces[blocks.len() * 6 + slot].layer as usize;
+    assert_eq!(lib.colors[layer][(0, 0)].0, [200, 100, 50, 255]);
+    assert_eq!(
+        lib.report()
+            .packs
+            .iter()
+            .filter(|p| matches!(p.status, PackStatus::Skipped(_)))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn model_export_carries_uri_dependencies_verbatim_and_fails_without_partial_output() {
+    let tmp = TempDir::new("export");
+    let base = tmp.path().join("base.sqlite");
+    let overlay = tmp.path().join("overlay.sqlite");
+    let walnut = encode_rgb(&RgbImage::from_pixel(16, 16, Rgb([200, 100, 50])));
+    let glow = encode_rgb(&RgbImage::from_pixel(16, 16, Rgb([255, 120, 0])));
+    let door = restyled_door("../../textures/walnut/basecolor.png", Some(&glow));
+    pack::import_staged(
+        &base,
+        &[StagedFile {
+            logical_path: "textures/walnut/basecolor.png".into(),
+            bytes: walnut.clone(),
+        }],
+    )
+    .unwrap();
+    pack::import_staged(
+        &overlay,
+        &[StagedFile {
+            logical_path: "models/blocks/door.glb".into(),
+            bytes: door.clone(),
+        }],
+    )
+    .unwrap();
+
+    let out = tmp.path().join("out");
+    let entries = pack::export_model_with_deps(
+        &[base.clone(), overlay.clone()],
+        "models/blocks/door.glb",
+        &out,
+    )
+    .unwrap();
+    let names: Vec<_> = entries.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["models/blocks/door.glb", "textures/walnut/basecolor.png"]
+    );
+    assert_eq!(
+        std::fs::read(out.join("models/blocks/door.glb")).unwrap(),
+        door
+    );
+    assert_eq!(
+        std::fs::read(out.join("textures/walnut/basecolor.png")).unwrap(),
+        walnut
+    );
+    // The embedded PNG travels inside the original GLB, never as a separate file.
+    let files = walk(&out);
+    assert_eq!(files.len(), 2, "{files:?}");
+
+    let lonely = tmp.path().join("lonely");
+    let err = pack::export_model_with_deps(
+        std::slice::from_ref(&overlay),
+        "models/blocks/door.glb",
+        &lonely,
+    )
+    .unwrap_err();
+    assert!(err.contains("textures/walnut/basecolor.png"), "{err}");
+    assert!(
+        !lonely.exists(),
+        "a missing dependency must not leave a half-written directory"
+    );
+
+    insert_raw(&base, "textures/walnut/basecolor.png", b"not a PNG");
+    let err = pack::export_model_with_deps(&[base, overlay], "models/blocks/door.glb", &lonely)
+        .unwrap_err();
+    assert!(
+        err.contains("base.sqlite") && err.contains("walnut/basecolor.png"),
+        "{err}"
+    );
+    assert!(!lonely.exists());
+}
+
+mod startup;
+
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            out.extend(walk(&path));
+        } else {
+            out.push(path);
+        }
+    }
+    out
 }

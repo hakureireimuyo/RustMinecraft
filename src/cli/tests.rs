@@ -525,6 +525,22 @@ fn pack_subcommands_parse_explicit_actions_and_reject_ambiguous_flags() {
             logical_path: Some("models/blocks/door.glb".into()),
         })
     );
+    assert_eq!(
+        parse(&[
+            "pack",
+            "export-model",
+            "out",
+            "models/blocks/door.glb",
+            "base.sqlite",
+            "wood.sqlite"
+        ])
+        .unwrap(),
+        Request::Pack(PackAction::ExportModel {
+            output_dir: "out".into(),
+            model: "models/blocks/door.glb".into(),
+            packs: vec!["base.sqlite".into(), "wood.sqlite".into()],
+        })
+    );
     for bad in [
         vec!["pack"],
         vec!["pack", "unknown", "sample.sqlite"],
@@ -533,6 +549,15 @@ fn pack_subcommands_parse_explicit_actions_and_reject_ambiguous_flags() {
         vec!["pack", "import", "sample.sqlite", "door.glb", "--path", "x"],
         vec!["pack", "export", "sample.sqlite"],
         vec!["pack", "export", "sample.sqlite", "--output", "out"],
+        vec!["pack", "export-model", "out", "models/blocks/door.glb"],
+        vec!["pack", "export-model", "out", "--path", "base.sqlite"],
+        vec![
+            "pack",
+            "export-model",
+            "out",
+            "models/blocks/door.glb",
+            "base.db",
+        ],
     ] {
         assert!(parse(&bad).is_err(), "expected rejection for {bad:?}");
     }

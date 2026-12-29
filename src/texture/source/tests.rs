@@ -84,7 +84,10 @@ fn mesh_slots_can_reuse_a_face_or_reference_an_unbound_material() {
     let lib = MaterialLibrary::with_mesh_slots(
         &["stone"],
         vec![path.clone()],
-        &["iron".into(), "edge".into()],
+        &[
+            block::MeshMaterial::named("iron"),
+            block::MeshMaterial::named("edge"),
+        ],
     );
     assert_eq!(lib.faces.len(), 8);
     assert_eq!(lib.faces[0].layer, lib.faces[6].layer);
@@ -157,7 +160,7 @@ fn clean_checkout_needs_no_material_pack() {
     let base = block::INFO.len() * 6;
     let slots = &block::mesh_library().materials;
     assert_eq!(library.faces.len(), base + slots.len());
-    let torch = library.faces[base + slots.iter().position(|s| s == "torch").unwrap()].layer;
+    let torch = library.faces[base + slots.iter().position(|s| s.name == "torch").unwrap()].layer;
     let mask = &library.surfaces[torch as usize];
     assert!(
         mask.enumerate_pixels()

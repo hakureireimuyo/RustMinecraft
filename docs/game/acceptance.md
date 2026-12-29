@@ -24,11 +24,11 @@
 
 ## Blender 方块资产
 
-以下为现行 v1 材质和内置 GLB 的检查。下一主线的原件往返、PNG 编译、模型引用与资源包发行另按[阶段二分步验收](asset-protocol.md#实施顺序与验收)执行。插件 5.1 的 MCMD 往返只验证制作工具，不能代替游戏的 GLB 校验。
+以下为 v1 制作路径、内置 GLB 和场景检查。标准原件往返、PNG 编译、模型引用与发行另按[阶段二分步验收](asset-protocol.md#实施顺序与验收)执行。插件 5.1 的 MCMD 往返只验证制作工具，不能代替游戏的 GLB 校验。
 
 1. 运行 `cargo run --locked -- roster --output <临时目录>/assets/pbr/materials.sqlite`。重复同步保留已有材质和面绑定，模型名单与游戏状态一致。运行 `cargo run --locked -- models` 校验内置模型，再用 `cargo run --locked -- models crates/mc-content/models/door.glb` 校验单个文件。传入缺失或损坏的 GLB 时命令必须返回非零状态。
 2. 在独立插件仓库按其 README 运行 `scripts/build_examples.py --all-models` 和 `tests/blender_integration.py`。核对 36 个方块定义在一个场景往返后字节相同，隐藏框保持根空间坐标，未绑定补光不进入资产。整格碰撞的凹网格应保留炉膛，切石机的选取范围可高于其底座碰撞。门的四向开关与长凳的四向预览都须在声明的占格内。
-3. 在独立资产目录以相同相机、种子、时间和 `--no-post` 对照默认材质与测试材质库。检查近景模型顶点、投影和逐面材质，记录材质失败数、实际提交量与共享页占用。当前 `models` 命令不安装外部 GLB，比较不同模型须使用分别内置对应模型的测试构建。
+3. 在独立资产目录以相同相机、种子、时间和 `--no-post` 对照默认材质与测试材质库。检查近景模型顶点、投影和逐面材质，记录材质失败数、实际提交量与共享页占用。`models` 命令不安装外部 GLB；用 v2 资源包和 `MC_RESOURCE_PACK` 在同一构建上对照。
 4. 在命名世界同一段内放四个朝向的熔炉。用 `/inspect` 核对炉口朝向，退出重开再查。`furnace_direction_survives_a_real_save_and_reopen` 覆盖此流程。非法键 `furnace[facing=up]` 必须拒绝。
 5. 切换同一支火把的落地和四面挂墙姿态，核对与支撑面接触、头部点灯和斜向选取。程序只改变一个实例的 `body` 与 `flame`，同页其他实例保持原状。`local_lights` 的离屏测试验证动作与遮罩改变不重建地形，区块卸载应释放临时控制。
 6. 运行 `minecraft play --map door-study`，从门的上下两格试验开关、取样和拆除。使用下列命令记录近景。场景包含打开和关闭的同款门、中柱的墙挂火把及两台熔炉。固定三秒只用于观察近景，远景收敛另测。
@@ -38,6 +38,12 @@ MC_LIGHTING=enhanced minecraft capture --map door-study --seed 42 \
   --camera 8.5,16.62,12.5,0,-7.5 --time noon --resolution 960x540 \
   --wait 3 --no-post --output captures/door-study.png
 ```
+
+### v2 模型与引用
+
+1. `cargo test --locked -p mc-content block::catalog` 核对所有姿态的交互约束、绑定灯、材质因子与不支持的特性。`cargo test --locked texture::v2::tests` 核对模型覆盖、面清空、读快照、整包隔离、显式包报错、失败后重试和带依赖导出。
+2. 在独立目录放好 `assets/scenes/`。准备 `base.sqlite`（含 `textures/timber/basecolor.png`、`textures/walnut/basecolor.png`）和 `override.sqlite`（含内置长凳及修改后的门）。门的 `timber` 材质显式引用 `../../textures/walnut/basecolor.png`，另嵌入一张自发光 PNG。用 `minecraft pack check --combine base.sqlite override.sqlite` 检查，再用 `minecraft pack export-model out models/blocks/door.glb base.sqlite override.sqlite` 导出。应只有门和胡桃木基础色两个原件，分别与输入逐字节相同。缺失底包应失败且不创建输出目录。
+3. 先在无包目录用上面的 `door-study` 命令截图，再将底包放进 `assets/pbr/` 并设置 `MC_RESOURCE_PACK` 指向覆盖包，换输出名复拍。对照场景改用 `--map grass-parallax --camera 8,33,17,14,-27`，其余参数保持一致。记录任一 RGB 通道绝对差超过 10 的像素数；三秒固定等待不能证明远景已收敛。另跑[熔炉离屏检查](#熔炉背包与恢复)。
 
 ## 重复测量
 

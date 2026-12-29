@@ -203,7 +203,6 @@ impl LoadingState {
 struct Graphics {
     window: Arc<Window>,
     gpu: GpuContext,
-    materials: crate::texture::MaterialLibrary,
     menu_hud: Hud,
     renderer: Option<Renderer>,
 }
@@ -330,6 +329,7 @@ impl FreeCamera {
 
 pub struct App {
     graphics: Option<Graphics>,
+    materials: crate::texture::MaterialLibrary,
     /// `Some` 时停在标题主界面，世界字段只是不会渲染的占位会话。
     frontend: Option<Frontend>,
     /// 进入可操作世界前，预生成并上传出生点附近的完整地形与网格。
@@ -379,7 +379,16 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(launch: Launch) -> Self {
+    #[cfg(test)]
+    fn new(launch: Launch) -> Self {
+        let names: Vec<_> = crate::world::block::names().collect();
+        Self::with_materials(
+            launch,
+            crate::texture::MaterialLibrary::from_roots(&names, vec![]),
+        )
+    }
+
+    pub fn with_materials(launch: Launch, materials: crate::texture::MaterialLibrary) -> Self {
         let settings = crate::config::load_settings(crate::config::SETTINGS_FILE.as_ref());
         let mut system = sysinfo::System::new();
         system.refresh_cpu_specifics(sysinfo::CpuRefreshKind::nothing());
@@ -409,6 +418,7 @@ impl App {
         });
         Self {
             graphics: None,
+            materials,
             frontend,
             loading,
             terrain_config: session.terrain_config,
@@ -454,7 +464,7 @@ impl App {
             self.map_kind.name(), self.settings, crate::config::post(), crate::config::greedy());
         let mut renderer = Renderer::new(
             &graphics.gpu,
-            graphics.materials.clone(),
+            self.materials.clone(),
             &self.settings,
             crate::render::RendererOptions {
                 greedy: crate::config::greedy(),
@@ -1007,6 +1017,7 @@ fn time_status(renderer: &Renderer) -> String {
     )
 }
 
+#[cfg(test)]
 impl Default for App {
     fn default() -> Self {
         Self::new(crate::launch::Launch::default())
@@ -1015,18 +1026,8 @@ impl Default for App {
 
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        // 先把 CPU 密集的素材处理做完（读图 + 缩放），再创建窗口。
-        // 否则窗口先出现、主线程还在处理图片，用户会看到几秒白屏。
-        let t_tex = Instant::now();
-        let blocks: Vec<&'static str> = crate::world::block::names().collect();
-        let materials = crate::texture::MaterialLibrary::load(
-            &blocks,
-            &crate::assets::root(),
-            crate::config::resource_pack().as_deref(),
-        )
-        .expect("加载 SQLite 材质库失败");
         let material_summary = {
-            let r = materials.report();
+            let r = self.materials.report();
             format!(
                 "bound={} total={} fallback={} missing={} failed={} layers={} size={} packs={}",
                 r.bound_faces,
@@ -1039,7 +1040,6 @@ impl ApplicationHandler for App {
                 r.loaded_packs().count()
             )
         };
-        log::info!("素材加载耗时 {:?}", t_tex.elapsed());
 
         let attributes = Window::default_attributes()
             .with_title(self.window_title())
@@ -1126,7 +1126,6 @@ impl ApplicationHandler for App {
         self.graphics = Some(Graphics {
             window,
             gpu,
-            materials,
             menu_hud,
             renderer: None,
         });

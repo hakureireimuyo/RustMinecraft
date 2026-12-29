@@ -308,6 +308,13 @@ fn validate_glb_images(logical_path: &str, bytes: &[u8]) -> Result<(), String> {
 
 /// 严格校验标准静态 8 位正方形 PNG（16/32/64/128），拒绝伪后缀、APNG 动画、截断和损坏数据。
 pub fn validate_png_bytes(label: &str, bytes: &[u8]) -> Result<u32, String> {
+    decode_png_bytes(label, bytes).map(|(width, _, _)| width)
+}
+
+pub(crate) fn decode_png_bytes(
+    label: &str,
+    bytes: &[u8],
+) -> Result<(u32, image::ColorType, Vec<u8>), String> {
     const PNG_SIG: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
     if bytes.len() > MAX_PNG_BYTES {
         return Err(format!(
@@ -351,7 +358,7 @@ pub fn validate_png_bytes(label: &str, bytes: &[u8]) -> Result<u32, String> {
     decoder
         .read_image(&mut decoded)
         .map_err(|e| format!("{label}: PNG 图像数据损坏或被截断: {e}"))?;
-    Ok(w)
+    Ok((w, color, decoded))
 }
 
 fn validate_png_chunks(label: &str, bytes: &[u8]) -> Result<(), String> {
@@ -455,6 +462,9 @@ pub fn open_readonly(path: &Path) -> Result<Connection, String> {
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(|e| format!("{}: 只读打开资源包失败: {e}", path.display()))?;
+    // The header, directory and BLOBs must all describe the same revision, including in WAL mode.
+    conn.execute_batch("BEGIN DEFERRED")
+        .map_err(|e| format!("{}: 开启只读快照失败: {e}", path.display()))?;
     verify_pack_header(&conn, path)?;
     Ok(conn)
 }
@@ -685,12 +695,17 @@ pub(crate) fn read_original_on(
 
 /// 完整校验单个 v2 资源包的所有文件原件、媒体格式及同包材质尺寸一致性。
 pub fn check_pack(path: &Path) -> Result<Vec<ArchiveEntry>, String> {
-    let conn = open_readonly(path)?;
-    let entries = list_entries_on(&conn, path)?;
+    let member = open_member(path)?;
+    check_member(&member)?;
+    Ok(member.entries)
+}
+
+pub(super) fn check_member(member: &PackMember) -> Result<(), String> {
+    let path = &member.root;
     let mut material_sizes: HashMap<String, (String, u32)> = HashMap::new();
-    for entry in &entries {
+    for entry in &member.entries {
         let (_, kind) = parse_logical_path(&entry.name).unwrap();
-        let bytes = read_original_on(&conn, path, &entry.name)?;
+        let bytes = read_original_on(&member.conn, path, &entry.name)?;
         let res = validate_asset_bytes(&entry.name, &kind, &bytes)
             .map_err(|e| format!("{}: {e}", path.display()))?;
         if let (AssetKind::MaterialTexture { material, .. }, Some(w)) = (kind, res) {
@@ -707,7 +722,7 @@ pub fn check_pack(path: &Path) -> Result<Vec<ArchiveEntry>, String> {
             }
         }
     }
-    Ok(entries)
+    Ok(())
 }
 
 /// 从磁盘目录（或单个文件 + 显式 `--as` 逻辑路径）导入原件到 v2 资源包。
@@ -992,20 +1007,33 @@ pub fn export_originals(
             all
         }
     };
-
-    ensure_dir_no_symlink_escape(output_dir)?;
-
-    // 写出前先预检全部目标路径（不存在已占用的文件/符号链接，且所有原件均可完整读出），避免写出一半才发现冲突。
-    let mut payloads: BTreeMap<PathBuf, (ArchiveEntry, Vec<u8>)> = BTreeMap::new();
+    let mut payload = Vec::with_capacity(selected.len());
     for entry in selected {
-        let dest = join_logical_under(output_dir, &entry.name)?;
+        let bytes = read_original_on(&conn, pack_path, &entry.name)?;
+        payload.push((entry.name, bytes));
+    }
+    write_payload(output_dir, payload)
+}
+
+/// 按相对目录写出一批原件：先预检全部目标，再逐个原子写入；任一失败则删除本批已写文件与新建目录。
+fn write_payload(
+    output_dir: &Path,
+    payload: Vec<(String, Vec<u8>)>,
+) -> Result<Vec<ArchiveEntry>, String> {
+    ensure_dir_no_symlink_escape(output_dir)?;
+    let mut payloads: BTreeMap<PathBuf, (ArchiveEntry, Vec<u8>)> = BTreeMap::new();
+    for (name, bytes) in payload {
+        let dest = join_logical_under(output_dir, &name)?;
         if fs::symlink_metadata(&dest).is_ok() {
             return Err(format!(
                 "{}: 导出目标已存在，拒绝覆盖已有文件或链接",
                 dest.display()
             ));
         }
-        let bytes = read_original_on(&conn, pack_path, &entry.name)?;
+        let entry = ArchiveEntry {
+            name,
+            size: bytes.len(),
+        };
         payloads.insert(dest, (entry, bytes));
     }
 
@@ -1247,6 +1275,238 @@ pub fn set_block_faces(
         let _ = fs::remove_file(pack_path);
     }
     outcome
+}
+
+/// 一个已打开并固定读取快照的 v2 资源包。
+pub struct PackMember {
+    pub root: PathBuf,
+    pub conn: Connection,
+    pub entries: Vec<ArchiveEntry>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SkippedPack {
+    pub root: PathBuf,
+    pub reason: String,
+}
+
+/// Only a failure attributable to one source can be recovered by removing a pack.
+#[derive(Debug)]
+pub(crate) struct PackError {
+    pub member: Option<usize>,
+    pub reason: String,
+}
+
+impl PackError {
+    pub fn at(member: usize, reason: String) -> Self {
+        Self {
+            member: Some(member),
+            reason,
+        }
+    }
+
+    pub fn context(mut self, label: &str) -> Self {
+        self.reason = format!("{label}: {}", self.reason);
+        self
+    }
+}
+
+impl From<String> for PackError {
+    fn from(reason: String) -> Self {
+        Self {
+            member: None,
+            reason,
+        }
+    }
+}
+
+/// 按叠加顺序（后者优先）合并的一组 v2 资源包。
+///
+/// 每个连接在读取目录前开启只读事务，直到组合被丢弃；目录索引、模型和贴图因此读自同一批快照，
+/// 制作工具在此期间提交的新版本不会只被一半的读取看到。同一路径只保留优先级最高的完整原件，
+/// 被覆盖的原件不读取 BLOB。
+pub struct PackSet {
+    members: Vec<PackMember>,
+    files: HashMap<String, usize>,
+}
+
+fn open_member(root: &Path) -> Result<PackMember, String> {
+    let conn = open_readonly(root)?;
+    let entries = list_entries_on(&conn, root)?;
+    Ok(PackMember {
+        root: root.to_path_buf(),
+        conn,
+        entries,
+    })
+}
+
+impl PackSet {
+    /// `strict` 时任一包无法打开即失败；否则隔离该包并记录原因。
+    pub fn open(roots: &[PathBuf], strict: bool) -> Result<(Self, Vec<SkippedPack>), String> {
+        let mut members = Vec::new();
+        let mut skipped = Vec::new();
+        for root in roots {
+            match open_member(root) {
+                Ok(member) => members.push(member),
+                Err(reason) if !strict => {
+                    log::warn!("跳过资源包 {}: {reason}", root.display());
+                    skipped.push(SkippedPack {
+                        root: root.clone(),
+                        reason,
+                    });
+                }
+                Err(reason) => return Err(reason),
+            }
+        }
+        let mut set = Self {
+            members,
+            files: HashMap::new(),
+        };
+        set.reindex();
+        Ok((set, skipped))
+    }
+
+    fn reindex(&mut self) {
+        self.files.clear();
+        for (i, member) in self.members.iter().enumerate() {
+            for entry in &member.entries {
+                self.files.insert(entry.name.clone(), i);
+            }
+        }
+    }
+
+    pub fn members(&self) -> &[PackMember] {
+        &self.members
+    }
+
+    /// 提供该逻辑路径最终生效原件的成员序号。
+    pub fn source(&self, logical: &str) -> Option<usize> {
+        self.files.get(logical).copied()
+    }
+
+    pub fn contains(&self, logical: &str) -> bool {
+        self.files.contains_key(logical)
+    }
+
+    /// 标注最终来源，便于报告「这张图最终来自哪个包」。
+    pub fn label(&self, logical: &str) -> String {
+        match self.source(logical) {
+            Some(i) => format!("{} -> {logical}", self.members[i].root.display()),
+            None => logical.to_owned(),
+        }
+    }
+
+    pub fn read(&self, logical: &str) -> Result<Vec<u8>, String> {
+        let i = self
+            .source(logical)
+            .ok_or_else(|| format!("资源包组合中不存在 `{logical}`"))?;
+        let member = &self.members[i];
+        read_original_on(&member.conn, &member.root, logical)
+    }
+
+    /// 最终生效的方块模型：(方块名, 逻辑路径, 成员序号)，按路径排序。
+    pub fn block_models(&self) -> Vec<(String, String, usize)> {
+        let mut models: Vec<_> = self
+            .files
+            .iter()
+            .filter_map(|(logical, &member)| {
+                let block = logical
+                    .strip_prefix("models/blocks/")?
+                    .strip_suffix(".glb")?;
+                Some((block.to_owned(), logical.clone(), member))
+            })
+            .collect();
+        models.sort_by(|a, b| a.1.cmp(&b.1));
+        models
+    }
+
+    pub(super) fn remove(&mut self, index: usize) -> PackMember {
+        let member = self.members.remove(index);
+        self.reindex();
+        member
+    }
+
+    pub(super) fn models(&self) -> Result<block::ModelCatalog, PackError> {
+        let mut overrides = Vec::new();
+        for (name, logical, member) in self.block_models() {
+            let bytes = self
+                .checked_model(&name, &logical)
+                .map_err(|reason| PackError::at(member, reason))?;
+            overrides.push((name, bytes));
+        }
+        let refs: Vec<_> = overrides
+            .iter()
+            .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+            .collect();
+        block::ModelCatalog::prepare(&refs)
+            .map_err(|e| format!("资源包组合中的模型无法同时安装: {e}").into())
+    }
+
+    fn checked_model(&self, block_name: &str, logical: &str) -> Result<Vec<u8>, String> {
+        let label = self.label(logical);
+        let bytes = self.read(logical)?;
+        block::validate_glb_for_block(block_name, &bytes).map_err(|e| format!("{label}: {e}"))?;
+        let images = block::inspect_glb_images(&bytes).map_err(|e| format!("{label}: {e}"))?;
+        for (index, image) in images.into_iter().enumerate() {
+            match image {
+                block::GlbImage::Uri(uri) => {
+                    let dep =
+                        resolve_relative_uri(logical, &uri).map_err(|e| format!("{label}: {e}"))?;
+                    if !self.contains(&dep) {
+                        return Err(format!(
+                            "{label}: 引用的图片 `{uri}`（{dep}）在资源包组合中不存在"
+                        ));
+                    }
+                }
+                block::GlbImage::EmbeddedPng(png) => {
+                    validate_png_bytes(&format!("{label}#image{index}"), &png)?;
+                }
+            }
+        }
+        Ok(bytes)
+    }
+}
+
+/// 所有方块模型位于 `models/blocks/`，其相对图片 URI 均以该目录为基准。
+pub fn resolve_block_model_uri(uri: &str) -> Result<String, String> {
+    resolve_relative_uri("models/blocks/model.glb", uri)
+}
+
+/// 从指定的资源包组合导出一个模型及其相对 URI 依赖，保持同一相对目录。
+/// 内嵌图片随 GLB 原件保留；不改写 GLB 内部引用；任一依赖缺失则不写出任何文件。
+pub fn export_model_with_deps(
+    roots: &[PathBuf],
+    model: &str,
+    output_dir: &Path,
+) -> Result<Vec<ArchiveEntry>, String> {
+    let (_, kind) = parse_logical_path(model)?;
+    if !matches!(kind, AssetKind::BlockModel { .. }) {
+        return Err(format!(
+            "`{model}` 不是方块模型，需要 models/blocks/<方块>.glb"
+        ));
+    }
+    let (set, _) = PackSet::open(roots, true)?;
+    // Validate the effective combination before creating any output, without reopening the files.
+    super::compile_snapshot(&set, &[]).map_err(|error| error.reason)?;
+    let bytes = set.read(model)?;
+    let images =
+        block::inspect_glb_images(&bytes).map_err(|e| format!("{}: {e}", set.label(model)))?;
+    let mut payload = vec![(model.to_owned(), bytes)];
+    for image in images {
+        let block::GlbImage::Uri(uri) = image else {
+            continue;
+        };
+        let dep = resolve_relative_uri(model, &uri)?;
+        if payload.iter().any(|(p, _)| *p == dep) {
+            continue;
+        }
+        let bytes = set
+            .read(&dep)
+            .map_err(|e| format!("{model} 引用的 `{uri}` 无法导出: {e}"))?;
+        validate_png_bytes(&set.label(&dep), &bytes)?;
+        payload.push((dep, bytes));
+    }
+    write_payload(output_dir, payload)
 }
 
 #[cfg(test)]

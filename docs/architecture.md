@@ -77,8 +77,8 @@
 | 资产 | 协议 | 状态 |
 | --- | --- | --- |
 | 模型、节点原点、交互框、点光源，以及后续的骨骼与动画 | Khronos glTF 2.0 二进制 `.glb` 与 `KHR_lights_punctual`，见 [glTF 模型库](game/block-architecture.md#gltf-模型库) | 已替换 MCMD，内置于 `mc-content` |
-| PBR 贴图 | 标准 PNG，按 glTF 金属度-粗糙度工作流解释；高度和独立 F0 标为项目约定 | 仍使用[现行 v1 九通道布局](game/materials.md)，阶段二替换 |
-| 方块名单、六面绑定、模型与贴图原件 | SQLite 资源包，首选 [SQLAR 未压缩普通文件子集](game/asset-protocol.md#容器约定) | v2 设计已立项，尚未接入游戏 |
+| PBR 贴图 | 标准 PNG，按 glTF 金属度-粗糙度工作流解释；高度和独立 F0 标为项目约定 | v2 支持具名套装、相对 URI 和内嵌图；无 v2 包时沿用 [v1](game/materials.md) |
+| 方块名单、六面绑定、模型与贴图原件 | SQLite 资源包，[SQLAR 未压缩普通文件子集](game/asset-protocol.md#容器约定) | 启动时从同一批快照编译模型和材质，全部成功后才安装；名单写入和发行待切换 |
 
 玩法语义（占格、支撑、第二放置姿态、光学介质）由 Rust 注册表定义。宿主负责包的读取、组合和图片解码，`mc-content` 使用 `gltf` 解析传入的模型字节；底层库不依赖数据库或 GPU。普通美术覆盖不能改变已有方块的交互。阶段安排见[当前进度](game/progress.md)。
 

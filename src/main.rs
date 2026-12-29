@@ -47,8 +47,8 @@ fn main() {
     let runtime = runtime_log::init(request.runtime_log());
 
     // 世界文件、列表和 Rerun 导出都不需要窗口：执行完直接退出。
-    let launch = match cli::start(request) {
-        Ok(Some(launch)) => launch,
+    let (launch, materials) = match cli::start(request) {
+        Ok(Some(prepared)) => prepared,
         Ok(None) => return,
         Err(err) => {
             log::error!(target: "runtime", "launch_failed {err}");
@@ -64,6 +64,6 @@ fn main() {
     // run_app 会阻塞到 event_loop.exit() 被调用（点关窗按钮时）。
     // 注意它返回的 Result：事件循环走到非正常退出时才会有 Err。
     event_loop
-        .run_app(&mut app::App::new(launch))
+        .run_app(&mut app::App::with_materials(launch, materials))
         .expect("事件循环异常退出");
 }

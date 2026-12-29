@@ -59,13 +59,16 @@ impl FrameStability {
     }
 }
 
-pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
+pub fn render(
+    launch: Launch,
+    capture: Capture,
+    materials: crate::texture::MaterialLibrary,
+) -> Result<(), String> {
     let settings = config::load_settings(config::SETTINGS_FILE.as_ref());
     let kind = launch.map;
     let seed = launch.seed.unwrap_or(WORLD_SEED);
 
     let mut gpu = GpuContext::headless(capture.size.0, capture.size.1);
-    let materials = load_materials()?;
     let mut renderer = Renderer::new(
         &gpu,
         materials,
@@ -389,16 +392,6 @@ pub fn render(launch: Launch, capture: Capture) -> Result<(), String> {
         ));
     }
     Ok(())
-}
-
-fn load_materials() -> Result<crate::texture::MaterialLibrary, String> {
-    let blocks: Vec<&'static str> = crate::world::block::names().collect();
-    crate::texture::MaterialLibrary::load(
-        &blocks,
-        &crate::assets::root(),
-        config::resource_pack().as_deref(),
-    )
-    .map_err(|err| format!("加载 SQLite 材质库失败: {err}"))
 }
 
 fn chunk_at(camera: &Camera) -> ChunkPos {

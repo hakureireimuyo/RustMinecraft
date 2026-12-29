@@ -6,6 +6,8 @@ pub mod roster;
 pub(crate) mod schema;
 mod source;
 pub mod v2;
+pub(crate) use source::discover_packs;
+pub(crate) use v2::has_v2_pack;
 
 use bytemuck::{Pod, Zeroable};
 use image::RgbaImage;
