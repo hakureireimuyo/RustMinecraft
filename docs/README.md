@@ -12,6 +12,7 @@
 | 截图、看日志、分析性能 | [调试](guide/debugging.md) |
 | 做模型和贴图、打发行包 | [资产制作](guide/assets.md) |
 | 开始参与开发 | [项目架构](architecture.md) → [工程规范](dev/conventions.md) → 相关设计页 |
+| 不知道从哪里验证世界模拟 | [从一台熔炉开始](dev/simulation-validation.md)：第一组对照、停止条件和架构反例 |
 | 找到某样东西的代码 | [代码地图](architecture.md#代码地图)，或下表各设计页的「代码入口」 |
 | 了解当前在做什么 | [当前进度](status/progress.md) · [远期方向](status/roadmap.md) |
 
