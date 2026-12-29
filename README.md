@@ -10,7 +10,7 @@
 - **玩法**：创造背包、方块放置规则、多格对象（门、长凳）、熔炉和有限背包、游戏内指令。
 - **画面**：经典与增强两种光照。增强模式包括昼夜与天气、远景云、级联阴影、PBR、视差和点光源。
 - **资产**：标准 glTF 模型和 PNG 贴图，打包在 SQLite 资源包中，可以用独立的 Blender 插件发布。
-- **开发工具**：无窗口截图、运行日志、性能曲线、Rerun 地形导出、自然场观测台（mc-factory）、独立画面试验台（space-lab）。
+- **开发工具**：无窗口截图、运行日志、性能曲线、Rerun 地形导出、[组装工厂](docs/tools/factory.md)（自然场观测与连续碰撞对照）、独立画面试验台（space-lab）。
 
 项目处于活跃开发阶段，存档格式不向后兼容。当前进度见 [status/progress.md](docs/status/progress.md)。
 
@@ -37,7 +37,7 @@ cargo test --locked                 # 运行测试
 | `crates/mc-content` | 方块、物品、模型等只读内容 |
 | `crates/mc-simulation` | 玩法规则：放置、拆除、熔炉（纯计算） |
 | `shaders/` | WGSL 着色器 |
-| `factory/` | mc-factory，自然场高倍观测台 |
+| `factory/` | mc-factory，在局部场景中试调和验证模块，不启动游戏 |
 | `labs/space-lab` | 独立画面算法试验台 |
 | `tools/` | 文档检查、场景生成、发行打包脚本 |
 | `assets/` | 固定场景、字体、资源包目录 |

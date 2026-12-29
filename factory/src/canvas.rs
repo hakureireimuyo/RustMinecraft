@@ -4,13 +4,13 @@
 
 use crate::workstation::{ColorScale, Workbench};
 
-const BG: [u8; 4] = [16, 20, 26, 255];
-const PANEL_BG: [u8; 4] = [22, 27, 35, 255];
-const BORDER: [u8; 4] = [56, 68, 84, 255];
-const TEXT_MAIN: [u8; 4] = [226, 234, 242, 255];
-const TEXT_DIM: [u8; 4] = [148, 164, 182, 255];
-const TEXT_ACCENT: [u8; 4] = [104, 214, 255, 255];
-const TEXT_OK: [u8; 4] = [102, 232, 148, 255];
+pub(crate) const BG: [u8; 4] = [16, 20, 26, 255];
+pub(crate) const PANEL_BG: [u8; 4] = [22, 27, 35, 255];
+pub(crate) const BORDER: [u8; 4] = [56, 68, 84, 255];
+pub(crate) const TEXT_MAIN: [u8; 4] = [226, 234, 242, 255];
+pub(crate) const TEXT_DIM: [u8; 4] = [148, 164, 182, 255];
+pub(crate) const TEXT_ACCENT: [u8; 4] = [104, 214, 255, 255];
+pub(crate) const TEXT_OK: [u8; 4] = [102, 232, 148, 255];
 const PROFILE_LINE: [u8; 4] = [110, 224, 255, 255];
 
 pub fn render_dashboard(bench: &Workbench, width: u32, height: u32) -> Vec<u8> {
@@ -349,7 +349,7 @@ fn blend_crosshair(buf: &mut [u8], w: usize, h: usize, x: usize, y: usize) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn fill_rect(
+pub(crate) fn fill_rect(
     buf: &mut [u8],
     w: usize,
     h: usize,
@@ -367,7 +367,7 @@ fn fill_rect(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn stroke_rect(
+pub(crate) fn stroke_rect(
     buf: &mut [u8],
     w: usize,
     h: usize,
@@ -387,7 +387,7 @@ fn stroke_rect(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_line(
+pub(crate) fn draw_line(
     buf: &mut [u8],
     w: usize,
     h: usize,
@@ -437,7 +437,7 @@ fn ascii_clean(s: &str) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_text(
+pub(crate) fn draw_text(
     buf: &mut [u8],
     w: usize,
     h: usize,

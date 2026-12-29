@@ -2,7 +2,7 @@
 name = "mc-factory"
 version = "0.1.0"
 edition = "2024"
-description = "Unified multi-workstation precision factory and continuous product assembly line"
+description = "Standalone workstations for observing natural fields and testing continuous collision queries"
 publish = false
 
 [lib]
@@ -13,12 +13,14 @@ name = "mc-factory"
 path = "src/main.rs"
 
 [dependencies]
+mc-content = { path = "../crates/mc-content" }
 mc-nature = { path = "../crates/mc-nature" }
 mc-terrain = { path = "../crates/mc-terrain" }
 bytemuck = { workspace = true }
 env_logger = { workspace = true }
 image = { workspace = true }
 log = { workspace = true }
+parry3d = "0.31.1"
 pollster = { workspace = true }
 wgpu = { workspace = true }
 winit = { workspace = true }

@@ -1,9 +1,10 @@
-//! 交互式统一母机窗口：支持多工位热切换、限定空间平移缩放、动态时间推演、实时调参、`Δ` 差值对照与 `F5` 定型落盘。
+//! Shared window and RGBA presenter. Each workstation owns its input and clock.
+
+mod fields;
 
 use std::sync::Arc;
 use std::time::Instant;
 
-use mc_nature::{AirMode, DAY_CYCLE_SECONDS};
 use pollster::block_on;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -12,8 +13,24 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::window::{Window, WindowId};
 
-use crate::canvas::{render_dashboard, screen_to_map_norm};
-use crate::workstation::Workbench;
+pub(crate) enum Input {
+    Key(KeyCode, bool),
+    Cursor {
+        width: u32,
+        height: u32,
+        x: f32,
+        y: f32,
+    },
+    Scroll(f32),
+}
+
+pub(crate) trait Panel {
+    const TITLE: &'static str;
+    fn draw(&self, width: u32, height: u32) -> Vec<u8>;
+    fn input(&mut self, event: Input) -> Result<bool, String>;
+    /// True requests a redraw and another tick; paused panels sleep until input.
+    fn tick(&mut self, dt: f32) -> bool;
+}
 
 const BLIT_SHADER: &str = r#"
 struct VsOut {
@@ -40,11 +57,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
-pub fn run_window(bench: Workbench, width: u32, height: u32) -> Result<(), String> {
+pub(crate) fn run_window(panel: impl Panel, width: u32, height: u32) -> Result<(), String> {
     let event_loop = EventLoop::new().map_err(|e| format!("创建窗口事件循环失败: {e}"))?;
-    event_loop.set_control_flow(ControlFlow::Poll);
     let mut app = FactoryApp {
-        bench,
+        panel,
         init_size: (width, height),
         modifiers: ModifiersState::default(),
         dirty: true,
@@ -76,9 +92,14 @@ struct GpuPresenter {
 }
 
 impl GpuPresenter {
-    fn new(event_loop: &ActiveEventLoop, width: u32, height: u32) -> Result<Self, String> {
+    fn new(
+        event_loop: &ActiveEventLoop,
+        title: &str,
+        width: u32,
+        height: u32,
+    ) -> Result<Self, String> {
         let attrs = Window::default_attributes()
-            .with_title("mc-factory | Tab Station | [/] Channel | Arrows Tune | D Diff | Space Play | R Reset")
+            .with_title(title)
             .with_inner_size(LogicalSize::new(f64::from(width), f64::from(height)));
         let window = Arc::new(
             event_loop
@@ -316,8 +337,8 @@ impl GpuPresenter {
     }
 }
 
-struct FactoryApp {
-    bench: Workbench,
+struct FactoryApp<P> {
+    panel: P,
     init_size: (u32, u32),
     modifiers: ModifiersState,
     dirty: bool,
@@ -326,133 +347,22 @@ struct FactoryApp {
     failure: Option<String>,
 }
 
-impl FactoryApp {
-    fn handle_key(&mut self, code: KeyCode, event_loop: &ActiveEventLoop) {
-        let fine = if self.modifiers.shift_key() { 0.2 } else { 1.0 };
-        let pan = self.bench.domain.half_extent * 0.20;
-        match code {
-            KeyCode::Escape => event_loop.exit(),
-            KeyCode::Tab => {
-                let next = self.bench.station.next();
-                self.bench.set_station(next);
-                self.dirty = true;
+impl<P: Panel> FactoryApp<P> {
+    fn handle(&mut self, input: Input, event_loop: &ActiveEventLoop) {
+        match self.panel.input(input) {
+            Ok(changed) => self.dirty |= changed,
+            Err(err) => {
+                self.failure = Some(err);
+                event_loop.exit();
             }
-            KeyCode::BracketLeft => {
-                let len = self.bench.channels().len();
-                self.bench.channel_index = (self.bench.channel_index + len - 1) % len;
-                self.dirty = true;
-            }
-            KeyCode::BracketRight => {
-                let len = self.bench.channels().len();
-                self.bench.channel_index = (self.bench.channel_index + 1) % len;
-                self.dirty = true;
-            }
-            KeyCode::KeyW => {
-                self.bench.domain.center_z -= pan;
-                self.dirty = true;
-            }
-            KeyCode::KeyS => {
-                self.bench.domain.center_z += pan;
-                self.dirty = true;
-            }
-            KeyCode::KeyA => {
-                self.bench.domain.center_x -= pan;
-                self.dirty = true;
-            }
-            KeyCode::KeyD if self.modifiers.shift_key() => {
-                self.bench.domain.center_x += pan;
-                self.dirty = true;
-            }
-            KeyCode::KeyD => {
-                self.bench.diff_mode = !self.bench.diff_mode;
-                self.bench.status_line = if self.bench.diff_mode {
-                    "DELTA MODE ON: SHOWING ACTIVE - BASELINE".into()
-                } else {
-                    "DELTA MODE OFF: SHOWING ABSOLUTE FIELD".into()
-                };
-                self.dirty = true;
-            }
-            KeyCode::KeyL => {
-                self.bench.domain.center_x += pan;
-                self.dirty = true;
-            }
-            KeyCode::Minus => {
-                self.bench.domain.half_extent = (self.bench.domain.half_extent * 1.4).min(65_536.0);
-                self.dirty = true;
-            }
-            KeyCode::Equal => {
-                self.bench.domain.half_extent = (self.bench.domain.half_extent / 1.4).max(512.0);
-                self.dirty = true;
-            }
-            KeyCode::ArrowUp => {
-                let len = self.bench.station_knobs().len().max(1);
-                self.bench.knob_index = (self.bench.knob_index + len - 1) % len;
-                self.dirty = true;
-            }
-            KeyCode::ArrowDown => {
-                let len = self.bench.station_knobs().len().max(1);
-                self.bench.knob_index = (self.bench.knob_index + 1) % len;
-                self.dirty = true;
-            }
-            KeyCode::ArrowLeft | KeyCode::ArrowRight => {
-                let dir = if code == KeyCode::ArrowRight {
-                    1.0
-                } else {
-                    -1.0
-                };
-                let knobs = self.bench.station_knobs();
-                if !knobs.is_empty() {
-                    let knob = knobs[self.bench.knob_index % knobs.len()];
-                    let cur = (knob.get)(&self.bench);
-                    (knob.set)(&mut self.bench, cur + dir * knob.step * fine);
-                    self.dirty = true;
-                }
-            }
-            KeyCode::Space => {
-                self.bench.playing = !self.bench.playing;
-                self.last_tick = Instant::now();
-                self.dirty = true;
-            }
-            KeyCode::Comma => {
-                let delta = if self.modifiers.shift_key() {
-                    DAY_CYCLE_SECONDS
-                } else {
-                    3600.0
-                };
-                self.bench.elapsed_seconds = (self.bench.elapsed_seconds - delta).max(0.0);
-                self.dirty = true;
-            }
-            KeyCode::Period => {
-                let delta = if self.modifiers.shift_key() {
-                    DAY_CYCLE_SECONDS
-                } else {
-                    3600.0
-                };
-                self.bench.elapsed_seconds += delta;
-                self.dirty = true;
-            }
-            KeyCode::KeyM => {
-                let all = AirMode::ALL;
-                let pos = all
-                    .iter()
-                    .position(|&m| m == self.bench.air_mode)
-                    .unwrap_or(0);
-                self.bench.air_mode = all[(pos + 1) % all.len()];
-                self.dirty = true;
-            }
-            KeyCode::KeyR => {
-                self.bench.reset_active();
-                self.dirty = true;
-            }
-            _ => {}
         }
     }
 }
 
-impl ApplicationHandler for FactoryApp {
+impl<P: Panel> ApplicationHandler for FactoryApp<P> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.gpu.is_none() {
-            match GpuPresenter::new(event_loop, self.init_size.0, self.init_size.1) {
+            match GpuPresenter::new(event_loop, P::TITLE, self.init_size.0, self.init_size.1) {
                 Ok(gpu) => {
                     self.gpu = Some(gpu);
                     self.dirty = true;
@@ -476,16 +386,16 @@ impl ApplicationHandler for FactoryApp {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                if let Some(gpu) = &self.gpu
-                    && let Some(norm) = screen_to_map_norm(
-                        gpu.config.width,
-                        gpu.config.height,
-                        position.x as f32,
-                        position.y as f32,
-                    )
-                {
-                    self.bench.cursor_norm = norm;
-                    self.dirty = true;
+                if let Some(gpu) = &self.gpu {
+                    self.handle(
+                        Input::Cursor {
+                            width: gpu.config.width,
+                            height: gpu.config.height,
+                            x: position.x as f32,
+                            y: position.y as f32,
+                        },
+                        event_loop,
+                    );
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -494,20 +404,21 @@ impl ApplicationHandler for FactoryApp {
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
                 };
                 if scroll.abs() > 0.01 {
-                    let factor = if scroll > 0.0 { 1.0 / 1.25 } else { 1.25 };
-                    self.bench.domain.half_extent =
-                        (self.bench.domain.half_extent * factor).clamp(512.0, 65_536.0);
-                    self.dirty = true;
+                    self.handle(Input::Scroll(scroll), event_loop);
                 }
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 if let PhysicalKey::Code(code) = event.physical_key {
-                    self.handle_key(code, event_loop);
+                    if code == KeyCode::Escape {
+                        event_loop.exit();
+                    } else {
+                        self.handle(Input::Key(code, self.modifiers.shift_key()), event_loop);
+                    }
                 }
             }
             WindowEvent::RedrawRequested => {
                 if let Some(gpu) = &mut self.gpu {
-                    let pixels = render_dashboard(&self.bench, gpu.config.width, gpu.config.height);
+                    let pixels = self.panel.draw(gpu.config.width, gpu.config.height);
                     gpu.upload_and_present(&pixels);
                 }
             }
@@ -515,13 +426,20 @@ impl ApplicationHandler for FactoryApp {
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
-        let dt = now.duration_since(self.last_tick).as_secs_f32();
+        // Time spent waiting for input is not part of playback.
+        let dt = if event_loop.control_flow() == ControlFlow::Wait {
+            0.0
+        } else {
+            now.duration_since(self.last_tick).as_secs_f32()
+        };
         self.last_tick = now;
-        if self.bench.playing {
-            self.bench.elapsed_seconds += dt * self.bench.time_speed;
+        if self.panel.tick(dt) {
             self.dirty = true;
+            event_loop.set_control_flow(ControlFlow::Poll);
+        } else {
+            event_loop.set_control_flow(ControlFlow::Wait);
         }
         if self.dirty
             && let Some(gpu) = &self.gpu

@@ -48,6 +48,7 @@
 | 资产 | [W3C PNG](https://www.w3.org/TR/png-3/) | 贴图原件采用标准 PNG，见[资产与资源包](../design/assets.md) |
 | 资产 | [SQLite Archive Files](https://www.sqlite.org/sqlar.html) · [SQLite CLI](https://sqlite.org/cli.html) · [SQLite Backup API](https://www.sqlite.org/backup.html) | 资源包文件索引使用 SQLAR 未压缩子集，可用命令行提取；发行沿用源库快照 |
 | 资产 | [glTF-Blender-IO](https://github.com/KhronosGroup/glTF-Blender-IO) · [sqlite3.Connection.serialize](https://docs.python.org/3/library/sqlite3.html#sqlite3.Connection.serialize) · [SQLite 序列化接口](https://www.sqlite.org/c3ref/serialize.html) | Blender 发布插件复用导出器扩展；发布前从写连接生成候选包 |
+| 碰撞 | [Parry · cast_shapes](https://docs.rs/parry3d/latest/parry3d/query/details/fn.cast_shapes.html) · [ShapeCastOptions](https://docs.rs/parry3d/latest/parry3d/query/struct.ShapeCastOptions.html) · [PBRT 4e · Ray–Bounds Intersections](https://pbr-book.org/4ed/Shapes/Basic_Shape_Interface) | [工厂单次扫掠](../design/factory.md#碰撞工位的第二把尺)：Parry 取首次接触；独立参照把障碍向外扩张移动箱半边长，再按三轴区间求交。仅直线平移，不移植渲染用的远端放宽 |
 | 网格 | [0 FPS · Meshing in a Minecraft Game](https://0fps.net/2012/06/30/meshing-in-a-minecraft-game/) | 外露面与贪心合并对比，网格真值测试 |
 | 网格 | [Binary Greedy Meshing v2](https://github.com/cgerikj/binary-greedy-meshing) | 占用掩码与批量面剔除。示例的 64 边长包含邻域，照搬会改变有效内部尺寸，AO 需独立验证 |
 | 植被 | [GPU Gems · Waving Grass](https://developer.nvidia.com/gpugems/gpugems/part-i-natural-effects/chapter-7-rendering-countless-blades-waving-grass) | 花丛面片、方向变化和风摆；密度与位置由本项目生成器提供 |

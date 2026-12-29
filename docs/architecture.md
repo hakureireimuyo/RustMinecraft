@@ -15,7 +15,7 @@
 | `mc-terrain` | `crates/mc-terrain` | 确定性地形生成 | `mc-content`、`mc-nature` |
 | `mc-content` | `crates/mc-content` | 方块、物品、模型等只读内容 | 纯计算库 |
 | `mc-simulation` | `crates/mc-simulation` | 玩法规则（放置、拆除、熔炉） | `mc-content` |
-| `mc-factory` | `factory/` | 观测自然场的工具，直接调用真实的 nature/terrain 代码 | 底层库 |
+| `mc-factory` | `factory/` | [组装工厂](design/factory.md)：观测自然场、对照连续碰撞查询 | 底层库、工位使用的通用库 |
 | `space-lab` | `labs/space-lab` | 独立的画面试验，不依赖任何业务库 | 通用库 |
 
 依赖只能朝底层方向。底层库不碰窗口、GPU、SQLite、图像解码和日志，游戏不依赖 factory 和 lab。这些规则由 [boundaries.rs](../labs/space-lab/tests/boundaries.rs) 检查。
@@ -75,6 +75,7 @@ flowchart LR
 | 资源包、贴图编译 | [assets.rs](../src/assets.rs)、[texture/](../src/texture/) |
 | 界面（标题、菜单、HUD、背包） | [ui/](../src/ui/)、[render/hud.rs](../src/render/hud.rs) |
 | 无窗口截图 / 性能指标 / 运行日志 | [capture.rs](../src/capture.rs) / [metrics.rs](../src/metrics.rs) / [runtime_log.rs](../src/runtime_log.rs) |
+| 独立工位 / 碰撞对照（非游戏） | [工厂代码入口](design/factory.md#代码入口) |
 
 ## 跨模块约定
 
@@ -91,7 +92,7 @@ flowchart LR
 
 ## 自研与第三方库
 
-与体素尺度和体素光学紧密相关的部分自己实现：地形、分页共享缓冲、压缩顶点、Hi-Z、远景 LOD、体素光照和玻璃透射。通用能力用成熟的单点库：`glam`（数学）、`glyphon`（文字）、`gltf` / `image`（资产解析）。后续按需接入 `hecs`（实体）、`parry3d`（碰撞）、`kira`（音频）。不整体迁移到通用引擎。
+与体素尺度和体素光学紧密相关的部分自己实现：地形、分页共享缓冲、压缩顶点、Hi-Z、远景 LOD、体素光照和玻璃透射。通用能力用成熟的单点库：`glam`（数学）、`glyphon`（文字）、`gltf` / `image`（资产解析）。`parry3d` 只在工厂中验证碰撞查询，游戏尚未接入。后续按需接入 `hecs`（实体）、`kira`（音频）。不整体迁移到通用引擎。
 
 ## 从症状找第一个偏差
 

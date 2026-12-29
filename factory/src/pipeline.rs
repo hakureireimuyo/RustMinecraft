@@ -1,25 +1,35 @@
-//! 观测与试调工位命令行：`stations`、`view`、`inspect` 与 `capture`。
-//!
-//! 只负责把不可见的静态自然场、限定空间动态环境场与下游地形耦合响应摊开观测和局部试调，
-//! 不增加额外的二进制零件落盘或自动质检产线。
+//! Route commands before parsing domain-specific options. Only the output surface is shared.
 
 use std::path::PathBuf;
 
 use mc_nature::DAY_CYCLE_SECONDS;
 
-use crate::canvas::render_dashboard;
+use crate::collision;
+use crate::view::Panel;
 use crate::workstation::{AnyChannel, KNOBS, StationId, Workbench};
 
 pub const HELP: &str = "\
-mc-factory: 自然基底、限定空间动态环境与地形耦合高倍观测台
+mc-factory: 自然场观测与连续碰撞研究工位
 
 用法:
   mc-factory stations
-  mc-factory view [<foundation|dynamic|terrain>] [选项]
-  mc-factory inspect [<foundation|dynamic|terrain>] [选项]
-  mc-factory capture [<foundation|dynamic|terrain>] [选项]
+  mc-factory <view|inspect|capture> [foundation|dynamic|terrain|collision] [选项]
+  mc-factory check collision             逐一核对固定场景，首次偏差即停止
+  mc-factory inspect collision --case wall --at 0.25
 
-通用选项:
+画布选项:
+  --width <px> / --height <px>  画布分辨率（默认 1120x680）
+  --output <路径>         capture 的输出 PNG 路径
+
+碰撞工位:
+  --case <名称>           固定场景（默认 wall；用 stations 列出）
+  --start <x,y,z>         箱体中心起点，单位为格
+  --delta <x,y,z>         整段非零位移，单位为格；起点和位移各分量限 ±1024
+  --side <格>             箱体边长，1/16..16
+  --at <t>                只读探针在原始轨迹上的位置，0..1（默认 0）
+  窗口: Tab 换场景，Space 播放，左右步进，H 跳到首次接触，上下改高度，R 重置，P 打印重放命令
+
+自然场工位:
   --seed <u32>            世界种子（默认 42）
   --center <x,z>          限定空间观测中心（默认 0,0）
   --extent <米>           限定空间半边长（默认 16384）
@@ -30,8 +40,6 @@ mc-factory: 自然基底、限定空间动态环境与地形耦合高倍观测�
   --day <天>              季节累计日（32 天一年，默认 0）
   --diff                  输出/渲染试调参数相对代码基线的差值场 Δ
   --set <key=value>       临时试调参数或动态干预项（可重复传入）
-  --width <px> / --height <px>  画布分辨率（默认 1120x680）
-  --output <路径>         capture 的输出 PNG 路径
 ";
 
 pub fn run(args: &[String]) -> Result<(), String> {
@@ -45,6 +53,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
             cmd_stations();
             Ok(())
         }
+        "check" if args.len() == 2 && args[1] == "collision" => collision::check(),
+        "check" => Err("固定对照不接受参数覆盖，请运行 `mc-factory check collision`".into()),
         "view" => cmd_view(&args[1..]),
         "inspect" => {
             let report = cmd_inspect(&args[1..])?;
@@ -70,9 +80,49 @@ struct StationOpts {
     day: f32,
     diff: bool,
     sets: Vec<String>,
-    width: u32,
-    height: u32,
-    output: Option<PathBuf>,
+    frame: FrameOpts,
+}
+
+pub(crate) struct FrameOpts {
+    pub width: u32,
+    pub height: u32,
+    pub output: Option<PathBuf>,
+}
+
+impl Default for FrameOpts {
+    fn default() -> Self {
+        Self {
+            width: 1120,
+            height: 680,
+            output: None,
+        }
+    }
+}
+
+impl FrameOpts {
+    pub fn set(&mut self, flag: &str, value: &str) -> Result<(), String> {
+        match flag {
+            "--width" => {
+                self.width = value
+                    .parse::<u32>()
+                    .map_err(|_| "--width 需要像素整数")?
+                    .clamp(640, 4096)
+            }
+            "--height" => {
+                self.height = value
+                    .parse::<u32>()
+                    .map_err(|_| "--height 需要像素整数")?
+                    .clamp(420, 4096)
+            }
+            "--output" => self.output = Some(PathBuf::from(value)),
+            _ => {
+                return Err(format!(
+                    "未知选项 `{flag}`；运行 `mc-factory help` 查看说明"
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 fn parse_pair(s: &str, flag: &str) -> Result<(f32, f32), String> {
@@ -105,9 +155,7 @@ fn parse_station_opts(args: &[String]) -> Result<StationOpts, String> {
         day: 0.0,
         diff: false,
         sets: Vec::new(),
-        width: 1120,
-        height: 680,
-        output: None,
+        frame: FrameOpts::default(),
     };
 
     while idx < args.len() {
@@ -155,19 +203,7 @@ fn parse_station_opts(args: &[String]) -> Result<StationOpts, String> {
             }
             "--diff" => opts.diff = true,
             "--set" => opts.sets.push(next(&mut idx)?.to_owned()),
-            "--width" => {
-                opts.width = next(&mut idx)?
-                    .parse::<u32>()
-                    .map_err(|_| "--width 需要像素整数".to_string())?
-                    .clamp(640, 4096);
-            }
-            "--height" => {
-                opts.height = next(&mut idx)?
-                    .parse::<u32>()
-                    .map_err(|_| "--height 需要像素整数".to_string())?
-                    .clamp(420, 4096);
-            }
-            "--output" => opts.output = Some(PathBuf::from(next(&mut idx)?)),
+            "--width" | "--height" | "--output" => opts.frame.set(flag, next(&mut idx)?)?,
             other => {
                 return Err(format!(
                     "未知选项 `{other}`；运行 `mc-factory help` 查看说明"
@@ -221,15 +257,32 @@ fn cmd_stations() {
             println!("  knobs    ({}): {}", knobs.len(), knobs.join(", "));
         }
     }
+    println!(
+        "\n[station: collision]\n  cases: {}\n  check: mc-factory check collision",
+        collision::case_names()
+    );
+}
+
+fn collision_args(args: &[String]) -> Option<&[String]> {
+    let (name, rest) = args.split_first()?;
+    name.eq_ignore_ascii_case("collision").then_some(rest)
 }
 
 fn cmd_view(args: &[String]) -> Result<(), String> {
+    if let Some(args) = collision_args(args) {
+        let (panel, frame) = collision::parse(args)?;
+        return crate::view::run_window(panel, frame.width, frame.height);
+    }
     let opts = parse_station_opts(args)?;
     let bench = build_workbench(&opts)?;
-    crate::view::run_window(bench, opts.width, opts.height)
+    crate::view::run_window(bench, opts.frame.width, opts.frame.height)
 }
 
 pub fn cmd_inspect(args: &[String]) -> Result<String, String> {
+    if let Some(args) = collision_args(args) {
+        let (panel, _) = collision::parse(args)?;
+        return Ok(panel.report());
+    }
     let opts = parse_station_opts(args)?;
     let bench = build_workbench(&opts)?;
     let mut out = String::new();
@@ -283,17 +336,26 @@ pub fn cmd_inspect(args: &[String]) -> Result<String, String> {
 }
 
 pub fn cmd_capture(args: &[String]) -> Result<(), String> {
+    if let Some(args) = collision_args(args) {
+        let (panel, frame) = collision::parse(args)?;
+        return capture(&panel, frame, format!("collision-{}", panel.name()));
+    }
     let opts = parse_station_opts(args)?;
     let bench = build_workbench(&opts)?;
-    let pixels = render_dashboard(&bench, opts.width, opts.height);
-    let out_path = opts.output.unwrap_or_else(|| {
-        PathBuf::from(format!(
-            "captures/factory/{}-{}{}.png",
-            bench.station.name(),
-            bench.current_channel().name(),
-            if bench.diff_mode { "-diff" } else { "" }
-        ))
-    });
+    let name = format!(
+        "{}-{}{}",
+        bench.station.name(),
+        bench.current_channel().name(),
+        if bench.diff_mode { "-diff" } else { "" }
+    );
+    capture(&bench, opts.frame, name)
+}
+
+fn capture(panel: &impl Panel, opts: FrameOpts, name: String) -> Result<(), String> {
+    let pixels = panel.draw(opts.width, opts.height);
+    let out_path = opts
+        .output
+        .unwrap_or_else(|| PathBuf::from(format!("captures/factory/{name}.png")));
     if let Some(parent) = out_path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("无法创建输出目录 {}: {e}", parent.display()))?;
@@ -303,13 +365,10 @@ pub fn cmd_capture(args: &[String]) -> Result<(), String> {
     img.save_with_format(&out_path, image::ImageFormat::Png)
         .map_err(|e| format!("写入 PNG {} 失败: {e}", out_path.display()))?;
     println!(
-        "captured {} ({}x{}, station={}, channel={}, diff={})",
+        "captured {} ({}x{}, {name})",
         out_path.display(),
         opts.width,
         opts.height,
-        bench.station.name(),
-        bench.current_channel().name(),
-        bench.diff_mode
     );
     Ok(())
 }

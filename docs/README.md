@@ -33,6 +33,7 @@
 | [资产协议](design/assets.md) | SQLite 资源包、GLB/PNG、多包覆盖与发行 |
 | [天空与云](design/sky.md) | 昼夜、天气、远景云 |
 | [光影](design/lighting.md) | 经典与增强光照、阴影、大气、后处理 |
+| [组装工厂](design/factory.md) | 怎样组织工位、分离实验和观测，用碰撞扫掠核对首次接触 |
 
 ## 远期设计（未实现）
 
@@ -44,7 +45,7 @@
 
 ## 开发工具（`tools/`）
 
-- [mc-factory 观测台](tools/factory.md)：直接查看和试调不可见的自然场。
+- [mc-factory 组装工厂](tools/factory.md)：回放连续碰撞、核对首次接触，或查看和试调自然场。
 - [space-lab 试验台](tools/space-lab.md)：脱离游戏，单独研究一种画面算法。
 
 ## 开发规范（`dev/`）
