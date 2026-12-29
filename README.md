@@ -47,6 +47,7 @@ cargo test --locked                 # 运行测试
 ## 文档
 
 - [文档导航](docs/README.md)：所有文档的入口
+- [实验室、组装工厂与游戏](docs/dev/workflow.md)：基础还在变化时，怎样独立推进局部设计并接入游戏
 - [项目架构](docs/architecture.md)：分层、代码地图、跨模块约定
 - [工程规范](docs/dev/conventions.md)与[文档维护规则](docs/dev/docs.md)：参与开发前必读
 - [AGENTS.md](AGENTS.md)：AI 助手协作规则

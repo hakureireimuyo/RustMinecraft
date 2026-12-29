@@ -1,6 +1,6 @@
 # mc-factory · 自然与环境观测台
 
-**工具** · [文档导航](../README.md) · 相关：[项目架构](../architecture.md) · [自然基底](../design/nature.md) · [地形](../design/terrain.md)
+**工具** · [文档导航](../README.md) · [组装工厂的开发原则](../dev/workflow.md#工厂组装的是模块和运行条件) · 相关：[项目架构](../architecture.md) · [自然基底](../design/nature.md) · [地形](../design/terrain.md)
 
 在游戏窗口外直接观测、查询和试调不可见的自然场。它直接调用真实的 `mc-nature` 和 `mc-terrain` 代码，不复制算法，也不产生额外的资产格式。调好参数后回到源码和游戏里联调。
 
