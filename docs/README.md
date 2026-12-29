@@ -26,7 +26,7 @@
 | 天气如何影响画面，云层怎样调试 | [游戏天空与云层](game/cloud-system.md) | 运行时天空着色路径、参数和固定机位 |
 | 已生成和未生成区块如何共用远景 | [远景 LOD 数据设计](game/lod-storage.md) | 下一版列摘要、混合来源与缓存复用 |
 | 世界身份、进度、缓存和故障恢复如何划分 | [世界存档](game/persistence.md) · [完整区块加载与保存](game/section-persistence.md) | SQLite 世界库、区块提交、活动区、背包与方块实体 |
-| 怎样用一个 SQLite 包分发标准模型和贴图 | [资产公共协议阶段二](game/asset-protocol.md) | GLB 与 PNG 原件、多包覆盖、带依赖导出与发行快照验收 |
+| 怎样制作、校验与分发标准模型和贴图 | [资产公共协议](game/asset-protocol.md) | GLB 与 PNG 原件、Blender 发布、多包覆盖、带依赖导出与发行快照验收 |
 | 当前方块如何绑定贴图 | [方块身份与材质库](game/materials.md) | v2 模型槽、六面绑定、名单同步与旧库重新发布 |
 | 怎样复核背光、大气和曝光 | [增强光影](game/enhanced-lighting.md) | 画面目标与复拍方法 |
 | 现在做到哪、如何验收、以后做什么 | [当前进度](game/progress.md) · [验收协议](game/acceptance.md) · [未来目标](game/future.md) | 现行交付状态、客观门限与远期扩展边界 |

@@ -6,6 +6,14 @@
 
 ## 2026-12-29
 
+### 记录资产协议阶段三：Blender 插件 MC PBR 6.0 与 v2 游戏包互操作验收
+
+- 独立仓库 `MinecraftPbrBlenderExpand` 提交 `05ed438`，插件版本 6.0.0，实测 Blender 5.1.2 后台 `bpy`。更新[操作手册](../README.md#用-blender-制作方块)、[制作边界](game/asset-protocol.md#blender-发布)与[验收步骤](game/acceptance.md#blender-插件发布)。制作母库仍私有；模型、PNG 和本次修改的关系在同一写事务中经游戏检查后提交。游戏代码和默认资产未改。
+- 插件 `python3 -m unittest discover -s tests -v` 16 项通过，含 SQL 写入失败回滚；`python3 scripts/package.py` 打包 33 个模块，两次 ZIP 一致。`tests/blender_integration.py` 验证四档 PNG、模型与灯、WAL 中的缺失引用、错误碰撞框及导出中断保护。打包版重开 `scripts/build_examples.py` 生成的 36 个定义和 8 个示例，回读已登记定义的几何、UV、材质、轴心、框和灯一致。实际旧工程仅含 34 个定义；副本重发 36 张 PNG，与阶段二对照包的 8 张同名图逐像素一致。旧库、母库和 `.blend` 的 SHA-256 均未改变。
+- `minecraft pack check --combine` 检查完整包、示例包与重发包；`pack export` 的 78 个原件（120,108 B）、`pack export-model` 的 5 个原件（5,372 B）均与对应 SQLAR 行逐字节相同。显式法线贴图模型补导切线后，Khronos glTF Validator 校验 36 个模型、8 个草稿、1 个显式引用模型，0 错误、0 警告。未启用插件的 Blender 通过相对 URI 载入四张 PNG。安装包、工程、重发包及显式引用样本留在本地 `dist/asset-3/`。
+- 同一 release 程序、Vulkan llvmpipe、增强光影，固定 `door-study`、种子 42、正午、960×540、`--wait 3 --no-post`。阶段二对照包 → 重发包：绑定均为 6/247，逐像素相同。对照包 → 新示例包：绑定变为 25/247，任一 RGB 通道差超过 10 的像素为 142,675。三次均隔离 0 包、14 层，近景共享池 98,160 B / 2 页，提交分别为 33、61、39 次。远景未收敛；桌面操作、物理显卡与美术效果未验收。截图和日志在本地 `captures/asset-3/`。
+- `cargo test --workspace --locked` 489 通过、42 跳过；`python3 -m unittest tools.test_package_release` 4 项通过；`python3 tools/check_docs.py`、`git diff --cached --check` 通过。前一游戏仓库提交 `f6b3d54`。
+
 ### 实现资产协议 2D：名单、启动和发行统一使用 v2 资源包
 
 - [名单](../src/texture/roster.rs)、导入与绑定共用[写事务](../src/assets/pack.rs)，补表、写入与模型状态刷新失败一起回滚。删除 v1 私有通道编解码和启动探测分支。无包也走 v2 编译，自动发现的 v1 报警隔离，显式加载或写入 v1 拒绝并提示备份和重新发布。无包测试不再读取开发机材质库。

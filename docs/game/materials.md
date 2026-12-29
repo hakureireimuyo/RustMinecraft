@@ -41,9 +41,9 @@ COMMIT;
 ## 从旧库重新发布
 
 1. 先备份 v1 游戏库、制作母库和 `.blend` 工程。库仍在使用时用 SQLite 备份接口，不能只复制主文件而漏掉 WAL。不要改版本号冒充 v2，也不要把旧库当作新包的写入目标。
-2. 从制作端重新导出 GLB 与 PNG。旧的颜色和不透明度合为非预乘的基础色图，法线 XY 补正 Z，AO、粗糙度和金属度按 RGB 排列。旧发光强度要乘**线性**基础色，再编码为 sRGB 彩色发光图。缺省可选图可以省略。见[逐项映射和中性值](asset-protocol.md#png-与九种材质属性)。
-3. 在新路径运行 `minecraft roster --output base.sqlite`、`minecraft pack import base.sqlite <原件目录>`。核对并重新建立整块绑定、逐面选择和显式清空，再做组合检查和[固定机位对照](acceptance.md#v2-名单与发行)。仅导出文件目录不能备份这些关系。
-4. 确认后再将新包用于运行或发行，保留原工程。旧插件 5.1 的 MCMD 和 v1 通道发布不适用于 v2；独立插件改造属于阶段三。游戏不提供旧库解码、自动升级或双写。
+2. 运行 `minecraft roster --output base.sqlite` 新建游戏包。使用[独立插件 6.0](../../README.md#用-blender-制作方块)打开工程副本，确认母库指向配套的 `library.sqlite` 副本，游戏包指向 `base.sqlite`。刷新名单，核对整块绑定、逐面选择和显式清空，再发布材质和已登记定义。旧工程没有的方块无需补做，游戏会使用内置模型。
+3. 使用其他制作工具时，导出标准原件后运行 `minecraft pack import base.sqlite <原件目录>`，另外建立面配对。旧颜色和不透明度合为非预乘基础色图，法线 XY 补正 Z，AO、粗糙度和金属度按 RGB 排列。旧发光强度乘**线性**基础色，再编码为 sRGB 彩色发光图。见[逐项映射和中性值](asset-protocol.md#png-与九种材质属性)。
+4. 运行 `minecraft pack check --combine base.sqlite`，做[固定机位对照](acceptance.md#blender-插件发布)，确认后再使用或发行。仅导出文件目录不能备份名单和绑定，也不能无损恢复绘制画布。旧插件 5.1 的 MCMD 和 v1 通道库不可直接使用；游戏不解码旧库、不自动升级、不双写。
 
 ## 多库叠加与发行打包
 

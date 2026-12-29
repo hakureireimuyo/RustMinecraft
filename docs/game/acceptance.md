@@ -24,10 +24,10 @@
 
 ## Blender 方块资产
 
-以下为内置 GLB、制作工具和场景检查。标准原件往返、PNG 编译、模型引用与发行另按[阶段二分步验收](asset-protocol.md#实施顺序与验收)执行。插件 5.1 的 MCMD 及 v1 材质往返只验证旧制作工具，不能代替游戏的 GLB 和 v2 包校验。
+以下为内置 GLB、制作工具和场景检查。标准原件往返、PNG 编译、模型引用与发行另按[分步验收](asset-protocol.md#实施顺序与验收)执行。插件和游戏仓库独立，游戏测试不要求安装 Blender。
 
 1. 运行 `cargo run --locked -- roster --output <临时目录>/assets/pbr/materials.sqlite`。重复同步保留已有材质和面绑定，模型名单与游戏状态一致。运行 `cargo run --locked -- models` 校验内置模型，再用 `cargo run --locked -- models crates/mc-content/models/door.glb` 校验单个文件。传入缺失或损坏的 GLB 时命令必须返回非零状态。
-2. 在独立插件仓库按其 README 运行 `scripts/build_examples.py --all-models` 和 `tests/blender_integration.py`。核对 36 个方块定义在一个场景往返后字节相同，隐藏框保持根空间坐标，未绑定补光不进入资产。整格碰撞的凹网格应保留炉膛，切石机的选取范围可高于其底座碰撞。门的四向开关与长凳的四向预览都须在声明的占格内。
+2. 按[插件发布验收](#blender-插件发布)比较重新导出的几何与材质语义；只对入库后未改动的原件要求逐字节一致。隐藏框保持根空间坐标，未绑定补光不进入资产。整格碰撞的凹网格应保留炉膛，切石机的选取范围可高于其底座碰撞。门的四向开关与长凳的四向预览都须在声明的占格内。
 3. 在独立资产目录以相同相机、种子、时间和 `--no-post` 对照默认材质与测试材质库。检查近景模型顶点、投影和逐面材质，记录绑定面、回退面、隔离包数、实际提交量与共享页占用。`models` 命令不安装外部 GLB；用 v2 资源包和 `MC_RESOURCE_PACK` 在同一构建上对照。
 4. 在命名世界同一段内放四个朝向的熔炉。用 `/inspect` 核对炉口朝向，退出重开再查。`furnace_direction_survives_a_real_save_and_reopen` 覆盖此流程。非法键 `furnace[facing=up]` 必须拒绝。
 5. 切换同一支火把的落地和四面挂墙姿态，核对与支撑面接触、头部点灯和斜向选取。程序只改变一个实例的 `body` 与 `flame`，同页其他实例保持原状。`local_lights` 的离屏测试验证动作与遮罩改变不重建地形，区块卸载应释放临时控制。
@@ -38,6 +38,25 @@ MC_LIGHTING=enhanced minecraft capture --map door-study --seed 42 \
   --camera 8.5,16.62,12.5,0,-7.5 --time noon --resolution 960x540 \
   --wait 3 --no-post --output captures/door-study.png
 ```
+
+### Blender 插件发布
+
+独立插件仓库使用 6.0，游戏仓库先执行 `cargo build --release --locked`。在插件仓库中将 `GAME` 设为可信的 `target/release/minecraft` 绝对路径，`MODELS` 设为游戏仓库的 `crates/mc-content/models/` 绝对路径。使用未占用的输出目录。以下 `python` 指提供 Blender 5.1.2 后台 `bpy`、内置 glTF 模块和 SQLite 序列化支持的解释器；用 Blender 命令行的等价写法见插件 README。
+
+```bash
+python3 -m unittest discover -s tests -v
+python3 scripts/package.py
+python tests/blender_integration.py --game "$GAME" --models "$MODELS"
+python scripts/build_examples.py --game "$GAME" --models "$MODELS" --output dist/blocks --all-models
+python scripts/build_examples.py --game "$GAME" --models "$MODELS" --output dist/examples
+"$GAME" pack check --combine dist/blocks/assets/pbr/materials.sqlite
+"$GAME" pack export dist/blocks/assets/pbr/materials.sqlite out
+```
+
+1. 用打包后的插件重开工程副本，确认母库和游戏包均指向副本内部。完整工程 36 个定义，示例工程 8 个定义、8 个 GLB 草稿，其中 6 个已登记。完整包应有 36 个 GLB 和 42 张 PNG。按节点和材质比较三角形绕序、逐角 UV、轴心、根空间框、灯附着目标与参数，允许浮点舍入及图元重排。核对 16、32、64、128 四档图片的行序、透明像素下 RGB、法线、ORM、发光与中性值。
+2. 逐个比较 `out` 文件和 `sqlar.data`。在示例副本把 `stone` 的网格分配给 `edge` 并发布当前定义，运行 `"$GAME" pack export-model out-edge models/blocks/stone.glb dist/examples/assets/pbr/materials.sqlite`。应得到 GLB 及基础色、法线、ORM、发光四张 PNG。让 Khronos glTF Validator 按相对路径读依赖，再在未启用 MC PBR 的 Blender 导入，确认贴图齐全。只有具名槽的模型不应凭名字附送图片。
+3. 把半高碰撞的草稿改为已登记的整格方块，或在 WAL 中提交缺图绑定，再尝试发布。校验应定位原因并保留上一个已提交版本。模拟 SQL 写入失败、导出器中断，核对无半批原件、临时对象或损坏的旧草稿。缺少配套母库时不能用起始色覆盖已发布套装。
+4. 用独立目录和工程副本另建包重发，核对原 `.blend`、母库、旧游戏库的哈希均未改变。固定 `door-study` 机位分别显式指定阶段二对照包、重发包和新示例包，记录绑定面、隔离数、图层与逐像素差异。软件渲染和后台脚本不代替桌面操作、真实显卡或美术验收。
 
 ### v2 模型与引用
 

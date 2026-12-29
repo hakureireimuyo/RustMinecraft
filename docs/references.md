@@ -77,9 +77,10 @@
 
 | 阶段 | 资料 | 在本项目中的用途 |
 | --- | --- | --- |
-| 资产阶段一、二 | [Khronos glTF 2.0](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html) · [glTF Validator](https://github.com/KhronosGroup/glTF-Validator) | GLB 结构、图片 URI 与内嵌数据、材质槽和因子；独立检查导出原件。节点命名和方块交互规则另由项目校验 |
-| 资产阶段二（设计） | [W3C PNG](https://www.w3.org/TR/png-3/) | [贴图原件](game/asset-protocol.md#png-与九种材质属性)采用标准 PNG；静态、位深、尺寸与贴图用途是游戏的支持范围 |
-| 资产阶段二（设计） | [SQLite Archive Files](https://www.sqlite.org/sqlar.html) · [SQLite CLI](https://sqlite.org/cli.html) · [SQLite Backup API](https://www.sqlite.org/backup.html) | [文件索引](game/asset-protocol.md#容器约定)首选 SQLAR 未压缩普通文件子集，[独立实验](game/asset-protocol.md#不依赖游戏的容器实验)用命令行提取；发行沿用源库快照。名单、覆盖和多包组合校验由项目定义 |
+| 资产阶段一至三 | [Khronos glTF 2.0](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html) · [glTF Validator](https://github.com/KhronosGroup/glTF-Validator) | GLB 结构、图片 URI 与内嵌数据、材质槽和因子；独立检查导出原件。节点命名和方块交互规则另由项目校验 |
+| 资产阶段二、三 | [W3C PNG](https://www.w3.org/TR/png-3/) | [贴图原件](game/asset-protocol.md#png-与九种材质属性)采用标准 PNG；静态、位深、尺寸与贴图用途是游戏的支持范围 |
+| 资产阶段二 | [SQLite Archive Files](https://www.sqlite.org/sqlar.html) · [SQLite CLI](https://sqlite.org/cli.html) · [SQLite Backup API](https://www.sqlite.org/backup.html) | [文件索引](game/asset-protocol.md#容器约定)使用 SQLAR 未压缩普通文件子集，[独立实验](game/asset-protocol.md#不依赖游戏的容器实验)用命令行提取；发行沿用源库快照。名单、覆盖和多包组合校验由项目定义 |
+| 资产阶段三 | [glTF-Blender-IO](https://github.com/KhronosGroup/glTF-Blender-IO) · [Python sqlite3.Connection.serialize](https://docs.python.org/3/library/sqlite3.html#sqlite3.Connection.serialize) · [SQLite 序列化接口](https://www.sqlite.org/c3ref/serialize.html) | [独立插件](game/asset-protocol.md#blender-发布)复用导出器扩展与导入访问器。发布前从写连接生成候选包，另用真实事务和 WAL 回归测试核对可见内容 |
 | S2 | [0 FPS · Meshing in a Minecraft Game](https://0fps.net/2012/06/30/meshing-in-a-minecraft-game/) | 对比外露面与贪心合并，设计网格真值测试 |
 | S2 | [Binary Greedy Meshing v2](https://github.com/cgerikj/binary-greedy-meshing) | 占用掩码、批量面剔除。示例的 64 边长包含邻域，照搬时会改变有效内部尺寸，AO 需独立验证 |
 | S3.5/S7 | [GPU Gems · Rendering Countless Blades of Waving Grass](https://developer.nvidia.com/gpugems/gpugems/part-i-natural-effects/chapter-7-rendering-countless-blades-waving-grass) | 花丛面片、方向变化和风摆。区域密度与稳定位置由本项目生成器提供 |

@@ -176,7 +176,11 @@ cargo run --release -- capture --map grass-parallax --time noon --output capture
 
 ## 用 Blender 制作方块
 
-**游戏只读取 v2 资源包。** 旧插件 `MinecraftPbrBlenderExpand` 5.1 发布的 MCMD 和 v1 裸通道库不能直接使用。先备份旧库、制作母库和 `.blend` 工程，再从制作端导出标准 GLB 和 PNG，按[迁移说明](docs/game/materials.md#从旧库重新发布)另建新包。不要把 v2 包交给旧插件写入。
+独立插件 `MinecraftPbrBlenderExpand` 6.0 可在 Blender 5.1+ 中直接发布 v2 包。插件不随游戏仓库分发，也不是游戏运行依赖。**从旧工程升级先备份 `.blend`、`library.sqlite` 和旧游戏库**，按[重新发布步骤](docs/game/materials.md#从旧库重新发布)另建新包，不要把 v2 包交给 5.1 版插件。
+
+1. 在游戏仓库运行 `cargo run --locked -- roster --output work/materials.sqlite`。在插件仓库运行 `python3 scripts/package.py`，从磁盘安装生成的 `dist/mc_pbr_manager.zip`。在插件偏好设置中将「游戏校验程序」指向可信的 `target/debug/minecraft` 绝对路径（Windows 为 `minecraft.exe`）。
+2. 3D 视图按 `N`，在「MC PBR」中把「v2 游戏包」指向新包，「内置 GLB 目录」指向 [crates/mc-content/models/](crates/mc-content/models/)，刷新名单并载入方块。保存工程和母库只保存制作稿。
+3. 「发布材质」更新本地面配对及引用的 PNG；「发布当前定义」或「发布场景定义」一起更新 GLB 与相应的 UV 贴图。每次发布都由游戏检查完整候选包，通过后才提交。运行 `MC_RESOURCE_PACK=work/materials.sqlite cargo run --locked -- play --map door-study` 查看，修改后需重启。
 
 制作门时把 `panel` 的物体原点放在铰链轴，勾选「预览开门」后生成方向实例即可对照开关。占格按游戏 XYZ 填写，门为 `(1,2,1)`，长凳为 `(2,1,1)`。每种只制作一份几何，放置时由游戏同步变换网格、框和绑定灯。
 
