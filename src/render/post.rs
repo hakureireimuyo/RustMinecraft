@@ -202,6 +202,11 @@ impl Post {
         &self.scene_view
     }
 
+    pub(super) fn byte_size(&self) -> u64 {
+        let pixels = |(w, h): (u32, u32)| u64::from(w) * u64::from(h);
+        (pixels(self.size) + 2 * pixels(self.bloom_size)) * 8
+    }
+
     pub(crate) fn rebuild(
         &mut self,
         device: &wgpu::Device,
@@ -215,8 +220,9 @@ impl Post {
             return;
         }
         let scene = create_target(device, "scene-hdr", width, height);
-        let bloom_width = (width / BLOOM_DIVISOR).max(1);
-        let bloom_height = (height / BLOOM_DIVISOR).max(1);
+        // Keep the source footprint at most 4x4 even for odd window sizes.
+        let bloom_width = width.div_ceil(BLOOM_DIVISOR);
+        let bloom_height = height.div_ceil(BLOOM_DIVISOR);
         let bloom_a = create_target(device, "bloom-a", bloom_width, bloom_height);
         let bloom_b = create_target(device, "bloom-b", bloom_width, bloom_height);
 

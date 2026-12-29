@@ -66,11 +66,20 @@ fn tangent_to_world(in: VertexOutput, xy: vec2<f32>) -> vec3<f32> {
 }
 
 // Cook-Torrance direct specular (GGX distribution, Schlick Fresnel and Smith visibility).
-fn specular_sun(n: vec3<f32>, view: vec3<f32>, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
+fn specular_sun(geometric: vec3<f32>, n: vec3<f32>, view: vec3<f32>,
+                roughness: f32, f0: vec3<f32>) -> vec3<f32> {
     let l = globals.sun.xyz;
-    let h = normalize(l + view + vec3<f32>(0, 1e-6, 0));
-    let nv = max(dot(n, view), 0.001);
-    let nl = max(dot(n, l), 0.0);
+    let facing = dot(n, view);
+    let nl = dot(n, l);
+    // 几何背光面不查阴影，不能让扰动法线从背面接到太阳。分母保护也不能把背视面翻到正面。
+    if dot(geometric, l) <= 0.0 || nl <= 0.0 || facing <= 0.0 || globals.sun_light.w <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+    let halfway = l + view;
+    let len2 = dot(halfway, halfway);
+    if len2 <= 1e-12 { return vec3<f32>(0.0); }
+    let h = halfway * inverseSqrt(len2);
+    let nv = max(facing, 0.001);
     let nh = clamp(dot(n, h), 0.0, 1.0);
     let a2 = pow(max(roughness, 0.08), 4.0);
     let d = 1.0 + nh * nh * (a2 - 1.0);
@@ -253,7 +262,7 @@ fn shade_textured_surface(in: VertexOutput, alpha_blend: bool) -> vec4<f32> {
         let roughness = (1.0 - p.r) * (1.0 - p.r);
         let f0 = mix(vec3<f32>(p.g), albedo, p.b);
         let view = normalize(globals.camera_pos_far.xyz - in.world_pos);
-        let specular = specular_sun(surface_normal, view, roughness, f0)
+        let specular = specular_sun(in.normal, surface_normal, view, roughness, f0)
             * visibility * transmission * (1.0 - smoothstep(80.0, 220.0, dist));
         let base_lit = diffuse * (1.0 - p.b) * (1.0 - f0);
         let emissive = sample_emissive_blended(uv, in.layer, dx, dy, linear_weight).rgb;
@@ -267,7 +276,9 @@ fn shade_textured_surface(in: VertexOutput, alpha_blend: bool) -> vec4<f32> {
         }
     }
 
-    return vec4<f32>(atmosphere(lit_color, in.world_pos, dist), out_alpha);
+    // 极光滑表面的掠射峰值可能超过 Rgba16Float 的有限范围，避免向泛光传入 Inf。
+    let hdr = atmosphere(lit_color, in.world_pos, dist);
+    return vec4<f32>(min(hdr, vec3<f32>(65504.0)), out_alpha);
 }
 
 @fragment

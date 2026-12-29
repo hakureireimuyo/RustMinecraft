@@ -854,8 +854,7 @@ impl Renderer {
         } else {
             0
         };
-        let bloom_bytes = (width / 4).max(1) * (height / 4).max(1) * 8 * 2;
-        let post_bytes = width * height * 8 + bloom_bytes;
+        let post_bytes = self.post.byte_size();
         let enhanced_bytes = if self.enhanced.is_some() {
             shadow_bytes
                 + transmission::Volume::BYTES

@@ -15,6 +15,9 @@ use crate::gpu::GpuContext;
 use crate::gpu::buffer::vertex_layout;
 use crate::render_mode::RenderMode;
 
+#[cfg(test)]
+mod tests;
+
 /// 深度缓冲格式。`Depth32Float` 精度高、带宽适中。
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// 场景渲染目标：HDR，后处理之前保留高光与泛光源。
@@ -147,20 +150,22 @@ fn create_sky_pipeline(
         })
 }
 
+const CHUNK_SHADER: &str = concat!(
+    include_str!("../../shaders/lighting.wgsl"),
+    include_str!("../../shaders/transmission.wgsl"),
+    include_str!("../../shaders/local_lights.wgsl"),
+    "\n",
+    include_str!("../../shaders/chunk.wgsl"),
+    "\n",
+    include_str!("../../shaders/material.wgsl")
+);
+
 pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
     let shader = gpu
         .device
         .create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("chunk-shader"),
-            source: scene_shader(concat!(
-                include_str!("../../shaders/lighting.wgsl"),
-                include_str!("../../shaders/transmission.wgsl"),
-                include_str!("../../shaders/local_lights.wgsl"),
-                "\n",
-                include_str!("../../shaders/chunk.wgsl"),
-                "\n",
-                include_str!("../../shaders/material.wgsl")
-            )),
+            source: scene_shader(CHUNK_SHADER),
         });
 
     // group 0 / binding 0：uniform buffer

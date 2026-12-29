@@ -27,17 +27,30 @@ fn vs_post(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
     return vec4<f32>(corner * 2.0 - 1.0, 0.0, 1.0);
 }
 
-// 低分辨率亮度提取，阈值两侧用二次曲线平滑过渡。
+// 每个泛光像素覆盖 4x4 场景像素。四次双线性采样分别覆盖一个 2x2 象限，
+// 避免移动的高光在中心采样点之间被整片漏掉。
+fn bloom_source(uv: vec2<f32>, size: vec2<f32>) -> vec3<f32> {
+    let offset = 0.25 / size;
+    let diagonal = vec2<f32>(offset.x, -offset.y);
+    return 0.25 * (
+        textureSampleLevel(scene_tex, linear_sampler, uv - offset, 0.0).rgb
+        + textureSampleLevel(scene_tex, linear_sampler, uv + offset, 0.0).rgb
+        + textureSampleLevel(scene_tex, linear_sampler, uv - diagonal, 0.0).rgb
+        + textureSampleLevel(scene_tex, linear_sampler, uv + diagonal, 0.0).rgb
+    );
+}
+
+// 先对整个覆盖区滤波，再按亮度提取，阈值两侧用二次曲线平滑过渡。
 @fragment
 fn fs_bright(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
     let uv = pixel.xy / post.c.zw;
-    let color = max(textureSample(scene_tex, linear_sampler, uv).rgb * post.a.x, vec3<f32>(0.0));
+    let color = max(bloom_source(uv, post.c.zw) * post.a.x, vec3<f32>(0.0));
     let luma = max(dot(color, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-5);
     let knee = 0.28;
     let excess = luma - post.b.y;
     let soft = clamp(excess + knee, 0.0, 2.0 * knee);
     let weight = max(excess, soft * soft / (4.0 * knee)) / luma;
-    return vec4<f32>(color * weight, 1.0);
+    return vec4<f32>(min(color * weight, vec3<f32>(65504.0)), 1.0);
 }
 
 // AgX 风格近似：收窄色域后在对数曝光域做 S 曲线，18% 灰映射回 18%。
