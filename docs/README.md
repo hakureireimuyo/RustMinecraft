@@ -30,7 +30,12 @@
 | [资产协议](design/assets.md) | SQLite 资源包、GLB/PNG、多包覆盖与发行 |
 | [天空与云](design/sky.md) | 昼夜、天气、远景云 |
 | [光影](design/lighting.md) | 经典与增强光照、阴影、大气、后处理 |
-| [运动中的可建造世界](design/voxel-spaces.md) | 机械与载具的远期架构（未实现） |
+
+## 远期设计（未实现）
+
+- [按需模拟与 16³ 活动段](design/simulation-scheduling.md)：让远方设备按需运行，区分更新、只读和休眠。
+- [红石激活信号与动态连接](design/redstone.md)：信号传播、设备响应、活塞改线和机载反馈。
+- [运动中的可建造世界](design/voxel-spaces.md)：机械装置、局部格网与载具。
 
 ## 开发工具（`tools/`）
 

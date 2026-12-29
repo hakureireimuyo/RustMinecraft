@@ -108,5 +108,6 @@
 
 | 专题页 | 问题边界（回答什么 / 排除什么） | 已收集内容 | 状态 |
 | --- | --- | --- | --- |
+| [automation-control](automation-control.md) | 移动或休眠的装置怎样接收命令、反馈和唤醒；不选动力公式或物理库 | Create、Create Aeronautics、Sable、SimPy、Rapier 的公开文档与对照场景 | 备选收集 |
 | [sky-dome-volumetric-clouds](sky-dome-volumetric-clouds.md) | 天空域低空体积云的密度、步进、受光与缓存；不选型，不含地形云影与天气模拟 | Horizon、Nubis、Frostbite、Ghost of Tsushima、FFXV、Godot、bevy_elements 等；Quilez 二维层试验失败记录 | 备选收集；Quilez 用法已排除 |
 | [voxel-cloud-morphology](voxel-cloud-morphology.md) | 有限体素网格内积云/层积云/浓积云的非对称骨架、热泡层级、Worley 侵蚀与悬挑整块化；不含远景排布与着色 | Bouthors & Neyret 2004 热泡簇、Webanck 2018 / Nubis Worley 侵蚀、Dobashi 2000 元胞整块化 | 试验台验证中 |
