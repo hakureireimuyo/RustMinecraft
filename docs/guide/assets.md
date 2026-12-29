@@ -26,15 +26,41 @@ MC_RESOURCE_PACK=door.sqlite cargo run --locked -- play --map door-study
 
 ## 用 Blender 制作
 
-独立插件 `MinecraftPbrBlenderExpand`（6.0，要求 Blender 5.1+）可以直接发布 v2 包。插件不在本仓库，游戏运行也不依赖它。
+独立插件 `MinecraftPbrBlenderExpand`（MC PBR 6.0.1，要求 Blender 5.1+）可以直接发布 v2 包。游戏运行不依赖插件。在 Blender 的插件偏好设置中从磁盘安装 `mc_pbr_manager-6.0.1.zip`，启用后把「游戏校验程序」设为本机可信的 `minecraft` 可执行文件绝对路径。
 
-1. 运行 `cargo run --locked -- roster --output work/materials.sqlite`。在插件偏好设置中，把「游戏校验程序」设为 `target/debug/minecraft` 的绝对路径。
-2. 在 3D 视图按 N 打开「MC PBR」面板：「v2 游戏包」指向新包，「内置 GLB 目录」指向 `crates/mc-content/models/`。
-3. 使用「发布材质」或「发布当前定义」。每次发布前，游戏会先校验完整的候选包，通过后才写入。
+- **用配套工程**：另行解压 `mc_pbr_projects-6.0.1.zip`，打开 `examples/examples.blend`（示例）或 `blocks/blocks.blend`（完整名单）。移动工程时保留各自的 `library.sqlite`、`assets/` 和已有的 `drafts/`，不要混用两套母库。游戏读取的是各自的 `assets/pbr/materials.sqlite`。
+- **从空工程开始**：运行 `cargo run --locked -- roster --output work/materials.sqlite`。在 3D 视图按 N 打开「MC PBR」面板：「v2 游戏包」指向新包，「内置 GLB 目录」指向 `crates/mc-content/models/`。
+- **绘制与保存**：打开未固定的空白 `Image Editor`。切换材质时保留可用通道，否则回到新材质的 `Color`。材质预览模式下，刷新名单、保存再重开不应改变仍有效的绘制目标。固定的编辑器和无关图像不会被替换。
+- **发布**：保存 `.blend` 和母库不会更新游戏包。使用「发布材质」或「发布当前定义」，游戏校验完整候选包后才提交。重启游戏查看结果。
 
 建模约定：方块的占格按游戏的 XYZ 填写（门是 `(1,2,1)`）；门板物体的原点放在铰链轴上。每种方块只做一份几何，朝向由游戏在放置时变换。
 
 从旧版插件升级前，请先备份 `.blend`、`library.sqlite` 和旧游戏库。
+
+## 示例包截图对照
+
+在游戏仓库根目录运行，按实际解压位置修改 `pack`。将程序和固定场景复制到新目录，避免自动发现的本地包混入无包对照。
+
+```bash
+cargo build --release --locked
+pack="$PWD/dist/asset-6.0.1/examples/assets/pbr/materials.sqlite"
+run=$(mktemp -d)
+mkdir -p "$run/assets" captures
+cp target/release/minecraft "$run/"
+cp -R assets/scenes "$run/assets/"
+"$run/minecraft" pack check --combine "$pack"
+compare_scene() {
+  local map=$1 camera=$2
+  local args=(capture --map "$map" --camera "$camera" --seed 42 --time noon
+              --resolution 960x540 --wait 3 --no-post)
+  env -u MC_RESOURCE_PACK MC_LIGHTING=enhanced "$run/minecraft" "${args[@]}" --output "captures/$map-builtin.png"
+  MC_RESOURCE_PACK="$pack" MC_LIGHTING=enhanced "$run/minecraft" "${args[@]}" --output "captures/$map-examples.png"
+}
+compare_scene door-study 8.5,16.62,12.5,0,-7.5
+compare_scene grass-parallax 8,33,17,14,-27
+```
+
+核对日志中实际加载的包和模型：示例包应覆盖门，不覆盖草地。固定等待只用于近景对照，不能证明远景收敛；像素差异判定见[测试方法](../dev/testing.md#截图对照)。
 
 ## 发行包
 

@@ -30,6 +30,24 @@ fn sql(world: &World, statement: &str) -> Result<()> {
 }
 
 #[test]
+#[ignore = "run alone with MC_RESOURCE_PACK pointing to a published Blender project"]
+fn published_pack_preserves_block_interactions() -> Result<()> {
+    let path = crate::config::resource_pack().ok_or("请用 MC_RESOURCE_PACK 指定发布的 v2 包")?;
+    let (pack, _) = crate::assets::pack::PackSet::open(std::slice::from_ref(&path), true)?;
+    for block in ["door", "bench", "torch"] {
+        let model = format!("models/blocks/{block}.glb");
+        if !pack.contains(&model) {
+            return Err(format!("{} 缺少 {model}，不能用内置模型代替验收", path.display()).into());
+        }
+    }
+    // Install before the first state lookup: the process-wide catalog cannot be replaced.
+    crate::assets::prepare_roots(vec![path.clone()], Some(&path))?;
+    door_spans_two_sections_with_one_mesh_and_one_saved_switch()?;
+    bench_crosses_negative_chunk_edges_atomically_and_reopens_from_either_end()?;
+    dormant_wall_attachments_are_rechecked_when_either_side_returns()
+}
+
+#[test]
 fn door_spans_two_sections_with_one_mesh_and_one_saved_switch() -> Result<()> {
     let dir = Temp::new();
     let mut world = flat(&dir)?;

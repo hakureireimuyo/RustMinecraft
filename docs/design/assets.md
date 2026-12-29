@@ -177,11 +177,15 @@ cargo test --locked -p mc-content block::catalog   # 各姿态交互约束、绑
 cargo test --locked texture::v2::tests             # 模型覆盖、面清空、读快照、整包隔离、失败后重试、带依赖导出、发行检查
 cargo test --locked texture::roster                # 重复同步不改原件和绑定
 python3 -m unittest tools.test_package_release     # 快照含 WAL、校验后源库变化不混入 ZIP
+MC_RESOURCE_PACK="$PWD/dist/asset-6.0.1/examples/assets/pbr/materials.sqlite" \
+  cargo test --locked published_pack_preserves_block_interactions -- --ignored --test-threads=1
 ```
+
+[已发布模型的交互测试](../../src/world/database/runtime/tests/multi_cell.rs)需单独运行，避免其他测试先初始化全局模型目录。将路径换成实际发布的包；必须包含门、长凳和火把的 GLB。测试只加载该包，复查门开关与碰撞、跨区块长凳的选取和拆除、挂墙火把的支撑更新。
 
 真实命令（在临时目录执行，步骤细节见[资产操作手册](../guide/assets.md)）：
 
 1. `minecraft models` 校验内置模型；`minecraft models <文件>.glb` 校验单个文件，缺失或损坏时返回非零。
 2. 准备底包和覆盖包（覆盖包里的门用相对 URI 引用底包图片），`pack check --combine` 后用 `pack export-model` 导出门模型。只应得到门和它显式引用的图片，与输入逐字节相同；缺底包时失败且不创建输出目录。导出结果可再用 SQLite CLI 的 `.archive -x`、Khronos glTF Validator 和未装插件的 Blender 独立检查。
 3. 发行：`python3 tools/package_release.py --pack <底包> --pack <覆盖包> --output <临时目录>/game.zip`。解压到新目录，在不含 `assets/` 的工作目录运行解包程序的 `models`、`pack check --combine` 和门场景截图。再用 v1、`kind=library`、带草稿表、无效绑定、缺底包的覆盖包重试，均应失败且旧 ZIP 不变。
-4. 画面：用[测试方法](../dev/testing.md)中 `door-study` 与 `grass-parallax` 的固定机位，加 `--no-post`，在无包和显式指定资源包时分别截图对照，另跑熔炉离屏测试。换资源后门的碰撞、火把挂墙和多格长凳的交互应不变。
+4. 画面：按[示例包截图对照](../guide/assets.md#示例包截图对照)检查门与草地，另跑[熔炉离屏测试](blocks.md#验证)。
