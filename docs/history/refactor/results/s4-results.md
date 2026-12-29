@@ -1,6 +1,6 @@
 # S4 异步流式、局部建网和背压记录
 
-**历史记录** · [历史索引](../../README.md) · [当前进度](../../../game/progress.md)
+**历史记录** · [历史索引](../../README.md) · [当前进度](../../../status/progress.md)
 
 [路线图](../world-render-refactor.md) · [S4 任务](../stages/s4-streaming.md) · [S3.5 记录](s3-5-results.md)
 

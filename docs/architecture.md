@@ -1,96 +1,100 @@
-# 项目架构与数据流
+# 项目架构
 
-**必读框架** · [文档导航](README.md) · [开发原则](../AGENT.md)
+[文档导航](README.md) · [工程规范](dev/conventions.md)
 
-[方块状态、模型与光照](game/block-architecture.md)约定世界层持有状态，模型解析几何与手工光源，视觉材质包只影响外观。
+本页回答三个问题：系统分哪几层、每样东西的代码在哪里、跨模块时必须遵守什么。模块内部细节见各 `design/` 页。
 
-[游戏模拟内核](game/simulation.md)规定玩法的职责边界与实施顺序。生成器提供初始地形，模拟层计算一次操作带来的完整变化，宿主在成功提交后发布给表现层。具体接入进度见[当前开发进度](game/progress.md)。
+## 工作区
 
-[运动中的可建造世界](game/voxel-spaces.md)是机械装置与航空载具的**长期架构目标**。同一世界允许多张局部体素格网，分别处理方块归属、物理约束和功能连接。组装迁移方块和方块实体，运动更新位姿，网格与碰撞形状由已提交的状态派生。这个方向不要求当前单格网实现预留空模块或存档字段。
+| 包 | 路径 | 职责 | 可以依赖 |
+| --- | --- | --- | --- |
+| `minecraft` | `src/` | 游戏宿主：窗口、调度、存档、GPU、界面 | 全部底层库 |
+| `mc-nature` | `crates/mc-nature` | 自然基底：气候、构造、动态天气 | 纯计算库 |
+| `mc-terrain` | `crates/mc-terrain` | 确定性地形生成 | `mc-content`、`mc-nature` |
+| `mc-content` | `crates/mc-content` | 方块、物品、模型等只读内容 | 纯计算库 |
+| `mc-simulation` | `crates/mc-simulation` | 玩法规则（放置、拆除、熔炉） | `mc-content` |
+| `mc-factory` | `factory/` | 观测自然场的工具，直接调用真实的 nature/terrain 代码 | 底层库 |
+| `space-lab` | `labs/space-lab` | 独立的画面试验，不依赖任何业务库 | 通用库 |
 
-理解世界要先分清底层的**自然因果骨架**与上层的**视听几何表象**。给定种子与自然法则，空间某处潜在的水热与构造基底是什么？在限定的空间区域和时刻内，大气与环境正在怎样动态演化？给定相机和预算，当前要物化多少地形数据、怎样把这一帧画出来？地形和天空云雾都是底层不可见自然属性的表象。
+依赖只能朝底层方向。底层库不碰窗口、GPU、SQLite、图像解码和日志，游戏不依赖 factory 和 lab。这些规则由 [boundaries.rs](../labs/space-lab/tests/boundaries.rs) 检查。
 
-## 三大部分分工：游戏本体 · 工厂 · 实验室
+## 一帧画面的数据流
 
-工作区按耦合程度与观测精度划分为三块，文档对应收拢在 `docs/game/`、`docs/factory/` 与 `docs/labs/`：
+```mermaid
+flowchart LR
+  N["mc-nature 自然基底"] --> T["mc-terrain 地形"]
+  T --> S["streaming 流式调度"]
+  DB[("world.sqlite / cache.sqlite")] <--> S
+  S --> M["mesher / tile 建网"]
+  SIM["mc-simulation 玩法"] --> DB
+  M --> R["render 渲染"]
+  N --> R
+```
 
-| 区域 | 代码入口 | 文档目录 | 解决什么问题 | 依赖边界 |
-| --- | --- | --- | --- | --- |
-| **游戏本体**（含核心库） | `src/`、`crates/` | `docs/game/` | 由自然场生成初始地形，在活动区执行玩法，提交后更新画面 | 地形和模拟共用只读内容，二者相互独立。禁止反向依赖工厂或实验室 |
-| **工厂**（高倍观测台） | `factory/`（`mc-factory`） | `docs/factory/` | 直接连接真实的 `mc-nature` 与 `mc-terrain` 代码，以高于游戏画面的空间跨度、时间倍率和因果透明度观测不可见连续场并试调局部参数差值 `Δ` | 依赖核心基础库，不复制业务算法，不引入额外零件资产格式 |
-| **实验室**（独立表现台） | `labs/space-lab` | `docs/labs/` | 彻底切断游戏世界、区块与设置，用最少变量隔离验证或移植单一视觉着色机制（如多截面远云受光、高度场山脊着色） | 零业务库依赖（由 `boundaries.rs` 强制守卫） |
+| 层 | 负责什么 | 交给下一层 | 设计 |
+| --- | --- | --- | --- |
+| 自然基底 | 根据种子算出连续的气候与构造场，推演动态天气 | `FoundationSample`、`EnvironmentSite`、`DynamicSample` | [nature](design/nature.md) |
+| 世界配置与存储 | 解析世界身份，判断已有数据能否复用 | 生成参数、缓存页 | [persistence](design/persistence.md) |
+| 地形生成 | 根据请求的精度生成高程、岩层、洞穴、水和植被 | 地表信息、实体区间 `SolidSpan` | [terrain](design/terrain.md) · [biomes](design/biomes.md) |
+| 流式加载与远景瓦片 | 根据视点、覆盖范围和误差安排请求 | 区块、瓦片摘要 | [lod](design/lod.md) |
+| 方块与模型 | 方块状态、占格、glTF 几何与光源 | 角点表、放置表 | [blocks](design/blocks.md) |
+| 玩法 | 计算一次操作带来的全部修改 | 修改集合，由宿主整批提交 | [simulation](design/simulation.md) |
+| 建网 | 从已有数据构造表面，处理邻接边界 | 几何与材质 ID | [blocks](design/blocks.md) · [lod](design/lod.md) |
+| 渲染 | GPU 资源管理，绘制天空、地形、光照和后处理 | 当前帧 | [sky](design/sky.md) · [lighting](design/lighting.md) |
 
-## 协议解耦与高倍观测（工厂与产品思路）
+请求由上层发起，结果从底层往上交付。近景精确页和远景瓦片分别生成：远景直接采样简化列，所以即使近景完全正确，远景也可能漏掉一座岛。
 
-粗糙的观测环境难以打磨精细的局部机制。最终游戏运行时为了实时帧率与游玩体验，会把底层连续物理量量化、离散、裁剪和混合成方块与像素，在游戏窗口里靠肉眼反推底层因果的精度远低于问题本身的复杂度。
+## 代码地图
 
-1. **模块间只靠清晰的数据协议连接。** 将复杂世界拆分为职责独立的代码模块（如底层自然基底与动态环境骨架 [`mc-nature`](game/mc-nature.md)、地形体素化 [`mc-terrain`](game/mc-terrain.md)、天空与场景渲染），上下游只通过明确的数据结构协议（`FoundationSample`、`EnvironmentSite`、`DynamicSample`、`SolidSpan`）交接。这使开发者可以针对单个模块内部做复杂的局部调整，并随时编译进完整游戏环境中实际安装联调，无需编写额外的零件序列化或自动防呆质检机制。
-2. **观测工具的精度高于运行时画面。** [高倍观测台 `mc-factory`](factory/README.md) 直接连接真实的核心模块代码，提供高于游戏运行时的空间尺度、时间倍率与中间量透明度（直接查看未坍缩的连续场、单点因果链、一维剖面和试调参数前后的差值场 `Δ`），专门服务于局部复杂问题的理解与调校。
-
-## 从世界骨架到画面表象
-
-| 层次 | 负责的决定 | 交给下一层的结果 |
-| --- | --- | --- |
-| [自然基底与动态环境](game/mc-nature.md) | 由种子计算空间连续基底场，并在限定空间与时间上推演季节、锋面、温湿、雾与分层云潜势 | 协议数据 [`FoundationSample`](../crates/mc-nature/src/foundation.rs)、[`EnvironmentSite`](../crates/mc-nature/src/dynamic.rs) 与 [`DynamicSample`](../crates/mc-nature/src/dynamic.rs) |
-| [世界配置](../src/world/spec.rs)与[存储](../src/world/store.rs) | 解析世界身份，判断已有派生数据是否适用 | 确定的生成参数、可复用的缓存页 |
-| [地形生成](game/mc-terrain.md) | 将静态自然基底物化为地貌，按请求精度求值高程、岩层、洞穴、水域与植被 | 地表信息、按高度排列的实体区间 |
-| [流式加载](../src/world/streaming.rs)与[远景瓦片](../src/world/terrain/tile.rs) | 根据视点、覆盖和误差安排请求，管理就绪状态 | 可用的区块、瓦片摘要和细化需求 |
-| [方块注册与模型](game/block-architecture.md#gltf-模型库) | 游戏登记稳定状态、行为、占格与专用渲染规则，标准 glTF 按方块 ID 提供几何、节点原点、交互框和点光源 | 共享角点表和状态放置表，按实例控制节点动作与灯光 |
-| [游戏模拟](game/simulation.md) | 从命中格解析[对象根与成员](game/simulation.md#k2-多格对象的约定)，计算方块操作、物品转移和[固定步加工](game/simulation.md#k3-背包与熔炉) | 格子、容器、背包的修改集合。宿主整批校验并提交，表现层根据燃烧余量更新绑定灯与自发光 |
-| [近景建网](../src/world/mesher.rs)与[远景建网](../src/world/terrain/tile/mesh.rs) | 从已有数据构造表面，处理邻接边界 | 几何与材质标识 |
-| [渲染](../src/render/) | 消费几何与动态环境协议状态，管理 GPU 资源，合成天空、地物、光照与后处理 | 当前帧与诊断数据 |
-
-表中列出职责。实际请求由上层向基础层发起，结果反向交付。精确页与远景瓦片可以分别生成。远景直接采样简化列，因此即使近景完全正确，远景仍可能漏掉一座岛。
-
-[天空与天气渲染](game/cloud-system.md)只负责光学呈现，不再自行计算气象学规则。游戏从自然骨架求值当前环境与分层云雾状态，天空着色器按太阳高度角与观察方向求值线性颜色。
-
-## 跨模块必须共同遵守的约定
-
-- **底层自然场独立可测。** 构造隆起、雨影、土壤水、移动锋面与分层云潜势在进入体素或着色器坍缩前，必须能在 [`mc-nature`](game/mc-nature.md) 的有界空间网格上独立采样、试调参数并比较差值。
-- **世界位置稳定。** 固定生成参数和坐标后，移动相机只改变请求范围和精度。生成器负责选址，游戏负责调度。跨层级的近似规则见[生成 LOD](world-generation-architecture.md#生成-lod-从设计开始参与)。
-- **系统统一指定定时模拟区域。** 玩家周围半径 4 个区块与额外指定区域合并调度。只推进就绪区块中的工作对象。区块停用后冻结，恢复时不按时间补算。显示精度与全局昼夜不驱动加工。详见[区域更新与存档边界](game/persistence.md#只更新指定区域)。
-- **下一版 LOD 先查完整体素。** 完整体素为 LOD 1。距离需要哪一级就更新到哪一级，已生成部分逐级聚合相邻精细级，未生成部分直接按目标精度采样。远景读取不激活区块。见[区块加载与 LOD 选源](game/section-persistence.md)。
-- **精度有方向。** 同一缓存身份下，已有精细页可以满足更粗的页请求。粗页缺失的细节要重新生成。瓦片摘要另有采样位置和容量限制，不能仅凭步长判断两种表示是否等价。
-- **持久数据与派生数据分开。** 命名世界保存生成参数。改变生成语义时检查缓存身份与版本，改变摘要时检查摘要复用条件。显示设置和 GPU 分配位置只描述本次呈现。具体文件布局见[运行手册](../README.md#世界加载与缓存)。
-- **依赖朝向基础层。** `minecraft` 组装世界。`mc-simulation` 只依赖 `mc-content`，`mc-terrain` 依赖 `mc-content` 和 `mc-nature`。底层库可以使用纯计算的第三方库（见[依赖策略](#自研与第三方库的分工)），文件、窗口、SQLite、相机调度和 GPU 留在调用侧。工作区通过[依赖测试](../labs/space-lab/tests/boundaries.rs)约束这些方向。
-
-## 自研与第三方库的分工
-
-2026-12-27 确定。项目最初以单个立方体为原点设计，扩展到非立方体、动画和实体时，每个需求都在重造一套渲染、网格、UV、动画和光源系统。为此按“与体素尺度和体素光学绑定的自研，通用能力接入成熟的单点库”划分，不整体迁入通用引擎框架。
-
-| 领域 | 策略 |
+| 要改的东西 | 从这里开始 |
 | --- | --- |
-| 地形、分页共享缓冲、12 字节体素顶点、Hi-Z、远景 LOD、体素局部光遮挡与玻璃透射 | 自研。通用引擎没有对应的体素专用结构 |
-| 占格静态方块（半砖、火把、门、熔炉） | 保持现有体素管线，几何改由公共协议 glTF 提供（见下节） |
-| 动态机械与可建造载具 | 简单部件按受控动作更新，可建造组装体保留局部体素与方块逻辑。地形与装置按规模选择存储、建网和剔除方式，见[动静分工](game/voxel-spaces.md#性能优化按场景选择) |
-| 独立实体、骨骼与动画 | 生物等按需采用 glTF `Skin`/`Animation` 和标准 3D 网格通道，与体素网格共享深度、PBR 材质、光源和阴影，不要求顶点格式相同 |
-| 向量、矩阵、四元数 | `glam`，已下沉到 `mc-content` 与 `mc-simulation` |
-| 屏幕文字排版 | `glyphon`，已替换手写 5×7 点阵 HUD，内置矢量字体 `DejaVu Sans Mono`，不扫描宿主机字体目录 |
-| 实体容器、空间碰撞与物理、音频 | 按实际需求分步接入 `hecs`、`parry3d` 与 `kira`，远期刚体与关节再评估 `rapier3d`。库不决定对象归属、推移规则或模拟顺序，接缝处理与回放一致性须独立验证 |
+| 程序入口、命令行解析 | [main.rs](../src/main.rs) → [cli.rs](../src/cli.rs) → [launch.rs](../src/launch.rs) |
+| 环境变量、启动配置 / 用户设置 | [config.rs](../src/config.rs) / [settings.rs](../src/settings.rs) |
+| 窗口事件循环、游戏会话 | [app.rs](../src/app.rs)、[app/](../src/app/) |
+| 玩家移动、鞘翅 / 相机 / 输入 | [player.rs](../src/player.rs) / [camera.rs](../src/camera.rs) / [input.rs](../src/input.rs) |
+| 游戏内指令 / 创造背包 | [command.rs](../src/command.rs) / [creative.rs](../src/creative.rs) |
+| 自然基底与天气 | [crates/mc-nature/src/](../crates/mc-nature/src/) |
+| 地形算法（气候、群系、洞穴、空岛、水） | [crates/mc-terrain/src/terrain/](../crates/mc-terrain/src/terrain/) |
+| 方块状态、模型、物品 | [crates/mc-content/src/](../crates/mc-content/src/) |
+| 放置、拆除、熔炉规则 | [crates/mc-simulation/src/](../crates/mc-simulation/src/) |
+| 把玩法结果提交到世界 | [world/edit.rs](../src/world/edit.rs)、[world/simulation.rs](../src/world/simulation.rs) |
+| 世界文件 `.world` / 二进制读写 | [world/spec.rs](../src/world/spec.rs) / [world/binary.rs](../src/world/binary.rs) |
+| SQLite 存档、活动区、备份恢复 | [world/database/](../src/world/database/) |
+| 流式加载与调度 | [world/streaming.rs](../src/world/streaming.rs)、[world/source.rs](../src/world/source.rs) |
+| LOD 分层 / 远景瓦片 | [lod.rs](../src/lod.rs) / [world/terrain/tile.rs](../src/world/terrain/tile.rs) |
+| 近景建网 / 遮挡剔除 / 射线选取 | [world/mesher.rs](../src/world/mesher.rs) / [world/occlusion.rs](../src/world/occlusion.rs) / [world/selection.rs](../src/world/selection.rs) |
+| 植被 | [world/vegetation.rs](../src/world/vegetation.rs)、[render/vegetation.rs](../src/render/vegetation.rs) |
+| 固定场景 / 预生成 / Rerun 导出 | [world/scene.rs](../src/world/scene.rs) / [world/bake.rs](../src/world/bake.rs) / [world/viz.rs](../src/world/viz.rs) |
+| GPU 上下文 | [gpu/](../src/gpu/) |
+| 渲染总入口、聚簇绘制、Hi-Z | [render/mod.rs](../src/render/mod.rs)、[render/cluster.rs](../src/render/cluster.rs)、[render/hiz.rs](../src/render/hiz.rs) |
+| 天空与昼夜 / 阴影 / 后处理 | [render/sky.rs](../src/render/sky.rs)、[render/clock.rs](../src/render/clock.rs) / [render/shadow.rs](../src/render/shadow.rs) / [render/post.rs](../src/render/post.rs) |
+| 点光源 / 玻璃透射 | [render/local_lights.rs](../src/render/local_lights.rs) / [render/transmission.rs](../src/render/transmission.rs) |
+| 着色器 | [shaders/](../shaders/) |
+| 资源包、贴图编译 | [assets.rs](../src/assets.rs)、[texture/](../src/texture/) |
+| 界面（标题、菜单、HUD、背包） | [ui/](../src/ui/)、[render/hud.rs](../src/render/hud.rs) |
+| 无窗口截图 / 性能指标 / 运行日志 | [capture.rs](../src/capture.rs) / [metrics.rs](../src/metrics.rs) / [runtime_log.rs](../src/runtime_log.rs) |
 
-底层库（`mc-content`、`mc-simulation`、`mc-nature`、`mc-terrain`）允许使用与平台无关的纯计算和纯数据结构库，禁止依赖窗口、GPU、SQLite、图像解码和日志等宿主能力，由[依赖测试](../labs/space-lab/tests/boundaries.rs)守卫。
+## 跨模块约定
 
-## 资产采用公共协议
+- **世界生成是纯函数。** 参数和坐标固定时，移动相机只改变请求的范围和精度，不改变结果。生成器决定东西放在哪里，游戏决定什么时候生成。
+- **精度有方向。** 同一份缓存身份下，精细页可以满足粗页请求，反过来不行。瓦片摘要另有采样位置和层数限制，不能只看步长就认为两种表示等价。
+- **持久数据与派生数据分开存放。** `.world` 和 `world.sqlite` 是正式数据，`cache.sqlite` 可以随时重建。改变生成语义时要更新缓存身份或版本号。显示设置不影响生成。
+- **LOD 优先使用完整体素。** 已生成的部分由精细级逐级聚合，未生成的部分直接按目标精度采样。读取远景不会激活区块。
+- **定时模拟只发生在指定区域。** 玩家周围的活动区加上系统额外指定的区域。离开后冻结，回来后不补算离线时间。
+- **玩法修改整批提交。** 模拟层计算出全部修改，宿主校验后一次写入，失败就整体取消，然后才发布给渲染层。
+- **自然场在被量化成方块或像素之前就可以单独测试。** 天气和气候问题先在 [mc-factory](tools/factory.md) 里检查，再查地形或着色器。
 
-**制作和交换以通用格式的文件原件为准，SQLite 负责检索与发布，游戏按需编译运行时数据。** [v2 资源包](game/asset-protocol.md)用逻辑路径定位文件，另存名单和绑定关系。导出原件无需根据数据库列拼装媒体文件，也不从 GPU 纹理或网格反推。世界存档和可重建缓存不属于资源包。
+## 自研与第三方库
 
-| 资产 | 协议 | 状态 |
-| --- | --- | --- |
-| 模型、节点原点、交互框、点光源，以及后续的骨骼与动画 | Khronos glTF 2.0 二进制 `.glb` 与 `KHR_lights_punctual`，见 [glTF 模型库](game/block-architecture.md#gltf-模型库) | 已替换 MCMD，内置于 `mc-content` |
-| PBR 贴图 | 标准 PNG，按 glTF 金属度-粗糙度工作流解释；高度和独立 F0 标为项目约定 | 支持具名套装、相对 URI 和内嵌图；没有外部包时使用[内置回退](game/materials.md) |
-| 方块名单、六面绑定、模型与贴图原件 | SQLite 资源包，[SQLAR 未压缩普通文件子集](game/asset-protocol.md#容器约定) | `roster` 与 `pack` 只写 v2；启动在同一批快照上编译模型和材质，成功后才安装。发行用游戏严格校验将要打包的快照 |
-
-玩法语义（占格、支撑、第二放置姿态、光学介质）由 Rust 注册表定义。宿主负责包的读取、组合和图片解码，`mc-content` 使用 `gltf` 解析传入的模型字节；底层库不依赖数据库或 GPU。普通美术覆盖不能改变已有方块的交互。
-
-[独立 Blender 插件](game/asset-protocol.md#blender-发布)保留可编辑工程和制作母库，调用内置 glTF 和 PNG 输出器生成原件。游戏程序在提交前检查插件写事务中的候选包，不读取作者的场景或私有画布。命令行导入、启动和发行不依赖插件。
+与体素尺度和体素光学紧密相关的部分自己实现：地形、分页共享缓冲、压缩顶点、Hi-Z、远景 LOD、体素光照和玻璃透射。通用能力用成熟的单点库：`glam`（数学）、`glyphon`（文字）、`gltf` / `image`（资产解析）。后续按需接入 `hecs`（实体）、`parry3d`（碰撞）、`kira`（音频）。不整体迁移到通用引擎。
 
 ## 从症状找第一个偏差
 
-以“靠近后空岛突然出现”为例，固定种子和机位，依次检查以下结果。
+例子：「靠近后，空岛才突然出现」。固定种子和机位，逐层往下检查：
 
-1. 用同一世界坐标比较精确列与简化列。两者都命中时，继续检查瓦片实际采样的坐标。
-2. 检查格点是否落在岛体内，以及摘要是否截掉上层区间。漏采与容量不足需要分别处理。
-3. 摘要已有岛体时，检查瓦片是否就绪、网格是否保留该层、切换时是否仍有覆盖。
-4. 几何已提交时，再查剔除、深度和大气。用同一路径往返复测，记录第一次出现偏差的层级。
+1. 同一坐标的精确列和简化列是否都包含岛？瓦片实际采样到了哪些坐标？
+2. 摘要是否截掉了上层区间（漏采和容量不足要分开处理）？
+3. 摘要里有岛时：瓦片是否就绪，网格是否保留了这一层，切换期间是否仍有覆盖？
+4. 几何已经提交时：再查剔除、深度和大气。
 
-这条排查路径也适用于气候与天气问题：先在 `mc-factory` 上核查自然基底分布或动态锋面场是否符合预期，再查地形物化或天空光学映射在哪一步丢失了信息，按[演化架构](world-generation-architecture.md)缩小变量范围。
+气候和天气问题也照这个思路：先在 mc-factory 中确认自然场是否正确，再找地形生成或天空着色在哪一步丢了信息。

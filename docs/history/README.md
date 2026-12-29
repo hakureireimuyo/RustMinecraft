@@ -1,8 +1,8 @@
 # 历史索引
 
-**引导目录** · [文档导航](../README.md) · [当前进度](../game/progress.md)
+**引导目录** · [文档导航](../README.md) · [当前进度](../status/progress.md)
 
-按要追溯的决策查阅。记录中的“当前”、数值、命令和验收结论对应当时的版本。逐次改动范围和验证命令见[提交台账](../agent-changes.md)。
+按要追溯的决策查阅。记录中的“当前”、数值、命令和验收结论对应当时的版本。逐次改动范围和验证命令见[提交台账](agent-changes.md)。
 
 ## 世界与渲染重构
 
@@ -18,10 +18,16 @@
 | [S4 流式加载](refactor/stages/s4-streaming.md) | [异步建网与背压](refactor/results/s4-results.md) |
 | [S5 远景](refactor/stages/s5-terrain-lod.md) | [四叉树与连续 LOD](refactor/results/s5-results.md) |
 | [S6 GPU](refactor/stages/s6-gpu.md) | [共享缓冲与可见性](refactor/results/s6-results.md) |
-| [S7 材质](refactor/stages/s7-materials.md) · [S8 阴影](refactor/stages/s8-shadows-atmosphere.md) · [S9 光场](refactor/stages/s9-lighting.md) · [S10 时间稳定性](refactor/stages/s10-temporal.md) | [渲染记录](refactor/results/render-history.md)仅覆盖部分试验。各项完成度见[阶段进度](../game/progress.md#阶段进度) |
+| [S7 材质](refactor/stages/s7-materials.md) · [S8 阴影](refactor/stages/s8-shadows-atmosphere.md) · [S9 光场](refactor/stages/s9-lighting.md) · [S10 时间稳定性](refactor/stages/s10-temporal.md) | [渲染记录](refactor/results/render-history.md)仅覆盖部分试验。各项完成度见[阶段进度](../status/progress.md) |
 
 ## 专题演变
 
-- **地形**　[区域地貌](refactor/results/terrain-history.md) → [群系实测](refactor/results/biome-results.md) → [现行生成规则](../game/mc-terrain.md)。
+- **地形**　[区域地貌](refactor/results/terrain-history.md) → [群系实测](refactor/results/biome-results.md) → [现行生成规则](../design/terrain.md)。
 - **跨尺度与性能**　[按生成过程拆分 LOD](refactor/results/process-lod.md)记录 P1 至 P6 的取舍。[性能优化记录](refactor/results/performance-optimization.md)保存测量条件、成本与回退方法。
-- **云系**　[方块云调整](clouds/cloud-adjustments.md)、[风格化设计](clouds/stylized-cloud-engine.md)、[柱壳原型](clouds/far-cloud-prototype.md)与[全景重构](clouds/cloud-rework-progress.md)分别记录不同尝试。实际生效路径见[游戏天空与云层](../game/cloud-system.md)。
+- **云系**　[方块云调整](clouds/cloud-adjustments.md)、[风格化设计](clouds/stylized-cloud-engine.md)、[柱壳原型](clouds/far-cloud-prototype.md)与[全景重构](clouds/cloud-rework-progress.md)分别记录不同尝试。实际生效路径见[游戏天空与云层](../design/sky.md)。
+
+## 专题归档
+
+- **远景 LOD 实验**　[网格、材质取色与 P4 原型记录](lod/lod-experiments.md)。
+- **群系扩充资料**　[2026-12-16 群系与局部水文地貌梳理](terrain/biome-goals.md)。
+- **早期提交台账**　[agent-changes.md](agent-changes.md)（新改动直接写在 git 提交信息中）。

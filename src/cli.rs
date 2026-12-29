@@ -1293,7 +1293,7 @@ fn print_maps() {
     for name in scenes {
         println!("  {name:<16}assets/scenes/{name}.scene");
     }
-    println!("\n固定地图由 tools/scenes 下的脚本生成，格式见 README。");
+    println!("\n固定地图由 tools/scenes 下的脚本生成，格式见 docs/guide/assets.md。");
 }
 
 fn sync_roster(output: Option<PathBuf>) -> Result<(), String> {

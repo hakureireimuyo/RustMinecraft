@@ -1,8 +1,8 @@
 # S5 四叉树远景与连续 LOD
 
-**历史方案** · [历史索引](../../README.md) · [当前进度](../../../game/progress.md)
+**历史方案** · [历史索引](../../README.md) · [当前进度](../../../status/progress.md)
 
-[路线图](../world-render-refactor.md) · [验收与交付](../../../game/acceptance.md) · [技术参考](../../../references.md)
+[路线图](../world-render-refactor.md) · [验收与交付](../../../dev/testing.md) · [技术参考](../../../research/README.md)
 
 前置阅读 [S3.5](s3-5-vegetation.md)、[S4](s4-streaming.md)。本阶段验证 4096/8192 方块覆盖、接缝和精度收敛。
 

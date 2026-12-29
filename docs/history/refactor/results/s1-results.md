@@ -1,6 +1,6 @@
 # S1 坐标与世界尺度记录
 
-**历史记录** · [历史索引](../../README.md) · [当前进度](../../../game/progress.md)
+**历史记录** · [历史索引](../../README.md) · [当前进度](../../../status/progress.md)
 
 [路线图](../world-render-refactor.md) · [S1 任务](../stages/s1-coordinates.md) · [S0 基线](s0-results.md)
 

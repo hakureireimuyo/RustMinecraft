@@ -1,6 +1,6 @@
 # S6 共享 GPU 缓冲与可见性记录
 
-**历史记录** · [历史索引](../../README.md) · [当前进度](../../../game/progress.md)
+**历史记录** · [历史索引](../../README.md) · [当前进度](../../../status/progress.md)
 
 [路线图](../world-render-refactor.md) · [S6 任务](../stages/s6-gpu.md) · [S5 记录](s5-results.md)
 

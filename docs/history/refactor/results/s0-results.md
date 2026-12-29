@@ -1,8 +1,8 @@
 # S0 基线记录
 
-**历史记录** · [历史索引](../../README.md) · [当前进度](../../../game/progress.md)
+**历史记录** · [历史索引](../../README.md) · [当前进度](../../../status/progress.md)
 
-[路线图](../world-render-refactor.md) · [S0 任务](../stages/s0-baseline.md) · [验收协议](../../../game/acceptance.md)
+[路线图](../world-render-refactor.md) · [S0 任务](../stages/s0-baseline.md) · [验收协议](../../../dev/testing.md)
 
 执行日期：2026-12-14。代码基线：`4212989`（工作区在开始 S0 前无已跟踪改动）。
 

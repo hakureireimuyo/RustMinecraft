@@ -1,8 +1,8 @@
 # S2 稀疏立方体与尺寸实验
 
-**历史方案** · [历史索引](../../README.md) · [当前进度](../../../game/progress.md)
+**历史方案** · [历史索引](../../README.md) · [当前进度](../../../status/progress.md)
 
-[路线图](../world-render-refactor.md) · [验收与交付](../../../game/acceptance.md) · [技术参考](../../../references.md)
+[路线图](../world-render-refactor.md) · [验收与交付](../../../dev/testing.md) · [技术参考](../../../research/README.md)
 
 前置阅读 [S1](s1-coordinates.md)。本阶段交付目标为比较 16³、32³、64³，验证近景面集和材质。
 

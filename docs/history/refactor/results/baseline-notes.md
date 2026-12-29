@@ -1,6 +1,6 @@
 # 现有实现与风险定位
 
-**历史记录** · [历史索引](../../README.md) · [当前进度](../../../game/progress.md)
+**历史记录** · [历史索引](../../README.md) · [当前进度](../../../status/progress.md)
 
 [路线图](../world-render-refactor.md) · [S0 基准](../stages/s0-baseline.md)
 
@@ -13,7 +13,7 @@
 | [mesher](../../../../src/world/mesher.rs) | `mesh_spans` 是主要路径。`coarse_columns` 合并区间，区块边缘保留源列，逐层网格高 16 | 16×16 的边框占 60 个位置。即使步长 16 也会遍历水平格。稀疏源列可能由多个位置共享 |
 | [cluster](../../../../src/render/cluster.rs)、[frame](../../../../src/render/frame.rs) | 4×4 水平区块组成聚簇。逐次从中心找可建网聚簇，每帧最多 4 区块和约 3 ms，旧网格放入 `retired` | 旧网格保留值得沿用。独立顶点、索引和原点绑定随聚簇数量增加 |
 | [Hi-Z](../../../../src/render/hiz.rs)、[遮挡](../../../../src/world/occlusion.rs) | 已有分段包围盒和深度快照，Hi-Z 采集间隔 500 ms | 扩大尺度后需验证旧快照在移动、替换、洞口处的保守性 |
-| [材质](../../../game/materials.md)、[纹理](../../../../src/texture/mod.rs)、[材质着色](../../../../shaders/material.wgsl) | 已有按面材质、纹理数组、视差、法线、AO、GGX 和自发光。三组纹理共用字节平均 Mip | 先排除缺失材质，再测远处暗化、斜视模糊、叶片稀疏和高光闪烁 |
+| [材质](../../../design/assets.md)、[纹理](../../../../src/texture/mod.rs)、[材质着色](../../../../shaders/material.wgsl) | 已有按面材质、纹理数组、视差、法线、AO、GGX 和自发光。三组纹理共用字节平均 Mip | 先排除缺失材质，再测远处暗化、斜视模糊、叶片稀疏和高光闪烁 |
 | [阴影](../../../../src/render/shadow.rs)、[方块着色](../../../../shaders/chunk.wgsl)、[后处理](../../../../shaders/post.wgsl) | 三级 2048²，半径 112/384/1024，四次比较采样。上传非空聚簇会使所有级联失效。已有 HDR、Bloom、FXAA | 新地形可使阴影频繁重绘。当前距离雾向单一天空颜色混合 |
 
 ## 现有预算的量级

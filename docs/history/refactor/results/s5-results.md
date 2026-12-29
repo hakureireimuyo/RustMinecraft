@@ -1,6 +1,6 @@
 # S5 四叉树远景与连续 LOD 记录
 
-**历史记录** · [历史索引](../../README.md) · [当前进度](../../../game/progress.md)
+**历史记录** · [历史索引](../../README.md) · [当前进度](../../../status/progress.md)
 
 [路线图](../world-render-refactor.md) · [S5 任务](../stages/s5-terrain-lod.md) · [S4 记录](s4-results.md)
 

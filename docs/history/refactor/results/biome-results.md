@@ -1,8 +1,8 @@
 # 大尺度群系实施与实测
 
-**历史记录** · [历史索引](../../README.md) · [当前进度](../../../game/progress.md)
+**历史记录** · [历史索引](../../README.md) · [当前进度](../../../status/progress.md)
 
-[设计方案](../../../game/biomes.md) · [当前进度](../../../game/progress.md)
+[设计方案](../../../design/biomes.md) · [当前进度](../../../status/progress.md)
 
 ## 第二轮 · 过渡地貌与生境
 

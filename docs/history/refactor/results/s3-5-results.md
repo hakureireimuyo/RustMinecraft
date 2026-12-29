@@ -1,6 +1,6 @@
 # S3.5 分层生态生成与植被 LOD 记录
 
-**历史记录** · [历史索引](../../README.md) · [当前进度](../../../game/progress.md)
+**历史记录** · [历史索引](../../README.md) · [当前进度](../../../status/progress.md)
 
 [路线图](../world-render-refactor.md) · [S3.5 任务](../stages/s3-5-vegetation.md) · [S3 记录](s3-results.md)
 

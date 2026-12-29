@@ -1,49 +1,50 @@
-# 项目文档导航
+# 文档导航
 
-全部项目文档统一收拢在 `docs/` 下，按**全局框架、游戏本体（`game/`）、工厂（`factory/`）、实验室（`labs/`）、外部知识库（`knowledge/`）与历史归档（`history/`）**分层维护。
+按你要做的事选择入口。每类信息只放在一个位置，规则见[文档维护](dev/docs.md)。
 
-第一次参与开发，先读下面两篇。接手已有工作，先查[游戏当前进度](game/progress.md)。只想运行游戏，直接看[快速开始](../README.md#快速开始)。
+## 我想……
 
-## 一、全局框架与外部知识
+| 目的 | 入口 |
+| --- | --- |
+| 了解这个项目 | [根目录 README](../README.md) |
+| 玩游戏、查按键和指令 | [游玩指南](guide/play.md) |
+| 使用命令行、管理存档 | [命令行](guide/cli.md) |
+| 截图、看日志、分析性能 | [调试](guide/debugging.md) |
+| 做模型和贴图、打发行包 | [资产制作](guide/assets.md) |
+| 开始参与开发 | [项目架构](architecture.md) → [工程规范](dev/conventions.md) → 相关设计页 |
+| 找到某样东西的代码 | [代码地图](architecture.md#代码地图)，或下表各设计页的「代码入口」 |
+| 了解当前在做什么 | [当前进度](status/progress.md) · [远期方向](status/roadmap.md) |
 
-1. [项目架构与三大部分分工](architecture.md)解释**游戏本体、工厂、实验室**各自的职责边界，以及从底层自然骨架到最终画面的数据流。
-2. [开发原则](../AGENT.md)约定协作时机、模块协议边界、验证与交付。
-3. [程序化世界的演化架构](world-generation-architecture.md)约定跨自然场、地貌、水文、植被与云系的组合和生成 LOD 规则。
-4. [技术参考与外部知识入口](references.md)提供未知复杂问题的四步寻源复刻链路与通用论文/课件/源码入口；探索期收集到的原始公式、常数表与对比笔记存入[外部资料收集库](knowledge/README.md)。
+## 现行设计（`design/`）
 
-## 二、按三大代码区域查阅
+| 子系统 | 解决什么 |
+| --- | --- |
+| [自然基底](design/nature.md) | 气候、构造与动态天气场（`mc-nature`） |
+| [地形生成](design/terrain.md) | 高程、洞穴、空岛、水域、植被的生成与采样精度（`mc-terrain`） |
+| [群系](design/biomes.md) | 气候怎样决定地貌和地表，以及调参入口 |
+| [程序化世界设计原则](design/world-generation.md) | 设计生成算法时，怎样划定问题、组合结果、保留粗精度下的关键特征 |
+| [存档](design/persistence.md) | 世界库、活动区、区块提交、备份与恢复 |
+| [远景 LOD](design/lod.md) | 已生成和未生成区域怎样共用远景，缓存与逐级聚合 |
+| [方块与模型](design/blocks.md) | 方块状态、glTF 模型、交互、点光源与透射 |
+| [游戏模拟](design/simulation.md) | 放置与拆除、多格对象、背包与熔炉 |
+| [资产协议](design/assets.md) | SQLite 资源包、GLB/PNG、多包覆盖与发行 |
+| [天空与云](design/sky.md) | 昼夜、天气、远景云 |
+| [光影](design/lighting.md) | 经典与增强光照、阴影、大气、后处理 |
+| [运动中的可建造世界](design/voxel-spaces.md) | 机械与载具的远期架构（未实现） |
 
-### 1. 游戏本体与核心模块（`docs/game/`）
+## 开发工具（`tools/`）
 
-| 要解决的问题 | 入口文档 | 适用范围 |
-| --- | --- | --- |
-| 谁决定世界如何变化，如何脱离窗口验证规则 | [游戏模拟内核](game/simulation.md) · [多格对象](game/simulation.md#k2-多格对象的约定) · [熔炉](game/simulation.md#k3-背包与熔炉) | 内容注册、根与成员、跨区块提交、固定步与容器，K0 至 K4 的验收边界 |
-| 机械装置和载具运动时，方块怎样继续工作和建造 | [运动中的可建造世界](game/voxel-spaces.md) | 长期架构目标：局部体素空间、机械连接、物理交互、归属迁移与分阶段验证 |
-| 方块状态怎样驱动模型、交互与光源 | [方块状态、模型与光照](game/block-architecture.md) | 体素身份、Blender 模型、独立框和点灯、分阶段验收 |
-| 隐形的自然基底与动态气象有哪些协议字段 | [自然基底与动态环境](game/mc-nature.md) | `crates/mc-nature` 静态分布与限定空间动态环境场 |
-| 洞穴、空岛、水域怎样组合，粗采样会丢什么 | [地形生成](game/mc-terrain.md) | `crates/mc-terrain` 生成接口、事实归属、页与瓦片 |
-| 气候怎样决定地貌和植被 | [群系数据流](game/biomes.md) · [候选地貌与水文](game/biome-goals.md) | 群系剖面实现与调参 |
-| 天气如何影响画面，云层怎样调试 | [游戏天空与云层](game/cloud-system.md) | 运行时天空着色路径、参数和固定机位 |
-| 已生成和未生成区块如何共用远景 | [远景 LOD 数据设计](game/lod-storage.md) | 下一版列摘要、混合来源与缓存复用 |
-| 世界身份、进度、缓存和故障恢复如何划分 | [世界存档](game/persistence.md) · [完整区块加载与保存](game/section-persistence.md) | SQLite 世界库、区块提交、活动区、背包与方块实体 |
-| 怎样制作、校验与分发标准模型和贴图 | [资产公共协议](game/asset-protocol.md) | GLB 与 PNG 原件、Blender 发布、多包覆盖、带依赖导出与发行快照验收 |
-| 当前方块如何绑定贴图 | [方块身份与材质库](game/materials.md) | v2 模型槽、六面绑定、名单同步与旧库重新发布 |
-| 怎样复核背光、大气和曝光 | [增强光影](game/enhanced-lighting.md) | 画面目标与复拍方法 |
-| 现在做到哪、如何验收、以后做什么 | [当前进度](game/progress.md) · [验收协议](game/acceptance.md) · [未来目标](game/future.md) | 现行交付状态、客观门限与远期扩展边界 |
+- [mc-factory 观测台](tools/factory.md)：直接查看和试调不可见的自然场。
+- [space-lab 试验台](tools/space-lab.md)：脱离游戏，单独研究一种画面算法。
 
-### 2. 工厂：高倍观测与局部试调（`docs/factory/`）
+## 开发规范（`dev/`）
 
-| 要解决的问题 | 入口文档 | 适用范围 |
-| --- | --- | --- |
-| 如何在游戏外直接查看和试调不可见的自然场、动态气象与地形响应 | [自然与环境高倍观测台](factory/README.md) | `factory` 多工位通道热力图、游标全因果探针、横截面剖面与参数差值 `Δ` |
+- [工程规范](dev/conventions.md)：格式、命令行、模块边界、测试、提交。
+- [测试方法](dev/testing.md)：重复测量、截图对照、判定方法。
+- [文档维护](dev/docs.md)：信息放在哪里、怎样防止文档臃肿。
+- [AI 助手协作规则](../AGENTS.md)
 
-### 3. 实验室：脱离系统的独立表现试验（`docs/labs/`）
+## 资料与历史
 
-| 要解决的问题 | 入口文档 | 适用范围 |
-| --- | --- | --- |
-| 如何脱离全部业务耦合，单独比较和复刻一种视觉表现机制 | [Space Lab 试验台](labs/README.md) | 实验隔离规则，以及 [terrain](labs/terrain.md)、[skybox](labs/skybox.md)、[far-cloud](labs/far-cloud.md)、[block-cloud](labs/block-cloud.md) 独立实验 |
-
-## 三、历史与文档维护
-
-- **历史归档**：早期路线图、阶段任务书、实测数据与已停用的云系原型统一封存在 [历史索引](history/README.md)（`docs/history/`）与 [提交台账](agent-changes.md)。
-- **维护文档**：新增或修改文档前读[文档如何随项目演化](maintenance.md)，所有项目文档统一放入 `docs/` 对应子目录，并运行 `python tools/check_docs.py` 核验可达性与相对链接。
+- [研究方法与外部资料](research/README.md)：遇到未知问题时如何查找成熟方案，以及已收集的资料。
+- [历史归档](history/README.md)：旧路线图、阶段报告、实验记录。内容冻结，数字和结论只对当时的版本有效。
