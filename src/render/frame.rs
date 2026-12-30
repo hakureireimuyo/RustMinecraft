@@ -235,9 +235,11 @@ impl Renderer {
             && self.settings.mode == RenderMode::Textured
             && sun_intensity > 0.02;
         if let Some(enhanced) = &mut self.enhanced {
-            enhanced
-                .local_lights
-                .upload(&gpu.queue, &enhanced.light_buffer);
+            enhanced.local_lights.upload(
+                &gpu.queue,
+                &enhanced.light_buffer,
+                &enhanced.visibility_buffer,
+            );
         }
         let mut has_glass = false;
         if shadows && let Some(enhanced) = &mut self.enhanced {

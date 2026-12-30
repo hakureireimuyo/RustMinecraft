@@ -127,9 +127,13 @@ fn local_irradiance(world: vec3<f32>, normal: vec3<f32>, geometric: vec3<f32>, d
                 trace = all((occupied & bits) != vec2<u32>(0u));
             }
             if trace {
-                on_local_segment(origin, target_cell);
-                transmission = local_transmission(start, light.position_range.xyz);
-                on_local_trace(transmission);
+                let cached = cached_visibility(span.x + i, origin - target_cell);
+                if cached == 2u { continue; }
+                if cached == 0u {
+                    on_local_segment(origin, target_cell);
+                    transmission = local_transmission(start, light.position_range.xyz);
+                    on_local_trace(transmission);
+                }
             }
         }
         let contribution = select(1.0, smoothstep(threshold, max(2.0 * threshold, 1e-9), peak), lod > 0.0);

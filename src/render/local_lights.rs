@@ -6,6 +6,10 @@ use std::collections::HashMap;
 mod occlusion;
 
 use super::lighting_core::bins::{self, BINS, GRID, LIMIT, Light, RADIUS, SIDE};
+use super::lighting_core::visibility;
+
+// At most 64 KiB of new shadow rows per frame. Unfinished lights use exact traversal.
+const BAKE_BUDGET: usize = 8;
 
 #[derive(Default)]
 pub(super) struct LocalLights {
@@ -22,6 +26,7 @@ impl LocalLights {
     const MASK_OFFSET: u64 = Self::ABSORPTION_OFFSET + 5 * 16;
     const LIGHT_OFFSET: u64 = Self::MASK_OFFSET + occlusion::BYTES + occlusion::SUMMARY_BYTES;
     pub(super) const BYTES: u64 = Self::LIGHT_OFFSET + (BINS * LIMIT * size_of::<Light>()) as u64;
+    pub(super) const VISIBILITY_BYTES: u64 = visibility::BYTES as u64;
 
     pub(super) fn refresh(&mut self, world: &World, eye: Vec3) {
         let center = eye.floor().as_ivec3().div_euclid(IVec3::splat(SIDE));
@@ -139,11 +144,25 @@ impl LocalLights {
         (spans, lights)
     }
 
-    pub(super) fn upload(&mut self, queue: &wgpu::Queue, buffer: &wgpu::Buffer) {
+    pub(super) fn upload(
+        &mut self,
+        queue: &wgpu::Queue,
+        buffer: &wgpu::Buffer,
+        visibility: &wgpu::Buffer,
+    ) {
         self.occlusion.upload(queue, buffer, Self::MASK_OFFSET);
-        if !std::mem::take(&mut self.dirty) {
-            return;
+        if std::mem::take(&mut self.dirty) {
+            self.upload_lights(queue, buffer);
         }
+        // A wall can change without changing any lamp. Publish invalidations before drawing.
+        self.occlusion
+            .visibility
+            .flush(BAKE_BUDGET, |offset, words| {
+                queue.write_buffer(visibility, offset as u64 * 4, bytemuck::cast_slice(words));
+            });
+    }
+
+    fn upload_lights(&mut self, queue: &wgpu::Queue, buffer: &wgpu::Buffer) {
         let header = self
             .origin
             .unwrap()
@@ -159,6 +178,7 @@ impl LocalLights {
             bytemuck::bytes_of(&super::transmission::glass_absorption()),
         );
         let (spans, lights) = self.pack();
+        self.occlusion.visibility.reindex(&lights);
         queue.write_buffer(buffer, 16, bytemuck::cast_slice(&spans));
         queue.write_buffer(buffer, Self::LIGHT_OFFSET, bytemuck::cast_slice(&lights));
     }

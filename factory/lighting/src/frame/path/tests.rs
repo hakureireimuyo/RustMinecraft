@@ -154,6 +154,7 @@ fn hand_counted_paths_stop_at_walls_and_exclude_the_source_cell() {
         Layout::Linear,
         false,
         shader::Probe::Path,
+        false,
     );
     source.push_str(core::LIGHT);
     source.push_str(include_str!("../../shaders/frame.wgsl"));

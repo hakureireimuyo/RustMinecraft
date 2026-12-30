@@ -17,6 +17,7 @@ lighting: 三维光照渲染与独立射线诊断
   lighting inspect --scene atrium --precheck audit
   lighting inspect --scene atrium --path-tiles all
   lighting inspect --scene atrium --compare words
+  lighting bench --scene walls --visibility-cache on --samples 30
   lighting bench --scene walls --compare words --samples 30
   lighting capture --scene cave --local-layout cube --word-cache on
   lighting bench --scene atrium --refresh every --samples 15
@@ -33,6 +34,7 @@ lighting: 三维光照渲染与独立射线诊断
   --local-layout <布局>   linear、brick、morton（竖列八格）或 cube（2×2×2），默认 linear
   --sun-layout <布局>     linear、brick、morton，默认 linear
   --word-cache off|on     局部光在一条射线内复用上一个掩码字，默认 off，不跳格
+  --visibility-cache off|on  按灯缓存静态遮挡，默认 off；不与其他遮挡诊断或四组对照混用
   --compare words         inspect 核对四组计数和像素，bench 轮换计时；不与局部光选项混用
                           A/B=linear、C/D=cube；A/C 逐格读字，B/D 复用
   --precheck audit        仅 inspect 三维完整局部光：逐射线核对三维占用预判，不跳过原 DDA

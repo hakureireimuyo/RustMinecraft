@@ -159,7 +159,8 @@ pub(super) fn lighting_shader() -> String {
         lighting_core::LIGHT,
         include_str!("../../shaders/transmission.wgsl"),
         include_str!("../../shaders/local_lights.wgsl"),
-        &layout::addressing(layout::LOCAL_LAYOUT, layout::SUN_LAYOUT),
+        &layout::addressing(layout::LOCAL_LAYOUT, layout::SUN_LAYOUT, false),
+        lighting_core::visibility::WGSL,
         lighting_core::NO_TRACE,
         lighting_core::NO_METRICS,
         lighting_core::VOLUMES,
@@ -234,6 +235,16 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Storage { read_only: true },

@@ -79,6 +79,12 @@ impl Inputs {
         if let Some(summary) = &v.summary {
             report.push_str(&summary.report());
         }
+        if !v.visibility.is_empty() {
+            report.push_str(&format!(
+                "static visibility | payload={} B CPU build once={:.3} ms (included in volumes+bins)\n",
+                v.visibility.len() * 4, v.visibility_time.as_secs_f64() * 1e3
+            ));
+        }
         report
     }
 }
@@ -233,7 +239,8 @@ pub(super) fn check() -> Result<(), String> {
             "frame {scene} | visible={} local_dda={} sun_dda={} OK",
             s.visible, s.traced, s.sun_traced
         );
-        audit::check(&gpu, &opts, &s)?;
+        let audit = audit::check(&gpu, &opts, &s)?;
+        check_visibility(&gpu, &inputs, &opts, &s, &audit)?;
         path::check(&gpu, &opts, &baseline)?;
         print!("{}", words::compare(&gpu, &opts, &inputs, &baseline, &s)?);
         if matches!(scene, "walls" | "atrium") {
@@ -256,5 +263,58 @@ pub(super) fn check() -> Result<(), String> {
     Ok(())
 }
 
+fn check_visibility(
+    gpu: &Gpu,
+    inputs: &Inputs,
+    opts: &Options,
+    baseline: &Stats,
+    audit: &audit::Audit,
+) -> Result<(), String> {
+    let cached = Options {
+        visibility_cache: true,
+        ..opts.clone()
+    };
+    let data = Inputs::build(&cached);
+    let actual = diagnose(gpu, &data, &cached)?;
+    if (actual.candidates, actual.eligible, actual.local_filtered)
+        != (
+            baseline.candidates,
+            baseline.eligible,
+            baseline.local_filtered,
+        )
+        // All fixture lamps fit in the cache. The independent GPU box audit checks every ray.
+        || actual.traced != audit.fallback
+        || actual.blocked + audit.blocked != baseline.blocked
+        || actual.local_reads + audit.potential_reads != baseline.local_reads
+    {
+        return Err(format!(
+            "lighting inspect {}: baseline={baseline:?} audit={audit:?} cached={actual:?}",
+            cached.replay()
+        ));
+    }
+    for channel in [0, 3] {
+        let reference = Options {
+            channel,
+            ..opts.clone()
+        };
+        let variant = Options {
+            channel,
+            ..cached.clone()
+        };
+        words::compare_pixels(
+            &variant,
+            &picture_from(gpu, inputs, &reference)?,
+            &picture_from(gpu, &data, &variant)?,
+        )?;
+    }
+    println!(
+        "frame {} | static visibility dda={} -> {} | local and final RGBA8 identical",
+        opts.scene, baseline.traced, actual.traced
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod visibility_tests;

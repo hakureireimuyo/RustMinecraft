@@ -102,7 +102,8 @@ fn gpu_glass_integrates_only_the_intersected_thickness() {
     let mut grid = LocalLights::default();
     grid.refresh(&world, Vec3::ZERO);
     let local = buffer(LocalLights::BYTES, U::STORAGE | U::COPY_DST);
-    grid.upload(&gpu.queue, &local);
+    let visibility = buffer(LocalLights::VISIBILITY_BYTES, U::STORAGE | U::COPY_DST);
+    grid.upload(&gpu.queue, &local, &visibility);
     let bytes = 20 * 16;
     let output = buffer(bytes, U::STORAGE | U::COPY_SRC);
     let readback = buffer(bytes, U::MAP_READ | U::COPY_DST);

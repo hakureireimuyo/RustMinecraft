@@ -324,24 +324,57 @@ fn dense_torch_frames() {
                 -0.65_f32.atan(),
             );
             renderer.update_environment(&world, camera.position);
-            let mut times = Vec::new();
-            let mut pixels = Vec::new();
-            for frame in 0..9 {
-                let start = Instant::now();
+            // A cold field spans several upload budgets. Don't count those frames as steady state.
+            let mut reference = Vec::new();
+            for frame in 0..64usize.div_ceil(BAKE_BUDGET) {
                 renderer.render(&mut gpu, &camera, crate::ui::UiFrame::default());
-                pixels = renderer.read_capture(&gpu).unwrap().2;
-                if frame >= 2 {
-                    times.push(start.elapsed());
+                let pixels = renderer.read_capture(&gpu).unwrap().2;
+                if frame == 0 {
+                    reference = pixels;
+                } else {
+                    assert!(
+                        pixels == reference,
+                        "changed during warmup: walls={walls} distance={distance} frame={frame}"
+                    );
                 }
             }
-            times.sort();
-            let i = ((H / 2 * W + W / 2) * 4) as usize;
-            eprintln!(
-                "64 torches, walls={walls}, distance {distance}, median {:?}, center {:?}",
-                times[3],
-                &pixels[i..i + 3]
-            );
-            assert!(pixels[i] > 50, "dense field should illuminate the centre");
+            for cached in [false, true] {
+                let enhanced = renderer.enhanced.as_mut().unwrap();
+                let grid = &mut enhanced.local_lights;
+                let (_, lights) = grid.pack();
+                if cached {
+                    grid.occlusion.visibility.reindex(&lights);
+                } else {
+                    // Keep the same pipeline and lamps; force every slot down the DDA fallback.
+                    gpu.queue.write_buffer(
+                        &enhanced.visibility_buffer,
+                        0,
+                        &vec![0; lights.len() * 4],
+                    );
+                }
+                let mut times = Vec::new();
+                let mut pixels = Vec::new();
+                for frame in 0..9 {
+                    let start = Instant::now();
+                    renderer.render(&mut gpu, &camera, crate::ui::UiFrame::default());
+                    pixels = renderer.read_capture(&gpu).unwrap().2;
+                    if frame >= 2 {
+                        times.push(start.elapsed());
+                    }
+                }
+                assert!(
+                    pixels == reference,
+                    "changed RGBA: walls={walls} distance={distance} cached={cached}"
+                );
+                times.sort();
+                let i = ((H / 2 * W + W / 2) * 4) as usize;
+                eprintln!(
+                    "64 torches, walls={walls}, distance {distance}, cache={cached}, median {:?}, center {:?}",
+                    times[3],
+                    &pixels[i..i + 3]
+                );
+                assert!(pixels[i] > 50, "dense field should illuminate the centre");
+            }
         }
     }
 }

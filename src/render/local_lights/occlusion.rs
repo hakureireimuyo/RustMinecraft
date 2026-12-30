@@ -1,4 +1,7 @@
-use super::super::lighting_core::layout::LOCAL_LAYOUT;
+use super::super::lighting_core::{
+    layout::LOCAL_LAYOUT,
+    visibility::{Cache, Column},
+};
 use super::*;
 
 // A nibble is air (0), bottom/top/both (1..3), or 3 + GlassTint (4..7).
@@ -17,6 +20,7 @@ pub(super) struct Occlusion {
     pages: HashMap<ChunkPos, Vec<u32>>,
     dirty: u64,
     occupied: HashMap<ChunkPos, Vec<[u32; 2]>>,
+    pub(super) visibility: Cache,
 }
 
 impl Occlusion {
@@ -46,10 +50,14 @@ impl Occlusion {
         while pending != 0 {
             let index = pending.trailing_zeros() as i32;
             pending &= pending - 1;
-            let p = ChunkPos::new(first.x + index % GRID, first.z + index / GRID);
+            let (px, pz) = (index % GRID, index / GRID);
+            let p = ChunkPos::new(first.x + px, first.z + pz);
+            let mut columns = [Column::default(); 256];
             let Some(slot @ ChunkSlot::Full(chunk)) = world.slot(p) else {
                 self.pages.remove(&p);
                 self.occupied.remove(&p);
+                self.visibility
+                    .replace_page(px as usize, pz as usize, &columns);
                 continue;
             };
             let words = self.pages.entry(p).or_insert_with(|| vec![0; WORDS]);
@@ -76,12 +84,19 @@ impl Occlusion {
                             row[1] |= 1 << (((index / GRID) * SIDE + z as i32) & 31);
                         }
                         if model.geometry == block::Geometry::Cube {
+                            columns[z * SIDE as usize + x].include(
+                                from as usize,
+                                to as usize,
+                                code,
+                            );
                             // Repeat the material across all eight nibbles before clipping the run.
                             let run = code * 0x1111_1111;
                             for layer in from / HEIGHT..=(to - 1) / HEIGHT {
                                 let lo = (from - layer * HEIGHT).max(0);
                                 let hi = (to - layer * HEIGHT).min(HEIGHT);
-                                words[LOCAL_LAYOUT.local_word(x, z, layer as usize)] |= run
+                                let (word, _) =
+                                    LOCAL_LAYOUT.address([x, (layer * HEIGHT) as usize, z]);
+                                words[word] |= run
                                     & (u32::MAX << (4 * lo))
                                     & (u32::MAX >> (4 * (HEIGHT - hi)));
                             }
@@ -99,13 +114,20 @@ impl Occlusion {
                                             true,
                                             block::Bounds::FULL,
                                         )) << 1);
-                                words[LOCAL_LAYOUT.local_word(x, z, (y / HEIGHT) as usize)] |=
-                                    mask << (4 * (y % HEIGHT));
+                                columns[z * SIDE as usize + x].include(
+                                    y as usize,
+                                    y as usize + 1,
+                                    mask,
+                                );
+                                let (word, shift) = LOCAL_LAYOUT.address([x, y as usize, z]);
+                                words[word] |= mask << shift;
                             }
                         }
                     }
                 }
             }
+            self.visibility
+                .replace_page(px as usize, pz as usize, &columns);
         }
     }
 
@@ -154,6 +176,62 @@ mod tests {
     use super::*;
     use crate::world::{MapKind, terrain::TerrainConfig};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn visibility_tracks_a_neighbour_wall_without_republishing_the_lamp() {
+        let mut world = World::open_temporary(
+            TerrainConfig::from_seed(42).with_height(512),
+            MapKind::Superflat,
+        )
+        .unwrap();
+        let center = ChunkPos::new(0, 0);
+        world.stream(
+            center,
+            16,
+            16,
+            32,
+            32,
+            Instant::now() + Duration::from_secs(10),
+        );
+        world.set_block([0, 6, 0], block::TORCH).unwrap();
+        let mut grid = LocalLights::default();
+        let eye = Vec3::new(0.5, 7., 0.5);
+        grid.refresh(&world, eye);
+        let (_, lights) = grid.pack();
+        assert!(!lights.is_empty());
+        grid.occlusion.visibility.reindex(&lights);
+        grid.dirty = false;
+        // The receiver is two cells west of the lamp, across the negative X page edge.
+        let read = |grid: &mut LocalLights| {
+            let mut result = None;
+            grid.occlusion.visibility.flush(1, |offset, words| {
+                if offset != 0 {
+                    let row = 2 * (15 * 32 + 13);
+                    result = Some([(words[row] >> 15) & 1, (words[row + 1] >> 15) & 1]);
+                }
+            });
+            result
+        };
+        assert_eq!(read(&mut grid), Some([1, 0]));
+        grid.refresh(&world, eye + Vec3::Z);
+        assert_eq!(read(&mut grid), None);
+        for (id, expected) in [
+            (block::STONE, [0, 1]),
+            (block::STONE_SLAB, [0, 0]),
+            (block::AIR, [1, 0]),
+            (block::GLASS, [0, 0]),
+            (block::STONE, [0, 1]),
+        ] {
+            world.set_block([-1, 6, 0], id).unwrap();
+            grid.refresh(&world, eye);
+            assert!(!grid.dirty);
+            assert_eq!(read(&mut grid), Some(expected));
+        }
+        world.unload_outside(center, 0);
+        grid.refresh(&world, eye);
+        assert!(!grid.dirty);
+        assert_eq!(read(&mut grid), Some([1, 0]));
+    }
 
     #[test]
     fn neighbour_masks_track_negative_coordinates_edits_and_unload() {

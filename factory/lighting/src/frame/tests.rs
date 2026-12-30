@@ -24,6 +24,10 @@ fn overrides_replay_in_any_order_and_modes_do_not_silently_ignore_flags() {
     for (cmd, text) in [
         (Command::Inspect, "--sun-layout cube"),
         (Command::Inspect, "--word-cache auto"),
+        (Command::Inspect, "--visibility-cache auto"),
+        (Command::Inspect, "--visibility-cache on --precheck audit"),
+        (Command::Inspect, "--visibility-cache on --path-tiles all"),
+        (Command::Bench, "--visibility-cache on --compare words"),
         (Command::Inspect, "--compare cube"),
         (Command::Inspect, "--compare words --compare words"),
         (Command::Inspect, "--compare words --precheck audit"),
@@ -229,6 +233,7 @@ fn only_diagnostics_export_counters() {
             Layout::Linear,
             false,
             probe,
+            false,
         );
         let count = probe != Probe::None;
         assert_eq!(wgsl.contains("fn fs_work("), count);

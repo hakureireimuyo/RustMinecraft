@@ -83,6 +83,7 @@ pub(super) struct Options {
     pub channel: usize,
     pub local_layout: LocalLayout,
     pub word_cache: bool,
+    pub visibility_cache: bool,
     pub compare_words: bool,
     pub sun_layout: Layout,
     pub local: LocalMode,
@@ -108,6 +109,7 @@ impl Options {
             channel: 0,
             local_layout: LOCAL_LAYOUT,
             word_cache: false,
+            visibility_cache: false,
             compare_words: false,
             sun_layout: SUN_LAYOUT,
             local: LocalMode::Full,
@@ -163,13 +165,18 @@ impl Options {
                         _ => LocalLayout::Column(layout(value).map_err(|e| format!("{e}, cube"))?),
                     };
                 }
-                "--word-cache" => {
-                    explicit_words = true;
-                    opts.word_cache = match value.as_str() {
+                "--word-cache" | "--visibility-cache" => {
+                    let on = match value.as_str() {
                         "on" => true,
                         "off" => false,
-                        _ => return Err("--word-cache 需要 on 或 off".into()),
+                        _ => return Err(format!("{flag} 需要 on 或 off")),
                     };
+                    if flag == "--word-cache" {
+                        explicit_words = true;
+                        opts.word_cache = on;
+                    } else {
+                        opts.visibility_cache = on;
+                    }
                 }
                 "--compare" if matches!(cmd, Command::Inspect | Command::Bench) => {
                     if value != "words" || opts.compare_words {
@@ -237,6 +244,12 @@ impl Options {
         if opts.analysis != Analysis::Standard && opts.local != LocalMode::Full {
             return Err("遮挡诊断需要完整局部光作为参照，请移除 --without local、local-filter 或 local-occlusion".into());
         }
+        if opts.visibility_cache && (opts.compare_words || opts.analysis != Analysis::Standard) {
+            return Err(
+                "静态可见性缓存会跳过射线，不能与 --compare words、--precheck 或 --path-tiles 混用"
+                    .into(),
+            );
+        }
         if opts.compare_words
             && (explicit_words
                 || opts.analysis != Analysis::Standard
@@ -283,6 +296,9 @@ impl Options {
         }
         if let Some(name) = self.local.without() {
             args.push_str(&format!(" --without {name}"));
+        }
+        if self.visibility_cache {
+            args.push_str(" --visibility-cache on");
         }
         args.push_str(self.analysis.args());
         for (on, name) in [

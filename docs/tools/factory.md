@@ -57,7 +57,7 @@ cargo run --release --locked -p lighting -- bench --scene atrium --width 1920 --
 - `capture` / `view` 的 `--channel` 可选 `final`、`ambient`、`direct`（含夜间月光）、`local`、`shadow`（太阳可见度）、`transmission`（太阳透射率）、`emission`。分量图不做最终调色。默认写 `captures/factory/lighting-场景-通道.png`；用 `--output` 区分不同参数的截图。
 - `view`：`Tab` / `Shift+Tab` 换场景并采用其默认时刻，`[` / `]` 换通道，左右键进退一小时（按住 `Shift` 为一分钟），`V` 按下表轮换局部光模式，`L` 关闭局部光或恢复完整模式，`S` / `G` / `O` 切换太阳阴影、太阳透射和后处理，`P` 打印当前截图命令，`Esc` 退出。只在参数改变时重新渲染，窗口缩放只影响显示。
 - `bench`：要求 `TIMESTAMP_QUERY`。`--refresh cached`（默认）预热后复用静态阴影，`every` 每帧重绘，夜间或关闭时标 `off`。使用无探针的正常绘制，分别报告阴影、场景、后处理和首尾总跨度（毫秒，含阶段间间隔）；不含上传、回读和 CPU 构建。`--samples 1..100` 为每轮采样数，默认 15，取各轮对应分位数的中位数。单组跑三轮，`--compare words` 跑四轮。短跑只验证计时链路，软件 Vulkan 不用于判断显卡收益。
-- `lighting check` 不接受覆盖参数。核对手算与逐射线结果、四场景的掩码字对照、预判及沿路径统计与原始 DDA、中庭和带墙灯阵的四组局部光计数、中庭三组局部光／日光布局组合的最终像素。无适配器时 `cargo test --locked -p lighting` 只验证 CPU 部分。
+- `lighting check` 不接受覆盖参数。核对手算与逐射线结果、四场景的掩码字对照、预判及沿路径统计与原始 DDA、[静态遮挡缓存的遍历计数与像素](#静态遮挡缓存对照)、中庭和带墙灯阵的四组局部光计数、中庭三组局部光／日光布局组合的最终像素。无适配器时 `cargo test --locked -p lighting` 只验证 CPU 部分。
 
 ### 光影表现对照
 
@@ -157,6 +157,24 @@ foreach ($name in 'atrium', 'walls', 'cave') {
 - `words A/B/C/D identical` 表示除读字外的逐像素计数和最终 RGBA8 均一致。出现偏差会报错并给出复现参数；可用 `lighting capture --scene atrium --local-layout cube --word-cache on --output captures/factory/atrium-D.png` 单独导出。`view` 也接受单组参数。
 - `bench` 分别预热四组，以 ABCD、BCDA、CDAB、DABC 轮换顺序计时，每组每轮采集 `--samples` 帧。比较 A/B 和 C/D 判断复用成本，比较 A/C 和 B/D 判断布局差异。先看 `scene`，再核对 `total` 和尾部耗时。四组同时保留各自的渲染资源，显存紧张时可改用单组命令。
 - `CPU build once` 对应首组，`local_pack` 是 `volumes+bins` 中分配并填充局部掩码缓冲的部分，各组各取一次，不是每帧更新成本。`--word-cache` 不改变 CPU 数据，与 `--refresh cached` 复用太阳阴影无关。[对照依据与软件验证](../history/lighting/word-packing.md)。
+
+### 静态遮挡缓存对照
+
+三维 `inspect`、`bench`、`capture`、`view` 可传 `--visibility-cache off|on`。工厂默认 `off` 保留原始 DDA 参照，游戏增强模式自动启用。`on` 跳过[确定畅通或阻断的射线](../design/factory.md#静态遮挡缓存)，不能同时用 `--compare words`、`--precheck audit` 或 `--path-tiles`。不影响 `--case` 的单射线实验。
+
+```bash
+cargo build --release --locked -p lighting
+target/release/lighting check
+for cache in off on; do
+  target/release/lighting inspect --scene walls --visibility-cache "$cache"
+  target/release/lighting capture --scene walls --visibility-cache "$cache" \
+    --channel dda --output "captures/local-visibility/walls-dda-$cache.png"
+  target/release/lighting bench --scene walls --width 1920 --height 1080 \
+    --visibility-cache "$cache" --samples 30
+done
+```
+
+将 `dda` 换成 `final` 核对最终图。`inspect` 的 `bypassed` 包含原有快速排除及缓存确定的畅通和阻断，`local dda` 只统计实际遍历。`static visibility` 列出缓冲净荷及计入 `volumes+bins` 的一次性构建耗时。用同一设备对照 `scene` 和 `total`，另测 `atrium`、`cave` 和 `courtyard`；读格减少比例不是帧率增幅。
 
 ### 三维遮挡预判
 

@@ -113,7 +113,7 @@ impl Audit {
     }
 }
 
-pub(super) fn check(gpu: &Gpu, opts: &Options, baseline: &Stats) -> Result<(), String> {
+pub(super) fn check(gpu: &Gpu, opts: &Options, baseline: &Stats) -> Result<Audit, String> {
     let opts = Options {
         analysis: super::Analysis::Audit,
         ..opts.clone()
@@ -136,7 +136,7 @@ pub(super) fn check(gpu: &Gpu, opts: &Options, baseline: &Stats) -> Result<(), S
         "frame {} | precheck clear={} blocked={} fallback={} mismatches=0 | DDA unchanged",
         opts.scene, audit.clear, audit.blocked, audit.fallback
     );
-    Ok(())
+    Ok(audit)
 }
 
 #[cfg(test)]

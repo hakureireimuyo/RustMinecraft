@@ -238,6 +238,7 @@ pub struct MemoryUsage {
 struct EnhancedLighting {
     local_lights: local_lights::LocalLights,
     light_buffer: wgpu::Buffer,
+    visibility_buffer: wgpu::Buffer,
     glass: transmission::Volume,
     glass_buffer: wgpu::Buffer,
     shadow_views: [wgpu::TextureView; shadow::CASCADES],
@@ -289,6 +290,12 @@ impl EnhancedLighting {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let visibility_buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("local-light-visibility"),
+            size: local_lights::LocalLights::VISIBILITY_BYTES,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let glass_buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("glass-transmission"),
             size: transmission::Volume::BYTES,
@@ -314,6 +321,10 @@ impl EnhancedLighting {
                 wgpu::BindGroupEntry {
                     binding: 4,
                     resource: light_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: visibility_buffer.as_entire_binding(),
                 },
             ],
         });
@@ -341,6 +352,7 @@ impl EnhancedLighting {
             shadow_bind_group,
             local_lights: Default::default(),
             light_buffer,
+            visibility_buffer,
             glass: Default::default(),
             glass_buffer,
             cascade_buffers,
@@ -860,6 +872,7 @@ impl Renderer {
             shadow_bytes
                 + transmission::Volume::BYTES
                 + local_lights::LocalLights::BYTES
+                + local_lights::LocalLights::VISIBILITY_BYTES
                 + shadow::CASCADES as u64 * std::mem::size_of::<shadow::CascadeUniform>() as u64
         } else {
             0

@@ -14,6 +14,7 @@
 | 材质、法线、视差、AO | [shaders/material.wgsl](../../shaders/material.wgsl) |
 | 地形与植被着色 | [shaders/chunk.wgsl](../../shaders/chunk.wgsl)、[shaders/vegetation.wgsl](../../shaders/vegetation.wgsl) |
 | 局部点光源与玻璃透射 | [分灯](../../src/render/lighting_core/bins.rs)、[local_lights.wgsl](../../src/render/lighting_core/local_lights.wgsl)、[transmission.wgsl](../../src/render/lighting_core/transmission.wgsl) |
+| 静态遮挡缓存与动态受光 | [页更新](../../src/render/local_lights/occlusion.rs)、[按灯生成](../../src/render/lighting_core/visibility.rs)、[片元查询](../../src/render/lighting_core/visibility.wgsl) |
 | HDR 曝光、泛光与接触遮蔽 | [src/render/post.rs](../../src/render/post.rs)、[post.wgsl](../../src/render/lighting_core/post.wgsl)、[blur.wgsl](../../src/render/lighting_core/blur.wgsl) |
 | 体素光场原型（未接入） | [src/world/light.rs](../../src/world/light.rs) |
 
@@ -28,8 +29,17 @@
 - **后处理与接触遮蔽**：场景先画入 HDR 缓冲，按太阳高度调整曝光并做 AgX 风格色调映射与泛光。泛光降采样先用双线性采样覆盖源区域的四个象限，再提取亮度并模糊，避免细小高光在采样点之间漏掉。非调试路径的增强后处理读取深度重建位置，压暗凹角和物体根部（`--no-post` 可跳过）。
 - **局部光与透射**：见[方块与模型](blocks.md)。
 
+## 静态遮挡与动态受光
+
+增强模式缓存的是**一格内任意起点到灯心所在格的确定遮挡结论**，不是最终亮度。先执行原来的同高度掩码排除，再按偏移后的起点格与灯心格的坐标差查表。地形、植被和带姿态的模型仍用当前像素的位置、法线、灯参数和观察距离计算受光。灯在同一格内移动或改变强度只更新灯表，不重算遮挡。
+
+- **只跳过能证明的射线。** [按灯扫过四个水平方向的象限](../../src/render/lighting_core/visibility.rs)，用位运算同时处理一列的接收高度。两端格围出的盒子除灯自身外全空，透射率必为一；严格位于两端之间的任一完整实心截面能保证透射率为零。其余按原 DDA 逐像素处理，保留半砖、彩色玻璃、边框和阴影边界。判据与[独立预判核对](factory.md#三维遮挡预判)相同，但不在片元里扫盒。
+- **按源格共享，按页失效。** 一个灯心格可能出现在多个接收段，所有引用共享同一槽。复用遮挡页发布和卸载时提取的「非空、整格实体」两组列位图。只有位图改变才使本页和邻页的相关槽失效。跨段移动重新核对局部坐标和灯表，不读未加载区块。
+- **每帧有上限。** [宿主](../../src/render/local_lights.rs)分帧生成并上传，先写位图再发布引用。还未更新的槽当帧即撤销；超出缓存容量、坐标范围或还未就绪的灯继续走原路径，不压低强度、不减少分段选灯上限。无灯时释放 CPU 缓存，切回经典模式时释放增强模式的 GPU 缓冲。
+
 ## 已知限制
 
+- 平坦无遮挡区域原本就能跳过遍历；密集玻璃和不规则洞穴常需精算。缓存不消除逐灯筛选，也不引入动态实体投影。
 - 几何变化时四级阴影仍然整体失效重绘。
 - 远景超出阴影范围后没有地形自遮挡近似。
 - 没有环境反射探针和间接光；[体素光场](../../src/world/light.rs)仍为原型。
@@ -44,10 +54,17 @@
 ```bash
 cargo test --locked -p minecraft render::transmission::tests -- --ignored --test-threads=1
 cargo test --locked -p minecraft torches_add_warm_light -- --ignored --test-threads=1
+cargo test --locked -p minecraft dense_torch_frames -- --ignored --test-threads=1 --nocapture
+MC_VIEW_RADIUS=2 MC_LOAD_RADIUS=16 MC_FAR_RADIUS=1024 MC_LIGHTING=enhanced \
+  cargo run --release --locked -p minecraft -- capture --map door-study --seed 42 \
+  --camera 8.5,16.62,12.5,0,-7.5 --time night --resolution 640x360 \
+  --wait 3 --no-post --output captures/local-visibility/door.png
 MC_LIGHTING=enhanced cargo run --release -- capture --seed 42 \
   --camera -318,225,-90,-32,-12 --resolution 960x540 --time noon \
   --converge-frame --wait 45 --output captures/lit-noon.png
 ```
+
+`dense_torch_frames` 在超平坦空地和墙阵各测远近两个机位。从首帧开始逐帧核对预热期间的完整 RGBA，再在同一管线中清零或恢复缓存引用，与首帧对照，打印包含回读的稳定帧中位耗时。它不测冷启动和持续编辑的耗时，不能代替[独立显卡的无探针计时](../tools/factory.md#静态遮挡缓存对照)。`door-study` 的固定等待截图只核对近景，不保证远景收敛。
 
 按同一机位依次拍 `noon`、`sunset`、`night`，并用 `MC_LIGHTING=classic` 与 `--no-post` 分别核对轮廓和曝光。不要同时换材质、调曝光和改光照。
 

@@ -1,6 +1,7 @@
 //! Build both volumes from the same immutable snapshot. No world publication state.
 
 use super::super::core::bins::{self, Light};
+use super::super::core::visibility::{self, Cache, Column};
 use glam::IVec3;
 use mc_content::block::{self, Bounds, Medium};
 
@@ -13,6 +14,8 @@ use super::path::TileMap;
 pub(super) struct Volumes {
     pub local: Vec<u32>,
     pub local_pack_time: std::time::Duration,
+    pub visibility: Vec<u32>,
+    pub visibility_time: std::time::Duration,
     pub sun: Vec<u32>,
     pub lamps: usize,
     pub glass: usize,
@@ -100,6 +103,25 @@ impl Volumes {
             }
         }
         let (spans, packed, dropped) = bins::pack(&lamps);
+        let mut visibility = Vec::new();
+        let mut visibility_time = std::time::Duration::ZERO;
+        if opts.visibility_cache {
+            let start = std::time::Instant::now();
+            let mut cache = Cache::default();
+            let mut pages = vec![[Column::default(); 256]; 49];
+            for &([x, y, z], mask) in &masks {
+                pages[z / 16 * 7 + x / 16][z % 16 * 16 + x % 16].include(y, y + 1, mask);
+            }
+            for (i, page) in pages.iter().enumerate() {
+                cache.replace_page(i % 7, i / 7, page);
+            }
+            cache.reindex(&packed);
+            visibility.resize(visibility::BYTES / 4, 0);
+            cache.flush(visibility::CAPACITY, |offset, data| {
+                visibility[offset..offset + data.len()].copy_from_slice(data);
+            });
+            visibility_time = start.elapsed();
+        }
         let indices = bytemuck::cast_slice(&spans);
         local[4..4 + indices.len()].copy_from_slice(indices);
         if !packed.is_empty() {
@@ -110,6 +132,8 @@ impl Volumes {
         Self {
             local,
             local_pack_time,
+            visibility,
+            visibility_time,
             sun,
             lamps: lamps.len(),
             glass: glass.len(),

@@ -12,9 +12,24 @@ pub(super) enum Probe {
     Trace,
 }
 
-pub(super) fn common(local: LocalLayout, sun: Layout, cache: bool, probe: Probe) -> String {
+pub(super) fn common(
+    local: LocalLayout,
+    sun: Layout,
+    cache: bool,
+    probe: Probe,
+    visibility: bool,
+) -> String {
     let mut source = core::layout::addressing(local, sun, cache);
     source.push_str(include_str!("shaders/globals.wgsl"));
+    if visibility {
+        source.push_str(
+            "@group(0) @binding(5) var<storage, read> local_visibility: LocalVisibility;\n",
+        );
+        source.push_str(core::visibility::WGSL);
+    } else {
+        source
+            .push_str("fn cached_visibility(index: u32, delta: vec3<i32>) -> u32 { return 0u; }\n");
+    }
     if matches!(probe, Probe::Work | Probe::Audit | Probe::Path) {
         // Check the load decision geometrically, without reusing the packed address formula.
         source.push_str(match local {
@@ -68,6 +83,7 @@ pub(super) fn source(packing: Packing, cache: bool, trace: bool) -> String {
         sun,
         cache,
         if trace { Probe::Trace } else { Probe::None },
+        false,
     );
     let begin = if trace {
         format!("base = id.x * {STRIDE}u;")

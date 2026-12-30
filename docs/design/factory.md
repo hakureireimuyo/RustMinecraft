@@ -24,6 +24,7 @@
 | 局部光对照、逐像素计数、射线分布和热力图 | [options.rs](../../factory/lighting/src/frame/options.rs)、[local_lights.wgsl](../../factory/lighting/src/core/local_lights.wgsl)、[metrics.wgsl](../../factory/lighting/src/shaders/metrics.wgsl)、[metrics.rs](../../factory/lighting/src/frame/metrics.rs) |
 | 局部掩码字打包、复用和逐像素核对 | [核心寻址](../../factory/lighting/src/core/layout.rs)、[工厂打包与组别](../../factory/lighting/src/layout.rs)、[words.rs](../../factory/lighting/src/frame/words.rs) |
 | 三维占用摘要、预判、DDA 核对和报告 | [occupancy.rs](../../factory/lighting/src/core/occupancy.rs)、[occupancy.wgsl](../../factory/lighting/src/core/occupancy.wgsl)、[audit.wgsl](../../factory/lighting/src/shaders/audit.wgsl)、[audit.rs](../../factory/lighting/src/frame/audit.rs) |
+| 静态可见性生成、查询与边界测试 | [visibility.rs](../../factory/lighting/src/core/visibility.rs)、[visibility.wgsl](../../factory/lighting/src/core/visibility.wgsl)、[visibility_tests.rs](../../factory/lighting/src/frame/visibility_tests.rs) |
 | 原始 DDA 路径上的区域占用与读取估算 | [path.rs](../../factory/lighting/src/frame/path.rs)、[path_tiles.wgsl](../../factory/lighting/src/shaders/path_tiles.wgsl)、[手算对照](../../factory/lighting/src/frame/path/tests.rs) |
 | 光照分量、材质受光与最终显示 | [frame.wgsl](../../factory/lighting/src/shaders/frame.wgsl)、[light.wgsl](../../factory/lighting/src/core/light.wgsl)、[post.rs](../../factory/lighting/src/frame/post.rs)、[post.wgsl](../../factory/lighting/src/core/post.wgsl) |
 | 独立射线、打包、着色器组装与地址对照 | [rays.rs](../../factory/lighting/src/rays.rs)、[scene.rs](../../factory/lighting/src/scene.rs)、[layout.rs](../../factory/lighting/src/layout.rs)、[shader.rs](../../factory/lighting/src/shader.rs)、[trace.rs](../../factory/lighting/src/trace.rs) |
@@ -108,6 +109,10 @@ Record + 探针位置 → inspect / view / capture
 1. **同一快照，两种表示。** 宿主把局部缓存坐标下的掩码同时交给原打包器和候选核心。核心按立方区域存两张位图，第一张标记半砖和整格实体，第二张标记玻璃和整格实体。按位或得到一切可能影响透射的格，按位与只得到整格实体。摘要不依赖原体素的地址布局，也不读取日光缓存。
 2. **只接受充分条件。** 在原同高度快速排除之后，取已偏移的起点格和灯心格，逐区域裁出与整数包围盒重叠的部分。除灯自身格外全空才能判畅通。对每个轴，只把严格位于两端之间的格层列为候选；盒内任一非整格实体都排除它所在的三张截面。扫完后若仍有完整实心截面，线段必穿过它，才判阻断。若已见非空且候选截面全被排除，可提前判未知。端点越界、跨度超过[查询上限](../../factory/lighting/src/core/occupancy.wgsl)也回退，不裁短射线。
 3. **预判不参与受光。** 只在核对帧绑定摘要。DDA 前记录预测，DDA 后逐射线对照 RGB 全一或全零；部分衰减不能判作畅通或阻挡。第四个整数附件随同原计数接受深度测试，保留判定、误判、潜在可省读格数与摘要查询次数。三个去向之和必须等于原 DDA 次数。`lighting check` 还对照同设备无预判帧的全部原始计数；[专项测试](../../factory/lighting/src/frame/audit/tests.rs)覆盖跨区域单孔、光源自身、半砖、玻璃、越界和故障注入。
+
+### 静态遮挡缓存
+
+[缓存对照](../tools/factory.md#静态遮挡缓存对照)在同一快照上一次构建[按灯的静态遮挡结论](lighting.md#静态遮挡与动态受光)，实际跳过可判定的射线，不绑定预判摘要。`lighting check` 用独立的逐射线预判核对四个固定场景：所有灯都能装下时，缓存版的实际 DDA 数必须等于预判回退数，阻断与读格差值必须与预判相符。另核对选灯、玻璃衰减次数、局部光图和最终图。游戏侧还需验证失效、分帧回退和跨页编辑。
 
 ### 沿路径统计空区
 

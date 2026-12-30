@@ -4,6 +4,7 @@ pub mod daylight;
 pub mod layout;
 pub mod occupancy;
 pub mod shadow;
+pub mod visibility;
 
 pub const LIGHT: &str = include_str!("light.wgsl");
 pub const VOLUMES: &str = concat!(
