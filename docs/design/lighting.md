@@ -8,23 +8,23 @@
 
 | 要做的事 | 从这里开始 |
 | --- | --- |
-| 太阳级联阴影、时刻与 GPU 接入 | [核心矩阵](../../src/render/lighting_core/shadow.rs)、[宿主](../../src/render/shadow.rs) |
-| 环境光、直射、镜面、日照色板 | [light.wgsl](../../src/render/lighting_core/light.wgsl)、[daylight.rs](../../src/render/lighting_core/daylight.rs) |
+| 太阳级联阴影、时刻与 GPU 接入 | [投影与时间换算](../../crates/mc-lighting/src/shadow.rs)、[游戏帧](../../src/render/frame.rs)、[矩阵绑定](../../src/render/shadow.rs) |
+| 环境光、直射、镜面、日照色板 | [light.wgsl](../../crates/mc-lighting/src/light.wgsl)、[daylight.rs](../../crates/mc-lighting/src/daylight.rs) |
 | 全局参数、大气透视与天气 | [shaders/lighting.wgsl](../../shaders/lighting.wgsl)、[src/render/sky.rs](../../src/render/sky.rs) |
 | 材质、法线、视差、AO | [shaders/material.wgsl](../../shaders/material.wgsl) |
 | 地形与植被着色 | [shaders/chunk.wgsl](../../shaders/chunk.wgsl)、[shaders/vegetation.wgsl](../../shaders/vegetation.wgsl) |
-| 局部点光源与玻璃透射 | [分灯](../../src/render/lighting_core/bins.rs)、[local_lights.wgsl](../../src/render/lighting_core/local_lights.wgsl)、[transmission.wgsl](../../src/render/lighting_core/transmission.wgsl) |
-| 静态遮挡缓存与动态受光 | [页更新](../../src/render/local_lights/occlusion.rs)、[按灯生成](../../src/render/lighting_core/visibility.rs)、[片元查询](../../src/render/lighting_core/visibility.wgsl) |
-| HDR 曝光、泛光与接触遮蔽 | [src/render/post.rs](../../src/render/post.rs)、[post.wgsl](../../src/render/lighting_core/post.wgsl)、[blur.wgsl](../../src/render/lighting_core/blur.wgsl) |
+| 局部点光源与玻璃透射 | [分灯](../../crates/mc-lighting/src/bins.rs)、[local_lights.wgsl](../../crates/mc-lighting/src/local_lights.wgsl)、[transmission.wgsl](../../crates/mc-lighting/src/transmission.wgsl) |
+| 静态遮挡缓存与动态受光 | [页更新](../../src/render/local_lights/occlusion.rs)、[按灯生成](../../crates/mc-lighting/src/visibility.rs)、[片元查询](../../crates/mc-lighting/src/visibility.wgsl) |
+| HDR 曝光、泛光与接触遮蔽 | [公共参数](../../crates/mc-lighting/src/post.rs)、[post.wgsl](../../crates/mc-lighting/src/post.wgsl)、[blur.wgsl](../../crates/mc-lighting/src/blur.wgsl)、[游戏管线](../../src/render/post.rs) |
 | 体素光场原型（未接入） | [src/world/light.rs](../../src/world/light.rs) |
 
 ## 当前机制
 
-游戏使用[稳定核心](../../src/render/lighting_core/mod.rs)，不编译工厂目录。核心提供光照算法、数据寻址和默认的空观察点；[游戏管线](../../src/render/pipeline.rs)提供世界及材质参数、绑定、快照相机和实际绘制入口。游戏保留增量缓存刷新和资源生命周期。调整算法时先在[工厂候选核心](factory.md#光照工位的对照方法)研究，按模块移植，不让候选代码随游戏构建自动生效。
+`minecraft` 与 `lighting` 通过[工作区依赖](../../Cargo.toml)共用 [mc-lighting](../../crates/mc-lighting/src/lib.rs)。核心提供 CPU 算法、配套 WGSL 和默认的空观察点，不创建设备、不读取世界。改动核心会影响两个宿主的下次构建。[游戏管线](../../src/render/pipeline.rs)提供真实材质与天气、绑定、快照相机和绘制入口，按页增量刷新；[光照工位](factory.md#共享核心与独立验收)从固定快照完整打包，可替换观察点收集统计。
 
 - **直射、补光与环境**：直射光、天空散射和地面反射分别控制；背光面保留层次。植被、方块与远景共用同一套光照计算。
 - **太阳镜面反射**：几何面和材质法线都要朝向太阳，材质法线还要朝向观察者。视线与光线相抵、无法确定半程向量时不产生高光。只在写入半精度 HDR 目标时限制可表示的最大值，不把高光截到显示白色。
-- **太阳级联阴影**：四级级联，按纹素对齐减少移动抖动，只在跨过对齐边界或太阳/几何变化时更新。参数见 [shadow.rs](../../src/render/lighting_core/shadow.rs)。
+- **太阳级联阴影**：宿主把太阳方向和世界高度上限交给 [Projection](../../crates/mc-lighting/src/shadow.rs)，由同一投影生成四级矩阵与着色器深度跨度。光线接近竖直时改用 Z 轴作为上方向，避免视图基退化。各级按纹素对齐减少移动抖动，游戏只在跨过对齐边界或太阳、几何变化时更新。
 - **大气透视**：由天气与观察距离决定（不读取相机或地形高度），可见边缘再叠加裁剪淡出。方块、远景瓦片与植被共用同一公式。`MC_AERIAL_PERSPECTIVE=off` 可关闭。
 - **后处理与接触遮蔽**：场景先画入 HDR 缓冲，按太阳高度调整曝光并做 AgX 风格色调映射与泛光。泛光降采样先用双线性采样覆盖源区域的四个象限，再提取亮度并模糊，避免细小高光在采样点之间漏掉。非调试路径的增强后处理读取深度重建位置，压暗凹角和物体根部（`--no-post` 可跳过）。
 - **局部光与透射**：见[方块与模型](blocks.md)。
@@ -33,7 +33,7 @@
 
 增强模式缓存的是**一格内任意起点到灯心所在格的确定遮挡结论**，不是最终亮度。先执行原来的同高度掩码排除，再按偏移后的起点格与灯心格的坐标差查表。地形、植被和带姿态的模型仍用当前像素的位置、法线、灯参数和观察距离计算受光。灯在同一格内移动或改变强度只更新灯表，不重算遮挡。
 
-- **只跳过能证明的射线。** [按灯扫过四个水平方向的象限](../../src/render/lighting_core/visibility.rs)，用位运算同时处理一列的接收高度。两端格围出的盒子除灯自身外全空，透射率必为一；严格位于两端之间的任一完整实心截面能保证透射率为零。其余按原 DDA 逐像素处理，保留半砖、彩色玻璃、边框和阴影边界。判据与[独立预判核对](factory.md#三维遮挡预判)相同，但不在片元里扫盒。
+- **只跳过能证明的射线。** [按灯扫过四个水平方向的象限](../../crates/mc-lighting/src/visibility.rs)，用位运算同时处理一列的接收高度。两端格围出的盒子除灯自身外全空，透射率必为一；严格位于两端之间的任一完整实心截面能保证透射率为零。其余按原 DDA 逐像素处理，保留半砖、彩色玻璃、边框和阴影边界。判据与[独立预判核对](factory.md#三维遮挡预判)相同，但不在片元里扫盒。
 - **按源格共享，按页失效。** 一个灯心格可能出现在多个接收段，所有引用共享同一槽。复用遮挡页发布和卸载时提取的「非空、整格实体」两组列位图。只有位图改变才使本页和邻页的相关槽失效。跨段移动重新核对局部坐标和灯表，不读未加载区块。
 - **每帧有上限。** [宿主](../../src/render/local_lights.rs)分帧生成并上传，先写位图再发布引用。还未更新的槽当帧即撤销；超出缓存容量、坐标范围或还未就绪的灯继续走原路径，不压低强度、不减少分段选灯上限。无灯时释放 CPU 缓存，切回经典模式时释放增强模式的 GPU 缓冲。
 
@@ -47,7 +47,7 @@
 
 ## 验证
 
-在[独立光照工位](../tools/factory.md#体素光照工位)对照复杂场景、各项光照贡献和 GPU 帧耗时。工厂的分砖和 Morton 不是游戏设置。工厂通过不代表游戏通过；移植后还要在游戏检查日光透射、局部灯、页面修改和实际材质。
+`cargo test --locked -p mc-lighting` 无需 GPU，核对太阳轨迹、级联投影、遮挡失效与后处理参数。再在[独立光照工位](../tools/factory.md#体素光照工位)对照复杂场景、各项光照贡献和 GPU 帧耗时。工厂的分砖和 Morton 不是游戏设置。两端共用算法，仍需在游戏检查日光透射、局部灯、页面修改和实际材质。
 
 有可用 GPU 或软件 Vulkan 时，`cargo test --locked render::pipeline::tests -- --ignored` 直接调用生产着色器，检查反射方向和泛光降采样的像素权重，不依赖世界或本地材质包。
 

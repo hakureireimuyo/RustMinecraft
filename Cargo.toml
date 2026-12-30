@@ -8,6 +8,7 @@ members = [
     "crates/mc-activity",
     "crates/mc-content",
     "crates/mc-grid",
+    "crates/mc-lighting",
     "crates/mc-nature",
     "crates/mc-simulation",
     "crates/mc-terrain",
@@ -22,6 +23,7 @@ resolver = "3"
 [workspace.dependencies]
 mc-activity = { path = "crates/mc-activity" }
 mc-grid = { path = "crates/mc-grid" }
+mc-lighting = { path = "crates/mc-lighting" }
 mc-voxel = { path = "crates/mc-voxel" }
 bytemuck = { version = "1.25.2", features = ["derive"] }
 env_logger = "0.11.12"
@@ -48,6 +50,7 @@ rerun = ["dep:rerun"]
 mc-activity = { workspace = true }
 mc-content = { path = "crates/mc-content" }
 mc-grid = { workspace = true }
+mc-lighting = { workspace = true }
 mc-nature = { path = "crates/mc-nature" }
 mc-simulation = { path = "crates/mc-simulation" }
 mc-terrain = { path = "crates/mc-terrain" }

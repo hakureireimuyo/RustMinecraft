@@ -1,7 +1,7 @@
 //! Decode the depth-tested integer attachments from metrics.wgsl, never a timed frame.
 
 use super::audit::Audit;
-use crate::core::bins::{GRID, LIMIT, SIDE};
+use mc_lighting::bins::{GRID, LIMIT, SIDE};
 use mc_view::canvas::sequential_color;
 
 // Each grid plane can be crossed at most once. Outcomes use bytes, total reads a u16.

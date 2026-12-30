@@ -5,7 +5,7 @@
 
 use std::time::Instant;
 
-pub const DAY_CYCLE_SECONDS: f32 = 86_400.0;
+pub use mc_nature::DAY_CYCLE_SECONDS;
 
 /// 实时画面的太阳、天空色、天气与云层周转每 60 秒取一次新状态。
 /// 水面和植被动画仍使用连续时钟，不随天空一起跳步。

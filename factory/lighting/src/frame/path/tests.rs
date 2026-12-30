@@ -1,6 +1,5 @@
 use super::*;
 use crate::{
-    core,
     frame::{counters, render},
     layout::{Field, Layout, LocalLayout},
     scene::{Scene, ray},
@@ -150,13 +149,13 @@ fn hand_counted_paths_stop_at_walls_and_exclude_the_source_cell() {
         ],
     };
     let mut source = shader::common(
-        core::layout::LOCAL_LAYOUT,
+        mc_lighting::layout::LOCAL_LAYOUT,
         Layout::Linear,
         false,
         shader::Probe::Path,
         false,
     );
-    source.push_str(core::LIGHT);
+    source.push_str(mc_lighting::LIGHT);
     source.push_str(include_str!("../../shaders/frame.wgsl"));
     source.push_str(
         r#"

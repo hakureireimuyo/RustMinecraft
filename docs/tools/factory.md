@@ -34,7 +34,7 @@ cargo run --locked -p activity -- view --case trip
 
 ## 体素光照工位
 
-默认研究一个完整的离屏光照帧。先用 `view` 看最终画面，用 `capture` 保存[同机位对照](#光影表现对照)。实现并确认目标效果后，再用 `inspect` 和 `bench` 分析这套实现。工厂运行的是[自己的候选核心](../design/factory.md#光照工位的对照方法)，不是游戏当前版本的回归测试。
+默认研究一个完整的离屏光照帧。先用 `view` 看最终画面，用 `capture` 保存[同机位对照](#光影表现对照)。实现并确认目标效果后，再用 `inspect` 和 `bench` 分析这套实现。工厂和游戏[共享光照核心](../design/factory.md#共享核心与独立验收)，但渲染环境不同，工位测试不能代替游戏回归。
 
 ```bash
 cargo run --locked -p lighting -- check
@@ -230,19 +230,17 @@ cargo run --release --locked -p lighting -- bench --case all --samples 15
 | `shuffled` | 只打乱 `walls` 的射线顺序，检验相邻线程共享地址的影响 |
 | `sun-up`、`sun-slant` | 同一组分层玻璃；改变平行太阳光方向，保留玻璃包围盒裁切 |
 
-## 移植光照核心
+### 验证共享光照核心
 
-两端不自动同步。开发者决定采用候选版本时，在仓库根目录用 `git status --short -- src/render/lighting_core` 检查未提交的改动，用 `git diff --no-index src/render/lighting_core factory/lighting/src/core` 检查全部差异，尤其是实验期间游戏侧单独修复的问题。保留需要的改动后，选用下列一种方式**预览**：
+算法与配套着色器只改 [mc-lighting](../../crates/mc-lighting/src/lib.rs)，无需复制文件。第一条命令应列出 `lighting` 和 `minecraft` 两个使用者。前两条命令不需要 GPU。
 
 ```bash
-rsync -rcni --delete factory/lighting/src/core/ src/render/lighting_core/
+cargo tree --locked --workspace -i mc-lighting
+cargo test --locked -p mc-lighting -p lighting
+cargo run --locked -p lighting -- check
 ```
 
-```powershell
-robocopy factory\lighting\src\core src\render\lighting_core /MIR /L
-```
-
-核对源、目标和删除清单后，去掉 `rsync` 的 `n` 或 `robocopy` 的 `/L` 才会实际镜像。**只替换 `lighting_core`，不要镜像整个 `src/render`。** 移除的核心文件会从目标同步删除。`git diff --no-index src/render/lighting_core factory/lighting/src/core` 可复核是否一致。检查新文件与删除，接口有变化时人工调整宿主，运行 `cargo test --workspace --locked` 和[游戏光影验收](../design/lighting.md#验证)。不把这种操作放到日常编译或测试里。
+接口变化时检查两端的资源绑定和调用入口，再运行 `cargo test --workspace --locked` 和[游戏光影验收](../design/lighting.md#验证)。
 
 ## 连续碰撞工位
 

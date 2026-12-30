@@ -2624,6 +2624,7 @@ dependencies = [
  "glam 0.34.3",
  "image",
  "mc-content",
+ "mc-lighting",
  "mc-nature",
  "mc-terrain",
  "mc-view",
@@ -2729,6 +2730,16 @@ name = "mc-grid"
 version = "0.1.0"
 
 [[package]]
+name = "mc-lighting"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "glam 0.34.3",
+ "mc-grid",
+ "mc-nature",
+]
+
+[[package]]
 name = "mc-nature"
 version = "0.1.0"
 
@@ -2824,6 +2835,7 @@ dependencies = [
  "mc-activity",
  "mc-content",
  "mc-grid",
+ "mc-lighting",
  "mc-nature",
  "mc-simulation",
  "mc-terrain",

@@ -1,5 +1,5 @@
-use super::core;
 use super::layout::{Layout, LocalLayout, Packing};
+use mc_lighting::layout;
 
 pub(super) const STRIDE: usize = 1 + 3 * 112;
 
@@ -19,13 +19,13 @@ pub(super) fn common(
     probe: Probe,
     visibility: bool,
 ) -> String {
-    let mut source = core::layout::addressing(local, sun, cache);
+    let mut source = layout::addressing(local, sun, cache);
     source.push_str(include_str!("shaders/globals.wgsl"));
     if visibility {
         source.push_str(
             "@group(0) @binding(5) var<storage, read> local_visibility: LocalVisibility;\n",
         );
-        source.push_str(core::visibility::WGSL);
+        source.push_str(mc_lighting::visibility::WGSL);
     } else {
         source
             .push_str("fn cached_visibility(index: u32, delta: vec3<i32>) -> u32 { return 0u; }\n");
@@ -41,7 +41,7 @@ pub(super) fn common(
             source.push_str("fn observe_local_cell(cell: vec3<i32>, mask: u32) {}\n");
         }
         if probe == Probe::Audit {
-            source.push_str(core::occupancy::WGSL);
+            source.push_str(mc_lighting::occupancy::WGSL);
             source.push_str(include_str!("shaders/audit.wgsl"));
         } else if probe == Probe::Path {
             source.push_str(include_str!("shaders/path_tiles.wgsl"));
@@ -54,14 +54,14 @@ fn finish_local_ray(transmission: vec3<f32>, reads: u32) {}
             );
         }
     } else {
-        source.push_str(core::NO_METRICS);
+        source.push_str(mc_lighting::NO_METRICS);
     }
     source.push_str(if probe == Probe::Trace {
         include_str!("trace.wgsl")
     } else {
-        core::NO_TRACE
+        mc_lighting::NO_TRACE
     });
-    source.push_str(core::VOLUMES);
+    source.push_str(mc_lighting::VOLUMES);
     source
 }
 
@@ -69,11 +69,11 @@ pub(super) fn source(packing: Packing, cache: bool, trace: bool) -> String {
     let (local, sun, call) = match packing {
         Packing::Local(layout) => (
             layout,
-            core::layout::SUN_LAYOUT,
+            layout::SUN_LAYOUT,
             "vec4<f32>(local_transmission(r.start.xyz, r.end_point.xyz), 1.0)",
         ),
         Packing::Sun(layout) => (
-            core::layout::LOCAL_LAYOUT,
+            layout::LOCAL_LAYOUT,
             layout,
             "glass_transmission(r.start.xyz, r.end_point.xyz)",
         ),

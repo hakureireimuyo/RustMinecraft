@@ -1,8 +1,8 @@
-use super::super::lighting_core::{
+use super::*;
+use mc_lighting::{
     layout::LOCAL_LAYOUT,
     visibility::{Cache, Column},
 };
-use super::*;
 
 // A nibble is air (0), bottom/top/both (1..3), or 3 + GlassTint (4..7).
 // Eight vertical cells fit in one word. Keep each page contiguous for edits.

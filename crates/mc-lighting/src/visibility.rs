@@ -3,6 +3,9 @@ use super::bins::{BINS, GRID, LIMIT, Light, SIDE};
 use glam::{IVec3, Vec3};
 use std::collections::{HashMap, HashSet};
 
+#[cfg(test)]
+mod tests;
+
 pub const WGSL: &str = include_str!("visibility.wgsl");
 const EXTENT: usize = (GRID * SIDE) as usize;
 const RADIUS: usize = 15;

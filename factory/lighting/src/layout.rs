@@ -10,7 +10,7 @@ pub(super) enum Field {
     Sun,
 }
 
-pub(super) use super::core::layout::{Layout, LocalLayout};
+pub(super) use mc_lighting::layout::{Layout, LocalLayout};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Packing {
@@ -24,10 +24,6 @@ pub(super) const WORD_VARIANTS: [(&str, LocalLayout, bool); 4] = [
     ("C", LocalLayout::Cube, false),
     ("D", LocalLayout::Cube, true),
 ];
-
-impl Layout {
-    pub const ALL: [Self; 3] = [Self::Linear, Self::Brick, Self::Morton];
-}
 
 impl Field {
     // Offsets in u32, including the original WGSL header and absorption table.

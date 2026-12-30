@@ -1,6 +1,5 @@
-use super::*;
-use crate::core::bins::{BINS, LIMIT, Light};
-use crate::core::visibility::{BYTES, CAPACITY, Cache, Column};
+use super::{BYTES, CAPACITY, Cache, Column};
+use crate::bins::{BINS, LIMIT, Light};
 
 fn lamp([x, y, z]: [i32; 3]) -> Light {
     Light {
@@ -123,24 +122,4 @@ fn slot_pressure_never_drops_a_light_or_reuses_a_stale_result() {
     assert_eq!((gpu[0], gpu[CAPACITY]), (0, 0));
     assert_eq!(flush(&mut cache, &mut gpu, 1), 1);
     assert_ne!(gpu[CAPACITY], 0);
-}
-
-#[test]
-fn visibility_flag_replays_and_is_opt_in() {
-    let opts = Options::parse(
-        Command::Inspect,
-        &["--visibility-cache".into(), "on".into()],
-    )
-    .unwrap();
-    let args: Vec<_> = opts
-        .replay()
-        .split_whitespace()
-        .map(str::to_owned)
-        .collect();
-    assert!(
-        Options::parse(Command::Bench, &args)
-            .unwrap()
-            .visibility_cache
-    );
-    assert!(!Options::preset("walls").visibility_cache);
 }

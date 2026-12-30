@@ -1,19 +1,21 @@
 use glam::{Vec3, camera::rh};
+use mc_lighting::{daylight, shadow};
+use mc_terrain::units::MAX_WORLD_HEIGHT;
 use wgpu::{BindingResource, BufferUsages as Usage, TextureView};
 
-use super::super::{core, gpu::Gpu, shader};
+use super::super::{gpu::Gpu, shader};
 use super::metrics::Counters;
 use super::options::{LocalMode, Options};
 use super::path::{PathCounters, TileMap};
 use super::render::{self, Draw, Stage, Timer};
-use super::{Inputs, daylight, post, shadow};
+use super::{Inputs, post};
 
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
 pub(super) struct Globals {
     view_proj: [[f32; 4]; 4],
     pub inv_view_proj: [[f32; 4]; 4],
-    light_view_proj: [[[f32; 4]; 4]; 4],
+    light_view_proj: [[[f32; 4]; 4]; shadow::CASCADES],
     camera_anchor: [i32; 4],
     eye: [f32; 4],
     sun: [f32; 4],
@@ -39,6 +41,7 @@ impl Globals {
         let view_proj = rh::proj::directx::perspective(70f32.to_radians(), aspect, 0.05, 256.)
             * rh::view::look_to_mat4(eye, dir, Vec3::Y);
         let sun = shadow::sun_direction(opts.time);
+        let projection = shadow::Projection::new(sun, MAX_WORLD_HEIGHT);
         let sky = daylight::sample(sun.y.clamp(-1., 1.).asin().to_degrees());
         let lit = sun.y > 0. && sky.sun_intensity > 0.;
         let rgba = |rgb: [f32; 3], a| Vec3::from_array(rgb).extend(a).to_array();
@@ -46,7 +49,8 @@ impl Globals {
             view_proj: view_proj.to_cols_array_2d(),
             inv_view_proj: view_proj.inverse().to_cols_array_2d(),
             light_view_proj: shadow::RADII.map(|r| {
-                shadow::Cascade::new(f.eye, sun, r)
+                projection
+                    .cascade(f.eye, r)
                     .matrix(anchor)
                     .to_cols_array_2d()
             }),
@@ -60,7 +64,7 @@ impl Globals {
             horizon_color: rgba(sky.horizon, 0.),
             zenith_color: rgba(sky.zenith, 0.),
             shadow_splits: shadow::RADII,
-            shadow_depth: shadow::depth_ranges(sun),
+            shadow_depth: projection.depth_ranges(),
             shadow_texel: shadow::world_texels(),
             material_flags: [
                 opts.channel as u32,
@@ -113,7 +117,7 @@ impl Renderer {
             probe,
             opts.visibility_cache,
         );
-        wgsl.push_str(core::LIGHT);
+        wgsl.push_str(mc_lighting::LIGHT);
         wgsl.push_str(include_str!("../shaders/frame.wgsl"));
         let module = render::shader(gpu, &wgsl)?;
         let globals = Globals::new(opts, inputs);

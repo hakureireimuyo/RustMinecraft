@@ -1,5 +1,4 @@
 mod cli;
-mod core;
 mod frame;
 mod gpu;
 mod layout;

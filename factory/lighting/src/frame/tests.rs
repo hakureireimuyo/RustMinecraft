@@ -128,6 +128,26 @@ fn word_variants_replay_and_only_repack_local_masks() {
 }
 
 #[test]
+fn visibility_flag_replays_and_is_opt_in() {
+    let opts = Options::parse(
+        Command::Inspect,
+        &["--visibility-cache".into(), "on".into()],
+    )
+    .unwrap();
+    let args: Vec<_> = opts
+        .replay()
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect();
+    assert!(
+        Options::parse(Command::Bench, &args)
+            .unwrap()
+            .visibility_cache
+    );
+    assert!(!Options::preset("walls").visibility_cache);
+}
+
+#[test]
 fn audit_is_opt_in_and_independent_of_dda_layout() {
     let opts = Options::preset("walls");
     let v = Inputs::build(&opts).volumes;

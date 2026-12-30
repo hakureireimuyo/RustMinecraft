@@ -1,6 +1,6 @@
 //! Caller supplies stable iteration order for equally distant lamps.
 use glam::{IVec3, Vec3};
-use mc_terrain::coords::VOXEL_SECTION_SIZE;
+use mc_grid::units::VOXEL_SECTION_SIZE;
 
 pub const SIDE: i32 = VOXEL_SECTION_SIZE as i32;
 pub const RADIUS: i32 = 2;

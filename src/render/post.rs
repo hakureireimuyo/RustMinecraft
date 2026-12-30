@@ -6,30 +6,7 @@
 //! 椤哄簭锛氫寒搴︽彁鍙栧埌 1/4 鍒嗚鲸鐜?鈫?鍒嗙楂樻柉妯＄硦 鈫?鍚堟垚鏃?FXAA + 璋冭壊 + 鏆楄銆?
 
 use crate::render::pipeline::SCENE_FORMAT;
-
-const BLOOM_DIVISOR: u32 = 4;
-
-#[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct PostParams {
-    /// x 鏇濆厜銆亂 娉涘厜寮哄害銆亃 楗卞拰搴︺€亀 瀵规瘮搴?
-    a: [f32; 4],
-    /// x 鏆楄銆亂 娉涘厜闃堝€笺€亃 鍏ㄥ垎杈ㄧ巼瀹姐€亀 鍏ㄥ垎杈ㄧ巼楂?
-    b: [f32; 4],
-    /// x 璋冭瘯鐩撮€氥€亂 鏃ョ収銆亃 娉涘厜瀹姐€亀 娉涘厜楂?
-    c: [f32; 4],
-    /// x 鎺ヨЕ閬斀寮哄害銆亂 閲囨牱鍗婂緞锛堟柟鍧楋級銆亃w 淇濈暀
-    d: [f32; 4],
-    /// 鍦烘櫙娣卞害閲嶅缓鐩告満鐩稿涓栫晫浣嶇疆銆?
-    inv_view_proj: [[f32; 4]; 4],
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct BlurParams {
-    /// xy = 涓€涓汗绱犵殑 UV 姝ラ暱
-    step: [f32; 4],
-}
+use mc_lighting::post::{self, PostParams};
 
 struct Pipelines {
     bright_layout: wgpu::BindGroupLayout,
@@ -52,8 +29,7 @@ pub(crate) struct Post {
     composite_group: wgpu::BindGroup,
     blur_h_group: wgpu::BindGroup,
     blur_v_group: wgpu::BindGroup,
-    size: (u32, u32),
-    bloom_size: (u32, u32),
+    size: [u32; 2],
 }
 
 impl Post {
@@ -82,7 +58,7 @@ impl Post {
         let blur_buffer = |label: &str| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
-                size: std::mem::size_of::<BlurParams>() as u64,
+                size: std::mem::size_of::<[f32; 4]>() as u64,
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             })
@@ -190,8 +166,7 @@ impl Post {
             composite_group,
             blur_h_group,
             blur_v_group,
-            size: (0, 0),
-            bloom_size: (1, 1),
+            size: [0, 0],
         };
         post.rebuild(device, queue, size, depth_view);
         post
@@ -203,8 +178,8 @@ impl Post {
     }
 
     pub(super) fn byte_size(&self) -> u64 {
-        let pixels = |(w, h): (u32, u32)| u64::from(w) * u64::from(h);
-        (pixels(self.size) + 2 * pixels(self.bloom_size)) * 8
+        let pixels = |[w, h]: [u32; 2]| u64::from(w) * u64::from(h);
+        (pixels(self.size) + 2 * pixels(post::bloom_size(self.size))) * 8
     }
 
     pub(crate) fn rebuild(
@@ -216,13 +191,11 @@ impl Post {
     ) {
         let width = size.0.max(1);
         let height = size.1.max(1);
-        if self.size == (width, height) {
+        if self.size == [width, height] {
             return;
         }
         let scene = create_target(device, "scene-hdr", width, height);
-        // Keep the source footprint at most 4x4 even for odd window sizes.
-        let bloom_width = width.div_ceil(BLOOM_DIVISOR);
-        let bloom_height = height.div_ceil(BLOOM_DIVISOR);
+        let [bloom_width, bloom_height] = post::bloom_size([width, height]);
         let bloom_a = create_target(device, "bloom-a", bloom_width, bloom_height);
         let bloom_b = create_target(device, "bloom-b", bloom_width, bloom_height);
 
@@ -292,20 +265,9 @@ impl Post {
         };
         let blur_h_group = blur_group("post-blur-h", &bloom_a, &self.blur_h);
         let blur_v_group = blur_group("post-blur-v", &bloom_b, &self.blur_v);
-        queue.write_buffer(
-            &self.blur_h,
-            0,
-            bytemuck::bytes_of(&BlurParams {
-                step: [1.0 / bloom_width as f32, 0.0, 0.0, 0.0],
-            }),
-        );
-        queue.write_buffer(
-            &self.blur_v,
-            0,
-            bytemuck::bytes_of(&BlurParams {
-                step: [0.0, 1.0 / bloom_height as f32, 0.0, 0.0],
-            }),
-        );
+        let [horizontal, vertical] = post::blur_steps([bloom_width, bloom_height]);
+        queue.write_buffer(&self.blur_h, 0, bytemuck::bytes_of(&horizontal));
+        queue.write_buffer(&self.blur_v, 0, bytemuck::bytes_of(&vertical));
 
         self.scene_view = scene;
         self.bloom_views = [bloom_a, bloom_b];
@@ -313,8 +275,7 @@ impl Post {
         self.composite_group = composite_group;
         self.blur_h_group = blur_h_group;
         self.blur_v_group = blur_v_group;
-        self.size = (width, height);
-        self.bloom_size = (bloom_width, bloom_height);
+        self.size = [width, height];
     }
 
     /// 娉涘厜 鈫?鍚堟垚鍒颁氦鎹㈤摼銆俙debug` 涓虹湡鏃跺彧鍋氱洿閫氭嫹璐濓紝淇濇寔璋冭瘯瑙嗗浘鍘熷€笺€?
@@ -331,25 +292,7 @@ impl Post {
         begin_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
         end_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
     ) {
-        // 鐢ㄥお闃抽珮搴﹂┍鍔ㄦ洕鍏夛紝杞姩闀滃ご鎴栫粡杩囨爲鑽椂淇濇寔绋冲畾銆?
-        let exposure = 1.08 + 0.54 * (1.0 - daylight);
-        let params = PostParams {
-            a: [exposure, 0.14, 1.02, 1.0],
-            b: [
-                0.075,
-                1.1,
-                self.size.0 as f32,
-                self.size.1 as f32,
-            ],
-            c: [
-                if debug { 1.0 } else { 0.0 },
-                daylight,
-                self.bloom_size.0 as f32,
-                self.bloom_size.1 as f32,
-            ],
-            d: [if debug { 0.0 } else { 2.8 }, 2.5, 0.0, 0.0],
-            inv_view_proj,
-        };
+        let params = PostParams::new(self.size, daylight, debug, inv_view_proj);
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
 
         if !debug {
@@ -436,7 +379,7 @@ fn create_pipelines(device: &wgpu::Device, surface_format: wgpu::TextureFormat) 
     });
     let blur_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("blur-shader"),
-        source: wgpu::ShaderSource::Wgsl(super::lighting_core::BLUR.into()),
+        source: wgpu::ShaderSource::Wgsl(post::BLUR.into()),
     });
 
     let texture_entry = |binding: u32| wgpu::BindGroupLayoutEntry {
@@ -573,9 +516,5 @@ fn create_pipelines(device: &wgpu::Device, surface_format: wgpu::TextureFormat) 
 }
 
 pub(super) fn post_shader_source() -> String {
-    [
-        include_str!("../../shaders/post.wgsl"),
-        super::lighting_core::POST,
-    ]
-    .join("\n")
+    [include_str!("../../shaders/post.wgsl"), post::WGSL].join("\n")
 }

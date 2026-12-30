@@ -39,7 +39,8 @@ cargo test --locked                 # 运行测试
 | `crates/mc-voxel` | 稀疏体素段、精确方块状态读写与压缩（纯计算） |
 | `crates/mc-simulation` | 玩法规则：放置、拆除、熔炉（纯计算） |
 | `crates/mc-activity` | 工位与游戏共用的早期区块更新范围模型（纯计算） |
-| `shaders/` | WGSL 着色器 |
+| `crates/mc-lighting` | 光照工位与游戏共用的光影算法、参数与 WGSL（不创建设备） |
+| `shaders/` | 游戏的 WGSL 绑定、绘制入口与其他着色器 |
 | `factory/` | [独立研究程序](docs/tools/factory.md) `activity/`、`lighting/`、`collision/`、`nature/` 与共用显示库 `mc-view/` |
 | `labs/space-lab` | 独立画面算法试验台 |
 | `tools/` | 外部工具和脚本：文档检查、场景生成、发行打包等 |

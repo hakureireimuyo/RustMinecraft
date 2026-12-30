@@ -34,7 +34,7 @@
 | [资产协议](design/assets.md) | SQLite 资源包、GLB/PNG、多包覆盖与发行 |
 | [天空与云](design/sky.md) | 昼夜、天气、远景云 |
 | [光影](design/lighting.md) | 经典与增强光照、阴影、大气、后处理 |
-| [组装工厂](design/factory.md) | 隔离观察工具、共享活动范围核心、按目录移植光照核心 |
+| [组装工厂](design/factory.md) | 隔离观察工具，与游戏共享活动范围和光照核心 |
 | [三维刚体模拟与碰撞查询](design/collision.md) | [体素世界对照](tools/factory.md#体素世界对照)、落地与摩擦、复合拱架、高速撞墙和三维只读回放；尚未接入游戏 |
 
 ## 远期设计（未实现）

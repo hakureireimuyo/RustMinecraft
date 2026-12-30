@@ -79,6 +79,10 @@ fn foundation_crates_have_no_upward_or_platform_dependencies() {
         BTreeSet::from(["mc-grid".to_owned()])
     );
     assert_eq!(
+        workspace_names(&dependencies(&metadata, "mc-lighting")),
+        BTreeSet::from(["mc-grid", "mc-nature"].map(str::to_owned))
+    );
+    assert_eq!(
         names(&dependencies(&metadata, "mc-voxel")),
         BTreeSet::from(["mc-content".to_owned()])
     );
@@ -103,6 +107,7 @@ fn foundation_crates_have_no_upward_or_platform_dependencies() {
     for package in [
         "mc-activity",
         "mc-grid",
+        "mc-lighting",
         "mc-nature",
         "mc-content",
         "mc-simulation",
@@ -163,6 +168,7 @@ fn space_lab_has_no_repository_dependencies_and_the_game_cannot_see_it() {
                     "mc-activity"
                         | "mc-content"
                         | "mc-grid"
+                        | "mc-lighting"
                         | "mc-nature"
                         | "mc-simulation"
                         | "mc-terrain"
@@ -180,9 +186,16 @@ fn hosts_and_components_use_the_same_workspace_sources() {
     let crates = Path::new(metadata["workspace_root"].as_str().unwrap()).join("crates");
     for (core, consumers) in [
         ("mc-activity", &["activity", "minecraft"][..]),
+        ("mc-lighting", &["lighting", "minecraft"][..]),
         (
             "mc-grid",
-            &["collision", "mc-activity", "mc-terrain", "minecraft"][..],
+            &[
+                "collision",
+                "mc-activity",
+                "mc-lighting",
+                "mc-terrain",
+                "minecraft",
+            ][..],
         ),
         ("mc-voxel", &["collision", "minecraft"][..]),
         ("mc-content", &["collision", "mc-voxel", "minecraft"][..]),
@@ -254,6 +267,7 @@ fn factory_programs_are_independent_and_share_only_a_view_library() {
                     "mc-activity"
                         | "mc-content"
                         | "mc-grid"
+                        | "mc-lighting"
                         | "mc-nature"
                         | "mc-simulation"
                         | "mc-terrain"

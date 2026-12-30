@@ -41,6 +41,8 @@ impl LocalLayout {
 }
 
 impl Layout {
+    pub const ALL: [Self; 3] = [Self::Linear, Self::Brick, Self::Morton];
+
     /// Word inside a 16 x 16 page. Layer is the vertical word index, not a voxel Y.
     fn local_word(self, x: usize, z: usize, layer: usize) -> usize {
         match self {

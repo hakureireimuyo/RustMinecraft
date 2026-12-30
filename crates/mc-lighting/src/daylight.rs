@@ -1,6 +1,6 @@
 /// 关键帧按高度角从高到低排列；采样时在相邻两帧之间平滑插值。
 #[derive(Clone, Copy)]
-pub(crate) struct Stop {
+pub struct Stop {
     pub altitude: f32,
     pub daylight: f32,
     pub sun: [f32; 3],
@@ -47,7 +47,7 @@ const STOPS: [Stop; 10] = [
            horizon: [0.004, 0.009, 0.030], zenith: [0.0006, 0.0025, 0.012], night: 1.00, twilight: 0.00 },
 ];
 
-pub(crate) fn sample(altitude_deg: f32) -> Stop {
+pub fn sample(altitude_deg: f32) -> Stop {
     if altitude_deg >= STOPS[0].altitude {
         return STOPS[0];
     }

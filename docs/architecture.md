@@ -18,8 +18,9 @@
 | `mc-voxel` | `crates/mc-voxel` | 稀疏体素段、已知与占用状态、精确格读写 | `mc-content` |
 | `mc-simulation` | `crates/mc-simulation` | 玩法规则（放置、拆除、熔炉） | `mc-content` |
 | `mc-activity` | `crates/mc-activity` | 早期调度模型：从完整页请求中选择可更新区块 | `mc-grid` |
+| `mc-lighting` | `crates/mc-lighting` | 日照、级联阴影、局部光与透射、后处理参数和 WGSL 源码 | `mc-grid`、`mc-nature`、`glam`、`bytemuck` |
 | `activity` | `factory/activity` | 构造范围与缺页输入，用三台熔炉对照实际推进步数 | `mc-activity`、`mc-simulation`、`mc-view` 等 |
-| `lighting` | `factory/lighting` | 三维光照渲染、射线诊断与性能对照 | `mc-content`、`mc-nature`、`mc-terrain`、`mc-view`、GPU 等通用库 |
+| `lighting` | `factory/lighting` | 三维光照渲染、射线诊断与性能对照 | `mc-lighting`、`mc-content`、`mc-nature`、`mc-terrain`、`mc-view`、GPU 等通用库 |
 | `collision` | `factory/collision` | 连续碰撞查询、局部体素场景、刚体固定步对照与三维回放 | `mc-grid`、`mc-voxel`、`mc-content`、`mc-view`、Parry、Rapier 等通用库 |
 | `nature` | `factory/nature` | 自然场观测、试调与地表响应 | `mc-nature`、`mc-terrain`、`mc-view` 等 |
 | `mc-view` | `factory/mc-view` | 工厂共用的窗口、RGBA 绘图和 PNG 输出 | 通用库，不依赖任何业务包 |
@@ -27,7 +28,7 @@
 
 `factory/` 只存放[独立研究程序](design/factory.md)和它们的共用库，各包在根工作区平级。研究程序不互相依赖，不依赖游戏或实验室。`mc-view` 只提供显示能力，不注册或启动研究。`tools/` 留给外部工具和脚本，不存放工厂程序的运行依赖。底层库不碰窗口、GPU、SQLite、图像解码和日志，游戏不依赖工厂或实验室。包边界由 [boundaries.rs](../labs/space-lab/tests/boundaries.rs) 检查。
 
-**核心独立于两侧宿主。** 活动范围由 `activity` 和 `minecraft` 通过[工作区路径依赖](../Cargo.toml)引用同一个 `mc-activity`。工位主导规则和接口的演化，游戏接入处跟进，不复制源码。光照需要独立验收后再替换，仍分[工厂候选核心](../factory/lighting/src/core/mod.rs)与[游戏稳定核心](../src/render/lighting_core/mod.rs)。两种方式都不允许核心反向调用工位探针或游戏世界。见[模块边界与取舍](dev/workflow.md#工厂组装的是模块和运行条件)。
+**核心独立于两侧宿主。** `activity` 和 `lighting` 分别与 `minecraft` 通过[工作区路径依赖](../Cargo.toml)共享 `mc-activity` 和 [mc-lighting](../crates/mc-lighting/src/lib.rs)。工位主导规则和接口的演化，游戏接入处跟进，不复制源码。光照核心嵌入 WGSL 文本，不依赖 GPU 库；两端各自绑定资源、组装管线并验收。见[模块边界与取舍](dev/workflow.md#工厂组装的是模块和运行条件)。
 
 **按需要装配。** 判断更新范围只需要 `mc-grid` 的区块坐标，不必生成地形或读取体素。[碰撞工位](design/collision.md#局部体素场景)用同一套坐标、`mc-voxel` 段列和 `mc-content` 碰撞框手工装配局部场景。游戏才把地形列、体素段和熔炉记录组合成[完整区块](design/world-state.md#从格网到完整区块)，负责加载、提交与发布。
 
@@ -42,6 +43,7 @@ flowchart LR
   SIM["mc-simulation 玩法"] --> DB
   M --> R["render 渲染"]
   N --> R
+  L["mc-lighting 光影核心"] --> R
 ```
 
 | 层 | 负责什么 | 交给下一层 | 设计 |
@@ -85,11 +87,11 @@ flowchart LR
 | 渲染总入口、聚簇绘制、Hi-Z | [render/mod.rs](../src/render/mod.rs)、[render/cluster.rs](../src/render/cluster.rs)、[render/hiz.rs](../src/render/hiz.rs) |
 | 天空与昼夜 / 阴影 / 后处理 | [render/sky.rs](../src/render/sky.rs)、[render/clock.rs](../src/render/clock.rs) / [render/shadow.rs](../src/render/shadow.rs) / [render/post.rs](../src/render/post.rs) |
 | 点光源 / 玻璃透射 | [render/local_lights.rs](../src/render/local_lights.rs) / [render/transmission.rs](../src/render/transmission.rs) |
-| 光照算法与配套着色器 / 游戏绑定及其他着色器 | [render/lighting_core/](../src/render/lighting_core/) / [shaders/](../shaders/) |
+| 光照算法与配套着色器 / 游戏绑定及其他着色器 | [mc-lighting](../crates/mc-lighting/src/lib.rs) / [render/pipeline.rs](../src/render/pipeline.rs)、[shaders/](../shaders/) |
 | 资源包、贴图编译 | [assets.rs](../src/assets.rs)、[texture/](../src/texture/) |
 | 界面（标题、菜单、HUD、背包） | [ui/](../src/ui/)、[render/hud.rs](../src/render/hud.rs) |
 | 无窗口截图 / 性能指标 / 运行日志 | [capture.rs](../src/capture.rs) / [metrics.rs](../src/metrics.rs) / [runtime_log.rs](../src/runtime_log.rs) |
-| 独立工位 / 候选模块与游戏稳定版本的边界 | [工厂代码入口](design/factory.md#代码入口) |
+| 独立工位 / 共享核心与宿主的边界 | [工厂代码入口](design/factory.md#代码入口) |
 
 ## 跨模块约定
 

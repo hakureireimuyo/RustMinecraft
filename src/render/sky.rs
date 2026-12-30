@@ -19,10 +19,10 @@
 
 use glam::Vec3;
 
-use super::lighting_core::daylight::sample;
 use super::shadow;
 use crate::settings::Air;
 use crate::world::terrain::Environment;
+use mc_lighting::daylight::sample;
 
 /// 远景大气透视只由天气类型决定，不读取时刻、玩家位置、海拔或局地气候。
 #[derive(Clone, Copy, Debug, PartialEq)]

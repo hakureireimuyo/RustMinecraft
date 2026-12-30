@@ -18,15 +18,15 @@
 | 刚体碰撞、四元数、角动量和三维回放 | [刚体代码入口](collision.md#代码入口)、[逐步记录](../../factory/collision/src/rigid.rs)、[对照](../../factory/collision/src/rigid/check.rs) |
 | 扫掠参数、重放、检查与投影 | [session.rs](../../factory/collision/src/sweep/session.rs)、[panel.rs](../../factory/collision/src/sweep/panel.rs) |
 | 反例、回放与离屏一致性 | [tests.rs](../../factory/collision/src/sweep/tests.rs) |
-| 光照候选核心 / 游戏稳定核心 | [工厂 core](../../factory/lighting/src/core/mod.rs) / [游戏 lighting_core](../../src/render/lighting_core/mod.rs) |
+| 光照共享核心 / 两端的着色器装配 | [mc-lighting](../../crates/mc-lighting/src/lib.rs) / [光照工位](../../factory/lighting/src/shader.rs)、[游戏](../../src/render/pipeline.rs) |
 | 三维输入、网格、体素缓存与光源 | [fixtures.rs](../../factory/lighting/src/frame/fixtures.rs)、[mesh.rs](../../factory/lighting/src/frame/mesh.rs)、[volumes.rs](../../factory/lighting/src/frame/volumes.rs) |
 | 工厂帧、计时和交互 | [frame.rs](../../factory/lighting/src/frame.rs)、[renderer.rs](../../factory/lighting/src/frame/renderer.rs)、[timing.rs](../../factory/lighting/src/frame/timing.rs)、[view.rs](../../factory/lighting/src/frame/view.rs) |
-| 局部光对照、逐像素计数、射线分布和热力图 | [options.rs](../../factory/lighting/src/frame/options.rs)、[local_lights.wgsl](../../factory/lighting/src/core/local_lights.wgsl)、[metrics.wgsl](../../factory/lighting/src/shaders/metrics.wgsl)、[metrics.rs](../../factory/lighting/src/frame/metrics.rs) |
-| 局部掩码字打包、复用和逐像素核对 | [核心寻址](../../factory/lighting/src/core/layout.rs)、[工厂打包与组别](../../factory/lighting/src/layout.rs)、[words.rs](../../factory/lighting/src/frame/words.rs) |
-| 三维占用摘要、预判、DDA 核对和报告 | [occupancy.rs](../../factory/lighting/src/core/occupancy.rs)、[occupancy.wgsl](../../factory/lighting/src/core/occupancy.wgsl)、[audit.wgsl](../../factory/lighting/src/shaders/audit.wgsl)、[audit.rs](../../factory/lighting/src/frame/audit.rs) |
-| 静态可见性生成、查询与边界测试 | [visibility.rs](../../factory/lighting/src/core/visibility.rs)、[visibility.wgsl](../../factory/lighting/src/core/visibility.wgsl)、[visibility_tests.rs](../../factory/lighting/src/frame/visibility_tests.rs) |
+| 局部光对照、逐像素计数、射线分布和热力图 | [options.rs](../../factory/lighting/src/frame/options.rs)、[local_lights.wgsl](../../crates/mc-lighting/src/local_lights.wgsl)、[metrics.wgsl](../../factory/lighting/src/shaders/metrics.wgsl)、[metrics.rs](../../factory/lighting/src/frame/metrics.rs) |
+| 局部掩码字打包、复用和逐像素核对 | [核心寻址](../../crates/mc-lighting/src/layout.rs)、[工厂打包与组别](../../factory/lighting/src/layout.rs)、[words.rs](../../factory/lighting/src/frame/words.rs) |
+| 三维占用摘要、预判、DDA 核对和报告 | [occupancy.rs](../../crates/mc-lighting/src/occupancy.rs)、[occupancy.wgsl](../../crates/mc-lighting/src/occupancy.wgsl)、[audit.wgsl](../../factory/lighting/src/shaders/audit.wgsl)、[audit.rs](../../factory/lighting/src/frame/audit.rs) |
+| 静态可见性生成、查询与边界测试 | [visibility.rs](../../crates/mc-lighting/src/visibility.rs)、[visibility.wgsl](../../crates/mc-lighting/src/visibility.wgsl)、[边界测试](../../crates/mc-lighting/src/visibility/tests.rs) |
 | 原始 DDA 路径上的区域占用与读取估算 | [path.rs](../../factory/lighting/src/frame/path.rs)、[path_tiles.wgsl](../../factory/lighting/src/shaders/path_tiles.wgsl)、[手算对照](../../factory/lighting/src/frame/path/tests.rs) |
-| 光照分量、材质受光与最终显示 | [frame.wgsl](../../factory/lighting/src/shaders/frame.wgsl)、[light.wgsl](../../factory/lighting/src/core/light.wgsl)、[post.rs](../../factory/lighting/src/frame/post.rs)、[post.wgsl](../../factory/lighting/src/core/post.wgsl) |
+| 光照分量、材质受光与最终显示 | [frame.wgsl](../../factory/lighting/src/shaders/frame.wgsl)、[light.wgsl](../../crates/mc-lighting/src/light.wgsl)、[post.rs](../../factory/lighting/src/frame/post.rs)、[post.wgsl](../../crates/mc-lighting/src/post.wgsl) |
 | 独立射线、打包、着色器组装与地址对照 | [rays.rs](../../factory/lighting/src/rays.rs)、[scene.rs](../../factory/lighting/src/scene.rs)、[layout.rs](../../factory/lighting/src/layout.rs)、[shader.rs](../../factory/lighting/src/shader.rs)、[trace.rs](../../factory/lighting/src/trace.rs) |
 
 ## 一次实验，几种读法
@@ -60,7 +60,7 @@ Record + 探针位置 → inspect / view / capture
 
 ### 先确定表现，再优化性能
 
-**现状截图不是效果目标。** 两个阶段使用同一个候选核心。探索时允许改变受光规则，不要求与旧画面逐像素相等，也不根据旧算法的耗时排除新的渲染方法。只有开发者认可了可重放的实现，才有性能优化需要保持的结果。
+**现状截图不是效果目标。** 两个阶段使用同一个 `mc-lighting` 核心。探索时允许改变受光规则，不要求与旧画面逐像素相等，也不根据旧算法的耗时排除新的渲染方法。只有开发者认可了可重放的实现，才有性能优化需要保持的结果。
 
 1. **确定画面目标。** 先看[固定机位的最终图](../tools/factory.md#光影表现对照)。由开发者指出希望改变的区域、光照关系和要保留的细节，再用分量图定位原因。如果问题依赖贴图、材质或特定地形，先补足相应输入，不在简化场景里用调色代替。
 2. **做出参考效果。** 依据[研究方法](../research/README.md#寻源四步)对齐实现方案，先做能说明效果的版本，允许高采样或离线渲染。固定机位、时刻、材质和未研究的环节，一次对照一个变化。由开发者在目标场景和复核场景确认，保留实现版本、重放参数和参考图。
@@ -68,18 +68,18 @@ Record + 探针位置 → inspect / view / capture
 
 例如研究局部光半影时，先让开发者对照同一盏灯下贴近地面的物体和悬空物体的投影。若认可的是随距离变化的软边，之后减少采样时要保留这种变化，而不是复现原先的硬边。
 
-### 独立演化与移植
+### 共享核心与独立验收
 
 | 边界 | 包含 | 不包含 |
 | --- | --- | --- |
 | 复用输入 | `mc-terrain` 的地形页和经它重导出的 `mc-grid` 坐标、`mc-content` 的模型几何、灯参数和介质属性、昼夜周期 | 游戏世界实例、渲染器、游戏目录中的 WGSL |
-| 可替换核心 | 太阳与级联矩阵、日照色板、[分段选灯](../../factory/lighting/src/core/bins.rs)、[CPU 与 GPU 寻址](../../factory/lighting/src/core/layout.rs)、局部遮挡与透射、环境光、直射、高光、后处理公式 | 窗口、世界发布、GPU 资源分配、命令行、探针缓冲与报告 |
+| `mc-lighting` | 太阳与级联矩阵、日照色板、[分段选灯](../../crates/mc-lighting/src/bins.rs)、[CPU 与 GPU 寻址](../../crates/mc-lighting/src/layout.rs)、局部遮挡与透射、环境光、直射、高光、[后处理参数](../../crates/mc-lighting/src/post.rs)与配套 WGSL | 窗口、世界发布、GPU 资源分配、命令行、探针缓冲与报告 |
 | 工厂宿主 | 构造快照和接收面、完整打包、独立资源绑定、分量显示、计数和计时 | 游戏的增量调度、材质包、存档与玩家交互 |
 | 游戏宿主 | 读取已发布页、脏页更新、实际材质与天气、绑定和提交、游戏回归测试 | 工厂预设、替身、调参面板、实验记录 |
 
-`factory/lighting/src/core/` 和 `src/render/lighting_core/` 是两个普通目录，各自的 `mod.rs` 只装配本目录的实现。它们**允许不同**。工厂可以增加子文件、修改数据结构或改变接口，游戏仍可单独编译；工厂的对照测试不要求两个目录随时相等。修改核心时不要从外面反向引用宿主，宿主负责提供输入、调用入口和消费结果。两边的验收测试都在替换目录之外。
+`lighting` 与 `minecraft` 都从[工作区](../../Cargo.toml)引用同一份 `mc-lighting`。核心从 `mc-grid` 取段尺寸、从 `mc-nature` 取昼夜周期；宿主传入世界高度上限、时刻、相机和局部光源等数据。核心不依赖地形生成器，也不需要编译任何宿主就能跑单测。
 
-移植单位是核心目录，不是分支、整个工位或若干手选函数。先在工位固定输入验收，确认目标目录没有待保留的改动，再[预览和执行目录替换](../tools/factory.md#移植光照核心)。接口有变化就人工调整调用端和绑定；不生成兼容层。游戏仍需独立做[光影验收](lighting.md#验证)，尤其是实际资源布局、跨页编辑和帧时间。
+在核心修改规则和着色器，在工位构造输入和判据。核心变化随两端重新构建生效，接口变化要同时适配两个宿主。工位的观察点、布局选择和测试开关不会自动开启游戏功能。固定输入通过后，还要单独做[游戏光影验收](lighting.md#验证)，尤其是实际资源布局、跨页编辑和帧时间。
 
 ### 帧级观测
 
@@ -92,13 +92,13 @@ Record + 探针位置 → inspect / view / capture
 
 - **只改变要测的计算。** 保留同一份灯引用、体素掩码、占用摘要和日光数据。`LOCAL_GLASS_FILTER` 与 `LOCAL_OCCLUSION` 是默认开启的 WGSL 管线常量，由工厂宿主对普通表面和诊断片元使用相同配置。关闭过滤不移除玻璃格，只跳过光学厚度和边框计算；关闭遮挡还跳过高度摘要查询和 DDA，仍筛灯并累加受光。关闭整个局部受光则不进入选灯循环，不影响模型自发光。
 - **先分流，再分类。** 通过距离、法线和贡献筛选的引用分为未遍历与实际 DDA。后者按最终透射率分为全零、部分衰减、无衰减，穿过玻璃又撞墙只算全零。每条 DDA 结束时按实际逻辑读取次数入桶并清零，包括提前退出和零次读取；未遍历的引用不入桶。
-- **计数不得溢出。** 每像素各结果与各桶的上界是[每段选灯上限](../../factory/lighting/src/core/bins.rs)，可在一个 16 位分量中装两个字节计数。逐格读取总数单独占一个 16 位分量。改变上限、缓存边长或遍历方式时须复核[位宽和分桶约束](../../factory/lighting/src/frame/metrics.rs)。桶内射线数之和必须等于 DDA 次数，总读数必须落在各桶允许的范围内。
+- **计数不得溢出。** 每像素各结果与各桶的上界是[每段选灯上限](../../crates/mc-lighting/src/bins.rs)，可在一个 16 位分量中装两个字节计数。逐格读取总数单独占一个 16 位分量。改变上限、缓存边长或遍历方式时须复核[位宽和分桶约束](../../factory/lighting/src/frame/metrics.rs)。桶内射线数之和必须等于 DDA 次数，总读数必须落在各桶允许的范围内。
 
 ### 局部掩码字的打包与复用
 
 [四组对照](../tools/factory.md#局部掩码字四组对照)分开改变「一个字装哪八格」和「是否复用上一次读到的字」。不改原始 DDA、灯列表、同高度快速排除或日光缓存，不额外生成位图。空字仍按原顺序逐格处理，例如射线离开玻璃进入空气时仍须检查边框。
 
-1. **打包。** 每格四位，局部缓存仍按 XZ 页连续存放。Linear 的一个字覆盖 1×8×1，Cube 覆盖对齐的 2×2×2。两者在页内都让 Y 方向的字连续。Cube 取 X、Z、Y 各自最低位，依次作为字内槽号的低、中、高位。页内字地址和位移由[候选核心](../../factory/lighting/src/core/layout.rs)同时定义 Rust 与 WGSL 两端；宿主只负责按快照填充和绑定。
+1. **打包。** 每格四位，局部缓存仍按 XZ 页连续存放。Linear 的一个字覆盖 1×8×1，Cube 覆盖对齐的 2×2×2。两者在页内都让 Y 方向的字连续。Cube 取 X、Z、Y 各自最低位，依次作为字内槽号的低、中、高位。页内字地址和位移由[共享核心](../../crates/mc-lighting/src/layout.rs)同时定义 Rust 与 WGSL 两端；宿主只负责按快照填充和绑定。
 2. **复用。** 每次调用 `local_transmission` 都从无效字地址开始。只在原本要读格的步骤计算完整字地址；关闭复用则每格加载，开启后仅首格或地址改变才加载。命中时仍按当前格重新取四位，缓存不能跨灯或跨射线。布局和开关在着色器装配时固定，不在遍历中选择算法。
 3. **核对。** 在加载处统计读字，在解码后统计读格。诊断用格坐标除以字覆盖尺寸独立核对逐步加载决定，不调用被测地址公式。每像素读字数至少为非零读格射线数，最多为读格数。除读字数外，所有计数、长度桶和最终 RGBA8 都要与 A 组逐像素相等。逐射线透射另用手算探针和固定负载核对。逻辑加载减少不代表硬件缓存命中或整帧提速。
 
@@ -106,8 +106,8 @@ Record + 探针位置 → inspect / view / capture
 
 [预判核对模式](../tools/factory.md#三维遮挡预判)只回答「哪些原本需要 DDA 的线段能提前确定结果，证明它要查多少数据」。沿用[固定区域和体素遍历的思路](../research/README.md#已采用的技术参考)，但预判检查的是两端格子围出的整盒，不是再跑一条粗 DDA。
 
-1. **同一快照，两种表示。** 宿主把局部缓存坐标下的掩码同时交给原打包器和候选核心。核心按立方区域存两张位图，第一张标记半砖和整格实体，第二张标记玻璃和整格实体。按位或得到一切可能影响透射的格，按位与只得到整格实体。摘要不依赖原体素的地址布局，也不读取日光缓存。
-2. **只接受充分条件。** 在原同高度快速排除之后，取已偏移的起点格和灯心格，逐区域裁出与整数包围盒重叠的部分。除灯自身格外全空才能判畅通。对每个轴，只把严格位于两端之间的格层列为候选；盒内任一非整格实体都排除它所在的三张截面。扫完后若仍有完整实心截面，线段必穿过它，才判阻断。若已见非空且候选截面全被排除，可提前判未知。端点越界、跨度超过[查询上限](../../factory/lighting/src/core/occupancy.wgsl)也回退，不裁短射线。
+1. **同一快照，两种表示。** 宿主把局部缓存坐标下的掩码同时交给原打包器和共享核心的占用摘要模块。核心按立方区域存两张位图，第一张标记半砖和整格实体，第二张标记玻璃和整格实体。按位或得到一切可能影响透射的格，按位与只得到整格实体。摘要不依赖原体素的地址布局，也不读取日光缓存。
+2. **只接受充分条件。** 在原同高度快速排除之后，取已偏移的起点格和灯心格，逐区域裁出与整数包围盒重叠的部分。除灯自身格外全空才能判畅通。对每个轴，只把严格位于两端之间的格层列为候选；盒内任一非整格实体都排除它所在的三张截面。扫完后若仍有完整实心截面，线段必穿过它，才判阻断。若已见非空且候选截面全被排除，可提前判未知。端点越界、跨度超过[查询上限](../../crates/mc-lighting/src/occupancy.wgsl)也回退，不裁短射线。
 3. **预判不参与受光。** 只在核对帧绑定摘要。DDA 前记录预测，DDA 后逐射线对照 RGB 全一或全零；部分衰减不能判作畅通或阻挡。第四个整数附件随同原计数接受深度测试，保留判定、误判、潜在可省读格数与摘要查询次数。三个去向之和必须等于原 DDA 次数。`lighting check` 还对照同设备无预判帧的全部原始计数；[专项测试](../../factory/lighting/src/frame/audit/tests.rs)覆盖跨区域单孔、光源自身、半砖、玻璃、越界和故障注入。
 
 ### 静态遮挡缓存
@@ -124,7 +124,7 @@ Record + 探针位置 → inspect / view / capture
 
 ### 射线级观测
 
-显式 `--case` 用手给的格子和射线跳过光栅化与筛灯，复用**工厂自身**的 [DDA 与局部光](../../factory/lighting/src/core/local_lights.wgsl)、[太阳透射](../../factory/lighting/src/core/transmission.wgsl)和[寻址](../../factory/lighting/src/core/layout.wgsl)。先在帧里确认问题，再在这里隔离单个因素。
+显式 `--case` 用手给的格子和射线跳过光栅化与筛灯，复用 **`mc-lighting`** 的 [DDA 与局部光](../../crates/mc-lighting/src/local_lights.wgsl)、[太阳透射](../../crates/mc-lighting/src/transmission.wgsl)和[寻址](../../crates/mc-lighting/src/layout.wgsl)。先在帧里确认问题，再在这里隔离单个因素。
 
 | 缓存 | Linear（生产基线） | Brick | Morton |
 | --- | --- | --- | --- |
@@ -149,14 +149,14 @@ Record + 探针位置 → inspect / view / capture
 
 ## 什么时候扩展工厂
 
-新研究直接建 `factory/<名称>/Cargo.toml` 和 `factory/<名称>/src/main.rs`，包名和程序名与目录名一致。[根工作区](../../Cargo.toml)按 `factory/*` 收录，不需要改其他程序。先写无窗口输入、第一条可手算的判据和失败输出，再决定是否接入 `mc-view`。观察工具不能持有研究状态、命令表或候选核心。
+新研究直接建 `factory/<名称>/Cargo.toml` 和 `factory/<名称>/src/main.rs`，包名和程序名与目录名一致。[根工作区](../../Cargo.toml)按 `factory/*` 收录，不需要改其他程序。先写无窗口输入、第一条可手算的判据和失败输出，再决定是否接入 `mc-view`。观察工具不能持有研究状态、命令表或业务核心。
 
-同一研究内的不同观测方式不另起程序。`nature` 的三个视图共享一组试调参数，切换视图才能直接检查气候变化怎样传到地表。`lighting` 的性能与表现对照使用同一个候选核心。新增需要独立演化和验收的模块时则另建程序，不往这些程序的命令表里加入口。
+同一研究内的不同观测方式不另起程序。`nature` 的三个视图共享一组试调参数，切换视图才能直接检查气候变化怎样传到地表。`lighting` 的性能与表现对照使用同一个 `mc-lighting` 核心。新增需要独立演化和验收的模块时则另建程序，不往这些程序的命令表里加入口。
 
-固定步实验要区分**推进一步**和**翻看已有一步**，不把扫掠的连续比例强制作为公共时间。共享核心还是保留候选目录取决于[两侧是否需要同时使用新实现](../dev/workflow.md#工厂组装的是模块和运行条件)。手工布局、参照计算、故障注入和视图留在工厂，游戏不反向依赖工厂。
+固定步实验要区分**推进一步**和**翻看已有一步**，不把扫掠的连续比例强制作为公共时间。需要和游戏运行同一实现时，[把核心放在独立包中](../dev/workflow.md#工厂组装的是模块和运行条件)。手工布局、参照计算、故障注入和视图留在工厂，游戏不反向依赖工厂。
 
 ## 验证与限制
 
-用 `cargo test --locked -p activity -p mc-activity`、`cargo test --locked -p lighting`、`cargo test --locked -p collision` 或 `cargo test --locked -p nature` 单独验收。`cargo test --locked -p space-lab --test boundaries` 检查包边界和两个宿主的核心依赖路径。共享工作区和锁文件意味着清单必须有效，但单独编译一个程序不检查另一个程序的 Rust 源码。
+用 `cargo test --locked -p activity -p mc-activity`、`cargo test --locked -p lighting -p mc-lighting`、`cargo test --locked -p collision` 或 `cargo test --locked -p nature` 单独验收。`cargo test --locked -p space-lab --test boundaries` 检查包边界和两个宿主的核心依赖路径。共享工作区和锁文件意味着清单必须有效，但单独编译一个程序不检查另一个程序的 Rust 源码。
 
 有计算适配器时用 `cargo test --locked -p lighting -- --ignored` 检查光照结果和地址探针。[碰撞固定对照](../tools/factory.md#连续碰撞工位)将单箱几何扫掠和[刚体模拟](collision.md)分开验收。前者有可调轨迹与投影，后者可按步检查三维姿态和接触响应，并在[手工格网](collision.md#局部体素场景)区分空气和缺段。两者都不读游戏存档。正式世界和实体调度的验收另见[当前进度](../status/progress.md)。

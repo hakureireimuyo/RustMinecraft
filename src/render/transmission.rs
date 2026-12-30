@@ -1,11 +1,11 @@
 //! Camera-near glass only. A cell stores a three-bit optical material, not a light value.
-use super::lighting_core::layout::SUN_LAYOUT;
 use crate::world::{
     ChunkSlot, World,
     block::{GlassTint, Medium, info},
     coords::{ChunkPos, VOXEL_SECTION_SIZE},
 };
 use glam::{IVec3, Vec3};
+use mc_lighting::layout::SUN_LAYOUT;
 
 const PAGE: i32 = VOXEL_SECTION_SIZE as i32;
 const RADIUS: i32 = 2;

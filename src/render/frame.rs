@@ -254,8 +254,9 @@ impl Renderer {
         let light_eye = snapshot
             .as_ref()
             .map_or(world_eye, |set| set.source_camera.position);
-        let cascades = shadow::RADII
-            .map(|radius| shadows.then(|| shadow::Cascade::new(light_eye, shadow_sun, radius)));
+        let projection = shadow::Projection::new(shadow_sun, crate::units::MAX_WORLD_HEIGHT);
+        let cascades =
+            shadow::RADII.map(|radius| shadows.then(|| projection.cascade(light_eye, radius)));
         let shadow_matrices = cascades.map(|c| c.map_or(Mat4::IDENTITY, |c| c.matrix(anchor_f)));
         let (width, height) = gpu.size();
         // S5 远景瓦片启用后，雾延伸到新的粗覆盖半径，避免远瓦片被近景雾完全吞掉。
@@ -321,7 +322,7 @@ impl Renderer {
                 has_glass as u32,
             ],
             terrain_seed: [self.terrain_seed, 0, 0, 0],
-            shadow_depth: shadow::depth_ranges(shadow_sun),
+            shadow_depth: projection.depth_ranges(),
             shadow_texel: shadow::world_texels(),
         };
         gpu.queue

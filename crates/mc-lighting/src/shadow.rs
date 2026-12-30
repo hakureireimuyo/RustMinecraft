@@ -7,22 +7,21 @@
 use glam::{DVec3, Mat4, Vec3};
 
 use mc_nature::DAY_CYCLE_SECONDS;
-use mc_terrain::units::MAX_WORLD_HEIGHT;
 
 pub const SIZE: u32 = 1536;
 pub const CASCADES: usize = 4;
 /// 近景每格 64 个纹素，保留原有的 1024 格远端覆盖。
 pub const RADII: [f32; CASCADES] = [12., 72., 288., 1024.];
 /// 一次平移 16 个纹素，各级分别约为 0.25、1.5、6、21.33 格。
-pub(crate) const SNAP: f64 = 16.;
+const SNAP: f64 = 16.;
 /// 沿太阳方向最多追踪多长的投影光线（方块）。默认远景覆盖半径 6144，
 /// 加一档瓦片余量后仍不足以超出这个距离，再远的地形本来就不在渲染集合里。
-pub const MAX_CASTER_REACH: f32 = 8192.0;
+const MAX_CASTER_REACH: f32 = 8192.0;
 /// 接收者一侧的深度余量（方块）。
 const RECEIVER_MARGIN: f32 = 320.0;
 
 /// 太阳相位偏移。0 表示 0 秒正好是日出（高度角 0° 上升）。
-pub(crate) const PHASE_OFFSET: f32 = 0.0;
+const PHASE_OFFSET: f32 = 0.0;
 
 pub fn sun_direction(time_seconds: f32) -> Vec3 {
     let phase = time_seconds.rem_euclid(DAY_CYCLE_SECONDS) / DAY_CYCLE_SECONDS
@@ -40,76 +39,103 @@ pub fn sun_direction(time_seconds: f32) -> Vec3 {
     .normalize()
 }
 
+/// 太阳达到指定高度角（度）时的当天时刻，`rising` 取上升段（清晨），否则取下降段。
+/// 高度角按正弦相位定义，可以直接反解，用来推导 day/noon/sunset 等时间别名。
+pub fn time_at_elevation(elevation_deg: f32, rising: bool) -> f32 {
+    let ratio = (elevation_deg.to_radians() / std::f32::consts::FRAC_PI_2).clamp(-1.0, 1.0);
+    let phase = ratio.asin();
+    let phase = if rising {
+        phase
+    } else {
+        std::f32::consts::PI - phase
+    };
+    ((phase - PHASE_OFFSET) / std::f32::consts::TAU * DAY_CYCLE_SECONDS)
+        .rem_euclid(DAY_CYCLE_SECONDS)
+}
+
 /// 单个级联的阴影贴图纹素在世界空间的宽度（方块）。
 pub fn world_texel(radius: f32) -> f32 {
     2.0 * radius / SIZE as f32
 }
 
-/// 从某个接收点朝太阳到投影体的最大光线长度。
-///
-/// 世界最高点为 MAX_WORLD_HEIGHT，高度差为 h 的投影体需要沿太阳方向走 h / sin(高度角)。
-/// 低太阳高度角时这个值会趋于无穷；此时真正限制阴影的是已加载地形，故截断在
-/// MAX_CASTER_REACH。高太阳时则按世界高度收缩，不额外遍历无用的高空。
-pub fn caster_reach(sun: Vec3) -> f32 {
-    if sun.y <= 0.0 {
-        MAX_CASTER_REACH
-    } else {
-        (MAX_WORLD_HEIGHT as f32 / sun.y).min(MAX_CASTER_REACH)
+/// All cascades and their shader depth scales must use the same caster reach.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Projection {
+    sun: Vec3,
+    reach: f32,
+}
+
+impl Projection {
+    /// `sun` is a unit vector toward the sun; `max_height` bounds vertical relief in blocks.
+    pub fn new(sun: Vec3, max_height: usize) -> Self {
+        // 高度差 h 对应的光程为 h / sin(高度角)，低太阳时按最大投影距离截断。
+        let reach = if sun.y <= 0.0 {
+            MAX_CASTER_REACH
+        } else {
+            (max_height as f32 / sun.y).min(MAX_CASTER_REACH)
+        };
+        Self { sun, reach }
+    }
+
+    fn depth_extents(self, radius: f32) -> (f32, f32) {
+        let toward_sun = radius + self.reach;
+        let depth = toward_sun + radius + RECEIVER_MARGIN;
+        (toward_sun, depth)
+    }
+
+    /// 每级阴影深度图的完整深度跨度（方块），写入 shader 把世界尺度偏移换算为深度值。
+    pub fn depth_ranges(self) -> [f32; CASCADES] {
+        RADII.map(|radius| self.depth_extents(radius).1)
+    }
+
+    pub fn cascade(self, eye: Vec3, radius: f32) -> Cascade {
+        let light = light_rotation(self.sun)
+            .as_dmat4()
+            .transform_point3(eye.as_dvec3());
+        let step = SNAP * f64::from(world_texel(radius));
+        Cascade {
+            projection: self,
+            radius,
+            center: (light / step).round() * step,
+        }
     }
 }
 
-/// 返回 (朝太阳一侧的深度, 总深度)。相机附近的接收区只占 radius，
-/// 但深度图的近端还必须装下远处山体，否则山脚到平原的长阴影会只剩零碎片段。
-fn depth_extents(sun: Vec3, radius: f32) -> (f32, f32) {
-    let toward_sun = radius + caster_reach(sun);
-    // 背阳侧只需要容纳接收区，保留与旧实现相同的 320 格余量处理跨级联投影。
-    let depth = toward_sun + radius + RECEIVER_MARGIN;
-    (toward_sun, depth)
-}
-
-/// 每级阴影深度图的完整深度跨度（方块），写入 shader 把世界尺度偏移换算为深度值。
-pub fn depth_ranges(sun: Vec3) -> [f32; 4] {
-    RADII.map(|radius| depth_extents(sun, radius).1)
-}
-
 /// 每级贴图的纹素宽度（方块）。横向覆盖半径没有随投影距离放大，近景仍然清晰。
-pub fn world_texels() -> [f32; 4] {
+pub fn world_texels() -> [f32; CASCADES] {
     RADII.map(world_texel)
 }
 
-pub(crate) fn light_rotation(sun: Vec3) -> Mat4 {
-    glam::camera::rh::view::look_to_mat4(Vec3::ZERO, -sun, Vec3::Y)
+fn light_rotation(sun: Vec3) -> Mat4 {
+    // The usual up vector is parallel to the light at the zenith and nadir.
+    let up = if sun.y.abs() > 0.999 {
+        Vec3::Z
+    } else {
+        Vec3::Y
+    };
+    glam::camera::rh::view::look_to_mat4(Vec3::ZERO, -sun, up)
 }
 
 // Cache in absolute light space. Crossing a camera anchor only rebases the sampling matrix.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Cascade {
-    sun: Vec3,
+    projection: Projection,
     radius: f32,
     center: DVec3,
 }
 
 impl Cascade {
-    pub fn new(eye: Vec3, sun: Vec3, radius: f32) -> Self {
-        let light = light_rotation(sun)
-            .as_dmat4()
-            .transform_point3(eye.as_dvec3());
-        let step = SNAP * f64::from(world_texel(radius));
-        Self {
-            sun,
-            radius,
-            center: (light / step).round() * step,
-        }
-    }
-
     pub fn matrix(self, anchor: Vec3) -> Mat4 {
-        let rotation = light_rotation(self.sun);
+        let rotation = light_rotation(self.projection.sun);
         let origin = rotation.as_dmat4().transform_point3(anchor.as_dvec3());
         let local = (self.center - origin).as_vec3();
         let radius = self.radius;
-        let (toward_sun, depth) = depth_extents(self.sun, radius);
+        let (toward_sun, depth) = self.projection.depth_extents(radius);
         let view = Mat4::from_translation(-local - Vec3::Z * toward_sun) * rotation;
         glam::camera::rh::proj::directx::orthographic(-radius, radius, -radius, radius, 0.0, depth)
             * view
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -46,7 +46,7 @@ pub(super) struct VegetationDraw {
 }
 
 pub(crate) use clock::DAY_CYCLE_SECONDS;
-pub(crate) use shadow::time_at_elevation;
+pub(crate) use mc_lighting::shadow::time_at_elevation;
 
 pub(crate) mod clock;
 mod cluster;
@@ -55,7 +55,6 @@ mod frame;
 pub mod frustum;
 mod hiz;
 pub mod hud;
-mod lighting_core;
 mod local_lights;
 mod model_poses;
 pub mod mesh;

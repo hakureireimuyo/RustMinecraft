@@ -7,6 +7,7 @@ publish = false
 
 [dependencies]
 mc-content = { path = "../../crates/mc-content" }
+mc-lighting = { workspace = true }
 mc-nature = { path = "../../crates/mc-nature" }
 mc-terrain = { path = "../../crates/mc-terrain" }
 mc-view = { path = "../mc-view" }

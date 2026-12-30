@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
-use super::super::core::layout::{LOCAL_LAYOUT, Layout, LocalLayout, SUN_LAYOUT};
 use super::fixtures::SCENES;
+use mc_lighting::layout::{LOCAL_LAYOUT, Layout, LocalLayout, SUN_LAYOUT};
 
 // The first seven indices select a surface output in frame.wgsl. Heatmaps use metrics.wgsl.
 pub(crate) const CHANNELS: [&str; 10] = [
@@ -272,7 +272,7 @@ impl Options {
 
     pub fn word_args(&self) -> String {
         let layout = match self.local_layout {
-            LocalLayout::Column(layout) => layout.name(),
+            LocalLayout::Column(layout) => layout_name(layout),
             LocalLayout::Cube => "cube",
         };
         let cache = if self.word_cache { "on" } else { "off" };
@@ -286,7 +286,7 @@ impl Options {
             self.time,
             self.size[0],
             self.size[1],
-            self.sun_layout.name()
+            layout_name(self.sun_layout)
         );
         if self.compare_words {
             args.push_str(" --compare words");
@@ -314,19 +314,17 @@ impl Options {
     }
 }
 
-impl Layout {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Linear => "linear",
-            Self::Brick => "brick",
-            Self::Morton => "morton",
-        }
+fn layout_name(layout: Layout) -> &'static str {
+    match layout {
+        Layout::Linear => "linear",
+        Layout::Brick => "brick",
+        Layout::Morton => "morton",
     }
 }
 
 fn layout(name: &str) -> Result<Layout, String> {
     Layout::ALL
         .into_iter()
-        .find(|l| l.name() == name)
+        .find(|&l| layout_name(l) == name)
         .ok_or_else(|| format!("未知光照布局 {name}，可选：linear, brick, morton"))
 }

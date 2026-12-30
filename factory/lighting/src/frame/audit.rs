@@ -1,8 +1,8 @@
 //! Compare predictions with the original DDA. No predicted value feeds back into shading.
 use std::time::{Duration, Instant};
 
-use super::super::core::{bins, occupancy};
 use super::{Gpu, Inputs, Options, Stats, diagnose};
+use mc_lighting::{bins, occupancy};
 
 pub(super) struct Summary {
     pub tiles: Vec<occupancy::Tile>,

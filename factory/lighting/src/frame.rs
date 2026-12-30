@@ -1,6 +1,5 @@
 //! The frame workstation owns everything after the input snapshot, including GPU passes.
 
-use super::core::{daylight, shadow};
 mod audit;
 mod fixtures;
 mod mesh;
@@ -316,5 +315,3 @@ fn check_visibility(
 
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod visibility_tests;
