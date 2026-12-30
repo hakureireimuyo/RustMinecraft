@@ -20,7 +20,7 @@
 | `mc-activity` | `crates/mc-activity` | 早期调度模型：从完整页请求中选择可更新区块 | `mc-grid` |
 | `activity` | `factory/activity` | 构造范围与缺页输入，用三台熔炉对照实际推进步数 | `mc-activity`、`mc-simulation`、`mc-view` 等 |
 | `lighting` | `factory/lighting` | 三维光照渲染、射线诊断与性能对照 | `mc-content`、`mc-nature`、`mc-terrain`、`mc-view`、GPU 等通用库 |
-| `collision` | `factory/collision` | 连续碰撞查询、刚体固定步对照与三维回放 | `mc-content`、`mc-view`、Parry、Rapier 等通用库 |
+| `collision` | `factory/collision` | 连续碰撞查询、局部体素场景、刚体固定步对照与三维回放 | `mc-grid`、`mc-voxel`、`mc-content`、`mc-view`、Parry、Rapier 等通用库 |
 | `nature` | `factory/nature` | 自然场观测、试调与地表响应 | `mc-nature`、`mc-terrain`、`mc-view` 等 |
 | `mc-view` | `factory/mc-view` | 工厂共用的窗口、RGBA 绘图和 PNG 输出 | 通用库，不依赖任何业务包 |
 | `space-lab` | `labs/space-lab` | 独立的画面试验，不依赖任何业务库 | 通用库 |
@@ -29,7 +29,7 @@
 
 **核心独立于两侧宿主。** 活动范围由 `activity` 和 `minecraft` 通过[工作区路径依赖](../Cargo.toml)引用同一个 `mc-activity`。工位主导规则和接口的演化，游戏接入处跟进，不复制源码。光照需要独立验收后再替换，仍分[工厂候选核心](../factory/lighting/src/core/mod.rs)与[游戏稳定核心](../src/render/lighting_core/mod.rs)。两种方式都不允许核心反向调用工位探针或游戏世界。见[模块边界与取舍](dev/workflow.md#工厂组装的是模块和运行条件)。
 
-**按需要装配。** 判断更新范围只需要 `mc-grid` 的区块坐标，不必生成地形或读取体素。验证一列体素时，调用方直接给 `mc-voxel` 段边长、层数与方块状态。游戏才把地形列、体素段和熔炉记录组合成[完整区块](design/world-state.md#从格网到完整区块)，负责加载、提交与发布。
+**按需要装配。** 判断更新范围只需要 `mc-grid` 的区块坐标，不必生成地形或读取体素。[碰撞工位](design/collision.md#局部体素场景)用同一套坐标、`mc-voxel` 段列和 `mc-content` 碰撞框手工装配局部场景。游戏才把地形列、体素段和熔炉记录组合成[完整区块](design/world-state.md#从格网到完整区块)，负责加载、提交与发布。
 
 ## 一帧画面的数据流
 

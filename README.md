@@ -10,7 +10,7 @@
 - **玩法**：创造背包、方块放置规则、多格对象（门、长凳）、熔炉和有限背包、游戏内指令。
 - **画面**：经典与增强两种光照。增强模式包括昼夜与天气、远景云、级联阴影、PBR、视差和点光源。
 - **资产**：标准 glTF 模型和 PNG 贴图，打包在 SQLite 资源包中，可以用独立的 Blender 插件发布。
-- **开发工具**：无窗口截图、运行日志、性能曲线、Rerun 地形导出、[组装工厂](docs/tools/factory.md)（[世界活动范围对照](docs/tools/factory.md#世界活动范围工位)、三维光照渲染、自然场观测、连续碰撞与[三维刚体回放](docs/tools/factory.md#三维刚体回放)）、独立画面试验台（space-lab）。
+- **开发工具**：无窗口截图、运行日志、性能曲线、Rerun 地形导出、[组装工厂](docs/tools/factory.md)（[世界活动范围对照](docs/tools/factory.md#世界活动范围工位)、三维光照渲染、自然场观测、[体素碰撞对照](docs/tools/factory.md#体素世界对照)与[三维刚体回放](docs/tools/factory.md#三维刚体回放)）、独立画面试验台（space-lab）。
 
 项目处于活跃开发阶段，存档格式不向后兼容。当前进度见 [status/progress.md](docs/status/progress.md)。
 

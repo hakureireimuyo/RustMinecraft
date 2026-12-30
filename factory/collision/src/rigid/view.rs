@@ -1,4 +1,5 @@
 mod raster;
+mod voxel;
 
 use super::{HZ, Part, Pose, Vector, session::Session};
 use mc_view::canvas::{
@@ -16,7 +17,7 @@ const VELOCITY: Color = [92, 248, 226, 255];
 const SPIN: Color = [255, 142, 210, 255];
 const IMPULSE: Color = [255, 182, 65, 255];
 
-fn geometry(view: &mut Viewport, part: &Part, pose: Pose) {
+fn geometry(view: &mut Viewport, part: &Part, pose: Pose, tint: Option<[u8; 3]>) {
     let (vertices, indices, color) = if let Some(ball) = part.shape.as_ball() {
         let (v, i) = ball.to_trimesh(32, 16);
         (v, i, [232, 143, 80])
@@ -42,24 +43,26 @@ fn geometry(view: &mut Viewport, part: &Part, pose: Pose) {
         let [a, b, c] = tri.map(|i| vertices[i as usize]);
         let n = pose.rotation * (b - a).cross(c - a).normalize_or_zero();
         let shade = 0.55 + 0.55 * n.dot(light).max(0.0);
-        let [r, g, b] = color.map(|v| (v as f32 * shade) as u8);
+        let [r, g, b] = tint.unwrap_or(color).map(|v| (v as f32 * shade) as u8);
         view.triangle(tri.map(|i| points[i as usize]), [r, g, b, 255]);
     }
     if part.shape.as_cuboid().is_some() {
+        let edge = if tint.is_some() {
+            [49, 68, 78, 255]
+        } else {
+            [133, 172, 197, 255]
+        };
         for (i, a) in vertices.iter().enumerate() {
             for (j, b) in vertices.iter().enumerate().take(i) {
                 if (0..3).filter(|&axis| a[axis] != b[axis]).count() == 1 {
-                    view.line(points[i], points[j], [133, 172, 197, 255], false);
+                    view.line(points[i], points[j], edge, false);
                 }
             }
         }
     }
 }
 
-fn scene(view: &mut Viewport, session: &Session) {
-    let r = &session.record;
-    let frame = &r.frames[session.step];
-    let plane = if r.gravity == Vector::ZERO { -1.5 } else { 0.0 };
+fn grid(view: &mut Viewport, plane: f32) {
     for i in -10..=10 {
         let color = if i == 0 { BORDER } else { [35, 46, 59, 255] };
         for (along, across) in [(Vector::X, Vector::Z), (Vector::Z, Vector::X)] {
@@ -72,11 +75,21 @@ fn scene(view: &mut Viewport, session: &Session) {
             );
         }
     }
-    for part in &r.parts {
-        let world = part
-            .body
-            .map_or(part.local, |i| frame.states[i].pose * part.local);
-        geometry(view, part, world);
+}
+
+fn scene(view: &mut Viewport, session: &Session) {
+    let r = &session.record;
+    let frame = &r.frames[session.step];
+    if r.voxel.is_some() {
+        voxel::draw(view, session, false);
+    } else {
+        grid(view, if r.gravity == Vector::ZERO { -1.5 } else { 0.0 });
+        for part in &r.parts {
+            let world = part
+                .body
+                .map_or(part.local, |i| frame.states[i].pose * part.local);
+            geometry(view, part, world, None);
+        }
     }
     for s in &frame.states {
         view.arrow(s.com, (s.v * 0.65).clamp_length_max(1.6), VELOCITY);
@@ -121,7 +134,15 @@ pub(super) fn draw(session: &Session, w: usize, h: usize) -> Vec<u8> {
         16,
         14,
         2,
-        &format!("02 / RIGID    {}", session.name()),
+        &format!(
+            "{}    {}",
+            if r.voxel.is_some() {
+                "03 / VOXEL"
+            } else {
+                "02 / RIGID"
+            },
+            session.name()
+        ),
         TEXT_MAIN,
     );
     let mode = match session.direction {
@@ -192,13 +213,14 @@ pub(super) fn draw(session: &Session, w: usize, h: usize) -> Vec<u8> {
         IMPULSE,
     );
     if let Some(c) = frame.contacts.first() {
-        text(
-            x,
-            y + line,
-            1,
-            &format!("{} > {}", r.parts[c.from].name, r.parts[c.to].name),
-            TEXT_MAIN,
-        );
+        let pair = if let Some(v) = r.parts[c.from].voxel
+            && r.voxel.is_some()
+        {
+            format!("{:?} #{} > {}", v.cell, v.index, r.parts[c.to].name)
+        } else {
+            format!("{} > {}", r.parts[c.from].name, r.parts[c.to].name)
+        };
+        text(x, y + line, 1, &pair, TEXT_MAIN);
         text(
             x,
             y + 2 * line,
@@ -225,6 +247,50 @@ pub(super) fn draw(session: &Session, w: usize, h: usize) -> Vec<u8> {
             ),
             TEXT_DIM,
         );
+    }
+    if let Some(trace) = &r.voxel {
+        let (status, color) = voxel::status(session);
+        text(
+            x,
+            y + 5 * line,
+            1,
+            &format!("CELL {:?}   {}", super::voxel::TARGET, status),
+            color,
+        );
+        text(
+            x,
+            y + 6 * line,
+            1,
+            &format!("STATE  {}", trace.target.map_or("UNKNOWN", |s| s.key())),
+            TEXT_MAIN,
+        );
+        if let Some(cell) = trace.missing {
+            if let Some(s) = super::voxel::section(cell) {
+                text(
+                    x,
+                    y + 7 * line,
+                    1,
+                    &format!("SECTION [{},{},{}]   WAIT {}", s.x, s.y, s.z, end + 1),
+                    voxel::WARNING,
+                );
+            }
+        } else if let Some((step, depth)) = r.voxel_peak()
+            && step <= session.step
+        {
+            let (label, color) = if depth > super::VOXEL_DEPTH_BUDGET {
+                ("LIMIT", voxel::WARNING)
+            } else {
+                ("OK", TEXT_OK)
+            };
+            text(
+                x,
+                y + 7 * line,
+                1,
+                &format!("PEAK DEPTH {depth:.8}   {label}"),
+                color,
+            );
+        }
+        text(x, y + 9 * line, 1, "SIDE VIEW  /  Z ROW 0", TEXT_ACCENT);
     }
     for (i, (axis, color)) in ["X", "Y", "Z"].into_iter().zip(AXES).enumerate() {
         text(16 + i * 12, bottom - 18, 1, axis, color);
@@ -258,7 +324,21 @@ pub(super) fn draw(session: &Session, w: usize, h: usize) -> Vec<u8> {
         "DRAG ORBIT   WHEEL ZOOM   WASD QE MOVE   F FOCUS   TAB CASE   R RESET   P REPLAY",
         TEXT_DIM,
     );
-    let pos = |step| 190 + (w - 210) * step / end;
+    if r.voxel.is_some() {
+        let top = y + 10 * line;
+        let width = w - x - 14;
+        let height = (width * 4 / 10).min(bottom - top - 6);
+        let mut profile = Viewport::new(
+            &mut buf[4 * x..],
+            w,
+            top,
+            width,
+            height,
+            voxel::profile_camera(width, height),
+        );
+        voxel::draw(&mut profile, session, true);
+    }
+    let pos = |step| 190 + (w - 210) * step / end.max(1);
     fill_rect(&mut buf, w, h, pos(0), bottom + 14, w - 210, 3, BORDER);
     for (i, f) in r.frames.iter().enumerate() {
         if !f.contacts.is_empty() {

@@ -835,7 +835,9 @@ dependencies = [
  "env_logger",
  "image",
  "mc-content",
+ "mc-grid",
  "mc-view",
+ "mc-voxel",
  "parry3d",
  "rapier3d",
 ]

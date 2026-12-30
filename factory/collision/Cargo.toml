@@ -7,6 +7,8 @@ publish = false
 
 [dependencies]
 mc-content = { path = "../../crates/mc-content" }
+mc-grid = { workspace = true }
+mc-voxel = { workspace = true }
 mc-view = { path = "../mc-view" }
 env_logger = { workspace = true }
 parry3d = "0.31.1"

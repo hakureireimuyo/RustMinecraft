@@ -1,5 +1,6 @@
 mod ground;
 mod obstacles;
+mod voxel;
 
 use super::{CASES, Experiment, HZ, Record, Rotation, UNIT_TOLERANCE, Vector};
 
@@ -140,11 +141,19 @@ pub(crate) fn check() -> Result<(), String> {
             Experiment::Tumble => ground::tumble(&record),
             Experiment::Arch { offset } => obstacles::arch(&record, offset),
             Experiment::Wall { ccd } => obstacles::wall(&record, ccd),
+            Experiment::Voxel(gate) => voxel::shot(&record, gate),
         }
         .map_err(|e| format!("{name}: {e}"))?;
         let label = match experiment {
             Experiment::Wall { ccd: false } => "CONTROL",
             Experiment::Wall { ccd: true } if record.wall_peak().1 > obstacles::WALL_BUDGET => {
+                "LIMIT"
+            }
+            Experiment::Voxel(_)
+                if record
+                    .voxel_peak()
+                    .is_some_and(|(_, depth)| depth > super::VOXEL_DEPTH_BUDGET) =>
+            {
                 "LIMIT"
             }
             _ => "PASS",

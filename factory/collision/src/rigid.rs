@@ -6,6 +6,7 @@ mod session;
 #[cfg(test)]
 mod tests;
 mod view;
+mod voxel;
 
 pub(crate) use check::check;
 use rapier3d::prelude::{Pose, RigidBody, Rotation, SharedShape, Vector};
@@ -14,6 +15,7 @@ pub(crate) use session::parse;
 
 const HZ: usize = 60;
 const UNIT_TOLERANCE: f32 = 1e-5;
+const VOXEL_DEPTH_BUDGET: f32 = 1e-4;
 
 pub(crate) fn case_names() -> String {
     CASES.iter().map(|c| c.0).collect::<Vec<_>>().join(", ")
@@ -30,6 +32,7 @@ struct Part {
     shape: SharedShape,
     friction: f32,
     restitution: f32,
+    voxel: Option<voxel::VoxelPart>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -173,14 +176,28 @@ struct Record {
     linear_slop: f32,
     parts: Vec<Part>,
     frames: Vec<Frame>,
+    voxel: Option<voxel::Trace>,
 }
 
 impl Record {
     fn run(experiment: Experiment) -> Result<Self, String> {
-        let mut scene = experiment.build()?;
-        let mut frames = Vec::with_capacity(experiment.steps() + 1);
-        for step in 0..=experiment.steps() {
+        Self::simulate(experiment.build()?, experiment.steps())
+    }
+
+    fn simulate(mut scene: Scene, steps: usize) -> Result<Self, String> {
+        let mut frames = Vec::with_capacity(steps + 1);
+        let mut missing = None;
+        for step in 0..=steps {
             if step > 0 {
+                if let Some(grid) = &scene.grid {
+                    let ball = &scene.world.bodies[scene.bodies[0].1];
+                    let start = ball.center_of_mass();
+                    let end = start + ball.linvel() * scene.world.integration_parameters.dt;
+                    missing = grid.missing_on_path(start.to_array(), end.to_array());
+                    if missing.is_some() {
+                        break;
+                    }
+                }
                 scene.world.step();
             }
             frames.push(Frame::read(&scene).map_err(|e| format!("step={step} {e}"))?);
@@ -191,6 +208,10 @@ impl Record {
             linear_slop: scene.world.integration_parameters.allowed_linear_error(),
             parts: scene.parts,
             frames,
+            voxel: scene.grid.map(|grid| voxel::Trace {
+                target: grid.state(voxel::TARGET),
+                missing,
+            }),
         })
     }
 
@@ -212,10 +233,21 @@ impl Record {
     }
 
     fn wall_peak(&self) -> (usize, f32) {
+        self.x_plane_peak(0.125)
+    }
+
+    fn voxel_peak(&self) -> Option<(usize, f32)> {
+        self.voxel.as_ref()?;
+        self.first_impulse()?;
+        Some(self.x_plane_peak(voxel::RADIUS))
+    }
+
+    // Both shot fixtures hit the near face at x=0; a clear passage has no wall to measure.
+    fn x_plane_peak(&self, radius: f32) -> (usize, f32) {
         self.frames
             .iter()
             .enumerate()
-            .map(|(i, f)| (i, (f.states[0].com.x + 0.125).max(0.0)))
+            .map(|(i, f)| (i, (f.states[0].com.x + radius).max(0.0)))
             .max_by(|a, b| a.1.total_cmp(&b.1))
             .unwrap()
     }

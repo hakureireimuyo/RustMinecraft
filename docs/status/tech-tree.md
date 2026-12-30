@@ -26,7 +26,7 @@
 | [自然场](../design/nature.md)、[地形列](../design/terrain.md)、[远景瓦片](../design/lod.md)与[独立画面实验](../tools/space-lab.md) | W1、N1、N4、C1、C2 | 同一坐标的结果正确就证明粗格点不会漏采 |
 | [活动范围工位](../tools/factory.md#世界活动范围工位)、[固定步与熔炉](../design/simulation.md) | S0；S1 另需[游戏流式加载与正式存档](../design/persistence.md) | 已能自动发现远处的机器、判断休眠或按段独立加载 |
 | [格网与体素段](../design/world-state.md#从格网到完整区块)、[方块定义和多格占用](../design/blocks.md)、[玩法修改与对象状态](../design/world-state.md) | M1、R1、D1、I1、X1；可手工给定布局、连接和输入 | 已有通用搬运、端口、网络或局部空间实现 |
-| [碰撞工位](../design/collision.md)的单箱查询、刚体记录与独立参照 | P1、B1 | 游戏玩家已经使用工厂求解器，或必须先确定实体库才能做几何查询 |
+| [碰撞工位](../design/collision.md)的单箱查询、刚体记录与[局部体素对照](../design/collision.md#局部体素场景) | P1、P2、B1 | 固定步球体实验已经验证通用扫掠，或游戏玩家已经使用工厂求解器 |
 
 ## 世界与画面
 

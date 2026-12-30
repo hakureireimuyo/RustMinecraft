@@ -11,6 +11,8 @@ collision: 连续碰撞与刚体模拟对照
   collision inspect --case wall --at 0.25
   collision view --case upper --step 31
   collision capture --case spin --step 60
+  collision view --case voxel
+  collision inspect --case voxel-missing --step 59
 
 画布选项:
   --width <px> / --height <px>  画布分辨率（默认 1120x680）
@@ -18,7 +20,9 @@ collision: 连续碰撞与刚体模拟对照
 
 刚体回放选项（view / inspect / capture）:
   --case <名称>           刚体预设，固定 60 Hz，加载后暂停
-  --step <整数>           记录步号，0 是初态
+                          voxel / voxel-open / voxel-missing 对照石墙、空气、缺段
+                          voxel-slab / voxel-upper 对照下、上半砖
+  --step <整数>           记录步号，0 是初态；缺段只记录到首个未就绪步之前
   --camera <yaw,pitch,span,x,y,z>  环绕角度、视野跨度和目标点，单位为度、格
   窗口: Space 播放/暂停，Shift+Space 倒放，左右单步，上下变速，H 首次冲量
         左键拖动或 IJKL 环绕，滚轮缩放，WASD 移动，Q/E 降低/升高，F 聚焦

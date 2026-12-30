@@ -180,9 +180,12 @@ fn hosts_and_components_use_the_same_workspace_sources() {
     let crates = Path::new(metadata["workspace_root"].as_str().unwrap()).join("crates");
     for (core, consumers) in [
         ("mc-activity", &["activity", "minecraft"][..]),
-        ("mc-grid", &["mc-activity", "mc-terrain", "minecraft"][..]),
-        ("mc-voxel", &["minecraft"][..]),
-        ("mc-content", &["mc-voxel", "minecraft"][..]),
+        (
+            "mc-grid",
+            &["collision", "mc-activity", "mc-terrain", "minecraft"][..],
+        ),
+        ("mc-voxel", &["collision", "minecraft"][..]),
+        ("mc-content", &["collision", "mc-voxel", "minecraft"][..]),
     ] {
         for &consumer in consumers {
             let deps = dependencies(&metadata, consumer);
@@ -192,6 +195,22 @@ fn hosts_and_components_use_the_same_workspace_sources() {
                 crates.join(core).to_str(),
                 "{consumer} -> {core}"
             );
+        }
+    }
+}
+
+#[test]
+fn collision_fixtures_do_not_pull_in_world_generation() {
+    let metadata = metadata();
+    let mut pending = vec!["collision".to_owned()];
+    let mut seen = BTreeSet::new();
+    while let Some(name) = pending.pop() {
+        if seen.insert(name.clone()) {
+            assert!(
+                !matches!(name.as_str(), "mc-terrain" | "mc-nature"),
+                "collision should use fixed voxel fixtures, not {name}"
+            );
+            pending.extend(workspace_names(&dependencies(&metadata, &name)));
         }
     }
 }

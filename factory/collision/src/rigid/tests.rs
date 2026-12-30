@@ -113,3 +113,39 @@ fn tab_loads_a_new_fixture_and_extreme_views_stay_in_bounds() {
         assert_eq!(p.draw(640, 420).len(), 640 * 420 * 4);
     }
 }
+
+#[test]
+fn voxel_replay_tracks_actual_history_and_cannot_advance_into_a_missing_section() {
+    let (mut session, _) = parse(&args("--case voxel")).unwrap();
+    session.input(Input::Key(KeyH, false)).unwrap();
+    let hit = session.step;
+    assert!(
+        session
+            .report()
+            .contains("hit cell=[0, 16, 0] state=stone part=0")
+    );
+    let picture = session.draw(640, 420);
+    session.input(Input::Key(ArrowLeft, false)).unwrap();
+    assert_ne!(session.step, hit);
+    assert!(session.draw(640, 420) != picture);
+    session.input(Input::Key(ArrowRight, false)).unwrap();
+    assert!(session.draw(640, 420) == picture);
+
+    session.input(Input::Key(Tab, false)).unwrap();
+    assert_eq!(session.name(), "voxel-open");
+    assert!(session.record.first_impulse().is_none());
+    session.input(Input::Key(Tab, false)).unwrap();
+    assert_eq!(session.name(), "voxel-missing");
+    session.input(Input::Key(Space, false)).unwrap();
+    session.tick(2.0);
+    assert_eq!(session.step, 59);
+    assert_eq!(session.direction, 0);
+    session.input(Input::Key(ArrowRight, false)).unwrap();
+    assert!(
+        session
+            .report()
+            .contains("not_ready pending_step=60 cell=[0, 16, 0] section=[0,1,0]")
+    );
+    assert!(cmd_inspect(&args("--case voxel-missing --step 60")).is_err());
+    assert!(session.draw(640, 420) != picture);
+}

@@ -20,6 +20,7 @@ impl Camera {
             Experiment::Tumble => (5.5, Vector::new(-0.5, 1.5, 0.0)),
             Experiment::Arch { .. } => (6.5, Vector::new(0.5, 1.0, 0.8)),
             Experiment::Wall { .. } => (8.5, Vector::new(2.0, 1.5, 0.5)),
+            Experiment::Voxel(_) => (8.5, Vector::new(0.0, 16.5, 0.5)),
         };
         Self {
             yaw: if matches!(experiment, Experiment::Arch { .. }) {
@@ -27,7 +28,11 @@ impl Camera {
             } else {
                 -28.0
             },
-            pitch: 20.0,
+            pitch: if matches!(experiment, Experiment::Voxel(_)) {
+                26.0
+            } else {
+                20.0
+            },
             span,
             target,
         }
@@ -107,11 +112,11 @@ pub(crate) fn parse(args: &[String]) -> Result<(Session, FrameOpts), String> {
         }
     }
     let case = case.ok_or("刚体回放需要 --case")?;
-    let (name, experiment) = CASES[case];
-    if step > experiment.steps() {
-        return Err(format!("{name} 的 --step 范围为 0..{}", experiment.steps()));
-    }
     let mut session = Session::new(case)?;
+    let end = session.record.frames.len() - 1;
+    if step > end {
+        return Err(format!("{} 的 --step 范围为 0..{end}", session.name()));
+    }
     session.step = step;
     if let Some(camera) = camera {
         session.camera = camera;
@@ -189,7 +194,41 @@ impl Session {
                 writeln!(out, "peak_penetration={depth:.8} peak_step={step}").unwrap();
             }
         }
-        for part in &r.parts {
+        if let Some(trace) = &r.voxel {
+            let count = r.parts.iter().filter(|p| p.voxel.is_some()).count();
+            writeln!(
+                out,
+                "voxel_boxes={count} target={:?} state={}",
+                super::voxel::TARGET,
+                trace.target.map_or("unknown", |s| s.key())
+            )
+            .unwrap();
+            if let Some(cell) = trace.missing {
+                let section = super::voxel::section(cell).map_or_else(
+                    || "outside".into(),
+                    |s| format!("[{},{},{}]", s.x, s.y, s.z),
+                );
+                writeln!(
+                    out,
+                    "not_ready pending_step={} cell={cell:?} section={section}",
+                    r.frames.len()
+                )
+                .unwrap();
+            }
+            if let Some((step, depth)) = r.voxel_peak() {
+                writeln!(
+                    out,
+                    "peak_penetration={depth:.8} peak_step={step} budget={}",
+                    super::VOXEL_DEPTH_BUDGET
+                )
+                .unwrap();
+            }
+        }
+        for part in r
+            .parts
+            .iter()
+            .filter(|p| r.voxel.is_none() || p.voxel.is_none())
+        {
             let owner = part.body.map_or("fixed", |i| frame.states[i].name);
             writeln!(
                 out,
@@ -210,6 +249,18 @@ impl Session {
         )
         .unwrap();
         for c in &frame.contacts {
+            if r.voxel.is_some()
+                && let Some(v) = r.parts[c.from].voxel
+            {
+                writeln!(
+                    out,
+                    "hit cell={:?} state={} part={}",
+                    v.cell,
+                    v.state.key(),
+                    v.index
+                )
+                .unwrap();
+            }
             writeln!(
                 out,
                 "{} -> {} point={:.6} normal={:.6} Jn={:.6}",

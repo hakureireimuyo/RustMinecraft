@@ -230,6 +230,7 @@ robocopy factory\lighting\src\core src\render\lighting_core /MIR /L
 
 ```bash
 cargo run --locked -p collision -- check
+cargo run --locked -p collision -- view --case voxel
 cargo run --locked -p collision -- view --case upper --step 31
 cargo run --locked -p collision -- inspect --case ccd --step 2
 cargo run --locked -p collision -- capture --case upper --step 31 --camera -28,20,4.2,-0.25,0,0
@@ -253,6 +254,8 @@ cargo run --locked -p collision -- capture --case graze --at 0.5 --output captur
 | `tumble` | 0..240 | 倾斜箱体从静止落下，触地后翻倒、侧躺和落稳 |
 | `arch`、`leg` | 0..60 | 同一三部件拱架居中跨过石块，或横移一格让负 Z 支腿撞上石块 |
 | `ccd`、`discrete` | 0..60、0..2 | 高速球撞一格厚石墙，先比较第 1、2 步，再看开启 CCD 后的恢复 |
+| `voxel`、`voxel-open`、`voxel-missing` | 0..120、0..120、0..59 | [同一路径](#体素世界对照)遇到石墙、开口或缺段 |
+| `voxel-slab`、`voxel-upper` | 0..120 | 同一格的下半砖与上半砖；比较穿过与反弹 |
 
 白点是质心，红绿蓝短轴随局部坐标系旋转。青色 `V` 是线速度，粉色 `L` 是自转角动量，箭头长度有上限；`W` 是角速度。橙点和箭头显示本步有效法向冲量的位置与方向，**指向受力一方的推力方向**，长度不表示大小。侧栏 `JN` 为各法向冲量大小之和，展开第一个接触；完整列表用 `inspect`。时间线橙色标记有冲量的步，可能是持续支撑，不一定是新撞击。`first_impulse` 是首次冲量步，不是精确接触时刻。
 
@@ -260,6 +263,21 @@ cargo run --locked -p collision -- capture --case graze --at 0.5 --output captur
 - 左键拖动或 `IJKL` 环绕，滚轮缩放，`WASD` 水平移动，`Q` / `E` 降低 / 升高。`F` 把环绕中心对准当前第一个接触，没有接触时对准最后一个动态刚体的质心。
 - `Tab` / `Shift+Tab` 切换刚体预设，`R` 回到当前预设的初态、原速和默认机位，`Esc` 退出。`P` 打印可复用的 `inspect` 命令，改成 `view` 或 `capture` 即可复现该步和机位。
 - `--camera yaw,pitch,span,x,y,z` 依次是环绕方位角（±180°）、仰角（±85°）、正交视口短边跨度（0.5..64 格）、目标点（各分量 ±128 格）。跨机器对比截图时也固定 `--width`、`--height`，默认 1120×680。
+
+### 体素世界对照
+
+运行 `cargo run --locked -p collision -- view --case voxel`，按 `Space` 播放，`H` 定位首次冲量，`←` / `→` 对照前后一步。按 `Tab` 依次切换为开口、缺段、下半砖、上半砖；换场景后再按 `Space`。五组使用相同的球、初速度与机位，场景是[工位手工装配的体素段](../design/collision.md#局部体素场景)，不需要游戏存档。
+
+```bash
+cargo run --locked -p collision -- inspect --case voxel --step 61
+cargo run --locked -p collision -- capture --case voxel --step 61 --camera -28,26,8.5,0,16.5,0.5
+cargo run --locked -p collision -- capture --case voxel-open --step 110 --camera -28,26,8.5,0,16.5,0.5
+cargo run --locked -p collision -- capture --case voxel-missing --step 59 --camera -28,26,8.5,0,16.5,0.5
+```
+
+右侧 `SIDE VIEW` 只画球所在的 Z 行，不受前排方块遮挡。蓝线和橙线分别画出记录中的去程与回程。命中后对应碰撞框变橙，`inspect` 在冲量步指出格、状态和部件序号。`PEAK DEPTH` 是球面越过墙面最深的距离，标 `LIMIT` 表示未达到精度目标。
+
+红线框标出路径需要的首个未知格，不是碰撞框。缺段组在第 59 步结束，`NOT READY` / `WAIT 60` 表示第 60 步所需的段不齐；不会把球速度改成零。`--step 60` 在这个预设中会报超出记录范围。
 
 ### 单箱几何扫掠
 

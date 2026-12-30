@@ -34,7 +34,7 @@
 场景预设 + 覆盖参数 → Sweep → mc-content 碰撞框 → Parry 扫掠与逐轴区间参照 → Record
 Record + 手算预期 → check
 Record + 探针位置 → inspect / view / capture
-独立刚体初态 → Rapier 固定步模拟 → 部件、接触冲量与逐步运动状态
+独立刚体初态 + 可选的局部体素快照 → 就绪检查与 Rapier 固定步模拟 → 部件、接触冲量与逐步运动状态
 逐步记录 + 独立判据 → check；逐步记录 + 步号与机位 → inspect / view / capture
 ```
 
@@ -154,4 +154,4 @@ Record + 探针位置 → inspect / view / capture
 
 用 `cargo test --locked -p activity -p mc-activity`、`cargo test --locked -p lighting`、`cargo test --locked -p collision` 或 `cargo test --locked -p nature` 单独验收。`cargo test --locked -p space-lab --test boundaries` 检查包边界和两个宿主的核心依赖路径。共享工作区和锁文件意味着清单必须有效，但单独编译一个程序不检查另一个程序的 Rust 源码。
 
-有计算适配器时用 `cargo test --locked -p lighting -- --ignored` 检查光照结果和地址探针。[碰撞固定对照](../tools/factory.md#连续碰撞工位)将单箱几何扫掠和[刚体模拟](collision.md)分开验收。前者有可调轨迹与投影，后者可按步检查三维姿态和接触响应。两者均不读取世界、不判断缺页。真实体素和实体调度的验收另见[当前进度](../status/progress.md)。
+有计算适配器时用 `cargo test --locked -p lighting -- --ignored` 检查光照结果和地址探针。[碰撞固定对照](../tools/factory.md#连续碰撞工位)将单箱几何扫掠和[刚体模拟](collision.md)分开验收。前者有可调轨迹与投影，后者可按步检查三维姿态和接触响应，并在[手工格网](collision.md#局部体素场景)区分空气和缺段。两者都不读游戏存档。正式世界和实体调度的验收另见[当前进度](../status/progress.md)。
