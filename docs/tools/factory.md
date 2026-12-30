@@ -8,7 +8,7 @@
 
 ## 体素光照工位
 
-默认研究一个完整的离屏光照帧。先用 `inspect` 确定负载，`capture` 分离各项贡献，再用 `bench` 在相同输入下逐项比较。工厂运行的是[自己的候选核心](../design/factory.md#光照工位的对照方法)，不是游戏当前版本的回归测试。
+默认研究一个完整的离屏光照帧。先用 `view` 看最终画面，用 `capture` 保存[同机位对照](#光影表现对照)。实现并确认目标效果后，再用 `inspect` 和 `bench` 分析这套实现。工厂运行的是[自己的候选核心](../design/factory.md#光照工位的对照方法)，不是游戏当前版本的回归测试。
 
 ```bash
 cargo run --locked -p lighting -- check
@@ -35,22 +35,37 @@ cargo run --release --locked -p lighting -- bench --scene atrium --width 1920 --
 
 ### 光影表现对照
 
-按[性能与表现两条路线](../design/factory.md#性能与表现两条路线)区分目标。要改变画面，先用同一机位定位是哪一层产生差异。以下命令固定白天中庭，第二次对照改 `$out`，不要覆盖基线。
+按[先确定表现，再优化性能](../design/factory.md#先确定表现再优化性能)的顺序，先看中庭同机位的三张最终图：白天看天窗投影与楼梯，日落前看侧墙和楼廊，午夜看灯附近与灯之间的明暗。洞穴和墙阵用于复核不规则地形与彩色玻璃。这里用方块底色和简化材质，不代表游戏完整材质包的效果。
 
 ```powershell
 cargo build --release --locked -p lighting
+if ($LASTEXITCODE) { throw 'build failed' }
 $exe = '.\target\release\lighting.exe'
-$scene = @('--scene', 'atrium', '--time', '14400', '--width', '960', '--height', '540')
-$out = 'captures/factory/light-baseline'
-foreach ($channel in 'final', 'ambient', 'direct', 'local', 'shadow', 'transmission', 'emission') {
-    & $exe capture @scene --channel $channel --output "$out/atrium-$channel.png"
+$size = @('--width', '960', '--height', '540')
+$out = "captures/factory/lighting-$(git rev-parse --short HEAD)"
+if (Test-Path $out) { throw 'Choose another output directory to keep the previous captures.' }
+foreach ($t in 14400, 41400, 64800) {
+    & $exe capture @size --scene atrium --time $t --output "$out/atrium-$t-final.png"
+    if ($LASTEXITCODE) { throw "atrium $t failed" }
 }
-& $exe capture @scene --without post --output "$out/atrium-no-post.png"
+& $exe capture @size --scene cave --time 14400 --output "$out/cave-14400-final.png"
+& $exe capture @size --scene walls --time 64800 --output "$out/walls-64800-final.png"
+```
+
+找出想改变的区域后，固定同一场景和时刻，按需导出分量。以下接着使用上面的变量，以白天中庭为例。比较未提交的不同版本时手动区分 `$out`，不要覆盖原图。
+
+```powershell
+$scene = @('--scene', 'atrium', '--time', '14400')
+foreach ($channel in 'ambient', 'direct', 'local', 'shadow', 'transmission', 'emission') {
+    & $exe capture @size @scene --channel $channel --output "$out/atrium-14400-$channel.png"
+    if ($LASTEXITCODE) { throw "$channel failed" }
+}
+& $exe capture @size @scene --without post --output "$out/atrium-14400-no-post.png"
 ```
 
 - 先比较 `final` 和 `no-post`，区分后处理与场景受光。直通图也要写入显示用 PNG，过亮处会截断，不是 HDR 测量值，不能直接把各分量 PNG 相加还原最终图。
 - 检查背光与补光看 `ambient`；检查日照和材质高光看 `direct`，再用 `shadow`、`transmission` 区分太阳遮挡和日光玻璃透射；灯照到的表面看 `local`，发光物体本身看 `emission`。`shadow` 不是火把的阴影图。
-- 每次只改一个环节。确认变化后，在 `walls` 的玻璃和 `cave` 的暗部复核，再用相同条件的 `bench` 记录成本。当前是固定机位和简化材质，移动稳定性和实际材质仍需在游戏中判断。
+- 每次只改一个环节，对照前后的 `final`，在 `walls` 和 `cave` 复核。开发者认可的版本才是后续优化参照。截图目录不入库，另行保留认可的 PNG、对应提交和参数；移动稳定性和实际材质仍需在游戏中判断。
 
 ### 局部光四组对照
 
