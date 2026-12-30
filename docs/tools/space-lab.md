@@ -1,6 +1,6 @@
 # Space Lab · 独立表现算法试验台
 
-**工具** · [文档导航](../README.md) · [实验室、组装工厂与游戏](../dev/workflow.md) · 相关：[外部资料与技术参考](../research/README.md)、[mc-factory](factory.md)
+**工具** · [文档导航](../README.md) · [实验室、组装工厂与游戏](../dev/workflow.md) · 相关：[外部资料与技术参考](../research/README.md)、[工厂中的独立程序](factory.md)
 
 用最少的条件研究一个可以单独判断的表现问题：先在这里复现外部算法或验证一个假设，结论成立后再带回游戏。lab 不依赖游戏代码，实验截图不能当作游戏真值；核对真实世界用 [mc-terrain](../design/terrain.md) 的测试或游戏的[离屏截图](../guide/debugging.md)。
 

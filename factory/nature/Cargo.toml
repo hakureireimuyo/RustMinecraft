@@ -1,0 +1,12 @@
+[package]
+name = "nature"
+version = "0.1.0"
+edition = "2024"
+description = "Observe and tune natural fields and their terrain responses"
+publish = false
+
+[dependencies]
+mc-nature = { path = "../../crates/mc-nature" }
+mc-terrain = { path = "../../crates/mc-terrain" }
+mc-view = { path = "../mc-view" }
+env_logger = { workspace = true }

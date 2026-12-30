@@ -45,7 +45,7 @@
 
 ## 开发工具（`tools/`）
 
-- [mc-factory 组装工厂](tools/factory.md)：分解三维场景的光照与帧耗时、回放连续碰撞，或查看和试调自然场。
+- [工厂中的独立程序](tools/factory.md)：`lighting` 分解光照与帧耗时，`collision` 回放连续碰撞，`nature` 查看和试调自然场。
 - [space-lab 试验台](tools/space-lab.md)：脱离游戏，单独研究一种画面算法。
 
 ## 开发规范（`dev/`）

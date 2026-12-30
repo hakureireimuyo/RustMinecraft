@@ -15,12 +15,15 @@
 | `mc-terrain` | `crates/mc-terrain` | 确定性地形生成 | `mc-content`、`mc-nature` |
 | `mc-content` | `crates/mc-content` | 方块、物品、模型等只读内容 | 纯计算库 |
 | `mc-simulation` | `crates/mc-simulation` | 玩法规则（放置、拆除、熔炉） | `mc-content` |
-| `mc-factory` | `factory/` | [组装工厂](design/factory.md)：观测自然场、对照连续碰撞、研究复杂场景的光照渲染 | 底层库、工位自己的候选核心和通用库 |
+| `lighting` | `factory/lighting` | 三维光照渲染、射线诊断与性能对照 | `mc-content`、`mc-nature`、`mc-terrain`、`mc-view`、GPU 等通用库 |
+| `collision` | `factory/collision` | 连续碰撞查询与几何对照 | `mc-content`、`mc-view`、Parry 等通用库 |
+| `nature` | `factory/nature` | 自然场观测、试调与地表响应 | `mc-nature`、`mc-terrain`、`mc-view` 等 |
+| `mc-view` | `factory/mc-view` | 工厂共用的窗口、RGBA 绘图和 PNG 输出 | 通用库，不依赖任何业务包 |
 | `space-lab` | `labs/space-lab` | 独立的画面试验，不依赖任何业务库 | 通用库 |
 
-依赖只能朝底层方向。底层库不碰窗口、GPU、SQLite、图像解码和日志，游戏不依赖 factory 和 lab。这些规则由 [boundaries.rs](../labs/space-lab/tests/boundaries.rs) 检查。
+`factory/` 只存放[独立研究程序](design/factory.md)和它们的共用库，各包在根工作区平级。研究程序不互相依赖，不依赖游戏或实验室。`mc-view` 只提供显示能力，不注册或启动研究。`tools/` 留给外部工具和脚本，不存放工厂程序的运行依赖。底层库不碰窗口、GPU、SQLite、图像解码和日志，游戏不依赖工厂或实验室。包边界由 [boundaries.rs](../labs/space-lab/tests/boundaries.rs) 检查。
 
-**可独立演化的模块有明确的替换边界。** 例如[工厂候选光照核心](../factory/src/lighting/core/mod.rs)与[游戏稳定光照核心](../src/render/lighting_core/mod.rs)各自编译本目录的 Rust 和 WGSL；共享地形、模型等输入，不相互引用实现。两侧宿主不在替换范围内。按[工厂的移植约定](dev/workflow.md#工厂组装的是模块和运行条件)显式选择移植时机，不在构建时同步。
+**可独立演化的模块有明确的替换边界。** 例如[工厂候选光照核心](../factory/lighting/src/core/mod.rs)与[游戏稳定光照核心](../src/render/lighting_core/mod.rs)各自编译本目录的 Rust 和 WGSL；共享地形、模型等输入，不相互引用实现。两侧宿主不在替换范围内。按[工厂的移植约定](dev/workflow.md#工厂组装的是模块和运行条件)显式选择移植时机，不在构建时同步。
 
 ## 一帧画面的数据流
 
@@ -90,7 +93,7 @@ flowchart LR
 - **LOD 优先使用完整体素。** 已生成的部分由精细级逐级聚合，未生成的部分直接按目标精度采样。读取远景不会激活区块。
 - **定时模拟只发生在指定区域。** 玩家周围的活动区加上系统额外指定的区域。离开后冻结，回来后不补算离线时间。取消玩家距离限制的方案见[按需模拟与活动段（远期，未实现）](design/simulation-scheduling.md)。
 - **玩法修改整批提交。** 模拟层计算出全部修改，宿主校验后一次写入，失败就整体取消，然后才发布给渲染层。
-- **自然场在被量化成方块或像素之前就可以单独测试。** 天气和气候问题先在 [mc-factory](tools/factory.md) 里检查，再查地形或着色器。
+- **自然场在被量化成方块或像素之前就可以单独测试。** 天气和气候问题先在 [nature](tools/factory.md#自然与环境工位) 里检查，再查地形或着色器。
 
 ## 自研与第三方库
 
@@ -105,4 +108,4 @@ flowchart LR
 3. 摘要里有岛时：瓦片是否就绪，网格是否保留了这一层，切换期间是否仍有覆盖？
 4. 几何已经提交时：再查剔除、深度和大气。
 
-气候和天气问题也照这个思路：先在 mc-factory 中确认自然场是否正确，再找地形生成或天空着色在哪一步丢了信息。
+气候和天气问题也照这个思路：先在 `nature` 中确认自然场是否正确，再找地形生成或天空着色在哪一步丢了信息。

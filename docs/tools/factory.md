@@ -1,21 +1,23 @@
-# mc-factory · 组装工厂
+# 工厂中的独立程序
 
 **工具** · [文档导航](../README.md) · [组装工厂的开发原则](../dev/workflow.md#工厂组装的是模块和运行条件) · 相关：[项目架构](../architecture.md) · [自然基底](../design/nature.md) · [地形](../design/terrain.md)
 
-不启动游戏，不打开世界存档。`stations` 列出工位，`inspect` 输出文本，`capture` 导出 PNG，`view` 打开交互窗口。只有 `view` 需要桌面；光照工位需要图形适配器。模块边界见[工厂设计](../design/factory.md)。
+`factory/` 只是目录。直接运行 [lighting](#体素光照工位)、[collision](#连续碰撞工位) 或 [nature](#自然与环境工位)，不启动游戏，不打开世界存档。在仓库根目录用 `cargo run --locked -p lighting -- --help`；进入 `factory/lighting/` 后，直接用 `cargo run --locked -- --help`。另两个程序同理。输出路径相对当前工作目录，下文命令均在仓库根目录运行。
+
+`inspect` 输出文本，`capture` 导出 PNG，`view` 打开交互窗口。只有 `view` 需要桌面；光照还需要图形适配器。用程序自己的 `--help` 查看场景和选项。**运行光照或碰撞时，命令后不再写工位名**；PowerShell 的 `$scene` 也从 `--scene` 开始。模块边界见[工厂设计](../design/factory.md)。
 
 ## 体素光照工位
 
 默认研究一个完整的离屏光照帧。先用 `inspect` 确定负载，`capture` 分离各项贡献，再用 `bench` 在相同输入下逐项比较。工厂运行的是[自己的候选核心](../design/factory.md#光照工位的对照方法)，不是游戏当前版本的回归测试。
 
 ```bash
-cargo run --locked -p mc-factory -- check lighting
-cargo run --locked -p mc-factory -- view lighting --scene atrium
-cargo run --locked -p mc-factory -- capture lighting --scene atrium --channel transmission
-cargo run --locked -p mc-factory -- inspect lighting --scene courtyard --width 1920 --height 1080
-cargo run --locked -p mc-factory -- inspect lighting --scene walls --width 1920 --height 1080
-cargo run --release --locked -p mc-factory -- bench lighting --scene atrium --width 1920 --height 1080 --samples 15
-cargo run --release --locked -p mc-factory -- bench lighting --scene atrium --width 1920 --height 1080 --samples 15 --local-layout brick --sun-layout linear
+cargo run --locked -p lighting -- check
+cargo run --locked -p lighting -- view --scene atrium
+cargo run --locked -p lighting -- capture --scene atrium --channel transmission
+cargo run --locked -p lighting -- inspect --scene courtyard --width 1920 --height 1080
+cargo run --locked -p lighting -- inspect --scene walls --width 1920 --height 1080
+cargo run --release --locked -p lighting -- bench --scene atrium --width 1920 --height 1080 --samples 15
+cargo run --release --locked -p lighting -- bench --scene atrium --width 1920 --height 1080 --samples 15 --local-layout brick --sun-layout linear
 ```
 
 | `--scene` | 固定输入与问题 |
@@ -29,16 +31,16 @@ cargo run --release --locked -p mc-factory -- bench lighting --scene atrium --wi
 - `capture` / `view` 的 `--channel` 可选 `final`、`ambient`、`direct`（含夜间月光）、`local`、`shadow`（太阳可见度）、`transmission`（太阳透射率）、`emission`。分量图不做最终调色。默认写 `captures/factory/lighting-场景-通道.png`；用 `--output` 区分不同参数的截图。
 - `view`：`Tab` / `Shift+Tab` 换场景并采用其默认时刻，`[` / `]` 换通道，左右键进退一小时（按住 `Shift` 为一分钟），`V` 按下表轮换局部光模式，`L` 关闭局部光或恢复完整模式，`S` / `G` / `O` 切换太阳阴影、太阳透射和后处理，`P` 打印当前截图命令，`Esc` 退出。只在参数改变时重新渲染，窗口缩放只影响显示。
 - `bench`：要求 `TIMESTAMP_QUERY`。`--refresh cached`（默认）预热后复用静态阴影，`every` 每帧重绘，夜间或关闭时标 `off`。使用无探针的正常绘制，分别报告阴影、场景、后处理和首尾总跨度（毫秒，含阶段间间隔）；不含上传、回读和 CPU 构建。`--samples 1..100` 为每轮采样数，默认 15，取三轮各分位数的中位数。短跑只验证计时链路，软件 Vulkan 不用于判断显卡收益。
-- `check lighting` 不接受覆盖参数。核对手算与逐射线结果、四场景的预判及沿路径统计与原始 DDA、中庭和带墙灯阵的四组局部光计数、中庭三组局部光／日光布局组合的最终像素。无适配器时 `cargo test --locked -p mc-factory lighting` 只验证 CPU 部分。
+- `lighting check` 不接受覆盖参数。核对手算与逐射线结果、四场景的预判及沿路径统计与原始 DDA、中庭和带墙灯阵的四组局部光计数、中庭三组局部光／日光布局组合的最终像素。无适配器时 `cargo test --locked -p lighting` 只验证 CPU 部分。
 
 ### 光影表现对照
 
 按[性能与表现两条路线](../design/factory.md#性能与表现两条路线)区分目标。要改变画面，先用同一机位定位是哪一层产生差异。以下命令固定白天中庭，第二次对照改 `$out`，不要覆盖基线。
 
 ```powershell
-cargo build --release --locked -p mc-factory
-$exe = '.\target\release\mc-factory.exe'
-$scene = @('lighting', '--scene', 'atrium', '--time', '14400', '--width', '960', '--height', '540')
+cargo build --release --locked -p lighting
+$exe = '.\target\release\lighting.exe'
+$scene = @('--scene', 'atrium', '--time', '14400', '--width', '960', '--height', '540')
 $out = 'captures/factory/light-baseline'
 foreach ($channel in 'final', 'ambient', 'direct', 'local', 'shadow', 'transmission', 'emission') {
     & $exe capture @scene --channel $channel --output "$out/atrium-$channel.png"
@@ -64,9 +66,9 @@ foreach ($channel in 'final', 'ambient', 'direct', 'local', 'shadow', 'transmiss
 按[中庭实机基线](../history/lighting/atrium.md)复测（PowerShell）：
 
 ```powershell
-cargo build --release --locked -p mc-factory
-$exe = '.\target\release\mc-factory.exe'
-$scene = @('lighting', '--scene', 'atrium', '--width', '1920', '--height', '1080')
+cargo build --release --locked -p lighting
+$exe = '.\target\release\lighting.exe'
+$scene = @('--scene', 'atrium', '--width', '1920', '--height', '1080')
 & $exe inspect @scene
 & $exe bench @scene --samples 30
 & $exe bench @scene --samples 30 --without local-filter
@@ -86,14 +88,14 @@ foreach ($channel in 'candidates', 'dda', 'voxel-reads') {
 
 ### 三维遮挡预判
 
-`inspect lighting --precheck audit` 只验证[三维占用摘要](../design/factory.md#三维遮挡预判)，**不会跳过射线**。需要完整局部光，不与 `--without local`、`local-filter`、`local-occlusion` 或独立射线 `--case` 混用。普通 `inspect`、`capture`、`view` 和 `bench` 不构建预判摘要。
+`lighting inspect --precheck audit` 只验证[三维占用摘要](../design/factory.md#三维遮挡预判)，**不会跳过射线**。需要完整局部光，不与 `--without local`、`local-filter`、`local-occlusion` 或独立射线 `--case` 混用。普通 `inspect`、`capture`、`view` 和 `bench` 不构建预判摘要。
 
 ```powershell
-cargo build --release --locked -p mc-factory
-$exe = '.\target\release\mc-factory.exe'
-& $exe check lighting
+cargo build --release --locked -p lighting
+$exe = '.\target\release\lighting.exe'
+& $exe check
 foreach ($name in 'atrium', 'courtyard', 'walls', 'cave') {
-    & $exe inspect lighting --scene $name --width 1920 --height 1080 --precheck audit
+    & $exe inspect --scene $name --width 1920 --height 1080 --precheck audit
 }
 ```
 
@@ -104,14 +106,14 @@ foreach ($name in 'atrium', 'courtyard', 'walls', 'cave') {
 
 ### 沿路径统计空区
 
-`inspect lighting --path-tiles 2|4|8|all` 只观测[原始局部 DDA 读到的区域](../design/factory.md#沿路径统计空区)，不跳步。`all` 在同一次命令里跑一帧基线和三个独立尺寸，不是多级串联；指定一个边长只测该尺寸。仅供三维 `inspect`，不能与 `--precheck`、`--case` 或局部光消融混用。
+`lighting inspect --path-tiles 2|4|8|all` 只观测[原始局部 DDA 读到的区域](../design/factory.md#沿路径统计空区)，不跳步。`all` 在同一次命令里跑一帧基线和三个独立尺寸，不是多级串联；指定一个边长只测该尺寸。仅供三维 `inspect`，不能与 `--precheck`、`--case` 或局部光消融混用。
 
 ```powershell
-cargo build --release --locked -p mc-factory
-$exe = '.\target\release\mc-factory.exe'
-& $exe check lighting
+cargo build --release --locked -p lighting
+$exe = '.\target\release\lighting.exe'
+& $exe check
 foreach ($name in 'atrium', 'walls', 'cave', 'courtyard') {
-    & $exe inspect lighting --scene $name --width 1920 --height 1080 --path-tiles all
+    & $exe inspect --scene $name --width 1920 --height 1080 --path-tiles all
 }
 ```
 
@@ -125,8 +127,8 @@ foreach ($name in 'atrium', 'walls', 'cave', 'courtyard') {
 显式传 `--case` 才切换到微基准；`--case all` 跑全部，不和三维选项混用。`--scene walls` 是光栅化场景，`--case walls` 是单独的射线集。
 
 ```bash
-cargo run --locked -p mc-factory -- inspect lighting --case walls --ray 24
-cargo run --release --locked -p mc-factory -- bench lighting --case all --samples 15
+cargo run --locked -p lighting -- inspect --case walls --ray 24
+cargo run --release --locked -p lighting -- bench --case all --samples 15
 ```
 
 `inspect` 对照三种布局：`distinct64/ray` 是每条射线涉及的不同 64 字节区段数的均值，`grouped32/ray` 是每组 32 条射线在每次读取时涉及的不同 32 字节区段数之和除以射线总数。[二者可能相反](../history/lighting/layouts.md)。`--ray 0..4095` 配单个 `--case`，逐步输出格坐标、字节偏移、字内位移和结果。`bench` 轮换三种布局的测量顺序，仅计计算 pass（微秒），另列 CPU 样本打包耗时。
@@ -140,30 +142,30 @@ cargo run --release --locked -p mc-factory -- bench lighting --case all --sample
 
 ## 移植光照核心
 
-两端不自动同步。开发者决定采用候选版本时，在仓库根目录用 `git status --short -- src/render/lighting_core` 检查未提交的改动，用 `git diff --no-index src/render/lighting_core factory/src/lighting/core` 检查全部差异，尤其是实验期间游戏侧单独修复的问题。保留需要的改动后，选用下列一种方式**预览**：
+两端不自动同步。开发者决定采用候选版本时，在仓库根目录用 `git status --short -- src/render/lighting_core` 检查未提交的改动，用 `git diff --no-index src/render/lighting_core factory/lighting/src/core` 检查全部差异，尤其是实验期间游戏侧单独修复的问题。保留需要的改动后，选用下列一种方式**预览**：
 
 ```bash
-rsync -rcni --delete factory/src/lighting/core/ src/render/lighting_core/
+rsync -rcni --delete factory/lighting/src/core/ src/render/lighting_core/
 ```
 
 ```powershell
-robocopy factory\src\lighting\core src\render\lighting_core /MIR /L
+robocopy factory\lighting\src\core src\render\lighting_core /MIR /L
 ```
 
-核对源、目标和删除清单后，去掉 `rsync` 的 `n` 或 `robocopy` 的 `/L` 才会实际镜像。**只替换 `lighting_core`，不要镜像整个 `src/render`。** 移除的核心文件会从目标同步删除。`git diff --no-index src/render/lighting_core factory/src/lighting/core` 可复核是否一致。检查新文件与删除，接口有变化时人工调整宿主，运行 `cargo test --workspace --locked` 和[游戏光影验收](../design/lighting.md#验证)。不把这种操作放到日常编译或测试里。
+核对源、目标和删除清单后，去掉 `rsync` 的 `n` 或 `robocopy` 的 `/L` 才会实际镜像。**只替换 `lighting_core`，不要镜像整个 `src/render`。** 移除的核心文件会从目标同步删除。`git diff --no-index src/render/lighting_core factory/lighting/src/core` 可复核是否一致。检查新文件与删除，接口有变化时人工调整宿主，运行 `cargo test --workspace --locked` 和[游戏光影验收](../design/lighting.md#验证)。不把这种操作放到日常编译或测试里。
 
 ## 连续碰撞工位
 
 ```bash
-cargo run --locked -p mc-factory -- check collision
-cargo run --locked -p mc-factory -- view collision --case wall
-cargo run --locked -p mc-factory -- inspect collision --case wall --at 0.25
-cargo run --locked -p mc-factory -- capture collision --case graze --at 0.5 --output captures/factory/graze.png
+cargo run --locked -p collision -- check
+cargo run --locked -p collision -- view --case wall
+cargo run --locked -p collision -- inspect --case wall --at 0.25
+cargo run --locked -p collision -- capture --case graze --at 0.5 --output captures/factory/graze.png
 ```
 
-`check collision` 依次检查 `wall`（石墙）、`empty`（移除石墙）、`overlap`（起点穿入）、`graze`（贴顶擦过）、`gap`（贴顶再升 1/16 格）和 `slab`（从下半砖上方经过）。不接受参数覆盖，首次不符即报错退出。`inspect` 显示实际输入、重放命令、端点关系、首次接触及法线、[参照区间与比较结果](../design/factory.md#碰撞工位的第二把尺)，便于查看任意输入的偏差。
+`collision check` 依次检查 `wall`（石墙）、`empty`（移除石墙）、`overlap`（起点穿入）、`graze`（贴顶擦过）、`gap`（贴顶再升 1/16 格）和 `slab`（从下半砖上方经过）。不接受参数覆盖，首次不符即报错退出。`inspect` 显示实际输入、重放命令、端点关系、首次接触及法线、[参照区间与比较结果](../design/factory.md#碰撞工位的第二把尺)，便于查看任意输入的偏差。
 
-**试一次反向运动：** `cargo run --locked -p mc-factory -- inspect collision --start 2,8.5,0.5 --delta -3,0,0 --side 0.5 --at 0.25`。`--start` 是中心，`--delta` 是全程非零位移（各分量不超过 ±1024 格），`--side` 是边长（1/16 至 16 格）。`--case` 提供初值，显式参数覆盖它。`--at` 只移动探针，取值 `0..1`。
+**试一次反向运动：** `cargo run --locked -p collision -- inspect --start 2,8.5,0.5 --delta -3,0,0 --side 0.5 --at 0.25`。`--start` 是中心，`--delta` 是全程非零位移（各分量不超过 ±1024 格），`--side` 是边长（1/16 至 16 格）。`--case` 提供初值，显式参数覆盖它。`--at` 只移动探针，取值 `0..1`。
 
 窗口上方为正视图，下方为俯视图。灰框是两端，橙框是首次接触，蓝框是探针，底部色带是参照区间。按 `H` 对齐首次接触，再向右步进，观察**如果不做阻挡响应**，原轨迹在什么位置与障碍重叠。
 
@@ -182,11 +184,11 @@ cargo run --locked -p mc-factory -- capture collision --case graze --at 0.5 --ou
 ### 命令
 
 ```bash
-cargo run --locked -p mc-factory -- stations                                  # 列出通道与参数名
-cargo run --locked -p mc-factory -- view foundation --seed 42                 # 打开交互窗口
-cargo run --locked -p mc-factory -- view dynamic --seed 42 --extent 16384
-cargo run --locked -p mc-factory -- inspect foundation --seed 42 --at -2400,-8192 --diff --set rain_shadow_loss=0.45
-cargo run --locked -p mc-factory -- capture foundation --channel rainfall --diff --set rain_shadow_loss=0.48 --output captures/factory/rain-diff.png
+cargo run --locked -p nature -- stations                                  # 列出通道与参数名
+cargo run --locked -p nature -- view foundation --seed 42                 # 打开交互窗口
+cargo run --locked -p nature -- view dynamic --seed 42 --extent 16384
+cargo run --locked -p nature -- inspect foundation --seed 42 --at -2400,-8192 --diff --set rain_shadow_loss=0.45
+cargo run --locked -p nature -- capture foundation --channel rainfall --diff --set rain_shadow_loss=0.48 --output captures/factory/rain-diff.png
 ```
 
 ### 交互快捷键（`view`）

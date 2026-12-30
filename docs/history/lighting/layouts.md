@@ -6,7 +6,7 @@
 
 ## 复测条件
 
-Ubuntu 24.04，Mesa 25.2.8，Vulkan llvmpipe（LLVM 20.1.2，256 bits），软件适配器。使用 [固定场景](../../../factory/src/lighting/scene.rs)和游戏两段 DDA，未启动游戏。以下命令在已配置 Vulkan 的环境运行；本机使用工作区外的 Mesa 驱动，通过 `VK_DRIVER_FILES` 指向 `lvp_icd.json`，并在 `LD_LIBRARY_PATH` 加入对应库目录。
+Ubuntu 24.04，Mesa 25.2.8，Vulkan llvmpipe（LLVM 20.1.2，256 bits），软件适配器。使用 [固定场景](../../../factory/lighting/src/scene.rs)和游戏两段 DDA，未启动游戏。以下命令在已配置 Vulkan 的环境运行；本机使用工作区外的 Mesa 驱动，通过 `VK_DRIVER_FILES` 指向 `lvp_icd.json`，并在 `LD_LIBRARY_PATH` 加入对应库目录。
 
 ```bash
 cargo run --locked -p mc-factory -- check lighting

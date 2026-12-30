@@ -1,0 +1,18 @@
+[package]
+name = "lighting"
+version = "0.1.0"
+edition = "2024"
+description = "Render and measure voxel lighting in controlled 3D scenes"
+publish = false
+
+[dependencies]
+mc-content = { path = "../../crates/mc-content" }
+mc-nature = { path = "../../crates/mc-nature" }
+mc-terrain = { path = "../../crates/mc-terrain" }
+mc-view = { path = "../mc-view" }
+bytemuck = { workspace = true }
+env_logger = { workspace = true }
+glam = { workspace = true }
+image = { workspace = true }
+pollster = { workspace = true }
+wgpu = { workspace = true }

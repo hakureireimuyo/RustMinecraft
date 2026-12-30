@@ -136,7 +136,6 @@ fn space_lab_has_no_repository_dependencies_and_the_game_cannot_see_it() {
 
     let game = dependencies(&metadata, "minecraft");
     assert!(!names(&game).contains("space-lab"));
-    assert!(!names(&game).contains("mc-factory"));
     for dependency in game {
         if let Some(path) = dependency["path"].as_str() {
             let name = dependency["name"].as_str().expect("dependency name");
@@ -149,10 +148,53 @@ fn space_lab_has_no_repository_dependencies_and_the_game_cannot_see_it() {
             );
         }
     }
+}
 
-    let factory_deps = names(&dependencies(&metadata, "mc-factory"));
-    assert!(factory_deps.contains("mc-nature"));
-    assert!(factory_deps.contains("mc-terrain"));
-    assert!(!factory_deps.contains("minecraft"));
-    assert!(!factory_deps.contains("space-lab"));
+#[test]
+fn factory_programs_are_independent_and_share_only_a_view_library() {
+    let metadata = metadata();
+    let root = Path::new(metadata["workspace_root"].as_str().unwrap());
+    let factory = root.join("factory");
+    assert!(!factory.join("Cargo.toml").exists());
+    assert!(factory.join("mc-view/Cargo.toml").is_file());
+
+    for package in metadata["packages"].as_array().unwrap() {
+        let manifest = Path::new(package["manifest_path"].as_str().unwrap());
+        if !manifest.starts_with(&factory) {
+            continue;
+        }
+        let name = package["name"].as_str().unwrap();
+        assert_eq!(manifest, factory.join(name).join("Cargo.toml"));
+        let targets = package["targets"].as_array().unwrap();
+        let local_deps = workspace_names(&dependencies(&metadata, name));
+        if name == "mc-view" {
+            assert!(
+                local_deps.is_empty(),
+                "the view must not import research code"
+            );
+            assert!(targets.iter().any(|target| target["kind"][0] == "lib"));
+            assert!(!targets.iter().any(|target| target["kind"][0] == "bin"));
+            continue;
+        }
+        assert!(
+            targets
+                .iter()
+                .any(|target| target["kind"][0] == "bin" && target["name"] == name),
+            "{name} must be runnable on its own"
+        );
+        for dep in local_deps {
+            assert!(
+                matches!(
+                    dep.as_str(),
+                    "mc-content" | "mc-nature" | "mc-simulation" | "mc-terrain" | "mc-view"
+                ),
+                "{name} acquired an upward or cross-program dependency: {dep}"
+            );
+        }
+    }
+
+    assert!(names(&dependencies(&metadata, "collision")).contains("parry3d"));
+    for package in ["lighting", "nature", "mc-view"] {
+        assert!(!names(&dependencies(&metadata, package)).contains("parry3d"));
+    }
 }

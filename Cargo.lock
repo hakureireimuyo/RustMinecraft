@@ -819,6 +819,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "collision"
+version = "0.1.0"
+dependencies = [
+ "env_logger",
+ "image",
+ "mc-content",
+ "mc-view",
+ "parry3d",
+]
+
+[[package]]
 name = "colorchoice"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2573,6 +2584,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "lighting"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "env_logger",
+ "glam 0.34.3",
+ "image",
+ "mc-content",
+ "mc-nature",
+ "mc-terrain",
+ "mc-view",
+ "pollster",
+ "wgpu",
+]
+
+[[package]]
 name = "linebender_resource_handle"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2659,24 +2686,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "mc-factory"
-version = "0.1.0"
-dependencies = [
- "bytemuck",
- "env_logger",
- "glam 0.34.3",
- "image",
- "log",
- "mc-content",
- "mc-nature",
- "mc-terrain",
- "parry3d",
- "pollster",
- "wgpu",
- "winit",
-]
-
-[[package]]
 name = "mc-nature"
 version = "0.1.0"
 
@@ -2694,6 +2703,16 @@ version = "0.1.0"
 dependencies = [
  "mc-content",
  "mc-nature",
+]
+
+[[package]]
+name = "mc-view"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "pollster",
+ "wgpu",
+ "winit",
 ]
 
 [[package]]
@@ -2850,6 +2869,16 @@ name = "natord"
 version = "1.0.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "308d96db8debc727c3fd9744aac51751243420e46edf401010908da7f8d5e57c"
+
+[[package]]
+name = "nature"
+version = "0.1.0"
+dependencies = [
+ "env_logger",
+ "mc-nature",
+ "mc-terrain",
+ "mc-view",
+]
 
 [[package]]
 name = "ndarray"

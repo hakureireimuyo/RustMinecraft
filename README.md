@@ -37,9 +37,9 @@ cargo test --locked                 # 运行测试
 | `crates/mc-content` | 方块、物品、模型等只读内容 |
 | `crates/mc-simulation` | 玩法规则：放置、拆除、熔炉（纯计算） |
 | `shaders/` | WGSL 着色器 |
-| `factory/` | mc-factory，在局部场景中试调和验证模块，不启动游戏 |
+| `factory/` | [独立研究程序](docs/tools/factory.md) `lighting/`、`collision/`、`nature/` 与共用显示库 `mc-view/` |
 | `labs/space-lab` | 独立画面算法试验台 |
-| `tools/` | 文档检查、场景生成、发行打包脚本 |
+| `tools/` | 外部工具和脚本：文档检查、场景生成、发行打包等 |
 | `assets/` | 固定场景、字体、资源包目录 |
 
 各模块的职责和代码地图见[项目架构](docs/architecture.md)。

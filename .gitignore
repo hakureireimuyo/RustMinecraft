@@ -5,6 +5,7 @@
 /logs/
 /worlds/
 /captures/
+/factory/*/captures/
 .VSCodeCounter/
 .serena/
 /assets/blender/
