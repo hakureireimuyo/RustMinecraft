@@ -3,6 +3,7 @@
 use super::core::{daylight, shadow};
 mod fixtures;
 mod mesh;
+mod metrics;
 mod options;
 mod post;
 mod render;
@@ -18,8 +19,9 @@ use crate::pipeline::{FrameOpts, save_pixels};
 use fixtures::Fixture;
 pub(crate) use fixtures::SCENES;
 use mesh::Mesh;
+use metrics::{Heatmap, Stats};
 pub(crate) use options::CHANNELS;
-use options::{Command, Options};
+use options::{Command, LocalMode, Options};
 use renderer::Renderer;
 pub(crate) use timing::bench;
 pub(crate) use view::view;
@@ -67,47 +69,10 @@ impl Inputs {
     }
 }
 
-#[derive(Debug, Default, PartialEq)]
-struct Stats {
-    visible: u64,
-    local_lit: u64,
-    filtered: u64,
-    shadowed: u64,
-    direct_lit: u64,
-    candidates: u64,
-    eligible: u64,
-    traced: u64,
-    local_reads: u64,
-    blocked: u64,
-    sun_traced: u64,
-    sun_reads: u64,
-}
-
 fn diagnose(gpu: &Gpu, inputs: &Inputs, opts: &Options) -> Result<Stats, String> {
     let renderer = Renderer::new(gpu, inputs, opts, true)?;
     renderer.submit(gpu);
-    let [local, other] = renderer.counters(gpu)?;
-    let mut s = Stats::default();
-    for (a, b) in local.into_iter().zip(other) {
-        let [candidates, eligible, traced, reads] = a.map(u64::from);
-        let [blocked, sun_traced, sun_reads, flags] = b.map(u64::from);
-        if flags & 1 == 0 {
-            continue;
-        }
-        s.visible += 1;
-        s.local_lit += (flags >> 1) & 1;
-        s.filtered += (flags >> 2) & 1;
-        s.shadowed += (flags >> 3) & 1;
-        s.direct_lit += (flags >> 4) & 1;
-        s.candidates += candidates;
-        s.eligible += eligible;
-        s.traced += traced;
-        s.local_reads += reads;
-        s.blocked += blocked;
-        s.sun_traced += sun_traced;
-        s.sun_reads += sun_reads;
-    }
-    Ok(s)
+    renderer.counters(gpu)?.totals()
 }
 
 pub(super) fn inspect(args: &[String]) -> Result<String, String> {
@@ -115,41 +80,40 @@ pub(super) fn inspect(args: &[String]) -> Result<String, String> {
     let gpu = Gpu::new(false)?;
     let inputs = Inputs::build(&opts);
     let s = diagnose(&gpu, &inputs, &opts)?;
-    Ok(format!(
-        "{}visible opaque samples={} | local_lit={} direct_lit={} shadowed={} filtered={}\nlocal | candidates={} eligible={} dda={} blocked={} voxel_reads={}\nsun glass | dda={} voxel_reads={}\n",
-        inputs.report(&gpu, &opts),
-        s.visible,
-        s.local_lit,
-        s.direct_lit,
-        s.shadowed,
-        s.filtered,
-        s.candidates,
-        s.eligible,
-        s.traced,
-        s.blocked,
-        s.local_reads,
-        s.sun_traced,
-        s.sun_reads
-    ))
+    Ok(inputs.report(&gpu, &opts) + &s.report())
 }
 
 fn picture(gpu: &Gpu, opts: &Options) -> Result<Vec<u8>, String> {
     let inputs = Inputs::build(opts);
-    let renderer = Renderer::new(gpu, &inputs, opts, false)?;
+    let heatmap = Heatmap::for_channel(CHANNELS[opts.channel]);
+    let renderer = Renderer::new(gpu, &inputs, opts, heatmap.is_some())?;
     renderer.submit(gpu);
-    renderer.pixels(gpu)
+    match heatmap {
+        Some(map) => Ok(map.pixels(&renderer.counters(gpu)?)),
+        None => renderer.pixels(gpu),
+    }
+}
+
+fn replay(opts: &Options) {
+    let channel = CHANNELS[opts.channel];
+    println!(
+        "mc-factory capture lighting {} --channel {channel}",
+        opts.replay()
+    );
+    if let Some(map) = Heatmap::for_channel(channel) {
+        println!(
+            "local {channel}/pixel | black=no opaque sample, blue=0, orange>={}",
+            map.ceiling
+        );
+    }
 }
 
 pub(crate) fn capture(args: &[String]) -> Result<(), String> {
     let opts = Options::parse(Command::Capture, args)?;
     let gpu = Gpu::new(false)?;
     let pixels = picture(&gpu, &opts)?;
-    println!(
-        "lighting | {}\n{} --channel {}",
-        gpu.description,
-        opts.replay(),
-        CHANNELS[opts.channel]
-    );
+    println!("lighting | {}", gpu.description);
+    replay(&opts);
     let [width, height] = opts.size;
     save_pixels(
         pixels,
@@ -160,6 +124,47 @@ pub(crate) fn capture(args: &[String]) -> Result<(), String> {
         },
         format!("lighting-{}-{}", opts.scene, CHANNELS[opts.channel]),
     )
+}
+
+fn check_local_modes(
+    gpu: &Gpu,
+    inputs: &Inputs,
+    opts: &Options,
+    full: &Stats,
+) -> Result<(), String> {
+    let mut variant = opts.clone();
+    for mode in [LocalMode::OpaqueOnly, LocalMode::Unoccluded, LocalMode::Off] {
+        variant.local = mode;
+        let s = diagnose(gpu, inputs, &variant)?;
+        let same_lamps = s.candidates == full.candidates && s.eligible == full.eligible;
+        let ok = match mode {
+            LocalMode::OpaqueOnly => {
+                same_lamps
+                    && s.traced == full.traced
+                    && s.blocked == full.blocked
+                    && s.local_reads == full.local_reads
+                    && s.lengths == full.lengths
+                    && s.local_filtered == 0
+                    && s.local_lit > 0
+            }
+            LocalMode::Unoccluded => same_lamps && s.traced == 0 && s.local_lit > 0,
+            LocalMode::Off => s.candidates == 0 && s.local_lit == 0,
+            LocalMode::Full => unreachable!(),
+        };
+        let same_sun = s.sun_traced == full.sun_traced
+            && s.sun_reads == full.sun_reads
+            && s.sun_filtered == full.sun_filtered
+            && s.shadowed == full.shadowed
+            && s.direct_lit == full.direct_lit;
+        if !ok || !same_sun || s.visible != full.visible {
+            return Err(format!(
+                "inspect lighting {}: full={full:?} actual={s:?}",
+                variant.replay()
+            ));
+        }
+    }
+    println!("frame {} | 4 local modes OK", opts.scene);
+    Ok(())
 }
 
 pub(super) fn check() -> Result<(), String> {
@@ -173,23 +178,27 @@ pub(super) fn check() -> Result<(), String> {
         let s = diagnose(&gpu, &inputs, &opts)?;
         let ok = match scene {
             "courtyard" => inputs.volumes.lamps == 64 && s.traced == 0 && s.eligible > 0,
-            "walls" => inputs.volumes.lamps == 64 && s.traced > s.visible && s.blocked > 0,
-            "atrium" => s.direct_lit > 0 && s.shadowed > 0 && s.filtered > 0 && s.sun_reads > 0,
+            "walls" => {
+                inputs.volumes.lamps == 64
+                    && s.traced > s.visible
+                    && s.blocked > 0
+                    && s.local_filtered > 0
+                    && s.blocked + s.local_filtered < s.traced
+            }
+            "atrium" => s.direct_lit > 0 && s.shadowed > 0 && s.sun_filtered > 0 && s.sun_reads > 0,
             "cave" => s.blocked > 0 && s.local_reads > 0,
             _ => unreachable!(),
         };
-        if !ok
-            || s.local_lit == 0
-            || s.blocked > s.traced
-            || s.traced > s.eligible
-            || s.eligible > s.candidates
-        {
+        if !ok || s.local_lit == 0 {
             return Err(format!("inspect lighting {}: {s:?}", opts.replay()));
         }
         println!(
             "frame {scene} | visible={} local_dda={} sun_dda={} OK",
             s.visible, s.traced, s.sun_traced
         );
+        if matches!(scene, "walls" | "atrium") {
+            check_local_modes(&gpu, &inputs, &opts, &s)?;
+        }
         if scene == "atrium" {
             opts.local_layout = Layout::Linear;
             opts.sun_layout = Layout::Linear;

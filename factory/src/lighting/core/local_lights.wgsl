@@ -1,3 +1,6 @@
+override LOCAL_OCCLUSION: bool = true;
+override LOCAL_GLASS_FILTER: bool = true;
+
 struct LocalLight {
     position_range: vec4<f32>,
     energy_radius: vec4<f32>,
@@ -38,13 +41,16 @@ fn local_transmission(start: vec3<f32>, target_pos: vec3<f32>) -> vec3<f32> {
             let mask = (word >> u32(4 * (cell.y % 8))) & 15u;
             if mask == 3u { return vec3<f32>(0.0); }
             let is_glass = mask > 3u;
-            if inside != is_glass && t > 0.0 {
-                border = max(border, glass_border(start + delta * t));
+            if LOCAL_GLASS_FILTER {
+                if inside != is_glass && t > 0.0 {
+                    border = max(border, glass_border(start + delta * t));
+                }
+                inside = is_glass;
+                if is_glass {
+                    tau += local_grid.absorption[mask - 3u].rgb * (exit - t);
+                }
             }
-            inside = is_glass;
-            if is_glass {
-                tau += local_grid.absorption[mask - 3u].rgb * (exit - t);
-            } else if mask != 0u {
+            if mask == 1u || mask == 2u {
                 let y0 = start.y + delta.y * t;
                 let y1 = start.y + delta.y * exit;
                 let mid = f32(cell.y) + 0.5;
@@ -59,7 +65,7 @@ fn local_transmission(start: vec3<f32>, target_pos: vec3<f32>) -> vec3<f32> {
         next += select(vec3<f32>(0.0), abs(inv), crossed);
         t = exit;
     }
-    if !any(tau > vec3<f32>(0.0)) { return vec3<f32>(1.0); }
+    if !LOCAL_GLASS_FILTER || !any(tau > vec3<f32>(0.0)) { return vec3<f32>(1.0); }
     // The loop stops on entry to the source cell, including glass touching the lamp.
     if inside { border = max(border, glass_border(start + delta * t)); }
     return filtered_glass_light(vec4<f32>(exp(-tau * length(delta)), border));
@@ -78,7 +84,8 @@ fn local_irradiance(world: vec3<f32>, normal: vec3<f32>, geometric: vec3<f32>, d
     let start = p + geometric * 0.001;
     let origin = vec3<i32>(floor(start));
     let row = (cell.z * size + cell.x) * 112 + clamp(origin.y, 0, 111);
-    let occupied = local_grid.occupied[row];
+    var occupied = vec2<u32>(0u);
+    if LOCAL_OCCLUSION { occupied = local_grid.occupied[row]; }
     let lod = smoothstep(16.0, 48.0, dist);
     let threshold = lod * 0.0006;
     for (var i = 0u; i < span.y; i++) {
@@ -98,7 +105,7 @@ fn local_irradiance(world: vec3<f32>, normal: vec3<f32>, geometric: vec3<f32>, d
         if peak <= threshold { continue; }
         on_eligible();
         var transmission = vec3<f32>(1.0);
-        if light.position_range.w > 0.0 {
+        if LOCAL_OCCLUSION && light.position_range.w > 0.0 {
             let target_cell = vec3<i32>(floor(light.position_range.xyz));
             var trace = range > 16.0 || origin.y != target_cell.y;
             if !trace && all(occupied != vec2<u32>(0u)) {

@@ -23,15 +23,57 @@ fn overrides_replay_in_any_order_and_modes_do_not_silently_ignore_flags() {
     );
     for (cmd, text) in [
         (Command::Bench, "--channel shadow"),
+        (Command::Bench, "--channel dda"),
         (Command::Bench, "--samples 0"),
         (Command::Capture, "--scene unknown"),
         (Command::Inspect, "--time NaN"),
         (Command::Inspect, "--height 4097"),
         (Command::Inspect, "--case walls"),
         (Command::Inspect, "--without post"),
+        (Command::Bench, "--without local --without local-filter"),
+        (
+            Command::View,
+            "--without local-filter --without local-occlusion",
+        ),
         (Command::View, "--output file.png"),
     ] {
         assert!(Options::parse(cmd, &args(text)).is_err(), "{text}");
+    }
+}
+
+#[test]
+fn local_modes_cycle_and_replay_independently_of_sun_and_heatmaps() {
+    let mut mode = LocalMode::Full;
+    for (flag, expected) in [
+        ("", LocalMode::Full),
+        ("--without local-filter", LocalMode::OpaqueOnly),
+        ("--without local-occlusion", LocalMode::Unoccluded),
+        ("--without local", LocalMode::Off),
+    ] {
+        assert_eq!(mode, expected);
+        let params = args(&format!("{flag} --without sun-filter"));
+        for cmd in [
+            Command::Inspect,
+            Command::Bench,
+            Command::View,
+            Command::Capture,
+        ] {
+            let opts = Options::parse(cmd, &params).unwrap();
+            assert_eq!(opts.local, expected);
+            assert!(!opts.sun_filter);
+            let replay = Options::parse(cmd, &args(&opts.replay())).unwrap();
+            assert_eq!(replay.local, expected);
+            assert!(!replay.sun_filter);
+        }
+        mode = mode.next();
+    }
+    assert_eq!(mode, LocalMode::Full);
+    for channel in ["candidates", "dda", "voxel-reads"] {
+        for cmd in [Command::View, Command::Capture] {
+            let opts = Options::parse(cmd, &args(&format!("--channel {channel}"))).unwrap();
+            assert_eq!(CHANNELS[opts.channel], channel);
+            assert!(Heatmap::for_channel(channel).is_some());
+        }
     }
 }
 
@@ -80,6 +122,30 @@ fn complex_frames_and_mixed_layouts() {
 
 #[test]
 #[ignore = "requires a headless render adapter"]
+fn walls_heatmaps_and_local_color_respond_to_the_same_switches() {
+    let gpu = Gpu::new(false).unwrap();
+    let image = |channel, mode| {
+        let mut opts = Options::preset("walls");
+        opts.channel = CHANNELS.iter().position(|&name| name == channel).unwrap();
+        opts.size = [127, 72];
+        opts.local = mode;
+        let rgba = picture(&gpu, &opts).unwrap();
+        assert_eq!(rgba.len(), 127 * 72 * 4);
+        rgba
+    };
+    let candidates = image("candidates", LocalMode::Full);
+    assert!(candidates == image("candidates", LocalMode::Unoccluded));
+    let zero = image("dda", LocalMode::Unoccluded);
+    assert!(zero == image("voxel-reads", LocalMode::Unoccluded));
+    assert!(zero != image("dda", LocalMode::Full));
+    assert!(zero != image("voxel-reads", LocalMode::Full));
+    let opaque_only = image("local", LocalMode::OpaqueOnly);
+    assert!(opaque_only != image("local", LocalMode::Full));
+    assert!(opaque_only != image("local", LocalMode::Unoccluded));
+}
+
+#[test]
+#[ignore = "requires a headless render adapter"]
 fn stage_controls_change_pixels_and_disable_the_corresponding_work() {
     let gpu = Gpu::new(false).unwrap();
     let mut opts = Options::preset("atrium");
@@ -96,7 +162,7 @@ fn stage_controls_change_pixels_and_disable_the_corresponding_work() {
         let pixels = picture(&gpu, &disabled).unwrap();
         assert!(original != pixels, "no change without {feature}");
     }
-    opts.local = false;
+    opts.local = LocalMode::Off;
     opts.sun_filter = false;
     opts.shadows = false;
     let s = diagnose(&gpu, &Inputs::build(&opts), &opts).unwrap();

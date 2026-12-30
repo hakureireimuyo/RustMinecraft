@@ -101,6 +101,7 @@ fn reject_wrong_result_nonfinite_values_and_invalid_overrides() {
         "--ray 0",
         "--case walls --ray 4096",
         "--case unknown",
+        "--case walls --without local-occlusion",
         "--samples 1",
     ] {
         assert!(parse(Mode::Inspect, &args(s)).is_err());

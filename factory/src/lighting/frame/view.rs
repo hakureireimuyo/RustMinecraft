@@ -2,7 +2,8 @@
 use image::{RgbaImage, imageops};
 use winit::keyboard::KeyCode;
 
-use super::{CHANNELS, Command, Gpu, Options, SCENES, picture};
+use super::options::LocalMode;
+use super::{CHANNELS, Command, Gpu, Options, SCENES, picture, replay};
 use crate::view::{Input, Panel};
 
 struct Viewer {
@@ -16,14 +17,6 @@ fn capture(gpu: &Gpu, opts: &Options) -> Result<RgbaImage, String> {
     RgbaImage::from_raw(w, h, picture(gpu, opts)?).ok_or_else(|| "光照画面尺寸不匹配".into())
 }
 
-fn replay(opts: &Options) {
-    println!(
-        "mc-factory capture lighting {} --channel {}",
-        opts.replay(),
-        CHANNELS[opts.channel]
-    );
-}
-
 pub(crate) fn view(args: &[String]) -> Result<(), String> {
     let opts = Options::parse(Command::View, args)?;
     let [w, h] = opts.size;
@@ -34,7 +27,8 @@ pub(crate) fn view(args: &[String]) -> Result<(), String> {
 }
 
 impl Panel for Viewer {
-    const TITLE: &'static str = "Lighting | Tab scene | [ ] channel | arrows time | P replay";
+    const TITLE: &'static str =
+        "Lighting | Tab scene | [ ] channel | V local mode | arrows time | P replay";
 
     fn tick(&mut self, _: f32) -> bool {
         false
@@ -85,7 +79,14 @@ impl Panel for Viewer {
                 };
                 opts.time = (opts.time + delta).rem_euclid(mc_nature::DAY_CYCLE_SECONDS);
             }
-            KeyCode::KeyL => opts.local = !opts.local,
+            KeyCode::KeyL => {
+                opts.local = if opts.local == LocalMode::Off {
+                    LocalMode::Full
+                } else {
+                    LocalMode::Off
+                };
+            }
+            KeyCode::KeyV => opts.local = opts.local.next(),
             KeyCode::KeyS => opts.shadows = !opts.shadows,
             KeyCode::KeyG => opts.sun_filter = !opts.sun_filter,
             KeyCode::KeyO => opts.post = !opts.post,
@@ -115,12 +116,19 @@ fn panel_preserves_the_experiment_on_redraw_and_replays_key_changes() {
     assert!(!panel.input(Input::Key(KeyCode::KeyP, false)).unwrap());
     let canvas = panel.draw(96, 64);
     assert_eq!(&canvas[5 * 96 * 4..59 * 96 * 4], original);
-    for key in [KeyCode::Tab, KeyCode::BracketRight, KeyCode::ArrowLeft] {
+    for key in [
+        KeyCode::Tab,
+        KeyCode::BracketRight,
+        KeyCode::ArrowLeft,
+        KeyCode::KeyV,
+    ] {
         assert!(panel.input(Input::Key(key, true)).unwrap());
     }
     assert_eq!(panel.opts.scene, "atrium");
     assert_eq!(panel.opts.time, Options::preset("atrium").time - 60.);
     assert_eq!(CHANNELS[panel.opts.channel], "ambient");
+    assert_eq!(panel.opts.local, LocalMode::OpaqueOnly);
+    assert!(panel.opts.replay().contains("--without local-filter"));
     assert_eq!(
         panel.draw(96, 54),
         picture(&panel.gpu, &panel.opts).unwrap()

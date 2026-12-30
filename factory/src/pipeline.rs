@@ -19,8 +19,11 @@ mc-factory: 自然场、连续碰撞与体素光照研究工位
   mc-factory check lighting              核对工厂光照核心的三维帧和逐射线结果
   mc-factory view lighting --scene atrium
   mc-factory capture lighting --scene cave --channel local
+  mc-factory capture lighting --scene atrium --channel voxel-reads
   mc-factory inspect lighting --scene walls --width 1920 --height 1080
+  mc-factory inspect lighting --scene walls --without local-filter
   mc-factory bench lighting --scene atrium --refresh every --samples 15
+  mc-factory bench lighting --scene atrium --without local-occlusion
   mc-factory inspect lighting --case walls --ray 0
   mc-factory bench lighting --case sun-up --samples 15
 
@@ -29,10 +32,12 @@ mc-factory: 自然场、连续碰撞与体素光照研究工位
   --width / --height      单边 16..4096 像素，默认 640x360
   --time <秒>             当天时刻 0..86400，默认按场景设置
   --channel <名称>        view / capture: final、ambient、direct、local、shadow、transmission、emission
+                          局部光热力图: candidates、dda、voxel-reads（仅最近不透明面）
   --local-layout / --sun-layout  各自指定 linear、brick、morton
-  --without <环节>        关闭 local、shadow、sun-filter 或 post（inspect 无 post），可重复
+  --without <环节>        局部光三选一: local-filter（去玻璃过滤）、local-occlusion（去全部遮挡）、local（去局部受光）
+                          可另加 --without shadow、sun-filter 或 post（inspect 无 post）
   --refresh cached|every  bench 静态阴影预热后复用（默认）或每帧重绘
-  窗口: Tab 换场景，方括号换通道，左右改时刻，L/S/G/O 切换各环节，P 打印重放命令
+  窗口: Tab 换场景，方括号换通道，左右改时刻，V 轮换四种局部光模式，L/S/G/O 切换各环节，P 打印重放命令
   --case <名称|all>       inspect / bench 改跑独立射线诊断，不与三维参数混用
   --ray <编号>            inspect 指定单个 --case 中的一条射线，输出逐格地址
   --samples <次数>        bench 每轮计时次数，1..100（默认 15，三轮；需要时间戳）

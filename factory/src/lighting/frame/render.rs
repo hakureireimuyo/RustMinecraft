@@ -9,6 +9,7 @@ pub(super) const HDR: Format = Format::Rgba16Float;
 pub(super) const DEPTH: Format = Format::Depth32Float;
 pub(super) const OUTPUT: Format = Format::Rgba8UnormSrgb;
 pub(super) const METRICS: Format = Format::Rgba16Uint;
+pub(super) const COUNTER_TARGETS: usize = 3;
 
 pub(super) fn buffer<T: bytemuck::Pod>(
     gpu: &Gpu,
@@ -130,12 +131,22 @@ impl Draw {
         stage: Stage,
         resources: &[BindingResource<'_>],
     ) -> Result<Self, String> {
+        Self::with_constants(gpu, module, stage, resources, &[])
+    }
+
+    pub fn with_constants(
+        gpu: &Gpu,
+        module: &wgpu::ShaderModule,
+        stage: Stage,
+        resources: &[BindingResource<'_>],
+        constants: &[(&str, f64)],
+    ) -> Result<Self, String> {
         use Stage::*;
         let (vs, fs, formats): (_, _, &[Format]) = match stage {
             Shadow => ("vs_shadow", None, &[]),
             Sky => ("vs_sky", Some("fs_sky"), &[HDR]),
             Opaque | Glass => ("vs_surface", Some("fs_surface"), &[HDR]),
-            Work => ("vs_surface", Some("fs_work"), &[METRICS, METRICS]),
+            Work => ("vs_surface", Some("fs_work"), &[METRICS; COUNTER_TARGETS]),
             Bright => ("vs_post", Some("fs_bright"), &[HDR]),
             Blur => ("vs_post", Some("fs_blur"), &[HDR]),
             Composite => ("vs_post", Some("fs_composite"), &[OUTPUT]),
@@ -173,7 +184,10 @@ impl Draw {
                     module,
                     entry_point: Some(name),
                     targets: &targets,
-                    compilation_options: Default::default(),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants,
+                        ..Default::default()
+                    },
                 }),
                 primitive: wgpu::PrimitiveState {
                     cull_mode: mesh.then_some(wgpu::Face::Back),

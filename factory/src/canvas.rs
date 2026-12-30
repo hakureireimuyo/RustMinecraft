@@ -311,19 +311,22 @@ fn map_color(v: f32, scale: ColorScale) -> [u8; 4] {
         ColorScale::Sequential(lo, hi) => {
             let lo_f = lo as f32 / 100.0;
             let hi_f = (hi as f32 / 100.0).max(lo_f + 1e-4);
-            let t = ((v - lo_f) / (hi_f - lo_f)).clamp(0.0, 1.0);
-            const STOPS: [[u8; 3]; 5] = [
-                [20, 34, 76],
-                [32, 116, 158],
-                [66, 176, 118],
-                [214, 198, 78],
-                [246, 122, 54],
-            ];
-            let scaled = t * (STOPS.len() - 1) as f32;
-            let i = (scaled.floor() as usize).min(STOPS.len() - 2);
-            lerp_rgb(STOPS[i], STOPS[i + 1], scaled - i as f32)
+            sequential_color((v - lo_f) / (hi_f - lo_f))
         }
     }
+}
+
+pub(crate) fn sequential_color(t: f32) -> [u8; 4] {
+    const STOPS: [[u8; 3]; 5] = [
+        [20, 34, 76],
+        [32, 116, 158],
+        [66, 176, 118],
+        [214, 198, 78],
+        [246, 122, 54],
+    ];
+    let scaled = t.clamp(0.0, 1.0) * (STOPS.len() - 1) as f32;
+    let i = (scaled.floor() as usize).min(STOPS.len() - 2);
+    lerp_rgb(STOPS[i], STOPS[i + 1], scaled - i as f32)
 }
 
 fn lerp_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 4] {

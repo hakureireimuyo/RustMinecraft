@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use super::super::core::layout::{LOCAL_LAYOUT, Layout, SUN_LAYOUT};
 use super::fixtures::SCENES;
 
-// Order is the channel selector in shaders/frame.wgsl.
-pub(crate) const CHANNELS: [&str; 7] = [
+// The first seven indices select a surface output in frame.wgsl. Heatmaps use metrics.wgsl.
+pub(crate) const CHANNELS: [&str; 10] = [
     "final",
     "ambient",
     "direct",
@@ -12,6 +12,9 @@ pub(crate) const CHANNELS: [&str; 7] = [
     "shadow",
     "transmission",
     "emission",
+    "candidates",
+    "dda",
+    "voxel-reads",
 ];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -22,6 +25,34 @@ pub(super) enum Command {
     View,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LocalMode {
+    Full,
+    OpaqueOnly,
+    Unoccluded,
+    Off,
+}
+
+impl LocalMode {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Full => Self::OpaqueOnly,
+            Self::OpaqueOnly => Self::Unoccluded,
+            Self::Unoccluded => Self::Off,
+            Self::Off => Self::Full,
+        }
+    }
+
+    fn without(self) -> Option<&'static str> {
+        match self {
+            Self::Full => None,
+            Self::OpaqueOnly => Some("local-filter"),
+            Self::Unoccluded => Some("local-occlusion"),
+            Self::Off => Some("local"),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct Options {
     pub scene: &'static str,
@@ -30,7 +61,7 @@ pub(super) struct Options {
     pub channel: usize,
     pub local_layout: Layout,
     pub sun_layout: Layout,
-    pub local: bool,
+    pub local: LocalMode,
     pub shadows: bool,
     pub sun_filter: bool,
     pub post: bool,
@@ -52,7 +83,7 @@ impl Options {
             channel: 0,
             local_layout: LOCAL_LAYOUT,
             sun_layout: SUN_LAYOUT,
-            local: true,
+            local: LocalMode::Full,
             shadows: true,
             sun_filter: true,
             post: true,
@@ -101,7 +132,20 @@ impl Options {
                 "--without" => match value.as_str() {
                     "shadow" => opts.shadows = false,
                     "sun-filter" => opts.sun_filter = false,
-                    "local" => opts.local = false,
+                    "local" | "local-occlusion" | "local-filter" => {
+                        let mode = match value.as_str() {
+                            "local" => LocalMode::Off,
+                            "local-occlusion" => LocalMode::Unoccluded,
+                            _ => LocalMode::OpaqueOnly,
+                        };
+                        if opts.local != LocalMode::Full && opts.local != mode {
+                            return Err(
+                                "--without 的 local、local-occlusion、local-filter 只能选一个"
+                                    .into(),
+                            );
+                        }
+                        opts.local = mode;
+                    }
                     "post" if cmd != Command::Inspect => opts.post = false,
                     _ => {
                         return Err(format!(
@@ -141,10 +185,12 @@ impl Options {
             self.local_layout.name(),
             self.sun_layout.name()
         );
+        if let Some(name) = self.local.without() {
+            args.push_str(&format!(" --without {name}"));
+        }
         for (on, name) in [
             (self.shadows, "shadow"),
             (self.sun_filter, "sun-filter"),
-            (self.local, "local"),
             (self.post, "post"),
         ] {
             if !on {

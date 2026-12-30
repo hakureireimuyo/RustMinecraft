@@ -25,12 +25,45 @@ cargo run --release --locked -p mc-factory -- bench lighting --scene atrium --wi
 | `cave` | 固定种子与页坐标的真实地形切片，在暴露岩面布置萤石；验证不规则地形、多高度遮挡及负坐标 |
 
 - `--width`、`--height`：默认 640×360，单边 16..4096 像素。`--time`：当天秒数 0..86400，默认按场景设置。`--local-layout` 和 `--sun-layout` 分别选 `linear`、`brick`、`morton`，默认均为 `linear`。改变参数只影响本次实验。
-- `--without` 可重复，分别关闭 `local`（点光源受光，不关闭模型自发光）、`shadow`（太阳深度）、`sun-filter`（日光玻璃过滤）或 `post`（保留 HDR 到显示图的直通输出，`inspect` 不执行后处理）。
+- `--without` 可重复。可在下表的局部光模式之外关闭 `shadow`（太阳深度）、`sun-filter`（日光玻璃过滤）或 `post`（保留 HDR 到显示图的直通输出，`inspect` 不执行后处理）。
 - `capture` / `view` 的 `--channel` 可选 `final`、`ambient`、`direct`（含夜间月光）、`local`、`shadow`（太阳可见度）、`transmission`（太阳透射率）、`emission`。分量图不做最终调色。默认写 `captures/factory/lighting-场景-通道.png`；用 `--output` 区分不同参数的截图。
-- `view`：`Tab` / `Shift+Tab` 换场景并采用其默认时刻，`[` / `]` 换通道，左右键进退一小时（按住 `Shift` 为一分钟），`L` / `S` / `G` / `O` 切换局部光、太阳阴影、太阳透射和后处理，`P` 打印当前截图命令，`Esc` 退出。只在参数改变时重新渲染，窗口缩放只影响显示。
-- `inspect`：统计最近可见不透明片元。`candidates → eligible → dda → blocked` 分别为候选灯引用、通过筛选的引用、实际逐格遍历和完全阻断的次数；`voxel_reads` 是逻辑取数次数。日光的 `dda` 只计进入玻璃包围盒的射线。不同光照贡献的像素数可能重叠。这些不是硬件缓存计数或全部绘制工作量。
+- `view`：`Tab` / `Shift+Tab` 换场景并采用其默认时刻，`[` / `]` 换通道，左右键进退一小时（按住 `Shift` 为一分钟），`V` 按下表轮换局部光模式，`L` 关闭局部光或恢复完整模式，`S` / `G` / `O` 切换太阳阴影、太阳透射和后处理，`P` 打印当前截图命令，`Esc` 退出。只在参数改变时重新渲染，窗口缩放只影响显示。
 - `bench`：要求 `TIMESTAMP_QUERY`。`--refresh cached`（默认）预热后复用静态阴影，`every` 每帧重绘，夜间或关闭时标 `off`。使用无探针的正常绘制，分别报告阴影、场景、后处理和首尾总跨度（毫秒，含阶段间间隔）；不含上传、回读和 CPU 构建。`--samples 1..100` 为每轮采样数，默认 15，取三轮各分位数的中位数。短跑只验证计时链路，软件 Vulkan 不用于判断显卡收益。
-- `check lighting` 不接受覆盖参数。核对手算与逐射线结果、三维场景的负载条件、中庭三组局部光／日光布局组合的最终像素。无适配器时 `cargo test --locked -p mc-factory lighting` 只验证 CPU 部分。
+- `check lighting` 不接受覆盖参数。核对手算与逐射线结果、三维场景的负载条件、中庭和带墙灯阵的四组局部光计数、中庭三组局部光／日光布局组合的最终像素。无适配器时 `cargo test --locked -p mc-factory lighting` 只验证 CPU 部分。
+
+### 局部光四组对照
+
+保持同一机位、时刻、灯和体素缓存，每次只选一行。三个局部光开关互斥，都不改变日光玻璃过滤和模型自发光。
+
+| 三维帧参数 | 保留的局部计算 |
+| --- | --- |
+| 默认 | 筛灯、受光、实体与半砖遮挡、玻璃吸收和边框遮光 |
+| `--without local-filter` | 筛灯、受光、原来的快速排除和逐格遮挡；玻璃不再削弱局部光 |
+| `--without local-occlusion` | 筛灯、距离衰减、法线和受光累加；不查遮挡摘要，不走局部 DDA |
+| `--without local` | 不计算局部受光，包括筛灯 |
+
+按[中庭实机基线](../history/lighting/atrium.md)复测（PowerShell）：
+
+```powershell
+cargo build --release --locked -p mc-factory
+$exe = '.\target\release\mc-factory.exe'
+$scene = @('lighting', '--scene', 'atrium', '--width', '1920', '--height', '1080')
+& $exe inspect @scene
+& $exe bench @scene --samples 30
+& $exe bench @scene --samples 30 --without local-filter
+& $exe bench @scene --samples 30 --without local-occlusion
+& $exe bench @scene --samples 30 --without local
+foreach ($channel in 'candidates', 'dda', 'voxel-reads') {
+    & $exe capture @scene --channel $channel
+}
+```
+
+相邻两行 `bench` 的 `scene` 耗时差，依次估计局部玻璃处理、剩余遮挡路径、筛灯与受光累加的净影响。代码专化和执行并行度也可能改变，不能把差值当成单条指令或单次访存的耗时。把 `atrium` 换成 `walls` 可复测大量穿过玻璃的射线；`inspect` 接受相同的局部光开关。
+
+- `inspect` 和三张热力图只看每像素最近的可见不透明面。`candidates` 是候选灯引用次数，`eligible` 是通过筛选的次数，其中 `dda` 实际进入局部遍历，`bypassed` 未进入。`voxel_reads` 是逻辑读格次数，不是不同字地址数或硬件缓存计数。
+- `local dda` 按最终结果分为 `clear`（畅通）、`blocked`（完全阻断）、`filtered`（部分衰减）。`local reads/dda` 按单条射线读取格数分桶，不是几何距离。`0` 桶已经进入遍历但没读格，和 `bypassed` 不同。分类之和、各桶之和都应等于 `dda`。
+- `sun_filtered` 是受日光过滤的像素数，不是局部射线数。日光的 `dda` 只计进入玻璃包围盒的射线。不同光照贡献的像素数可能重叠。
+- `capture` / `view` 的 `--channel candidates`、`dda`、`voxel-reads` 使用固定色阶：黑色表示没有不透明面，深蓝为零，橙色分别表示每像素达到或超过 64、64、512 次。超出色阶只影响显示，不截断 `inspect` 统计。
 
 ### 射线诊断
 

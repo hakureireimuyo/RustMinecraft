@@ -16,7 +16,8 @@
 | 反例、回放与离屏一致性 | [tests.rs](../../factory/src/collision/tests.rs) |
 | 光照候选核心 / 游戏稳定核心 | [工厂 core](../../factory/src/lighting/core/mod.rs) / [游戏 lighting_core](../../src/render/lighting_core/mod.rs) |
 | 三维输入、网格、体素缓存与光源 | [fixtures.rs](../../factory/src/lighting/frame/fixtures.rs)、[mesh.rs](../../factory/src/lighting/frame/mesh.rs)、[volumes.rs](../../factory/src/lighting/frame/volumes.rs) |
-| 工厂帧、诊断、计时和交互 | [frame.rs](../../factory/src/lighting/frame.rs)、[renderer.rs](../../factory/src/lighting/frame/renderer.rs)、[metrics.wgsl](../../factory/src/lighting/shaders/metrics.wgsl)、[timing.rs](../../factory/src/lighting/frame/timing.rs)、[view.rs](../../factory/src/lighting/frame/view.rs) |
+| 工厂帧、计时和交互 | [frame.rs](../../factory/src/lighting/frame.rs)、[renderer.rs](../../factory/src/lighting/frame/renderer.rs)、[timing.rs](../../factory/src/lighting/frame/timing.rs)、[view.rs](../../factory/src/lighting/frame/view.rs) |
+| 局部光对照、逐像素计数、射线分布和热力图 | [options.rs](../../factory/src/lighting/frame/options.rs)、[local_lights.wgsl](../../factory/src/lighting/core/local_lights.wgsl)、[metrics.wgsl](../../factory/src/lighting/shaders/metrics.wgsl)、[metrics.rs](../../factory/src/lighting/frame/metrics.rs) |
 | 独立射线、打包、着色器组装与地址对照 | [lighting.rs](../../factory/src/lighting.rs)、[scene.rs](../../factory/src/lighting/scene.rs)、[layout.rs](../../factory/src/lighting/layout.rs)、[shader.rs](../../factory/src/lighting/shader.rs)、[trace.rs](../../factory/src/lighting/trace.rs) |
 
 ## 一次实验，几种读法
@@ -52,9 +53,15 @@ Record + 探针位置 → inspect / view / capture
 ### 帧级观测
 
 1. **输入和绘制。** 固定方块快照、相机、时刻和分辨率，提取模型灯、选出每个接收段的候选灯、生成局部遮挡与日光透射缓存。白天可渲染四级太阳深度，玻璃不写入。普通帧绘制不透明面、天空和排序的玻璃，再由 HDR 做泛光、接触遮蔽和色调映射。调试通道直接输出所选量。
-2. **诊断。** 同一受光函数的观察点可接空操作、计数或地址记录。计数帧把单次片元调用的工作量写入两个整数附件，用深度测试保留每像素最近的不透明面，读回后按 64 位整数求和。能区分候选灯、通过筛选、实际遍历和阻断；不统计过绘、混合层、天空或真实硬件缓存命中。
+2. **诊断。** 同一受光函数的观察点可接空操作、计数或地址记录。计数帧将单次片元的局部工作量、透射结果与日光统计、局部射线长度分布分别写入三个整数附件。深度测试保留同一最近不透明面，不把过绘、混合层或天空加入统计。`inspect` 逐像素校验后按 64 位整数求和；热力图读取相同附件，按固定色阶显示，不是硬件缓存计数。
 3. **计时。** 普通帧不编入工厂计数器和地址记录。用 GPU 时间戳分别量阴影、场景、后处理和首尾总跨度，区分静态复用与强制重绘。CPU 单列一次构造快照、网格、缓存和分灯的耗时，不是游戏的增量更新成本。
 4. **限制。** 固定机位、单采样、方块底色和简化材质，不加载完整材质包，不模拟流式发布、动态实体、云雾、远景 LOD 或游戏帧调度。对照图与数据供开发者判断，不是游戏截图或游戏 FPS。
+
+### 局部光对照的不变量
+
+- **只改变要测的计算。** 保留同一份灯引用、体素掩码、占用摘要和日光数据。`LOCAL_GLASS_FILTER` 与 `LOCAL_OCCLUSION` 是默认开启的 WGSL 管线常量，由工厂宿主对普通表面和诊断片元使用相同配置。关闭过滤不移除玻璃格，只跳过光学厚度和边框计算；关闭遮挡还跳过高度摘要查询和 DDA，仍筛灯并累加受光。关闭整个局部受光则不进入选灯循环，不影响模型自发光。
+- **先分流，再分类。** 通过距离、法线和贡献筛选的引用分为未遍历与实际 DDA。后者按最终透射率分为全零、部分衰减、无衰减，穿过玻璃又撞墙只算全零。每条 DDA 结束时按实际逻辑读取次数入桶并清零，包括提前退出和零次读取；未遍历的引用不入桶。
+- **计数不得溢出。** 每像素各结果与各桶的上界是[每段选灯上限](../../factory/src/lighting/core/bins.rs)，可在一个 16 位分量中装两个字节计数。逐格读取总数单独占一个 16 位分量。改变上限、缓存边长或遍历方式时须复核[位宽和分桶约束](../../factory/src/lighting/frame/metrics.rs)。桶内射线数之和必须等于 DDA 次数，总读数必须落在各桶允许的范围内。
 
 ### 射线级观测
 

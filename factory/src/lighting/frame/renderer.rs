@@ -2,7 +2,8 @@ use glam::{Vec3, camera::rh};
 use wgpu::{BindingResource, BufferUsages as Usage, TextureView};
 
 use super::super::{core, gpu::Gpu, shader};
-use super::options::Options;
+use super::metrics::Counters;
+use super::options::{LocalMode, Options};
 use super::render::{self, Draw, Stage, Timer};
 use super::{Inputs, daylight, post, shadow};
 
@@ -62,7 +63,7 @@ impl Globals {
             shadow_texel: shadow::world_texels(),
             material_flags: [
                 opts.channel as u32,
-                opts.local as u32,
+                u32::from(opts.local != LocalMode::Off),
                 0,
                 u32::from(lit && opts.sun_filter && inputs.volumes.glass > 0),
             ],
@@ -133,14 +134,16 @@ impl Renderer {
         let depth = render::target(gpu, opts.size, 1, render::DEPTH);
         let end = inputs.mesh.vertices.len() as u32;
         let opaque_end = inputs.mesh.opaque;
-        let opaque = Draw::new(
-            gpu,
-            &module,
-            if inspect { Stage::Work } else { Stage::Opaque },
-            &bindings,
-        )?;
+        // Specialize only surface fragments. All modes see the same lamps and voxel masks.
+        let constants: &[(&str, f64)] = match opts.local {
+            LocalMode::OpaqueOnly => &[("LOCAL_GLASS_FILTER", 0.)],
+            LocalMode::Unoccluded => &[("LOCAL_OCCLUSION", 0.)],
+            LocalMode::Full | LocalMode::Off => &[],
+        };
+        let surface = |stage| Draw::with_constants(gpu, &module, stage, &bindings, constants);
+        let opaque = surface(if inspect { Stage::Work } else { Stage::Opaque })?;
         let (colors, sky, glass, post) = if inspect {
-            let targets = (0..2)
+            let targets = (0..render::COUNTER_TARGETS)
                 .map(|_| render::target(gpu, opts.size, 1, render::METRICS))
                 .collect();
             (targets, None, None, Vec::new())
@@ -150,7 +153,7 @@ impl Renderer {
                 .then(|| Draw::new(gpu, &module, Stage::Sky, &bindings[..1]))
                 .transpose()?;
             let glass = (end > opaque_end)
-                .then(|| Draw::new(gpu, &module, Stage::Glass, &bindings))
+                .then(|| surface(Stage::Glass))
                 .transpose()?;
             let post = post::stages(gpu, opts, &globals, &hdr, &depth)?;
             (vec![hdr], sky, glass, post)
@@ -220,10 +223,14 @@ impl Renderer {
         Ok(pixels.into_flattened())
     }
 
-    pub fn counters(&self, gpu: &Gpu) -> Result<[Vec<[u16; 4]>; 2], String> {
-        let [local, other] = self.colors.as_slice() else {
+    pub fn counters(&self, gpu: &Gpu) -> Result<Counters, String> {
+        let [local, other, lengths] = self.colors.as_slice() else {
             return Err("计时帧没有诊断附件".into());
         };
-        Ok([render::read(gpu, local)?, render::read(gpu, other)?])
+        Ok(Counters {
+            local: render::read(gpu, local)?,
+            other: render::read(gpu, other)?,
+            lengths: render::read(gpu, lengths)?,
+        })
     }
 }

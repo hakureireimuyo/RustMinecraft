@@ -64,7 +64,7 @@ fn fs_surface(s: Surface) -> @location(0) vec4<f32> {
 }
 
 struct Sky {
-    @builtin(position) clip: vec4<f32>,
+    @invariant @builtin(position) clip: vec4<f32>,
     @location(0) direction: vec3<f32>,
 };
 
