@@ -13,7 +13,7 @@
 | 熔炉配方与加工步进 | [crates/mc-simulation/src/furnace.rs](../../crates/mc-simulation/src/furnace.rs) |
 | 有限物品定义（`sand`、`jungle_log`、`glass`） | [crates/mc-content/src/item.rs](../../crates/mc-content/src/item.rs) |
 | 宿主把操作翻译为输入并整批提交 | [src/world/edit.rs](../../src/world/edit.rs)、[src/world/database/runtime.rs](../../src/world/database/runtime.rs) |
-| 定时模拟区调度 | [src/world/simulation.rs](../../src/world/simulation.rs) |
+| 区块更新资格 / 已发布根的计时 | [mc-activity](../../crates/mc-activity/src/lib.rs) / [src/world/simulation.rs](../../src/world/simulation.rs) |
 | 游戏内指令 / 创造背包 / 有限背包界面 | [src/command.rs](../../src/command.rs) / [src/creative.rs](../../src/creative.rs) / [src/ui/inventory.rs](../../src/ui/inventory.rs) |
 | 无窗口回放验证 | [src/app/playback.rs](../../src/app/playback.rs) |
 
@@ -21,7 +21,9 @@
 
 - `mc-content`：只读的方块、物品、状态、支撑规则和已校验模型。
 - `mc-simulation`：根据 `Intent` 和只读世界查询计算 `Change` 列表或拒绝原因；按固定步推进工作对象。
-- 游戏宿主：维护活动区、转换输入、校验旧状态、在同一事务内提交并发布。存储层不推断支撑或掉落。
+- `mc-activity`：只依赖 `mc-grid` 的区块坐标，从完整页请求中选择有更新资格的区块；不知道有哪些熔炉、哪些页已到达，也不负责计时。
+- `mc-voxel`：保存[段内精确状态](world-state.md#从格网到完整区块)，不保存熔炉库存或进度。模拟规则面向宿主提供的查询，不依赖段的压缩方式。
+- 游戏宿主：维护活动区与已就绪的工作根、转换输入、校验旧状态、在同一事务内提交并发布。存储层不推断支撑或掉落。
 - 表现层：只读已发布状态；关闭渲染也不影响模拟结果。
 
 设计新操作时，先区分[空间变化与对象变化](world-state.md#一次修改如何保持一致)：搬走原件和拆除后放置新品，对库存与待办工作的影响不同。
@@ -63,11 +65,13 @@
 - 门直接切换开关两个端点，无中间动画和碰撞过渡。
 - 长凳没有坐下行为；固定场景只支持纵向多格对象。
 - 有限背包目前只服务一条熔炼配方；移动实体尚未实现。
+- [活动范围工位](factory.md#世界活动范围工位)隔离的是现行规则。范围外冻结不等于[按工作来源登记、休眠和唤醒](simulation-scheduling.md#三种工作来源)，后者未实现。
 
 ## 验证
 
 ```bash
 cargo test --locked -p mc-content -p mc-simulation       # 状态键、放置规则、熔炉步进
+cargo run --locked -p activity -- check                 # 人工请求与就绪条件下的更新资格和实际步数
 cargo test --locked block_commands_and_inspection       # 无窗口命令与检查
 cargo test --locked multi_cell                          # 跨段、跨区块、孤儿存档拒绝
 cargo test --locked furnace_panel_and_fixed_steps       # 1/30/144 FPS 回放一致性

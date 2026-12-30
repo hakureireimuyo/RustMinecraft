@@ -219,13 +219,9 @@ impl Session {
                 c.revision = Some(self.header.revision);
             }
             for sy in std::mem::take(&mut c.dirty) {
-                if let Some(super::chunk::CubeBlocks::Dense(data)) = c.cubes.get(&sy) {
-                    let first = data[0];
-                    if data.iter().all(|&v| v == first) {
-                        c.cubes.insert(sy, super::chunk::CubeBlocks::Uniform(first));
-                    }
-                }
-                if c.cubes[&sy].is_air() {
+                let cube = c.cubes.get_mut(&sy).expect("已保存的脏段必须仍在快照中");
+                cube.compact();
+                if cube.is_air() {
                     c.cubes.remove(&sy);
                 }
             }

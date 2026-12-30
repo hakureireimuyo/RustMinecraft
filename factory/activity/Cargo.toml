@@ -1,0 +1,12 @@
+[package]
+name = "activity"
+version = "0.1.0"
+edition = "2024"
+description = "Observe chunk update eligibility and replay furnace activity"
+publish = false
+
+[dependencies]
+mc-activity = { workspace = true }
+mc-simulation = { path = "../../crates/mc-simulation" }
+mc-view = { path = "../mc-view" }
+env_logger = { workspace = true }

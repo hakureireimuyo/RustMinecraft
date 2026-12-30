@@ -28,15 +28,11 @@ impl Simulation {
         full: &HashSet<ChunkPos>,
         pinned: &HashSet<ChunkPos>,
     ) {
-        // A larger detail radius may keep more full pages resident. It must not
-        // extend gameplay time to the additional pages.
-        const RADIUS: i64 = 4;
-        self.active.clear();
-        self.active.extend(full.iter().copied().filter(|p| {
-            let x = i64::from(p.x) - i64::from(center.x);
-            let z = i64::from(p.z) - i64::from(center.z);
-            pinned.contains(p) || x * x + z * z <= RADIUS * RADIUS
-        }));
+        mc_activity::Area {
+            center,
+            radius: mc_activity::PLAYER_RADIUS,
+        }
+        .select_updates(full, pinned, &mut self.active);
     }
 
     fn index(&mut self, controls: &mut Controls, cell: Cell, state: StateId, f: Furnace) {

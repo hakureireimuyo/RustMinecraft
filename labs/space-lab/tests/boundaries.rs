@@ -63,6 +63,7 @@ fn workspace_names(dependencies: &[&Value]) -> BTreeSet<String> {
 #[test]
 fn foundation_crates_have_no_upward_or_platform_dependencies() {
     let metadata = metadata();
+    assert!(dependencies(&metadata, "mc-grid").is_empty());
     assert!(workspace_names(&dependencies(&metadata, "mc-nature")).is_empty());
     assert!(workspace_names(&dependencies(&metadata, "mc-content")).is_empty());
     assert_eq!(
@@ -71,7 +72,15 @@ fn foundation_crates_have_no_upward_or_platform_dependencies() {
     );
     assert_eq!(
         workspace_names(&dependencies(&metadata, "mc-terrain")),
-        BTreeSet::from(["mc-content".to_owned(), "mc-nature".to_owned()])
+        BTreeSet::from(["mc-content", "mc-grid", "mc-nature"].map(str::to_owned))
+    );
+    assert_eq!(
+        names(&dependencies(&metadata, "mc-activity")),
+        BTreeSet::from(["mc-grid".to_owned()])
+    );
+    assert_eq!(
+        names(&dependencies(&metadata, "mc-voxel")),
+        BTreeSet::from(["mc-content".to_owned()])
     );
 
     let platform_crates: BTreeSet<String> = [
@@ -80,6 +89,7 @@ fn foundation_crates_have_no_upward_or_platform_dependencies() {
         "glyphon",
         "image",
         "kira",
+        "log",
         "pollster",
         "rerun",
         "rusqlite",
@@ -90,7 +100,15 @@ fn foundation_crates_have_no_upward_or_platform_dependencies() {
     .into_iter()
     .map(str::to_owned)
     .collect();
-    for package in ["mc-nature", "mc-content", "mc-simulation", "mc-terrain"] {
+    for package in [
+        "mc-activity",
+        "mc-grid",
+        "mc-nature",
+        "mc-content",
+        "mc-simulation",
+        "mc-terrain",
+        "mc-voxel",
+    ] {
         let actual = names(&dependencies(&metadata, package));
         let leaked: Vec<_> = actual.intersection(&platform_crates).collect();
         assert!(
@@ -142,9 +160,37 @@ fn space_lab_has_no_repository_dependencies_and_the_game_cannot_see_it() {
             assert!(
                 matches!(
                     name,
-                    "mc-content" | "mc-nature" | "mc-simulation" | "mc-terrain"
+                    "mc-activity"
+                        | "mc-content"
+                        | "mc-grid"
+                        | "mc-nature"
+                        | "mc-simulation"
+                        | "mc-terrain"
+                        | "mc-voxel"
                 ),
                 "game acquired an upward path dependency: {name} at {path}"
+            );
+        }
+    }
+}
+
+#[test]
+fn hosts_and_components_use_the_same_workspace_sources() {
+    let metadata = metadata();
+    let crates = Path::new(metadata["workspace_root"].as_str().unwrap()).join("crates");
+    for (core, consumers) in [
+        ("mc-activity", &["activity", "minecraft"][..]),
+        ("mc-grid", &["mc-activity", "mc-terrain", "minecraft"][..]),
+        ("mc-voxel", &["minecraft"][..]),
+        ("mc-content", &["mc-voxel", "minecraft"][..]),
+    ] {
+        for &consumer in consumers {
+            let deps = dependencies(&metadata, consumer);
+            let shared = deps.iter().find(|d| d["name"] == core).unwrap();
+            assert_eq!(
+                shared["path"].as_str(),
+                crates.join(core).to_str(),
+                "{consumer} -> {core}"
             );
         }
     }
@@ -186,7 +232,14 @@ fn factory_programs_are_independent_and_share_only_a_view_library() {
             assert!(
                 matches!(
                     dep.as_str(),
-                    "mc-content" | "mc-nature" | "mc-simulation" | "mc-terrain" | "mc-view"
+                    "mc-activity"
+                        | "mc-content"
+                        | "mc-grid"
+                        | "mc-nature"
+                        | "mc-simulation"
+                        | "mc-terrain"
+                        | "mc-voxel"
+                        | "mc-view"
                 ),
                 "{name} acquired an upward or cross-program dependency: {dep}"
             );

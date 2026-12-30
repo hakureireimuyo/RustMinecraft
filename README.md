@@ -10,7 +10,7 @@
 - **玩法**：创造背包、方块放置规则、多格对象（门、长凳）、熔炉和有限背包、游戏内指令。
 - **画面**：经典与增强两种光照。增强模式包括昼夜与天气、远景云、级联阴影、PBR、视差和点光源。
 - **资产**：标准 glTF 模型和 PNG 贴图，打包在 SQLite 资源包中，可以用独立的 Blender 插件发布。
-- **开发工具**：无窗口截图、运行日志、性能曲线、Rerun 地形导出、[组装工厂](docs/tools/factory.md)（模块独立演化、三维光照渲染、自然场观测、连续碰撞与[三维刚体回放](docs/tools/factory.md#三维刚体回放)）、独立画面试验台（space-lab）。
+- **开发工具**：无窗口截图、运行日志、性能曲线、Rerun 地形导出、[组装工厂](docs/tools/factory.md)（[世界活动范围对照](docs/tools/factory.md#世界活动范围工位)、三维光照渲染、自然场观测、连续碰撞与[三维刚体回放](docs/tools/factory.md#三维刚体回放)）、独立画面试验台（space-lab）。
 
 项目处于活跃开发阶段，存档格式不向后兼容。当前进度见 [status/progress.md](docs/status/progress.md)。
 
@@ -32,12 +32,15 @@ cargo test --locked                 # 运行测试
 | 目录 | 内容 |
 | --- | --- |
 | `src/` | 游戏程序：窗口、世界调度、存档、渲染、界面 |
+| `crates/mc-grid` | 区块与体素段坐标、尺寸、边界和半径（无依赖） |
 | `crates/mc-nature` | 自然基底：气候、构造、动态天气（纯计算） |
 | `crates/mc-terrain` | 确定性地形生成（纯计算） |
 | `crates/mc-content` | 方块、物品、模型等只读内容 |
+| `crates/mc-voxel` | 稀疏体素段、精确方块状态读写与压缩（纯计算） |
 | `crates/mc-simulation` | 玩法规则：放置、拆除、熔炉（纯计算） |
+| `crates/mc-activity` | 工位与游戏共用的早期区块更新范围模型（纯计算） |
 | `shaders/` | WGSL 着色器 |
-| `factory/` | [独立研究程序](docs/tools/factory.md) `lighting/`、`collision/`、`nature/` 与共用显示库 `mc-view/` |
+| `factory/` | [独立研究程序](docs/tools/factory.md) `activity/`、`lighting/`、`collision/`、`nature/` 与共用显示库 `mc-view/` |
 | `labs/space-lab` | 独立画面算法试验台 |
 | `tools/` | 外部工具和脚本：文档检查、场景生成、发行打包等 |
 | `assets/` | 固定场景、字体、资源包目录 |

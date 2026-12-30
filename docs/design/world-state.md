@@ -10,10 +10,32 @@
 
 | 要判断的事 | 从哪里开始 |
 | --- | --- |
+| 怎样定位区块、体素段和段内的格子 | [mc-grid 坐标](../../crates/mc-grid/src/coords.rs) · [尺寸和边界](../../crates/mc-grid/src/units.rs) |
+| 哪些层已知、怎样读写精确状态 | [mc-voxel](../../crates/mc-voxel/src/lib.rs) · [独立测试](../../crates/mc-voxel/src/tests.rs) |
+| 怎样从地形或存档装配游戏区块 | [Chunk](../../src/world/chunk.rs) · [存档快照](../../src/world/database/voxels.rs) |
 | 哪些属性构成紧凑的方块状态 | [方块状态](blocks.md#方块状态) · [状态表](../../crates/mc-content/src/block/state.rs) |
 | 怎样从占格找到多格对象 | [多格对象约定](simulation.md#多格对象约定) · [占格查询](../../crates/mc-simulation/src/occupancy.rs) |
 | 哪些状态独立于体素保存 | [世界库](persistence.md#世界库) · [熔炉规则](../../crates/mc-simulation/src/furnace.rs) |
 | 谁校验并发布一次操作 | [一次世界操作](simulation.md#一次世界操作) · [宿主提交](../../src/world/database/runtime.rs) |
+
+## 从格网到完整区块
+
+`mc-grid` 只回答位置与范围。世界坐标用欧几里得除法换算为页或段坐标，负坐标也拿到非负的局部偏移。纵向范围含下界、不含上界。格网不选择世界高度档位、视距或更新策略。
+
+`mc-voxel` 按调用方给出的段边长、层号和局部坐标读写方块状态。`SectionColumn` 用位图区分四种层状态，只有已物化层才持有 `CubeBlocks`。`voxel_state` 查询越界返回 `None`，不能据此认定为空。
+
+| 层状态 | 能确定什么 | 精确格查询 |
+| --- | --- | --- |
+| `Unknown` | 没有本层的可靠信息 | `None` |
+| `Empty` | 已确认整层为空 | 空气 |
+| `Occupied` | 知道非空，但还没有逐格数据 | `None` |
+| `Materialized` | 能区分同一方块的不同状态 | 对应的 `StateId` |
+
+均匀段只存一个状态，写入不同值才展开为稠密数组；一批写入后可以再压成均匀段。固定场景只能在已物化格上替换同类变体，不能穿过缺层写到相邻段。修改占用由宿主处理，不能靠切换变体来增删方块。
+
+游戏的 `Chunk` 组合地形列、体素段和独立的熔炉记录。生成时宿主从地形列和植株填充段，读档时从[已校验的快照](persistence.md#完整区块的生成与读取)装配。建网可以回查地表列；玩法通过 [`World::state_at`](../../src/world/mod.rs) 只读完整页的精确状态。段能单独表示，不代表游戏已能按段独立加载或调度。
+
+用 `cargo test --locked -p mc-grid -p mc-voxel` 独立验证坐标换算、跨字位图、缺层查询、状态修改和压缩；用 `cargo test --locked -p minecraft -- world::chunk::tests world::database::tests::voxels world::scene::tests` 验证宿主装配与存档。
 
 ## 新增一种状态，应该放在哪里
 

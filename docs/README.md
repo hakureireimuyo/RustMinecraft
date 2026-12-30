@@ -13,10 +13,11 @@
 | 做模型和贴图、打发行包 | [资产制作](guide/assets.md) |
 | 开始参与开发 | [项目架构](architecture.md) → [工程规范](dev/conventions.md) → 相关设计页 |
 | 拿到新目标，不知道该先做什么 | [实验室、组装工厂与游戏](dev/workflow.md)：选择最小验证环境，明确何时接入游戏 |
-| 判断新状态该放在格子、对象还是模拟系统里 | [体素、对象与模拟的职责边界](design/world-state.md)：空间占用、状态归属与整批修改 |
-| 不知道从哪里验证世界模拟 | [从一台熔炉开始](dev/simulation-validation.md)：第一组对照、停止条件和架构反例 |
+| 判断新状态该放在格子、对象还是模拟系统里 | [体素、对象与模拟的职责边界](design/world-state.md)：格网与体素段、区块装配、状态归属与整批修改 |
+| 不知道从哪里验证世界模拟 | [从一台熔炉开始](dev/simulation-validation.md)：先分清更新范围与实际推进，再做游戏异地对照 |
 | 找到某样东西的代码 | [代码地图](architecture.md#代码地图)，或下表各设计页的「代码入口」 |
 | 了解当前在做什么 | [当前进度](status/progress.md) · [远期方向](status/roadmap.md) |
+| 安排开发顺序，判断哪些工作可以并行 | [开发科技树](status/tech-tree.md)：各分支的验收前置与合流场景 |
 
 ## 现行设计（`design/`）
 
@@ -33,7 +34,7 @@
 | [资产协议](design/assets.md) | SQLite 资源包、GLB/PNG、多包覆盖与发行 |
 | [天空与云](design/sky.md) | 昼夜、天气、远景云 |
 | [光影](design/lighting.md) | 经典与增强光照、阴影、大气、后处理 |
-| [组装工厂](design/factory.md) | 怎样让模块独立演化、隔离观察工具、按目录移植光照核心 |
+| [组装工厂](design/factory.md) | 隔离观察工具、共享活动范围核心、按目录移植光照核心 |
 | [三维刚体模拟与碰撞查询](design/collision.md) | 固定步运动、落地与摩擦、复合拱架、高速撞墙和三维只读回放；尚未接入游戏 |
 
 ## 远期设计（未实现）
@@ -46,7 +47,7 @@
 
 ## 开发工具（`tools/`）
 
-- [工厂中的独立程序](tools/factory.md)：`lighting` 分解光照与帧耗时，`collision` 回放扫掠、核对刚体运动，`nature` 查看和试调自然场。
+- [工厂中的独立程序](tools/factory.md)：[activity](tools/factory.md#世界活动范围工位) 对照区块更新范围与熔炉步数，`lighting` 分解光照与帧耗时，`collision` 回放扫掠、核对刚体运动，`nature` 查看和试调自然场。
 - [space-lab 试验台](tools/space-lab.md)：脱离游戏，单独研究一种画面算法。
 
 ## 开发规范（`dev/`）

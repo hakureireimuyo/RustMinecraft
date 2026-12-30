@@ -2,9 +2,35 @@
 
 **工具** · [文档导航](../README.md) · [组装工厂的开发原则](../dev/workflow.md#工厂组装的是模块和运行条件) · 相关：[项目架构](../architecture.md) · [自然基底](../design/nature.md) · [地形](../design/terrain.md)
 
-`factory/` 只是目录。直接运行 [lighting](#体素光照工位)、[collision](#连续碰撞工位) 或 [nature](#自然与环境工位)，不启动游戏，不打开世界存档。在仓库根目录用 `cargo run --locked -p lighting -- --help`；进入 `factory/lighting/` 后，直接用 `cargo run --locked -- --help`。另两个程序同理。输出路径相对当前工作目录，下文命令均在仓库根目录运行。
+`factory/` 只是目录。直接运行 [activity](#世界活动范围工位)、[lighting](#体素光照工位)、[collision](#连续碰撞工位) 或 [nature](#自然与环境工位)，不启动游戏，不打开世界存档。在仓库根目录用 `cargo run --locked -p lighting -- --help`；进入 `factory/lighting/` 后，直接用 `cargo run --locked -- --help`。其他程序同理。输出路径相对当前工作目录，下文命令均在仓库根目录运行。
 
 `inspect` 输出文本，`capture` 导出 PNG，`view` 打开交互窗口。只有 `view` 需要桌面；光照还需要图形适配器。用程序自己的 `--help` 查看场景和选项。**运行光照或碰撞时，命令后不再写工位名**；PowerShell 的 `$scene` 也从 `--scene` 开始。模块边界见[工厂设计](../design/factory.md)。
+
+## 世界活动范围工位
+
+用三台同初态的熔炉观察[早期范围选择器](../design/factory.md#世界活动范围工位)。先看完整页请求 `full_requests`，再看有更新资格的区块 `selected`，最后看本步真正推进的根 `advanced_roots`。三个数量不必相等。
+
+```bash
+cargo run --locked -p activity -- check
+cargo run --locked -p activity -- inspect --case trip --step 1070
+cargo run --locked -p activity -- inspect --player 0,0 --full-radius 8 --radius 4 --pin off
+cargo run --locked -p activity -- capture --case range --step 1100
+cargo run --locked -p activity -- capture --case trip --step 1070
+cargo run --locked -p activity -- view --case trip
+```
+
+`check` 核对两组固定输入的整个区块集合和每步炉内状态，首次偏差即报告步号、区块或炉子、条件和双方结果。`--step` 取 1000..1200，1000 是初态，`view` 默认从这里暂停，`inspect` 和 `capture` 默认取 1100。PNG 默认写入 `captures/factory/activity/<场景>-<步号>.png`，可用 `--output` 改路径。窗口与截图可用 `--width`、`--height` 改尺寸，默认 1120×680。
+
+| 场景 | 对照与判据 |
+| --- | --- |
+| `range`（默认） | A 在玩家脚下，B 在远处被额外指定，C 只请求完整页。默认 A、B 第 1100 步各首次产出一块玻璃，C 的计时与三槽不动。 |
+| `trip`（固定输入） | 第 1021 步玩家到 B，重叠只推一次。第 1041 步到 C 并撤销 B，第 1061 步重新指定 B 但缺页，第 1081 步 B 就绪。B 从累计 40 步继续，不补算；B、C 第 1140 步首次产出。 |
+
+- **读图**：每格一个区块，向右为 +X，向下为 +Z。黄框是玩家，B 下划线表示指定。绿格为选中且就绪，蓝格仅有完整数据，橙格等待页，暗格无请求。右侧 `STEP` 表示本步推进，`HOLD` 表示未推进；下方三条轨迹的绿色表示实际推进，橙色表示等待。
+- **回放**：`Tab` 切换场景，`Space` 播放或暂停，左右键或滚轮单步，`Shift` 加左右键跳 20 步，`Home` / `End` 到首尾，`P` 打印重放参数，`R` 回到默认初态，`Esc` 退出。
+- **只改 `range`**：`--player X,Z`（各轴 -8..8，`WASD`），`--full-radius` 与 `--radius`（0..10 个区块，分别用 `-` / `+` 与 `[` / `]`），`--pin on|off`（`B`），`--ready on|off`（`M`）。调参从初态重算并停在原步号，不是给历史插入事件。
+
+熔炉只是计步参照。完整页请求与就绪时刻由工位给出；这不是自动登记、休眠唤醒、真实缺页恢复或[游戏重开](../dev/simulation-validation.md)的验收。
 
 ## 体素光照工位
 

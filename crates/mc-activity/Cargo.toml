@@ -1,0 +1,9 @@
+[package]
+name = "mc-activity"
+version = "0.1.0"
+edition = "2024"
+description = "Gameplay update range over full chunk requests"
+publish = false
+
+[dependencies]
+mc-grid = { workspace = true }

@@ -7,4 +7,5 @@ publish = false
 
 [dependencies]
 mc-content = { path = "../mc-content" }
+mc-grid = { workspace = true }
 mc-nature = { path = "../mc-nature" }

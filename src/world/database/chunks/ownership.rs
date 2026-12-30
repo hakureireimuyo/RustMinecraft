@@ -3,7 +3,8 @@ use super::{
     ChunkPos, Connection, Header, Result, VOXEL_SECTION_SIZE as SIDE, Voxels, checksum, meta,
     params, section,
 };
-use crate::world::{block::StateId, chunk::CubeBlocks};
+use crate::world::block::StateId;
+use mc_voxel::CubeBlocks;
 use std::collections::HashMap;
 
 pub(super) fn verify(db: &Connection, h: &Header, chunk: &Voxels, layers: &[usize]) -> Result<()> {

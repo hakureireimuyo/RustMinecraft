@@ -2,7 +2,7 @@
 
 **现行设计** · [文档导航](../README.md) · 相关：[架构](../architecture.md) · [自然基底](nature.md) · [群系](biomes.md) · [远景 LOD](lod.md)
 
-`mc-terrain` 是确定性地形生成库：依赖 `mc-content` 和 `mc-nature`，不碰文件、环境变量、窗口或 GPU。相同种子与参数始终生成相同的列数据。游戏层另提供 `superflat` 固定层生成（石头、泥土、草方块，无洞穴与植被）。
+`mc-terrain` 是确定性地形生成库：使用 `mc-grid` 的格网、`mc-content` 的方块和 `mc-nature` 的自然场，不碰文件、环境变量、窗口或 GPU。相同种子与参数始终生成相同的列数据。游戏层另提供 `superflat` 固定层生成（石头、泥土、草方块，无洞穴与植被）。
 
 ## 代码入口
 
@@ -13,7 +13,8 @@
 | 群系剖面调度与调参表 | [crates/mc-terrain/src/terrain/biomes.rs](../../crates/mc-terrain/src/terrain/biomes.rs)、[tuning.rs](../../crates/mc-terrain/src/terrain/biomes/tuning.rs) |
 | 曲线原语与三维密度扰动 | [density.rs](../../crates/mc-terrain/src/terrain/density.rs)、[volume.rs](../../crates/mc-terrain/src/terrain/volume.rs) |
 | 洞穴、水域、空岛、候选格 | [cave.rs](../../crates/mc-terrain/src/terrain/cave.rs)、[water.rs](../../crates/mc-terrain/src/terrain/water.rs)、[island.rs](../../crates/mc-terrain/src/terrain/island.rs)、[features.rs](../../crates/mc-terrain/src/terrain/features.rs) |
-| 坐标、单位、列表示 | [coords.rs](../../crates/mc-terrain/src/coords.rs)、[units.rs](../../crates/mc-terrain/src/units.rs)、[surface.rs](../../crates/mc-terrain/src/surface.rs) |
+| 共享区块与段坐标、格网尺寸 | [mc-grid/coords.rs](../../crates/mc-grid/src/coords.rs)、[mc-grid/units.rs](../../crates/mc-grid/src/units.rs) |
+| 以生成页为基准的瓦片键、可选世界高度、列表示 | [coords.rs](../../crates/mc-terrain/src/coords.rs)、[units.rs](../../crates/mc-terrain/src/units.rs)、[surface.rs](../../crates/mc-terrain/src/surface.rs) |
 | 游戏侧门面与远景瓦片扩展 | [src/world/terrain.rs](../../src/world/terrain.rs)、[src/world/terrain/tile.rs](../../src/world/terrain/tile.rs) |
 | 洞穴 LOD 跨层级回归 | [src/world/terrain/tests/cave_lod.rs](../../src/world/terrain/tests/cave_lod.rs) |
 
@@ -59,7 +60,7 @@
 ## 验证
 
 ```bash
-cargo test --locked -p mc-terrain
+cargo test --locked -p mc-grid -p mc-terrain
 cargo test --locked
 ```
 

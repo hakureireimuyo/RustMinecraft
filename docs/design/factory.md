@@ -9,6 +9,9 @@
 | 要改的东西 | 从这里开始 |
 | --- | --- |
 | 各程序的启动与命令 | [光照](../../factory/lighting/src/main.rs) / [命令](../../factory/lighting/src/cli.rs)、[碰撞](../../factory/collision/src/main.rs) / [命令](../../factory/collision/src/cli.rs)、[自然场](../../factory/nature/src/main.rs) / [命令](../../factory/nature/src/cli.rs) |
+| 活动范围共享核心 / 游戏接入 | [mc-activity](../../crates/mc-activity/src/lib.rs) / [simulation.rs](../../src/world/simulation.rs) |
+| 活动范围实验与手算对照 | [命令](../../factory/activity/src/main.rs)、[场景与记录](../../factory/activity/src/experiment.rs)、[判据](../../factory/activity/src/check.rs) |
+| 活动范围回放与显示 | [会话](../../factory/activity/src/session.rs)、[面板](../../factory/activity/src/panel.rs)、[回放测试](../../factory/activity/src/tests.rs) |
 | 可选的窗口、输入转发、基础绘图和 PNG 输出 | `mc-view` 的 [Panel 与 GpuPresenter](../../factory/mc-view/src/lib.rs)、[画布](../../factory/mc-view/src/canvas.rs)、[截图](../../factory/mc-view/src/capture.rs) |
 | 自然场通道与调参、键鼠、地图 | [workstation.rs](../../factory/nature/src/workstation.rs)、[fields.rs](../../factory/nature/src/fields.rs)、[canvas.rs](../../factory/nature/src/canvas.rs) |
 | 碰撞场景、实际查询、几何参照与比较 | [sweep.rs](../../factory/collision/src/sweep.rs) 的 `CASES`、`Sweep`、`Record` |
@@ -38,7 +41,17 @@ Record + 探针位置 → inspect / view / capture
 1. **条件由工位提供。** 场景给出初值，再应用命令行覆盖。轨迹高度等实验条件改变时重新查询；记录保留实际使用的输入。重放命令包括覆盖值，不只记场景名。
 2. **计算不依赖窗口。** `Record::run` 用同一份几何分别求实测和参照。保留二者，不用参照修补实测。`check` 还要和独立手算的预期核对，首次偏差即停止。空形状是合法的无障碍输入，查询不支持或形状超出工位能力则报错。
 3. **探针不是操作。** 播放、暂停、跳转只改变观测位置，不重跑扫掠或重复响应。扫掠探针展示请求轨迹，能越过首次接触；刚体时间游标展示求解后的实际运动。自然场则按自己的时间和采样范围查询。
-4. **显示是末端。** `Panel::input` 解释键鼠，`tick` 决定是否继续刷新，`draw(&self)` 只读绘制。自然场和碰撞的窗口与 PNG 共用 `draw`，文本报告与固定对照不初始化 GPU。光照的窗口与 PNG 共用 `picture` 离屏渲染，窗口只展示最近一次结果。暂停时窗口等待输入，不空转。
+4. **显示是末端。** `Panel::input` 解释键鼠，`tick` 决定是否继续刷新，`draw(&self)` 只读绘制。活动范围、自然场和碰撞的窗口与 PNG 共用 `draw`，文本报告与固定对照不初始化 GPU。光照的窗口与 PNG 共用 `picture` 离屏渲染，窗口只展示最近一次结果。暂停时窗口等待输入，不空转。
+
+## 世界活动范围工位
+
+**哪些区块有资格更新，哪些炉子在这一步真的推进了？** [activity](../tools/factory.md#世界活动范围工位) 与游戏通过[根工作区](../../Cargo.toml)依赖同一份 `mc-activity`。这是从游戏隔离出的早期范围选择器，不是通用调度器。接口由研究需要决定，游戏跟进适配，核心不接收工位的观察回调。
+
+1. **给定请求。** 工位用手工圆盘代替流式加载，额外指定的 B 也请求完整页。核心只计算 `完整页请求 ∩ (玩家更新圆 ∪ 额外指定)`，不根据熔炉状态猜测哪些区块该请求。
+2. **分别验证资格和推进。** 工位人为控制 B 的页是否就绪。每步只对选中、已就绪且仍有工作的根调用一次 `mc-simulation` 的熔炉规则。游戏则依赖[实际发布与卸载](persistence.md#活动区只有一个调度入口)，不读取工位记录。
+3. **只读回放。** 固定初态生成逐步记录。`check` 在输入变化时按手算的圆盘行宽核对完整请求和更新集合，包括没有熔炉的区块；每步核对三台炉的推进次数、三槽、进度和余火。调参从初态重算；翻看历史不重跑、不参与判定。
+
+这里的冻结来自范围或就绪条件，不是设备主动休眠。机械与信号如何登记工作、何时唤醒或撤销，留给[按需模拟](simulation-scheduling.md#三种工作来源)。工位没有真实磁盘、存档事务或异步加载，不能代替[游戏异地对照](../dev/simulation-validation.md)。
 
 ## 光照工位的对照方法
 
@@ -58,7 +71,7 @@ Record + 探针位置 → inspect / view / capture
 
 | 边界 | 包含 | 不包含 |
 | --- | --- | --- |
-| 复用输入 | `mc-terrain` 的地形页与坐标、`mc-content` 的模型几何、灯参数和介质属性、昼夜周期 | 游戏世界实例、渲染器、游戏目录中的 WGSL |
+| 复用输入 | `mc-terrain` 的地形页和经它重导出的 `mc-grid` 坐标、`mc-content` 的模型几何、灯参数和介质属性、昼夜周期 | 游戏世界实例、渲染器、游戏目录中的 WGSL |
 | 可替换核心 | 太阳与级联矩阵、日照色板、[分段选灯](../../factory/lighting/src/core/bins.rs)、[CPU 与 GPU 寻址](../../factory/lighting/src/core/layout.rs)、局部遮挡与透射、环境光、直射、高光、后处理公式 | 窗口、世界发布、GPU 资源分配、命令行、探针缓冲与报告 |
 | 工厂宿主 | 构造快照和接收面、完整打包、独立资源绑定、分量显示、计数和计时 | 游戏的增量调度、材质包、存档与玩家交互 |
 | 游戏宿主 | 读取已发布页、脏页更新、实际材质与天气、绑定和提交、游戏回归测试 | 工厂预设、替身、调参面板、实验记录 |
@@ -135,10 +148,10 @@ Record + 探针位置 → inspect / view / capture
 
 同一研究内的不同观测方式不另起程序。`nature` 的三个视图共享一组试调参数，切换视图才能直接检查气候变化怎样传到地表。`lighting` 的性能与表现对照使用同一个候选核心。新增需要独立演化和验收的模块时则另建程序，不往这些程序的命令表里加入口。
 
-将来验证固定步实体时，区分**推进一步**和**翻看已有一步**。到那时才需要真实的有序输入、步号和事件记录，不把本工位的连续比例强制作为公共时间。只有已经稳定、需要共同维护的能力才提取为共享模块；手工布局、参照计算、故障注入和视图留在工厂，游戏不反向依赖工厂。
+固定步实验要区分**推进一步**和**翻看已有一步**，不把扫掠的连续比例强制作为公共时间。共享核心还是保留候选目录取决于[两侧是否需要同时使用新实现](../dev/workflow.md#工厂组装的是模块和运行条件)。手工布局、参照计算、故障注入和视图留在工厂，游戏不反向依赖工厂。
 
 ## 验证与限制
 
-用 `cargo test --locked -p lighting`、`cargo test --locked -p collision` 或 `cargo test --locked -p nature` 单独验收。`cargo test --locked -p space-lab --test boundaries` 检查包边界。共享工作区和锁文件意味着清单必须有效，但单独编译一个程序不检查另一个程序的 Rust 源码。
+用 `cargo test --locked -p activity -p mc-activity`、`cargo test --locked -p lighting`、`cargo test --locked -p collision` 或 `cargo test --locked -p nature` 单独验收。`cargo test --locked -p space-lab --test boundaries` 检查包边界和两个宿主的核心依赖路径。共享工作区和锁文件意味着清单必须有效，但单独编译一个程序不检查另一个程序的 Rust 源码。
 
 有计算适配器时用 `cargo test --locked -p lighting -- --ignored` 检查光照结果和地址探针。[碰撞固定对照](../tools/factory.md#连续碰撞工位)将单箱几何扫掠和[刚体模拟](collision.md)分开验收。前者有可调轨迹与投影，后者可按步检查三维姿态和接触响应。两者均不读取世界、不判断缺页。真实体素和实体调度的验收另见[当前进度](../status/progress.md)。

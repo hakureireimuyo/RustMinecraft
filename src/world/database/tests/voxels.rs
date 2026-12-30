@@ -1,7 +1,6 @@
 use super::*;
-use crate::world::{
-    block, chunk::CubeBlocks, coords::ChunkPos, source::TerrainSource, terrain::TerrainConfig,
-};
+use crate::world::{block, coords::ChunkPos, source::TerrainSource, terrain::TerrainConfig};
+use mc_voxel::CubeBlocks;
 const A: ChunkPos = ChunkPos::new(-1, 0);
 const B: ChunkPos = ChunkPos::new(0, 0);
 fn open(tmp: &Temp) -> Result<Session> {
@@ -132,6 +131,8 @@ fn generated_air_survives_last_block_removal() -> Result<()> {
     let mut batch = [Voxels::empty(&s.header, A)?];
     assert!(batch[0].set([0, 0, 0], block::STONE).is_err());
     assert!(batch[0].get([-1, 2048, 0]).is_err());
+    assert!(!batch[0].set([-1, 2047, 0], block::AIR)?);
+    assert!(batch[0].cubes.is_empty() && batch[0].dirty.is_empty());
     s.save_chunks(state(1.), &mut batch)?;
     assert!(s.load(A)?.unwrap().cubes.is_empty());
     let p = [-1, 2047, 0];
@@ -140,6 +141,7 @@ fn generated_air_survives_last_block_removal() -> Result<()> {
     assert_eq!(s.load(A)?.unwrap().get(p)?, block::SAND);
     batch[0].set(p, block::AIR)?;
     s.save_chunks(state(3.), &mut batch)?;
+    assert!(batch[0].cubes.is_empty() && batch[0].dirty.is_empty());
     assert_eq!(scalar(&s.db, "SELECT count(*) FROM sections"), 0);
     assert!(s.load(A)?.unwrap().cubes.is_empty());
     assert!(

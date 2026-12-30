@@ -19,6 +19,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "366ffbaa4442f4684d91e2cd7c5ea7c4ed8add41959a31447066e279e432b618"
 
 [[package]]
+name = "activity"
+version = "0.1.0"
+dependencies = [
+ "env_logger",
+ "mc-activity",
+ "mc-simulation",
+ "mc-view",
+]
+
+[[package]]
 name = "addr2line"
 version = "0.27.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2697,6 +2707,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "mc-activity"
+version = "0.1.0"
+dependencies = [
+ "mc-grid",
+]
+
+[[package]]
 name = "mc-content"
 version = "0.1.0"
 dependencies = [
@@ -2704,6 +2721,10 @@ dependencies = [
  "gltf",
  "serde_json",
 ]
+
+[[package]]
+name = "mc-grid"
+version = "0.1.0"
 
 [[package]]
 name = "mc-nature"
@@ -2722,6 +2743,7 @@ name = "mc-terrain"
 version = "0.1.0"
 dependencies = [
  "mc-content",
+ "mc-grid",
  "mc-nature",
 ]
 
@@ -2733,6 +2755,13 @@ dependencies = [
  "pollster",
  "wgpu",
  "winit",
+]
+
+[[package]]
+name = "mc-voxel"
+version = "0.1.0"
+dependencies = [
+ "mc-content",
 ]
 
 [[package]]
@@ -2790,10 +2819,13 @@ dependencies = [
  "glyphon",
  "image",
  "log",
+ "mc-activity",
  "mc-content",
+ "mc-grid",
  "mc-nature",
  "mc-simulation",
  "mc-terrain",
+ "mc-voxel",
  "pollster",
  "rayon",
  "rerun",

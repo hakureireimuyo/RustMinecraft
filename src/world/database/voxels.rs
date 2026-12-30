@@ -1,10 +1,11 @@
 use super::{Definition, Header, Result};
 use crate::world::{
     block::{self, BlockId, StateId},
-    chunk::{Chunk, CubeBlocks},
+    chunk::Chunk,
     coords::{ChunkPos, VOXEL_SECTION_SIZE as SIDE},
 };
-use std::collections::{BTreeMap, BTreeSet};
+use mc_voxel::{CubeBlocks, SectionColumn};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 impl Definition {
     pub(super) fn layers(&self) -> usize {
@@ -80,23 +81,16 @@ impl Voxels {
         self.set_state(p, StateId::default_for(id).ok_or("未知方块")?)
     }
     pub(super) fn set_state(&mut self, p: [i32; 3], id: StateId) -> Result<bool> {
-        let (sy, [x, y, z]) = self.local(p)?;
-        let previous = self.state(p)?;
-        if previous == id {
-            return Ok(false);
+        let (sy, local) = self.local(p)?;
+        let cube = match self.cubes.entry(sy) {
+            Entry::Vacant(_) if id == StateId::AIR => return Ok(false),
+            entry => entry.or_insert(CubeBlocks::Uniform(StateId::AIR)),
+        };
+        let changed = cube.set_state(SIDE, local, id)?;
+        if changed {
+            self.dirty.insert(sy);
         }
-        let cube = self
-            .cubes
-            .entry(sy)
-            .or_insert(CubeBlocks::Uniform(StateId::AIR));
-        if let CubeBlocks::Uniform(old) = cube {
-            *cube = CubeBlocks::Dense(vec![*old; SIDE.pow(3)].into_boxed_slice());
-        }
-        if let CubeBlocks::Dense(data) = cube {
-            data[(y * SIDE + z) * SIDE + x] = id;
-        }
-        self.dirty.insert(sy);
-        Ok(true)
+        Ok(changed)
     }
 }
 
@@ -186,16 +180,13 @@ impl Voxels {
         edited: Option<(&Chunk, &BTreeSet<(usize, usize)>)>,
     ) -> Result<Chunk> {
         let surface = self.surface(edited)?;
-        let mut sections = crate::world::chunk::SectionColumn::new(SIDE, self.layers)?;
+        let mut sections = SectionColumn::new(SIDE, self.layers)?;
         for sy in 0..self.layers {
             sections.set_known(sy, false)?;
         }
         for (sy, mut cube) in self.cubes {
-            if self.dirty.contains(&sy)
-                && let CubeBlocks::Dense(data) = &cube
-                && data.iter().all(|&id| id == data[0])
-            {
-                cube = CubeBlocks::Uniform(data[0]);
+            if self.dirty.contains(&sy) {
+                cube.compact();
             }
             if !cube.is_air() {
                 sections.set_known(sy, true)?;

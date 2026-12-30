@@ -3,9 +3,9 @@ use super::Result;
 use crate::world::{
     binary::{Reader, Writer},
     block::StateId,
-    chunk::CubeBlocks,
     coords::VOXEL_SECTION_SIZE as SIDE,
 };
+use mc_voxel::CubeBlocks;
 use std::collections::BTreeMap;
 
 const COUNT: usize = SIDE * SIDE * SIDE;

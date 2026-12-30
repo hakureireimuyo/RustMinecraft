@@ -6,15 +6,19 @@
 
 ## 工作区
 
-项目按[实验室、组装工厂与游戏](dev/workflow.md)分工。实验室验证原理，工厂让模块独立演化，游戏集成稳定版本。三者是开发环境，不是逐层依赖的三个库。下表列出当前已经接入的能力。
+项目按[实验室、组装工厂与游戏](dev/workflow.md)分工。实验室验证原理，工厂让模块独立演化，游戏负责接入与验收。三者是开发环境，不是逐层依赖的三个库。下表列出当前已经接入的能力。
 
 | 包 | 路径 | 职责 | 可以依赖 |
 | --- | --- | --- | --- |
 | `minecraft` | `src/` | 游戏宿主：窗口、调度、存档、GPU、界面 | 全部底层库 |
+| `mc-grid` | `crates/mc-grid` | 格网尺寸、区块与段坐标、纵向边界和半径 | 无 |
 | `mc-nature` | `crates/mc-nature` | 自然基底：气候、构造、动态天气 | 纯计算库 |
-| `mc-terrain` | `crates/mc-terrain` | 确定性地形生成 | `mc-content`、`mc-nature` |
+| `mc-terrain` | `crates/mc-terrain` | 确定性地形生成 | `mc-grid`、`mc-content`、`mc-nature` |
 | `mc-content` | `crates/mc-content` | 方块、物品、模型等只读内容 | 纯计算库 |
+| `mc-voxel` | `crates/mc-voxel` | 稀疏体素段、已知与占用状态、精确格读写 | `mc-content` |
 | `mc-simulation` | `crates/mc-simulation` | 玩法规则（放置、拆除、熔炉） | `mc-content` |
+| `mc-activity` | `crates/mc-activity` | 早期调度模型：从完整页请求中选择可更新区块 | `mc-grid` |
+| `activity` | `factory/activity` | 构造范围与缺页输入，用三台熔炉对照实际推进步数 | `mc-activity`、`mc-simulation`、`mc-view` 等 |
 | `lighting` | `factory/lighting` | 三维光照渲染、射线诊断与性能对照 | `mc-content`、`mc-nature`、`mc-terrain`、`mc-view`、GPU 等通用库 |
 | `collision` | `factory/collision` | 连续碰撞查询、刚体固定步对照与三维回放 | `mc-content`、`mc-view`、Parry、Rapier 等通用库 |
 | `nature` | `factory/nature` | 自然场观测、试调与地表响应 | `mc-nature`、`mc-terrain`、`mc-view` 等 |
@@ -23,7 +27,9 @@
 
 `factory/` 只存放[独立研究程序](design/factory.md)和它们的共用库，各包在根工作区平级。研究程序不互相依赖，不依赖游戏或实验室。`mc-view` 只提供显示能力，不注册或启动研究。`tools/` 留给外部工具和脚本，不存放工厂程序的运行依赖。底层库不碰窗口、GPU、SQLite、图像解码和日志，游戏不依赖工厂或实验室。包边界由 [boundaries.rs](../labs/space-lab/tests/boundaries.rs) 检查。
 
-**可独立演化的模块有明确的替换边界。** 例如[工厂候选光照核心](../factory/lighting/src/core/mod.rs)与[游戏稳定光照核心](../src/render/lighting_core/mod.rs)各自编译本目录的 Rust 和 WGSL；共享地形、模型等输入，不相互引用实现。两侧宿主不在替换范围内。按[工厂的移植约定](dev/workflow.md#工厂组装的是模块和运行条件)显式选择移植时机，不在构建时同步。
+**核心独立于两侧宿主。** 活动范围由 `activity` 和 `minecraft` 通过[工作区路径依赖](../Cargo.toml)引用同一个 `mc-activity`。工位主导规则和接口的演化，游戏接入处跟进，不复制源码。光照需要独立验收后再替换，仍分[工厂候选核心](../factory/lighting/src/core/mod.rs)与[游戏稳定核心](../src/render/lighting_core/mod.rs)。两种方式都不允许核心反向调用工位探针或游戏世界。见[模块边界与取舍](dev/workflow.md#工厂组装的是模块和运行条件)。
+
+**按需要装配。** 判断更新范围只需要 `mc-grid` 的区块坐标，不必生成地形或读取体素。验证一列体素时，调用方直接给 `mc-voxel` 段边长、层数与方块状态。游戏才把地形列、体素段和熔炉记录组合成[完整区块](design/world-state.md#从格网到完整区块)，负责加载、提交与发布。
 
 ## 一帧画面的数据流
 
@@ -60,10 +66,13 @@ flowchart LR
 | 窗口事件循环、游戏会话 | [app.rs](../src/app.rs)、[app/](../src/app/) |
 | 玩家移动、鞘翅 / 相机 / 输入 | [player.rs](../src/player.rs) / [camera.rs](../src/camera.rs) / [input.rs](../src/input.rs) |
 | 游戏内指令 / 创造背包 | [command.rs](../src/command.rs) / [creative.rs](../src/creative.rs) |
+| 区块和段坐标 / 格网尺寸与边界 / 游戏视距和渲染聚簇 | [mc-grid/coords.rs](../crates/mc-grid/src/coords.rs) / [mc-grid/units.rs](../crates/mc-grid/src/units.rs) / [src/units.rs](../src/units.rs) |
 | 自然基底与天气 | [crates/mc-nature/src/](../crates/mc-nature/src/) |
 | 地形算法（气候、群系、洞穴、空岛、水） | [crates/mc-terrain/src/terrain/](../crates/mc-terrain/src/terrain/) |
 | 方块状态、模型、物品 | [crates/mc-content/src/](../crates/mc-content/src/) |
+| 稀疏体素段与层状态 / 游戏区块装配 | [mc-voxel](../crates/mc-voxel/src/lib.rs) / [world/chunk.rs](../src/world/chunk.rs) |
 | 放置、拆除、熔炉规则 | [crates/mc-simulation/src/](../crates/mc-simulation/src/) |
+| 区块更新资格 / 独立对照 | [mc-activity](../crates/mc-activity/src/lib.rs) / [activity 工位](design/factory.md#世界活动范围工位) |
 | 把玩法结果提交到世界 | [world/edit.rs](../src/world/edit.rs)、[world/simulation.rs](../src/world/simulation.rs) |
 | 世界文件 `.world` / 二进制读写 | [world/spec.rs](../src/world/spec.rs) / [world/binary.rs](../src/world/binary.rs) |
 | SQLite 存档、活动区、备份恢复 | [world/database/](../src/world/database/) |
@@ -91,7 +100,7 @@ flowchart LR
 - **精度有方向。** 同一份缓存身份下，精细页可以满足粗页请求，反过来不行。瓦片摘要另有采样位置和层数限制，不能只看步长就认为两种表示等价。
 - **持久数据与派生数据分开存放。** `.world` 和 `world.sqlite` 是正式数据，`cache.sqlite` 可以随时重建。改变生成语义时要更新缓存身份或版本号。显示设置不影响生成。
 - **LOD 优先使用完整体素。** 已生成的部分由精细级逐级聚合，未生成的部分直接按目标精度采样。读取远景不会激活区块。
-- **定时模拟只发生在指定区域。** 玩家周围的活动区加上系统额外指定的区域。离开后冻结，回来后不补算离线时间。取消玩家距离限制的方案见[按需模拟与活动段（远期，未实现）](design/simulation-scheduling.md)。
+- **更新资格不等于推进。** 现有模型只在完整页请求中选出玩家附近或额外指定的区块。游戏只推进其中已就绪、有工作的根；离开冻结，返回不补算。按工作原因登记、唤醒与休眠见[按需模拟与活动段（远期，未实现）](design/simulation-scheduling.md)。
 - **玩法修改整批提交。** 模拟层计算出全部修改，宿主校验后一次写入，失败就整体取消，然后才发布给渲染层。
 - **自然场在被量化成方块或像素之前就可以单独测试。** 天气和气候问题先在 [nature](tools/factory.md#自然与环境工位) 里检查，再查地形或着色器。
 

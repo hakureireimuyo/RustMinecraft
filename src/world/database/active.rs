@@ -1,9 +1,9 @@
 //! Synchronous residency path for the database prototype. Only World owns live blocks.
 use super::{Definition, Result, Session, Voxels, WorldState};
 use crate::world::{
-    ChunkSlot, MapKind, World, block::BlockId, chunk::CubeBlocks, coords::ChunkPos, mesher,
-    terrain::TerrainConfig,
+    ChunkSlot, MapKind, World, block::BlockId, coords::ChunkPos, mesher, terrain::TerrainConfig,
 };
+use mc_voxel::CubeBlocks;
 use std::collections::{BTreeSet, HashMap, HashSet};
 mod lod;
 mod tests;
