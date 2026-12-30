@@ -6,7 +6,7 @@
 
 ## 工作区
 
-项目按[实验室、组装工厂与游戏](dev/workflow.md)分工。实验室独立探索，工厂和游戏分别在局部场景与完整世界中调用共享模块。三者是开发环境，不是逐层依赖的三个库。下表列出当前已经接入的能力。
+项目按[实验室、组装工厂与游戏](dev/workflow.md)分工。实验室验证原理，工厂让模块独立演化，游戏集成稳定版本。三者是开发环境，不是逐层依赖的三个库。下表列出当前已经接入的能力。
 
 | 包 | 路径 | 职责 | 可以依赖 |
 | --- | --- | --- | --- |
@@ -15,10 +15,12 @@
 | `mc-terrain` | `crates/mc-terrain` | 确定性地形生成 | `mc-content`、`mc-nature` |
 | `mc-content` | `crates/mc-content` | 方块、物品、模型等只读内容 | 纯计算库 |
 | `mc-simulation` | `crates/mc-simulation` | 玩法规则（放置、拆除、熔炉） | `mc-content` |
-| `mc-factory` | `factory/` | [组装工厂](design/factory.md)：观测自然场、对照连续碰撞、验证光照缓存布局 | 底层库、共享 WGSL、工位使用的通用库 |
+| `mc-factory` | `factory/` | [组装工厂](design/factory.md)：观测自然场、对照连续碰撞、研究复杂场景的光照渲染 | 底层库、工位自己的候选核心和通用库 |
 | `space-lab` | `labs/space-lab` | 独立的画面试验，不依赖任何业务库 | 通用库 |
 
 依赖只能朝底层方向。底层库不碰窗口、GPU、SQLite、图像解码和日志，游戏不依赖 factory 和 lab。这些规则由 [boundaries.rs](../labs/space-lab/tests/boundaries.rs) 检查。
+
+**可独立演化的模块有明确的替换边界。** 例如[工厂候选光照核心](../factory/src/lighting/core/mod.rs)与[游戏稳定光照核心](../src/render/lighting_core/mod.rs)各自编译本目录的 Rust 和 WGSL；共享地形、模型等输入，不相互引用实现。两侧宿主不在替换范围内。按[工厂的移植约定](dev/workflow.md#工厂组装的是模块和运行条件)显式选择移植时机，不在构建时同步。
 
 ## 一帧画面的数据流
 
@@ -71,11 +73,11 @@ flowchart LR
 | 渲染总入口、聚簇绘制、Hi-Z | [render/mod.rs](../src/render/mod.rs)、[render/cluster.rs](../src/render/cluster.rs)、[render/hiz.rs](../src/render/hiz.rs) |
 | 天空与昼夜 / 阴影 / 后处理 | [render/sky.rs](../src/render/sky.rs)、[render/clock.rs](../src/render/clock.rs) / [render/shadow.rs](../src/render/shadow.rs) / [render/post.rs](../src/render/post.rs) |
 | 点光源 / 玻璃透射 | [render/local_lights.rs](../src/render/local_lights.rs) / [render/transmission.rs](../src/render/transmission.rs) |
-| 着色器 | [shaders/](../shaders/) |
+| 光照算法与配套着色器 / 游戏绑定及其他着色器 | [render/lighting_core/](../src/render/lighting_core/) / [shaders/](../shaders/) |
 | 资源包、贴图编译 | [assets.rs](../src/assets.rs)、[texture/](../src/texture/) |
 | 界面（标题、菜单、HUD、背包） | [ui/](../src/ui/)、[render/hud.rs](../src/render/hud.rs) |
 | 无窗口截图 / 性能指标 / 运行日志 | [capture.rs](../src/capture.rs) / [metrics.rs](../src/metrics.rs) / [runtime_log.rs](../src/runtime_log.rs) |
-| 独立工位 / 碰撞与光照对照（非游戏） | [工厂代码入口](design/factory.md#代码入口) |
+| 独立工位 / 候选模块与游戏稳定版本的边界 | [工厂代码入口](design/factory.md#代码入口) |
 
 ## 跨模块约定
 

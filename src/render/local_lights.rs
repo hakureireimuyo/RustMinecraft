@@ -1,26 +1,11 @@
 //! Index model lights from published full pages. Never request terrain or rebuild meshes.
-use crate::world::{
-    ChunkSlot, World, block,
-    coords::{ChunkPos, VOXEL_SECTION_SIZE},
-};
+use crate::world::{ChunkSlot, World, block, coords::ChunkPos};
 use glam::{IVec3, Vec3};
 use std::collections::HashMap;
 
 mod occlusion;
 
-const SIDE: i32 = VOXEL_SECTION_SIZE as i32;
-const RADIUS: i32 = 2;
-// One extra receiver section on each side covers the current 14/15-block ranges.
-const GRID: i32 = 2 * RADIUS + 3;
-const BINS: usize = GRID.pow(3) as usize;
-const LIMIT: usize = 64;
-
-#[repr(C)]
-#[derive(Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
-struct Light {
-    position_range: [f32; 4],
-    energy_radius: [f32; 4],
-}
+use super::lighting_core::bins::{self, BINS, GRID, LIMIT, Light, RADIUS, SIDE};
 
 #[derive(Default)]
 pub(super) struct LocalLights {
@@ -148,54 +133,10 @@ impl LocalLights {
     }
 
     fn pack(&self) -> (Vec<[u32; 2]>, Vec<Light>) {
-        let mut bins = vec![Vec::new(); BINS];
-        let side = SIDE as f32;
-        let cell = |v: Vec3| {
-            (v / side)
-                .floor()
-                .as_ivec3()
-                .clamp(IVec3::ZERO, IVec3::splat(GRID - 1))
-        };
-        // Stable iteration keeps selection deterministic for equally distant sources.
         let mut pages: Vec<_> = self.pages.iter().collect();
         pages.sort_unstable_by_key(|(p, _)| (p.z, p.x));
-        for (_, lights) in pages {
-            for light in lights {
-                let pos = Vec3::from_slice(&light.position_range);
-                let range = light.position_range[3].abs();
-                let lo = cell(pos - range);
-                let hi = cell(pos + range);
-                for y in lo.y..=hi.y {
-                    for z in lo.z..=hi.z {
-                        for x in lo.x..=hi.x {
-                            let corner = IVec3::new(x, y, z).as_vec3() * side;
-                            if pos.distance_squared(pos.clamp(corner, corner + side))
-                                >= range * range
-                            {
-                                continue;
-                            }
-                            let bin = &mut bins[((y * GRID + z) * GRID + x) as usize];
-                            let distance = pos.distance_squared(corner + side * 0.5);
-                            let at = bin.partition_point(|&(d, _)| d <= distance);
-                            if at < LIMIT {
-                                if bin.len() == LIMIT {
-                                    bin.pop();
-                                }
-                                bin.insert(at, (distance, light));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        let mut packed = Vec::new();
-        let mut spans = Vec::with_capacity(BINS + 1);
-        for bin in bins {
-            spans.push([packed.len() as u32, bin.len() as u32]);
-            packed.extend(bin.into_iter().map(|(_, light)| *light));
-        }
-        spans.push([0; 2]); // WGSL array<Light> starts on a 16-byte boundary.
-        (spans, packed)
+        let (spans, lights, _) = bins::pack(pages.into_iter().flat_map(|(_, lights)| lights));
+        (spans, lights)
     }
 
     pub(super) fn upload(&mut self, queue: &wgpu::Queue, buffer: &wgpu::Buffer) {

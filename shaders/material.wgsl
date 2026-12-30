@@ -65,30 +65,6 @@ fn tangent_to_world(in: VertexOutput, xy: vec2<f32>) -> vec3<f32> {
     );
 }
 
-// Cook-Torrance direct specular (GGX distribution, Schlick Fresnel and Smith visibility).
-fn specular_sun(geometric: vec3<f32>, n: vec3<f32>, view: vec3<f32>,
-                roughness: f32, f0: vec3<f32>) -> vec3<f32> {
-    let l = globals.sun.xyz;
-    let facing = dot(n, view);
-    let nl = dot(n, l);
-    // 几何背光面不查阴影，不能让扰动法线从背面接到太阳。分母保护也不能把背视面翻到正面。
-    if dot(geometric, l) <= 0.0 || nl <= 0.0 || facing <= 0.0 || globals.sun_light.w <= 0.0 {
-        return vec3<f32>(0.0);
-    }
-    let halfway = l + view;
-    let len2 = dot(halfway, halfway);
-    if len2 <= 1e-12 { return vec3<f32>(0.0); }
-    let h = halfway * inverseSqrt(len2);
-    let nv = max(facing, 0.001);
-    let nh = clamp(dot(n, h), 0.0, 1.0);
-    let a2 = pow(max(roughness, 0.08), 4.0);
-    let d = 1.0 + nh * nh * (a2 - 1.0);
-    let distribution = a2 / max(3.14159 * d * d, 1e-8);
-    let visibility = 0.5 / max(nl * sqrt(nv*nv*(1.0-a2)+a2) + nv * sqrt(nl*nl*(1.0-a2)+a2), 0.0001);
-    let fresnel = f0 + (1.0-f0) * pow(1.0-clamp(dot(view,h),0.0,1.0),5.0);
-    return sun_color() * globals.sun_light.w * nl * distribution * visibility * fresnel;
-}
-
 // 两个宏观尺度共用绝对世界坐标与地形种子：4～32 方块轻微色差，
 // 64～512 方块按海拔和坡度在湿润绿、干燥暖色和裸岩色之间过渡。
 fn macro_tint(world_abs: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {

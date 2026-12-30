@@ -1,4 +1,4 @@
-// Alternative indices only. The game shaders still own traversal and optical depth.
+// The frame renderer and the ray probes share these addressing functions.
 fn brick_word(p: vec3<i32>, page: i32) -> i32 {
     let x = p.x % 16;
     let z = p.z % 16;

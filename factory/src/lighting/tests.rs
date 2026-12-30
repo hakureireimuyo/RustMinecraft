@@ -60,9 +60,10 @@ fn shader_variants_share_traversal_and_only_inspect_records_addresses() {
     for field in [Field::Local, Field::Sun] {
         for layout in Layout::ALL {
             for tracing in [true, false] {
-                let wgsl = shader::source(field, layout, tracing).unwrap();
+                let wgsl = shader::source(field, layout, tracing);
                 assert_eq!(wgsl.contains("visits["), tracing);
-                assert_eq!(wgsl.contains("observe(cell,"), tracing);
+                assert_eq!(wgsl.contains("@binding(5)"), tracing);
+                assert!(!wgsl.contains("var<private> work:"));
                 assert!(wgsl.contains("fn glass_transmission("));
                 assert!(wgsl.contains("fn local_transmission("));
             }
@@ -113,9 +114,9 @@ fn reject_wrong_result_nonfinite_values_and_invalid_overrides() {
 
 #[test]
 #[ignore = "requires a headless compute adapter"]
-fn production_dda_and_address_probes_match_on_all_workloads() {
-    check().unwrap();
-    let text = inspect(&[]).unwrap();
+fn factory_dda_and_address_probes_match_on_all_workloads() {
+    run(Mode::Check, &[]).unwrap();
+    let text = run(Mode::Inspect, &[]).unwrap();
     assert_eq!(text.matches("3 layouts identical").count(), CASES.len());
     assert_eq!(text.matches("distinct64/ray=").count(), CASES.len() * 3);
 }

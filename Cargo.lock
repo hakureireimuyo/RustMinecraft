@@ -2664,6 +2664,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "env_logger",
+ "glam 0.34.3",
  "image",
  "log",
  "mc-content",

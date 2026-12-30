@@ -1,4 +1,4 @@
-use super::{CHUNK_SHADER, GpuContext, scene_shader};
+use super::{GpuContext, chunk_shader, scene_shader};
 use crate::render::uniforms::Globals;
 use bytemuck::Zeroable;
 use wgpu::util::DeviceExt;
@@ -86,7 +86,7 @@ fn sun_specular_rejects_backlit_geometry_and_backfacing_detail() {
         });
     let values = probe(
         &gpu,
-        CHUNK_SHADER,
+        &chunk_shader(),
         r#"
         let up = vec3<f32>(0, 1, 0);
         let side = vec3<f32>(1, 0, 0);
@@ -142,7 +142,7 @@ fn bloom_weights_all_sixteen_pixel_positions_equally() {
     });
     let values = probe(
         &gpu,
-        include_str!("../../../shaders/post.wgsl"),
+        &crate::render::post::post_shader_source(),
         r#"
         let size = vec2<f32>(16, 1);
         let uv = (vec2<f32>(id.xy) + 0.5) / size;

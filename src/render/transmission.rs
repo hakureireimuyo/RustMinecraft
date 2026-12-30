@@ -1,4 +1,5 @@
 //! Camera-near glass only. A cell stores a three-bit optical material, not a light value.
+use super::lighting_core::layout::SUN_LAYOUT;
 use crate::world::{
     ChunkSlot, World,
     block::{GlassTint, Medium, info},
@@ -93,7 +94,8 @@ impl Volume {
                                 self.cells.resize(WORDS, 0);
                             }
                             for y in bottom..top {
-                                let index = ((y * SIDE + a.z) * SIDE + a.x) as usize;
+                                let index =
+                                    SUN_LAYOUT.sun_cell(a.x as usize, y as usize, a.z as usize);
                                 self.cells[index / PER_WORD] |=
                                     (tint as u32) << (3 * (index % PER_WORD));
                             }

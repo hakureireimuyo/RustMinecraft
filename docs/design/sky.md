@@ -8,7 +8,7 @@
 
 | 要做的事 | 从这里开始 |
 | --- | --- |
-| 时间、天气采样与太阳阶段参数 | [src/render/sky.rs](../../src/render/sky.rs)、[src/render/clock.rs](../../src/render/clock.rs) |
+| 时间、天气采样与太阳阶段参数 | [src/render/sky.rs](../../src/render/sky.rs)、[src/render/clock.rs](../../src/render/clock.rs)、[日照色板](../../src/render/lighting_core/daylight.rs) |
 | 分层云潜势与覆盖率（纯计算） | [crates/mc-nature/src/dynamic.rs](../../crates/mc-nature/src/dynamic.rs) |
 | 帧参数 `weather` 打包 | [src/render/frame.rs](../../src/render/frame.rs)、[src/render/uniforms.rs](../../src/render/uniforms.rs) |
 | 天空合成顺序 | [shaders/sky.wgsl](../../shaders/sky.wgsl) |
@@ -29,7 +29,7 @@
 
 ## 太阳高度角阶段
 
-阶段之间用 smoothstep 过渡，直射光和阴影在日落前后淡出。阈值和配色以 [sky.rs](../../src/render/sky.rs) 为准：白昼（> +6°）、黄金时刻（+6°..0°）、民用曙暮光（0°..−6°）、蓝调时刻（−6°..−12°）、天文曙暮光（−12°..−18°）、夜晚（< −18°）。
+阶段之间用 smoothstep 过渡，直射光和阴影在日落前后淡出。[阶段分类](../../src/render/sky.rs)与[日照配色](../../src/render/lighting_core/daylight.rs)分别维护：白昼（> +6°）、黄金时刻（+6°..0°）、民用曙暮光（0°..−6°）、蓝调时刻（−6°..−12°）、天文曙暮光（−12°..−18°）、夜晚（< −18°）。
 
 ## 已知限制
 

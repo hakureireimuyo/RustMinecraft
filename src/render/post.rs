@@ -432,11 +432,11 @@ pub(super) fn create_target(
 fn create_pipelines(device: &wgpu::Device, surface_format: wgpu::TextureFormat) -> Pipelines {
     let post_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("post-shader"),
-        source: super::pipeline::scene_shader(include_str!("../../shaders/post.wgsl")),
+        source: super::pipeline::scene_shader(&post_shader_source()),
     });
     let blur_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("blur-shader"),
-        source: wgpu::ShaderSource::Wgsl(include_str!("../../shaders/blur.wgsl").into()),
+        source: wgpu::ShaderSource::Wgsl(super::lighting_core::BLUR.into()),
     });
 
     let texture_entry = |binding: u32| wgpu::BindGroupLayoutEntry {
@@ -570,4 +570,12 @@ fn create_pipelines(device: &wgpu::Device, surface_format: wgpu::TextureFormat) 
             surface_format,
         ),
     }
+}
+
+pub(super) fn post_shader_source() -> String {
+    [
+        include_str!("../../shaders/post.wgsl"),
+        super::lighting_core::POST,
+    ]
+    .join("\n")
 }

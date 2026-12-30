@@ -19,8 +19,8 @@
 | 共享角点表、放置表 | [src/texture/model_vertices.rs](../../src/texture/model_vertices.rs)、[src/render/model_poses.rs](../../src/render/model_poses.rs) |
 | 程序控制节点姿态和灯 | [src/world/model_controls.rs](../../src/world/model_controls.rs) |
 | 射线选取 | [src/world/selection.rs](../../src/world/selection.rs) |
-| 近景点光源索引、局部遮挡缓存 | [src/render/local_lights.rs](../../src/render/local_lights.rs)、[local_lights/occlusion.rs](../../src/render/local_lights/occlusion.rs)、[shaders/local_lights.wgsl](../../shaders/local_lights.wgsl) |
-| 近景玻璃透射 | [src/render/transmission.rs](../../src/render/transmission.rs)、[shaders/transmission.wgsl](../../shaders/transmission.wgsl) |
+| 近景点光源索引、局部遮挡缓存 | [灯页管理](../../src/render/local_lights.rs)、[分段选灯](../../src/render/lighting_core/bins.rs)、[局部遮挡缓存](../../src/render/local_lights/occlusion.rs)、[local_lights.wgsl](../../src/render/lighting_core/local_lights.wgsl) |
+| 近景玻璃透射 | [src/render/transmission.rs](../../src/render/transmission.rs)、[transmission.wgsl](../../src/render/lighting_core/transmission.wgsl) |
 | 地形顶点格式 | [shaders/chunk.wgsl](../../shaders/chunk.wgsl) |
 | 体素光场原型（未接入渲染） | [src/world/light.rs](../../src/world/light.rs) |
 
@@ -101,8 +101,8 @@ world.clear_model_controls(cell);
 | [点光源索引](../../src/render/local_lights.rs) | 每个接收段距中心最近的若干盏灯（`LIMIT`） | 区块发布替换对应页，卸载移除，跨段重建 |
 | [局部遮挡](../../src/render/local_lights/occlusion.rs) | 每格区分空气、上/下半砖、整格实体、四种玻璃；另存每页可能挡光的坐标掩码 | 编辑、卸载、重载按页替换，跨段重建 |
 
-- 太阳：增强光影开启阴影时，[着色器](../../shaders/transmission.wgsl)把接收点朝太阳的射线裁到玻璃范围，逐格累加吸收再求指数，作用于地形和草本的直射光与高光。玻璃不写二值阴影深度，避免和吸收重复遮光。玻璃外表面按距边缘的距离近似 1/16 格宽的边框阴影，内部接缝不加深；这是视觉近似，不读贴图、不模拟折射。
-- 点光源：[着色器](../../shaders/local_lights.wgsl)只遍历接收段的灯，按法线、距离、半径和射程算漫反射，在色调映射前叠加。开启 `casts_shadows` 的灯从接收面朝灯心逐格检查：整块实体挡光，半砖只在光线穿过其半格时挡光，玻璃按同一吸收和边框规则染色。掩码能证明同高度光线无遮挡时跳过逐格检查。远离相机时逐步提高弱光阈值并淡出，不重建索引。点光源不依赖太阳阴影开关。
+- 太阳：增强光影开启阴影时，[着色器](../../src/render/lighting_core/transmission.wgsl)把接收点朝太阳的射线裁到玻璃范围，逐格累加吸收再求指数，作用于地形和草本的直射光与高光。玻璃不写二值阴影深度，避免和吸收重复遮光。玻璃外表面按距边缘的距离近似 1/16 格宽的边框阴影，内部接缝不加深；这是视觉近似，不读贴图、不模拟折射。
+- 点光源：[着色器](../../src/render/lighting_core/local_lights.wgsl)只遍历接收段的灯，按法线、距离、半径和射程算漫反射，在色调映射前叠加。开启 `casts_shadows` 的灯从接收面朝灯心逐格检查：整块实体挡光，半砖只在光线穿过其半格时挡光，玻璃按同一吸收和边框规则染色。掩码能证明同高度光线无遮挡时跳过逐格检查。远离相机时逐步提高弱光阈值并淡出，不重建索引。点光源不依赖太阳阴影开关。
 
 ## 活动范围与远景
 

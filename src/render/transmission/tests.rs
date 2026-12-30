@@ -106,10 +106,8 @@ fn gpu_glass_integrates_only_the_intersected_thickness() {
     let bytes = 20 * 16;
     let output = buffer(bytes, U::STORAGE | U::COPY_SRC);
     let readback = buffer(bytes, U::MAP_READ | U::COPY_DST);
-    let shader = concat!(
-        include_str!("../../../shaders/lighting.wgsl"),
-        include_str!("../../../shaders/transmission.wgsl"),
-        include_str!("../../../shaders/local_lights.wgsl"),
+    let shader = [
+        crate::render::pipeline::lighting_shader().as_str(),
         r#"
 @group(0) @binding(2) var<storage,read_write> result: array<vec4<f32>>;
 @compute @workgroup_size(1) fn probe() {
@@ -140,8 +138,9 @@ fn gpu_glass_integrates_only_the_intersected_thickness() {
     result[18] = vec4<f32>(local_transmission(q - 0.3*x, q - 0.3*x + 2.5*(up + 0.8*x)), 1);
     result[19] = vec4<f32>(local_transmission(clear - up * 2.0, clear - up * 0.5), 1);
 }
-"#
-    )
+"#,
+    ]
+    .concat()
     .replace("@group(3) @binding(4)", "@group(0) @binding(3)")
     .replace("@group(3) @binding(3)", "@group(0) @binding(1)");
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {

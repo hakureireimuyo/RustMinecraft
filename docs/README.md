@@ -33,7 +33,7 @@
 | [资产协议](design/assets.md) | SQLite 资源包、GLB/PNG、多包覆盖与发行 |
 | [天空与云](design/sky.md) | 昼夜、天气、远景云 |
 | [光影](design/lighting.md) | 经典与增强光照、阴影、大气、后处理 |
-| [组装工厂](design/factory.md) | 怎样组织工位、核对首次接触、分开测量光照地址分布和耗时 |
+| [组装工厂](design/factory.md) | 怎样让模块独立演化、隔离观察工具、按目录移植光照核心 |
 
 ## 远期设计（未实现）
 
@@ -45,7 +45,7 @@
 
 ## 开发工具（`tools/`）
 
-- [mc-factory 组装工厂](tools/factory.md)：比较体素光照缓存布局、回放连续碰撞，或查看和试调自然场。
+- [mc-factory 组装工厂](tools/factory.md)：分解三维场景的光照与帧耗时、回放连续碰撞，或查看和试调自然场。
 - [space-lab 试验台](tools/space-lab.md)：脱离游戏，单独研究一种画面算法。
 
 ## 开发规范（`dev/`）

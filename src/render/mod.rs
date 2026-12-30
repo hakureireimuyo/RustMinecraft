@@ -55,6 +55,7 @@ mod frame;
 pub mod frustum;
 mod hiz;
 pub mod hud;
+mod lighting_core;
 mod local_lights;
 mod model_poses;
 pub mod mesh;

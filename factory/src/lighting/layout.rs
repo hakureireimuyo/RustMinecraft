@@ -10,24 +10,10 @@ pub(super) enum Field {
     Sun,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Layout {
-    Linear,
-    Brick,
-    Morton,
-}
+pub(super) use super::core::layout::Layout;
 
 impl Layout {
     pub const ALL: [Self; 3] = [Self::Linear, Self::Brick, Self::Morton];
-}
-
-fn interleave(x: usize, z: usize, y: usize, axes: usize) -> usize {
-    let mut code = 0;
-    for bit in 0..4 {
-        let bits = ((x >> bit) & 1) | (((z >> bit) & 1) << 1) | (((y >> bit) & 1) << 2);
-        code |= bits << (bit * axes);
-    }
-    code
 }
 
 impl Field {
@@ -52,29 +38,11 @@ impl Field {
             Self::Local => {
                 let page = (z / 16 * 7 + x / 16) * 256 * 14;
                 let (x, z, layer) = (x % 16, z % 16, y / 8);
-                let word = match layout {
-                    Layout::Linear => (z * 16 + x) * 14 + layer,
-                    Layout::Brick => layer * 256 + (z / 4 * 4 + x / 4) * 16 + z % 4 * 4 + x % 4,
-                    Layout::Morton => {
-                        // Each 16^3 section has only two word layers: insert just one Y bit.
-                        let xz = interleave(x, z, 0, 2);
-                        y / 16 * 512 + (xz / 4 * 8) + (layer % 2 * 4) + xz % 4
-                    }
-                };
+                let word = layout.local_word(x, z, layer);
                 (page + word, (y % 8 * 4) as u32)
             }
             Self::Sun => {
-                let index = match layout {
-                    Layout::Linear => (y * 80 + z) * 80 + x,
-                    Layout::Brick => {
-                        let brick = (y / 4 * 20 + z / 4) * 20 + x / 4;
-                        brick * 64 + (y % 4 * 4 + z % 4) * 4 + x % 4
-                    }
-                    Layout::Morton => {
-                        let section = (y / 16 * 5 + z / 16) * 5 + x / 16;
-                        section * 4096 + interleave(x, z, y, 3)
-                    }
-                };
+                let index = layout.sun_cell(x, y, z);
                 // Pack across brick boundaries: no extra padding per brick.
                 (index / 10, (index % 10 * 3) as u32)
             }
@@ -84,20 +52,26 @@ impl Field {
 
 impl Scene {
     pub fn pack(&self, layout: Layout) -> Vec<u32> {
-        let start = self.field.data_start();
+        self.field.pack(layout, &self.cells)
+    }
+}
+
+impl Field {
+    pub fn pack(self, layout: Layout, cells: &[([usize; 3], u32)]) -> Vec<u32> {
+        let start = self.data_start();
         // LocalGrid also declares occupied[] and a runtime array (at least one Light).
-        let tail = if self.field == Field::Local {
+        let tail = if self == Field::Local {
             5488 * 2 + 8
         } else {
             0
         };
-        let mut data = vec![0; start + self.field.words() + tail];
-        match self.field {
+        let mut data = vec![0; start + self.words() + tail];
+        match self {
             Field::Local => data[3] = 7,
             Field::Sun => {
                 data[3] = 80;
                 data[4..7].fill(80);
-                for &(cell, _) in &self.cells {
+                for &(cell, _) in cells {
                     for (i, v) in cell.into_iter().enumerate() {
                         data[4 + i] = data[4 + i].min(v as u32);
                         data[8 + i] = data[8 + i].max(v as u32 + 1);
@@ -107,10 +81,10 @@ impl Scene {
         }
         for tint in GlassTint::ALL {
             let i = start - 5 * 4 + tint as usize * 4;
-            data[i..i + 3].copy_from_slice(&tint.absorption().map(f32::to_bits));
+            data[i..i + 3].copy_from_slice(&tint.transmission().map(|v| (-v.ln()).to_bits()));
         }
-        for &(cell, code) in &self.cells {
-            let (word, shift) = self.field.address(layout, cell);
+        for &(cell, code) in cells {
+            let (word, shift) = self.address(layout, cell);
             data[start + word] |= code << shift;
         }
         data

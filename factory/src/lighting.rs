@@ -1,5 +1,7 @@
-//! Compare packed light volumes without opening a world or changing the game pipelines.
+//! Independent frame renderer with small ray workloads for isolating traversal costs.
 
+mod core;
+pub(crate) mod frame;
 mod gpu;
 mod layout;
 mod scene;
@@ -37,6 +39,7 @@ fn parse(mode: Mode, args: &[String]) -> Result<Options, String> {
             return Err(format!("{} 缺少参数", pair[0]));
         };
         match flag.as_str() {
+            "--case" if value == "all" => options.case = None,
             "--case" => {
                 options.case = Some(
                     CASES
@@ -74,16 +77,24 @@ fn parse(mode: Mode, args: &[String]) -> Result<Options, String> {
 
 pub(crate) fn check() -> Result<(), String> {
     print!("{}", run(Mode::Check, &[])?);
-    Ok(())
+    frame::check()
 }
 
 pub(crate) fn inspect(args: &[String]) -> Result<String, String> {
-    run(Mode::Inspect, args)
+    if args.iter().step_by(2).any(|s| s == "--case") {
+        run(Mode::Inspect, args)
+    } else {
+        frame::inspect(args)
+    }
 }
 
 pub(crate) fn bench(args: &[String]) -> Result<(), String> {
-    print!("{}", run(Mode::Bench, args)?);
-    Ok(())
+    if args.iter().step_by(2).any(|s| s == "--case") {
+        print!("{}", run(Mode::Bench, args)?);
+        Ok(())
+    } else {
+        frame::bench(args)
+    }
 }
 
 fn compare(

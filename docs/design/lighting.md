@@ -8,19 +8,22 @@
 
 | 要做的事 | 从这里开始 |
 | --- | --- |
-| 太阳级联阴影 | [src/render/shadow.rs](../../src/render/shadow.rs) |
-| 共享光照与大气透视 | [shaders/lighting.wgsl](../../shaders/lighting.wgsl)、[src/render/sky.rs](../../src/render/sky.rs) |
+| 太阳级联阴影、时刻与 GPU 接入 | [核心矩阵](../../src/render/lighting_core/shadow.rs)、[宿主](../../src/render/shadow.rs) |
+| 环境光、直射、镜面、日照色板 | [light.wgsl](../../src/render/lighting_core/light.wgsl)、[daylight.rs](../../src/render/lighting_core/daylight.rs) |
+| 全局参数、大气透视与天气 | [shaders/lighting.wgsl](../../shaders/lighting.wgsl)、[src/render/sky.rs](../../src/render/sky.rs) |
 | 材质、法线、视差、AO | [shaders/material.wgsl](../../shaders/material.wgsl) |
 | 地形与植被着色 | [shaders/chunk.wgsl](../../shaders/chunk.wgsl)、[shaders/vegetation.wgsl](../../shaders/vegetation.wgsl) |
-| 局部点光源与玻璃透射 | [shaders/local_lights.wgsl](../../shaders/local_lights.wgsl)、[shaders/transmission.wgsl](../../shaders/transmission.wgsl) |
-| HDR 曝光、泛光与接触遮蔽 | [src/render/post.rs](../../src/render/post.rs)、[shaders/post.wgsl](../../shaders/post.wgsl) |
+| 局部点光源与玻璃透射 | [分灯](../../src/render/lighting_core/bins.rs)、[local_lights.wgsl](../../src/render/lighting_core/local_lights.wgsl)、[transmission.wgsl](../../src/render/lighting_core/transmission.wgsl) |
+| HDR 曝光、泛光与接触遮蔽 | [src/render/post.rs](../../src/render/post.rs)、[post.wgsl](../../src/render/lighting_core/post.wgsl)、[blur.wgsl](../../src/render/lighting_core/blur.wgsl) |
 | 体素光场原型（未接入） | [src/world/light.rs](../../src/world/light.rs) |
 
 ## 当前机制
 
+游戏使用[稳定核心](../../src/render/lighting_core/mod.rs)，不编译工厂目录。核心提供光照算法、数据寻址和默认的空观察点；[游戏管线](../../src/render/pipeline.rs)提供世界及材质参数、绑定、快照相机和实际绘制入口。游戏保留增量缓存刷新和资源生命周期。调整算法时先在[工厂候选核心](factory.md#光照工位的对照方法)研究，按模块移植，不让候选代码随游戏构建自动生效。
+
 - **直射、补光与环境**：直射光、天空散射和地面反射分别控制；背光面保留层次。植被、方块与远景共用同一套光照计算。
 - **太阳镜面反射**：几何面和材质法线都要朝向太阳，材质法线还要朝向观察者。视线与光线相抵、无法确定半程向量时不产生高光。只在写入半精度 HDR 目标时限制可表示的最大值，不把高光截到显示白色。
-- **太阳级联阴影**：四级级联，按纹素对齐减少移动抖动，只在跨过对齐边界或太阳/几何变化时更新。参数见 [shadow.rs](../../src/render/shadow.rs)。
+- **太阳级联阴影**：四级级联，按纹素对齐减少移动抖动，只在跨过对齐边界或太阳/几何变化时更新。参数见 [shadow.rs](../../src/render/lighting_core/shadow.rs)。
 - **大气透视**：由天气与观察距离决定（不读取相机或地形高度），可见边缘再叠加裁剪淡出。方块、远景瓦片与植被共用同一公式。`MC_AERIAL_PERSPECTIVE=off` 可关闭。
 - **后处理与接触遮蔽**：场景先画入 HDR 缓冲，按太阳高度调整曝光并做 AgX 风格色调映射与泛光。泛光降采样先用双线性采样覆盖源区域的四个象限，再提取亮度并模糊，避免细小高光在采样点之间漏掉。非调试路径的增强后处理读取深度重建位置，压暗凹角和物体根部（`--no-post` 可跳过）。
 - **局部光与透射**：见[方块与模型](blocks.md)。
@@ -34,11 +37,13 @@
 
 ## 验证
 
-局部遮挡和太阳透射的逐格访问可在[独立光照工位](../tools/factory.md#体素光照工位)重放，比较原布局、分砖和局部 Morton。后两者只用于工厂，不是游戏设置，也不改变世界或存档。
+在[独立光照工位](../tools/factory.md#体素光照工位)对照复杂场景、各项光照贡献和 GPU 帧耗时。工厂的分砖和 Morton 不是游戏设置。工厂通过不代表游戏通过；移植后还要在游戏检查日光透射、局部灯、页面修改和实际材质。
 
 有可用 GPU 或软件 Vulkan 时，`cargo test --locked render::pipeline::tests -- --ignored` 直接调用生产着色器，检查反射方向和泛光降采样的像素权重，不依赖世界或本地材质包。
 
 ```bash
+cargo test --locked -p minecraft render::transmission::tests -- --ignored --test-threads=1
+cargo test --locked -p minecraft torches_add_warm_light -- --ignored --test-threads=1
 MC_LIGHTING=enhanced cargo run --release -- capture --seed 42 \
   --camera -318,225,-90,-32,-12 --resolution 960x540 --time noon \
   --converge-frame --wait 45 --output captures/lit-noon.png

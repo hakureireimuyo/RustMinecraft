@@ -1,3 +1,4 @@
+use super::super::lighting_core::layout::LOCAL_LAYOUT;
 use super::*;
 
 // A nibble is air (0), bottom/top/both (1..3), or 3 + GlassTint (4..7).
@@ -57,7 +58,6 @@ impl Occlusion {
             occupied.fill([0; 2]);
             for z in 0..SIDE as usize {
                 for x in 0..SIDE as usize {
-                    let column = (z * SIDE as usize + x) * (GRID * SIDE / HEIGHT) as usize;
                     for span in slot.surface().column(x, z) {
                         let model = block::info(span.base).model;
                         let code = match model.medium {
@@ -81,7 +81,7 @@ impl Occlusion {
                             for layer in from / HEIGHT..=(to - 1) / HEIGHT {
                                 let lo = (from - layer * HEIGHT).max(0);
                                 let hi = (to - layer * HEIGHT).min(HEIGHT);
-                                words[column + layer as usize] |= run
+                                words[LOCAL_LAYOUT.local_word(x, z, layer as usize)] |= run
                                     & (u32::MAX << (4 * lo))
                                     & (u32::MAX >> (4 * (HEIGHT - hi)));
                             }
@@ -99,7 +99,8 @@ impl Occlusion {
                                             true,
                                             block::Bounds::FULL,
                                         )) << 1);
-                                words[column + (y / HEIGHT) as usize] |= mask << (4 * (y % HEIGHT));
+                                words[LOCAL_LAYOUT.local_word(x, z, (y / HEIGHT) as usize)] |=
+                                    mask << (4 * (y % HEIGHT));
                             }
                         }
                     }

@@ -1,0 +1,100 @@
+//! Build both volumes from the same immutable snapshot. No world publication state.
+
+use super::super::core::bins::{self, Light};
+use glam::IVec3;
+use mc_content::block::{self, Bounds, Medium};
+
+use super::super::layout::{Field, Layout};
+use super::fixtures::Fixture;
+
+pub(super) struct Volumes {
+    pub local: Vec<u32>,
+    pub sun: Vec<u32>,
+    pub lamps: usize,
+    pub glass: usize,
+    pub max_span: usize,
+    pub dropped: usize,
+}
+
+fn relative(p: IVec3, origin: IVec3, side: i32) -> Option<[usize; 3]> {
+    let v = p - origin;
+    (v.min_element() >= 0 && v.max_element() < side).then(|| v.to_array().map(|i| i as usize))
+}
+
+impl Volumes {
+    pub fn build(f: &Fixture, local_layout: Layout, sun_layout: Layout) -> Self {
+        let center = (f.eye / 16.).floor().as_ivec3();
+        let local_origin = (center - 3) * 16;
+        let sun_origin = (center - 2) * 16;
+        let mut masks = Vec::new();
+        let mut glass = Vec::new();
+        let mut lamps = Vec::new();
+        for (&pos, &id) in &f.blocks {
+            let p = IVec3::from_array(pos);
+            let model = block::info(id).model;
+            for light in model.active_lights() {
+                let range = if light.casts_shadows {
+                    light.range
+                } else {
+                    -light.range
+                };
+                let pos = (p - local_origin).as_vec3() + model.placement.point(light.position);
+                lamps.push(Light {
+                    position_range: pos.extend(range).to_array(),
+                    energy_radius: (light.linear_rgb * light.intensity)
+                        .extend(light.source_radius)
+                        .to_array(),
+                });
+            }
+            let code = match model.medium {
+                Medium::Glass(tint) => {
+                    if let Some(cell) = relative(p, sun_origin, 80) {
+                        glass.push((cell, tint as u32));
+                    }
+                    3 + tint as u32
+                }
+                Medium::Solid => {
+                    u32::from(model.covers_face(1, false, Bounds::FULL))
+                        | (u32::from(model.covers_face(1, true, Bounds::FULL)) << 1)
+                }
+                _ => 0,
+            };
+            if code != 0
+                && let Some(cell) = relative(p, local_origin, 112)
+            {
+                masks.push((cell, code));
+            }
+        }
+        let mut local = Field::Local.pack(local_layout, &masks);
+        let mut sun = Field::Sun.pack(sun_layout, &glass);
+        local[..3].copy_from_slice(&local_origin.as_uvec3().to_array());
+        sun[..3].copy_from_slice(&sun_origin.as_uvec3().to_array());
+        let rows = Field::Local.data_start() + Field::Local.words();
+        for &([x, y, z], _) in &masks {
+            // The same-height fast path must see blockers across page boundaries.
+            for pz in (z / 16).saturating_sub(1)..=(z / 16 + 1).min(6) {
+                for px in (x / 16).saturating_sub(1)..=(x / 16 + 1).min(6) {
+                    let i = rows + ((pz * 7 + px) * 112 + y) * 2;
+                    local[i] |= 1 << (x & 31);
+                    local[i + 1] |= 1 << (z & 31);
+                }
+            }
+        }
+        let (spans, packed, dropped) = bins::pack(&lamps);
+        let indices = bytemuck::cast_slice(&spans);
+        local[4..4 + indices.len()].copy_from_slice(indices);
+        if !packed.is_empty() {
+            local.truncate(local.len() - 8);
+            local.extend_from_slice(bytemuck::cast_slice(&packed));
+        }
+        let max_span = spans.iter().map(|span| span[1] as usize).max().unwrap_or(0);
+        Self {
+            local,
+            sun,
+            lamps: lamps.len(),
+            glass: glass.len(),
+            max_span,
+            dropped,
+        }
+    }
+}

@@ -1,0 +1,229 @@
+use glam::{Vec3, camera::rh};
+use wgpu::{BindingResource, BufferUsages as Usage, TextureView};
+
+use super::super::{core, gpu::Gpu, shader};
+use super::options::Options;
+use super::render::{self, Draw, Stage, Timer};
+use super::{Inputs, daylight, post, shadow};
+
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+#[repr(C)]
+pub(super) struct Globals {
+    view_proj: [[f32; 4]; 4],
+    pub inv_view_proj: [[f32; 4]; 4],
+    light_view_proj: [[[f32; 4]; 4]; 4],
+    camera_anchor: [i32; 4],
+    eye: [f32; 4],
+    sun: [f32; 4],
+    sun_light: [f32; 4],
+    sky_light: [f32; 4],
+    sky_phase: [f32; 4],
+    pub sky_params: [f32; 4],
+    horizon_color: [f32; 4],
+    zenith_color: [f32; 4],
+    shadow_splits: [f32; 4],
+    shadow_depth: [f32; 4],
+    shadow_texel: [f32; 4],
+    material_flags: [u32; 4],
+}
+
+impl Globals {
+    fn new(opts: &Options, inputs: &Inputs) -> Self {
+        let f = &inputs.fixture;
+        let anchor = f.eye.floor();
+        let eye = f.eye - anchor;
+        let dir = (f.target - f.eye).normalize();
+        let aspect = opts.size[0] as f32 / opts.size[1] as f32;
+        let view_proj = rh::proj::directx::perspective(70f32.to_radians(), aspect, 0.05, 256.)
+            * rh::view::look_to_mat4(eye, dir, Vec3::Y);
+        let sun = shadow::sun_direction(opts.time);
+        let sky = daylight::sample(sun.y.clamp(-1., 1.).asin().to_degrees());
+        let lit = sun.y > 0. && sky.sun_intensity > 0.;
+        let rgba = |rgb: [f32; 3], a| Vec3::from_array(rgb).extend(a).to_array();
+        Self {
+            view_proj: view_proj.to_cols_array_2d(),
+            inv_view_proj: view_proj.inverse().to_cols_array_2d(),
+            light_view_proj: shadow::RADII.map(|r| {
+                shadow::Cascade::new(f.eye, sun, r)
+                    .matrix(anchor)
+                    .to_cols_array_2d()
+            }),
+            camera_anchor: anchor.as_ivec3().extend(0).to_array(),
+            eye: eye.extend(0.).to_array(),
+            sun: sun.extend(u32::from(lit && opts.shadows) as f32).to_array(),
+            sun_light: rgba(sky.sun, if lit { sky.sun_intensity } else { 0. }),
+            sky_light: rgba(sky.ambient, sky.ambient_scale),
+            sky_phase: [sky.night, sky.twilight, 0., 0.],
+            sky_params: [0., 0., 0., sky.daylight],
+            horizon_color: rgba(sky.horizon, 0.),
+            zenith_color: rgba(sky.zenith, 0.),
+            shadow_splits: shadow::RADII,
+            shadow_depth: shadow::depth_ranges(sun),
+            shadow_texel: shadow::world_texels(),
+            material_flags: [
+                opts.channel as u32,
+                opts.local as u32,
+                0,
+                u32::from(lit && opts.sun_filter && inputs.volumes.glass > 0),
+            ],
+        }
+    }
+}
+
+pub(super) struct Renderer {
+    vertices: wgpu::Buffer,
+    opaque_end: u32,
+    end: u32,
+    shadows: Option<(Draw, Vec<TextureView>)>,
+    depth: TextureView,
+    colors: Vec<TextureView>,
+    opaque: Draw,
+    sky: Option<Draw>,
+    glass: Option<Draw>,
+    post: Vec<(Draw, TextureView)>,
+}
+
+impl Renderer {
+    pub fn new(gpu: &Gpu, inputs: &Inputs, opts: &Options, inspect: bool) -> Result<Self, String> {
+        let mut wgsl = shader::common(opts.local_layout, opts.sun_layout, inspect, false);
+        wgsl.push_str(core::LIGHT);
+        wgsl.push_str(include_str!("../shaders/frame.wgsl"));
+        let module = render::shader(gpu, &wgsl)?;
+        let globals = Globals::new(opts, inputs);
+        let params = render::buffer(gpu, &[globals], Usage::UNIFORM);
+        let vertices = render::buffer(gpu, &inputs.mesh.vertices, Usage::VERTEX);
+        let local = render::buffer(gpu, &inputs.volumes.local, Usage::STORAGE);
+        let sun = render::buffer(gpu, &inputs.volumes.sun, Usage::STORAGE);
+        let shadow_size = if globals.sun[3] > 0. { shadow::SIZE } else { 1 };
+        let map = render::target(
+            gpu,
+            [shadow_size; 2],
+            shadow::CASCADES as u32,
+            render::DEPTH,
+        );
+        let sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let shadows = if globals.sun[3] > 0. {
+            let draw = Draw::new(gpu, &module, Stage::Shadow, &[params.as_entire_binding()])?;
+            let layers = (0..shadow::CASCADES as u32)
+                .map(|layer| {
+                    map.texture().create_view(&wgpu::TextureViewDescriptor {
+                        dimension: Some(wgpu::TextureViewDimension::D2),
+                        base_array_layer: layer,
+                        array_layer_count: Some(1),
+                        ..Default::default()
+                    })
+                })
+                .collect();
+            Some((draw, layers))
+        } else {
+            None
+        };
+        let bindings = [
+            params.as_entire_binding(),
+            BindingResource::TextureView(&map),
+            BindingResource::Sampler(&sampler),
+            sun.as_entire_binding(),
+            local.as_entire_binding(),
+        ];
+        let depth = render::target(gpu, opts.size, 1, render::DEPTH);
+        let end = inputs.mesh.vertices.len() as u32;
+        let opaque_end = inputs.mesh.opaque;
+        let opaque = Draw::new(
+            gpu,
+            &module,
+            if inspect { Stage::Work } else { Stage::Opaque },
+            &bindings,
+        )?;
+        let (colors, sky, glass, post) = if inspect {
+            let targets = (0..2)
+                .map(|_| render::target(gpu, opts.size, 1, render::METRICS))
+                .collect();
+            (targets, None, None, Vec::new())
+        } else {
+            let hdr = render::target(gpu, opts.size, 1, render::HDR);
+            let sky = (opts.channel == 0)
+                .then(|| Draw::new(gpu, &module, Stage::Sky, &bindings[..1]))
+                .transpose()?;
+            let glass = (end > opaque_end)
+                .then(|| Draw::new(gpu, &module, Stage::Glass, &bindings))
+                .transpose()?;
+            let post = post::stages(gpu, opts, &globals, &hdr, &depth)?;
+            (vec![hdr], sky, glass, post)
+        };
+        Ok(Self {
+            vertices,
+            opaque_end,
+            end,
+            shadows,
+            depth,
+            colors,
+            opaque,
+            sky,
+            glass,
+            post,
+        })
+    }
+
+    pub fn pass_counts(&self, refresh: bool) -> (usize, usize) {
+        let shadows = if refresh && self.shadows.is_some() {
+            shadow::CASCADES
+        } else {
+            0
+        };
+        (shadows, self.post.len())
+    }
+
+    pub fn encode(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        refresh: bool,
+        timer: &mut Option<Timer<'_>>,
+    ) {
+        if refresh && let Some((draw, layers)) = &self.shadows {
+            for (layer, view) in layers.iter().enumerate() {
+                let mut pass = render::pass(encoder, "shadow", &[], Some(view), timer);
+                pass.set_vertex_buffer(0, self.vertices.slice(..));
+                draw.run(&mut pass, 0..self.opaque_end, layer as u32);
+            }
+        }
+        {
+            let mut pass = render::pass(encoder, "scene", &self.colors, Some(&self.depth), timer);
+            pass.set_vertex_buffer(0, self.vertices.slice(..));
+            self.opaque.run(&mut pass, 0..self.opaque_end, 0);
+            if let Some(sky) = &self.sky {
+                sky.run(&mut pass, 0..3, 0);
+            }
+            if let Some(glass) = &self.glass {
+                glass.run(&mut pass, self.opaque_end..self.end, 0);
+            }
+        }
+        for (draw, target) in &self.post {
+            let mut pass = render::pass(encoder, "post", std::slice::from_ref(target), None, timer);
+            draw.run(&mut pass, 0..3, 0);
+        }
+    }
+
+    pub fn submit(&self, gpu: &Gpu) {
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        self.encode(&mut encoder, true, &mut None);
+        gpu.queue.submit([encoder.finish()]);
+    }
+
+    pub fn pixels(&self, gpu: &Gpu) -> Result<Vec<u8>, String> {
+        let (_, output) = self.post.last().ok_or("诊断帧没有彩色输出")?;
+        let pixels = render::read::<[u8; 4]>(gpu, output)?;
+        Ok(pixels.into_flattened())
+    }
+
+    pub fn counters(&self, gpu: &Gpu) -> Result<[Vec<[u16; 4]>; 2], String> {
+        let [local, other] = self.colors.as_slice() else {
+            return Err("计时帧没有诊断附件".into());
+        };
+        Ok([render::read(gpu, local)?, render::read(gpu, other)?])
+    }
+}

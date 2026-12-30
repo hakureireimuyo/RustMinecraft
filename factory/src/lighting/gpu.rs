@@ -1,4 +1,4 @@
-//! Headless compute only. Readbacks, shader compilation and validation are outside timestamps.
+//! Headless device, readback and ray probes. Compilation and readback are outside timestamps.
 
 use std::{sync::mpsc, time::Duration};
 
@@ -12,8 +12,8 @@ use super::{
 };
 
 pub(super) struct Gpu {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+    pub(super) device: wgpu::Device,
+    pub(super) queue: wgpu::Queue,
     pub description: String,
 }
 
@@ -69,7 +69,7 @@ impl Gpu {
         layout: Layout,
         trace: bool,
     ) -> Result<wgpu::ComputePipeline, String> {
-        let source = shader::source(field, layout, trace)?;
+        let source = shader::source(field, layout, trace);
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let module = self
             .device
@@ -93,7 +93,7 @@ impl Gpu {
         Ok(pipeline)
     }
 
-    fn buffer(&self, size: usize, usage: Usage) -> wgpu::Buffer {
+    pub(super) fn buffer(&self, size: usize, usage: Usage) -> wgpu::Buffer {
         self.device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size: size as u64,
@@ -157,7 +157,7 @@ impl Gpu {
         }
     }
 
-    fn read<T: bytemuck::Pod>(&self, buffer: &wgpu::Buffer) -> Result<Vec<T>, String> {
+    pub(super) fn read<T: bytemuck::Pod>(&self, buffer: &wgpu::Buffer) -> Result<Vec<T>, String> {
         let (tx, rx) = mpsc::channel();
         wgpu::util::DownloadBuffer::read_buffer(
             &self.device,

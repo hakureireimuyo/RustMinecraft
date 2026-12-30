@@ -11,6 +11,7 @@
 //! ⚠️ `PolygonMode::Line` 需要设备特性 `POLYGON_MODE_LINE`，
 //! 不是所有后端都支持（WebGL 就没有），所以启动时探测一次。
 
+use super::lighting_core::{self, layout};
 use crate::gpu::GpuContext;
 use crate::gpu::buffer::vertex_layout;
 use crate::render_mode::RenderMode;
@@ -101,13 +102,15 @@ fn create_sky_pipeline(
         .device
         .create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("sky-shader"),
-            source: scene_shader(concat!(
-                include_str!("../../shaders/lighting.wgsl"),
-                "\n",
-                include_str!("../../shaders/cloud.wgsl"),
-                "\n",
-                include_str!("../../shaders/sky.wgsl")
-            )),
+            source: scene_shader(
+                &[
+                    include_str!("../../shaders/lighting.wgsl"),
+                    lighting_core::LIGHT,
+                    include_str!("../../shaders/cloud.wgsl"),
+                    include_str!("../../shaders/sky.wgsl"),
+                ]
+                .join("\n"),
+            ),
         });
     let sky_layout = gpu
         .device
@@ -150,22 +153,35 @@ fn create_sky_pipeline(
         })
 }
 
-const CHUNK_SHADER: &str = concat!(
-    include_str!("../../shaders/lighting.wgsl"),
-    include_str!("../../shaders/transmission.wgsl"),
-    include_str!("../../shaders/local_lights.wgsl"),
-    "\n",
-    include_str!("../../shaders/chunk.wgsl"),
-    "\n",
-    include_str!("../../shaders/material.wgsl")
-);
+pub(super) fn lighting_shader() -> String {
+    [
+        include_str!("../../shaders/lighting.wgsl"),
+        lighting_core::LIGHT,
+        include_str!("../../shaders/transmission.wgsl"),
+        include_str!("../../shaders/local_lights.wgsl"),
+        &layout::addressing(layout::LOCAL_LAYOUT, layout::SUN_LAYOUT),
+        lighting_core::NO_TRACE,
+        lighting_core::NO_METRICS,
+        lighting_core::VOLUMES,
+    ]
+    .join("\n")
+}
+
+fn chunk_shader() -> String {
+    [
+        lighting_shader().as_str(),
+        include_str!("../../shaders/chunk.wgsl"),
+        include_str!("../../shaders/material.wgsl"),
+    ]
+    .join("\n")
+}
 
 pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
     let shader = gpu
         .device
         .create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("chunk-shader"),
-            source: scene_shader(CHUNK_SHADER),
+            source: scene_shader(&chunk_shader()),
         });
 
     // group 0 / binding 0：uniform buffer
@@ -234,13 +250,11 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
         .create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("vegetation-shader"),
             source: wgpu::ShaderSource::Wgsl(
-                concat!(
-                    include_str!("../../shaders/lighting.wgsl"),
-                    include_str!("../../shaders/transmission.wgsl"),
-                    include_str!("../../shaders/local_lights.wgsl"),
-                    "\n",
-                    include_str!("../../shaders/vegetation.wgsl")
-                )
+                [
+                    lighting_shader().as_str(),
+                    include_str!("../../shaders/vegetation.wgsl"),
+                ]
+                .join("\n")
                 .into(),
             ),
         });
