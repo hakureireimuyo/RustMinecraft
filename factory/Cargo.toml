@@ -2,7 +2,7 @@
 name = "mc-factory"
 version = "0.1.0"
 edition = "2024"
-description = "Standalone workstations for observing natural fields and testing continuous collision queries"
+description = "Standalone workstations for natural fields, collision queries and voxel lighting"
 publish = false
 
 [lib]

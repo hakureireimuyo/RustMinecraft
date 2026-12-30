@@ -15,7 +15,7 @@
 | `mc-terrain` | `crates/mc-terrain` | 确定性地形生成 | `mc-content`、`mc-nature` |
 | `mc-content` | `crates/mc-content` | 方块、物品、模型等只读内容 | 纯计算库 |
 | `mc-simulation` | `crates/mc-simulation` | 玩法规则（放置、拆除、熔炉） | `mc-content` |
-| `mc-factory` | `factory/` | [组装工厂](design/factory.md)：观测自然场、对照连续碰撞查询 | 底层库、工位使用的通用库 |
+| `mc-factory` | `factory/` | [组装工厂](design/factory.md)：观测自然场、对照连续碰撞、验证光照缓存布局 | 底层库、共享 WGSL、工位使用的通用库 |
 | `space-lab` | `labs/space-lab` | 独立的画面试验，不依赖任何业务库 | 通用库 |
 
 依赖只能朝底层方向。底层库不碰窗口、GPU、SQLite、图像解码和日志，游戏不依赖 factory 和 lab。这些规则由 [boundaries.rs](../labs/space-lab/tests/boundaries.rs) 检查。
@@ -75,7 +75,7 @@ flowchart LR
 | 资源包、贴图编译 | [assets.rs](../src/assets.rs)、[texture/](../src/texture/) |
 | 界面（标题、菜单、HUD、背包） | [ui/](../src/ui/)、[render/hud.rs](../src/render/hud.rs) |
 | 无窗口截图 / 性能指标 / 运行日志 | [capture.rs](../src/capture.rs) / [metrics.rs](../src/metrics.rs) / [runtime_log.rs](../src/runtime_log.rs) |
-| 独立工位 / 碰撞对照（非游戏） | [工厂代码入口](design/factory.md#代码入口) |
+| 独立工位 / 碰撞与光照对照（非游戏） | [工厂代码入口](design/factory.md#代码入口) |
 
 ## 跨模块约定
 

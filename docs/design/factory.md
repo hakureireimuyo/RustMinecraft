@@ -14,6 +14,8 @@
 | 碰撞场景、实际查询、几何参照与比较 | [collision.rs](../../factory/src/collision.rs) 的 `CASES`、`Sweep`、`Record` |
 | 碰撞参数、重放、检查与投影 | [session.rs](../../factory/src/collision/session.rs)、[panel.rs](../../factory/src/collision/panel.rs) |
 | 反例、回放与离屏一致性 | [tests.rs](../../factory/src/collision/tests.rs) |
+| 光照场景、手算探针、布局与打包 | [scene.rs](../../factory/src/lighting/scene.rs)、[layout.rs](../../factory/src/lighting/layout.rs)、[layout.wgsl](../../factory/src/lighting/layout.wgsl) |
+| 光照着色器组装、无窗口执行、时间戳与地址对照 | [lighting.rs](../../factory/src/lighting.rs)、[shader.rs](../../factory/src/lighting/shader.rs)、[gpu.rs](../../factory/src/lighting/gpu.rs)、[trace.rs](../../factory/src/lighting/trace.rs) |
 
 ## 一次实验，几种读法
 
@@ -26,7 +28,22 @@ Record + 探针位置 → inspect / view / capture
 1. **条件由工位提供。** 场景给出初值，再应用命令行覆盖。轨迹高度等实验条件改变时重新查询；记录保留实际使用的输入。重放命令包括覆盖值，不只记场景名。
 2. **计算不依赖窗口。** `Record::run` 用同一份几何分别求实测和参照。保留二者，不用参照修补实测。`check` 还要和独立手算的预期核对，首次偏差即停止。空形状是合法的无障碍输入，查询不支持或形状超出工位能力则报错。
 3. **探针不是操作。** `Session` 的播放、暂停、跳转只改变观测位置，不重跑扫掠。帧间隔只决定播放速度；探针能越过首次接触，展示的是请求轨迹，不是物体已经穿墙或被求解器挡住。自然场则按自己的时间和采样范围查询。
-4. **显示是末端。** `Panel::input` 解释键鼠，`tick` 决定是否继续刷新，`draw(&self)` 只读绘制。窗口和 PNG 共用 `draw`；文本报告和固定对照不建窗口，不初始化 GPU。暂停时窗口等待输入，不空转。
+4. **显示是末端。** `Panel::input` 解释键鼠，`tick` 决定是否继续刷新，`draw(&self)` 只读绘制。窗口和 PNG 共用 `draw`；自然场和碰撞的文本报告与固定对照不初始化 GPU。暂停时窗口等待输入，不空转。
+
+## 光照工位的对照方法
+
+**问题：只换寻址，能否减少体素射线访问的地址区段，并缩短计算时间？** [光照工位](../tools/factory.md#体素光照工位)直接编入游戏的 [点光源遮挡](../../shaders/local_lights.wgsl) 和 [太阳玻璃透射](../../shaders/transmission.wgsl)，用 `mc-content` 的玻璃系数。工位手工提供格子和射线，替代世界发布、光源筛选和光栅化；不复制 DDA、半砖判断、玻璃厚度或提前退出规则。只在工位内重绑资源并替换唯一的索引表达式；找不到唯一匹配就报错。
+
+| 缓存 | Linear（生产基线） | Brick | Morton |
+| --- | --- | --- | --- |
+| 局部遮挡 | 每个 XZ 页内按列连续存竖直字 | 同一高度字层内按 4×4 列分砖 | 页内按 16³ 段，交错 X、Z 的低位和竖直字层的一位，再交错 X、Z 剩余位 |
+| 太阳透射 | X 最快，依次 Z、Y | 4³ 砖内依次按 X、Z、Y 排列 | 16³ 段内交错 X、Z、Y，段间线性排列 |
+
+局部遮挡仍用每字八格的竖直打包，页连续；太阳仍每字十格，先排索引再跨砖打包，不补齐每砖尾部。只在局部二次幂域交错位，不对整个非二次幂体积编码。[全域单测](../../factory/src/lighting/tests.rs)逐格检查槽位无重复、无空洞和页归属。
+
+1. **正确性。** 固定探针覆盖空气、实体、半砖上下、光源自身、负向跨字、跨页、玻璃内部起射和边框。例：穿过两整格红玻璃，RGB 应是单格透射率逐通道平方；在末格中点起射则开平方。手算允许各分量绝对误差 `1e-4`。同设备的三种布局逐射线输出必须有限且数值相等，不能用颜色均值掩盖错格。
+2. **访存。** `inspect` 用[独立插桩](../../factory/src/lighting/trace.wgsl)记录每次索引读取的格坐标和字地址，逐步比对路径与 Rust 打包地址，输出再对照无探针原布局。按绑定基址 64 字节对齐、保留真实表头偏移建模。单射线去重衡量沿途复用；分组按第几次读取去重，估计同时访存的集中程度。不模拟真实子组宽度、指令调度或缓存驻留。
+3. **耗时。** `bench` 不编入地址探针，使用通过对照的管线和绑定。只给计算 pass 两端写时间戳，换算为微秒；输入生成、上传、结果回读和计时查询解析均在区间外。CPU 单列从稀疏格清单构建缓冲的耗时。实机还需验证片元并行、同高度快速排除、脏页刷新和整体帧时间，不凭地址覆盖更换游戏布局。
 
 ## 碰撞工位的第二把尺
 
@@ -46,4 +63,4 @@ Record + 探针位置 → inspect / view / capture
 
 ## 验证与限制
 
-运行 `cargo test --locked -p mc-factory` 和[固定对照](../tools/factory.md#连续碰撞工位)。工位只组装一处已知的静止形状，不读取世界、不判断缺页，也不创建实体、处理旋转或决定接触后的滑动。真实体素和实体调度的验收另见[当前进度](../status/progress.md)。
+运行 `cargo test --locked -p mc-factory` 和[碰撞固定对照](../tools/factory.md#连续碰撞工位)。有计算适配器时用 `cargo test --locked -p mc-factory lighting -- --ignored` 检查光照结果和地址探针。碰撞工位只组装一处已知的静止形状，不读取世界、不判断缺页，也不创建实体、处理旋转或决定接触后的滑动。真实体素和实体调度的验收另见[当前进度](../status/progress.md)。

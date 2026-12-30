@@ -34,6 +34,8 @@
 
 ## 验证
 
+局部遮挡和太阳透射的逐格访问可在[独立光照工位](../tools/factory.md#体素光照工位)重放，比较原布局、分砖和局部 Morton。后两者只用于工厂，不是游戏设置，也不改变世界或存档。
+
 有可用 GPU 或软件 Vulkan 时，`cargo test --locked render::pipeline::tests -- --ignored` 直接调用生产着色器，检查反射方向和泛光降采样的像素权重，不依赖世界或本地材质包。
 
 ```bash

@@ -31,3 +31,4 @@
 - **远景 LOD 实验**　[网格、材质取色与 P4 原型记录](lod/lod-experiments.md)。
 - **群系扩充资料**　[2026-12-16 群系与局部水文地貌梳理](terrain/biome-goals.md)。
 - **早期提交台账**　[agent-changes.md](agent-changes.md)（新改动直接写在 git 提交信息中）。
+- **体素光照**　[2026-12-30 点光源与太阳透射的地址覆盖对照](lighting/layouts.md)，含单射线与并行访问趋势相反的例子。

@@ -4,18 +4,26 @@ use std::path::PathBuf;
 
 use mc_nature::DAY_CYCLE_SECONDS;
 
-use crate::collision;
 use crate::view::Panel;
 use crate::workstation::{AnyChannel, KNOBS, StationId, Workbench};
+use crate::{collision, lighting};
 
 pub const HELP: &str = "\
-mc-factory: 自然场观测与连续碰撞研究工位
+mc-factory: 自然场、连续碰撞与体素光照研究工位
 
 用法:
   mc-factory stations
   mc-factory <view|inspect|capture> [foundation|dynamic|terrain|collision] [选项]
   mc-factory check collision             逐一核对固定场景，首次偏差即停止
   mc-factory inspect collision --case wall --at 0.25
+  mc-factory check lighting              无窗口执行真实光照着色器，核对三种布局
+  mc-factory inspect lighting --case walls --ray 0
+  mc-factory bench lighting --case sun-up --samples 15
+
+光照工位（需要计算适配器，不需要桌面）:
+  --case <名称>           inspect / bench 指定场景，默认全部；用 stations 列出
+  --ray <编号>            inspect 指定场景中一条射线，输出逐格地址
+  --samples <次数>        bench 每轮计时次数，1..100（默认 15，三轮；需要时间戳）
 
 画布选项:
   --width <px> / --height <px>  画布分辨率（默认 1120x680）
@@ -54,7 +62,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "check" if args.len() == 2 && args[1] == "collision" => collision::check(),
-        "check" => Err("固定对照不接受参数覆盖，请运行 `mc-factory check collision`".into()),
+        "check" if args.len() == 2 && args[1] == "lighting" => lighting::check(),
+        "check" => Err("固定对照不接受参数覆盖，请运行 `mc-factory check collision` 或 `mc-factory check lighting`".into()),
+        "bench" if args.get(1).is_some_and(|s| s == "lighting") => lighting::bench(&args[2..]),
         "view" => cmd_view(&args[1..]),
         "inspect" => {
             let report = cmd_inspect(&args[1..])?;
@@ -261,6 +271,10 @@ fn cmd_stations() {
         "\n[station: collision]\n  cases: {}\n  check: mc-factory check collision",
         collision::case_names()
     );
+    println!(
+        "\n[station: lighting]\n  cases: {}\n  commands: check / inspect / bench lighting",
+        lighting::CASES.join(", ")
+    );
 }
 
 fn collision_args(args: &[String]) -> Option<&[String]> {
@@ -279,6 +293,9 @@ fn cmd_view(args: &[String]) -> Result<(), String> {
 }
 
 pub fn cmd_inspect(args: &[String]) -> Result<String, String> {
+    if args.first().is_some_and(|s| s == "lighting") {
+        return lighting::inspect(&args[1..]);
+    }
     if let Some(args) = collision_args(args) {
         let (panel, _) = collision::parse(args)?;
         return Ok(panel.report());

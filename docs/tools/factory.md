@@ -2,7 +2,32 @@
 
 **工具** · [文档导航](../README.md) · [组装工厂的开发原则](../dev/workflow.md#工厂组装的是模块和运行条件) · 相关：[项目架构](../architecture.md) · [自然基底](../design/nature.md) · [地形](../design/terrain.md)
 
-不启动游戏，不打开世界存档。`stations` 列出工位，`inspect` 输出文本，`capture` 导出 PNG，`view` 打开交互窗口。只有 `view` 需要桌面和图形适配器。模块边界及代码入口见[工厂设计](../design/factory.md)。
+不启动游戏，不打开世界存档。`stations` 列出工位，`inspect` 输出文本。自然场与碰撞还支持 `capture` 导出 PNG 和 `view` 打开交互窗口。只有 `view` 需要桌面；光照工位需要无窗口计算适配器。模块边界及代码入口见[工厂设计](../design/factory.md)。
+
+## 体素光照工位
+
+```bash
+cargo run --locked -p mc-factory -- check lighting
+cargo run --locked -p mc-factory -- inspect lighting
+cargo run --locked -p mc-factory -- inspect lighting --case walls --ray 24
+cargo run --locked --release -p mc-factory -- bench lighting --case walls --samples 15
+```
+
+三条命令都比较 `Linear`（游戏原布局）、`Brick`（分砖）与 `Morton`（局部位交错）。先看输出首行的设备、后端和驱动。软件 Vulkan 可验证逻辑，不可用来选择显卡上的最快方案。无计算适配器时可执行 `cargo test --locked -p mc-factory lighting` 检查 CPU 寻址、打包槽位和报告统计，不能替代着色器对照。
+
+- `check lighting` 固定全套场景，不接受参数。先核对手算探针，再逐射线比较四个输出分量；首次不符返回非零退出码。
+- `inspect lighting` 对照读取顺序和地址。`reads` 是体素取数次数；`distinct64/ray` 是每条射线涉及的不同 64 字节区段数的均值；`grouped32/ray` 是每组 32 条射线在每次读取时涉及的不同 32 字节区段数之和除以射线总数。二者都不是缓存未命中次数。[如何解释两者相反的情况](../history/lighting/layouts.md)。
+- `--ray 0..4095` 必须搭配 `--case`。逐步输出缓存内格坐标、相对绑定起点的字节偏移和字内位移，末尾列起点、灯心或太阳方向、线性 RGB 与第四分量（太阳为边框权重，局部光固定为 1）。改变编号只改变报告。
+- `bench lighting` 使用无探针版本，需要 `TIMESTAMP_QUERY`，不支持时明确报错。`--samples 1..100` 为每轮计时次数（默认 15）；每轮先预热一次，三轮轮换布局顺序，报告各轮 P50/P95/P99 的中位数（微秒）。采样少时尾分位可能同为最大值。另列 CPU 构造工位缓冲的中位耗时，**不是**游戏增量更新、上传或整帧时间。
+
+`inspect`、`bench` 不给 `--case` 时遍历全部场景：
+
+| 场景 | 保持与改变的条件 |
+| --- | --- |
+| `local-x`、`local-y`、`local-z` | 整组平行射线沿指定轴穿过一层玻璃，比较同长度不同方向 |
+| `torches`、`walls` | 同一片接收面向 8×8 个灯心发射，每个采样点指定一盏灯；后者加入石头、上下半砖和玻璃 |
+| `shuffled` | 只打乱 `walls` 的射线顺序，检验相邻线程共享地址的影响 |
+| `sun-up`、`sun-slant` | 同一组分层玻璃；改变平行太阳光方向，保留玻璃包围盒裁切 |
 
 ## 连续碰撞工位
 
