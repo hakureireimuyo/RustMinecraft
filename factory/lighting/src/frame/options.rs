@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use super::super::core::layout::{LOCAL_LAYOUT, Layout, SUN_LAYOUT};
+use super::super::core::layout::{LOCAL_LAYOUT, Layout, LocalLayout, SUN_LAYOUT};
 use super::fixtures::SCENES;
 
 // The first seven indices select a surface output in frame.wgsl. Heatmaps use metrics.wgsl.
@@ -81,7 +81,9 @@ pub(super) struct Options {
     pub size: [u32; 2],
     pub time: f32,
     pub channel: usize,
-    pub local_layout: Layout,
+    pub local_layout: LocalLayout,
+    pub word_cache: bool,
+    pub compare_words: bool,
     pub sun_layout: Layout,
     pub local: LocalMode,
     pub analysis: Analysis,
@@ -105,6 +107,8 @@ impl Options {
             },
             channel: 0,
             local_layout: LOCAL_LAYOUT,
+            word_cache: false,
+            compare_words: false,
             sun_layout: SUN_LAYOUT,
             local: LocalMode::Full,
             analysis: Analysis::Standard,
@@ -120,6 +124,7 @@ impl Options {
     pub fn parse(cmd: Command, args: &[String]) -> Result<Self, String> {
         let mut opts = Self::preset("atrium");
         let mut time = None;
+        let mut explicit_words = false;
         for pair in args.chunks(2) {
             let [flag, value] = pair else {
                 return Err(format!("{} 缺少参数", pair[0]));
@@ -151,7 +156,27 @@ impl Options {
                         format!("未知光照通道 {value}，可选：{}", CHANNELS.join(", "))
                     })?;
                 }
-                "--local-layout" => opts.local_layout = layout(value)?,
+                "--local-layout" => {
+                    explicit_words = true;
+                    opts.local_layout = match value.as_str() {
+                        "cube" => LocalLayout::Cube,
+                        _ => LocalLayout::Column(layout(value).map_err(|e| format!("{e}, cube"))?),
+                    };
+                }
+                "--word-cache" => {
+                    explicit_words = true;
+                    opts.word_cache = match value.as_str() {
+                        "on" => true,
+                        "off" => false,
+                        _ => return Err("--word-cache 需要 on 或 off".into()),
+                    };
+                }
+                "--compare" if matches!(cmd, Command::Inspect | Command::Bench) => {
+                    if value != "words" || opts.compare_words {
+                        return Err("仅支持一次 --compare words".into());
+                    }
+                    opts.compare_words = true;
+                }
                 "--sun-layout" => opts.sun_layout = layout(value)?,
                 "--precheck" | "--path-tiles" => {
                     if cmd != Command::Inspect || opts.analysis != Analysis::Standard {
@@ -212,20 +237,50 @@ impl Options {
         if opts.analysis != Analysis::Standard && opts.local != LocalMode::Full {
             return Err("遮挡诊断需要完整局部光作为参照，请移除 --without local、local-filter 或 local-occlusion".into());
         }
+        if opts.compare_words
+            && (explicit_words
+                || opts.analysis != Analysis::Standard
+                || opts.local != LocalMode::Full)
+        {
+            return Err("--compare words 固定四组完整局部光，不与 --local-layout、--word-cache、--precheck、--path-tiles 或局部光消融混用".into());
+        }
         opts.time = time.unwrap_or_else(|| Self::preset(opts.scene).time);
         Ok(opts)
     }
 
+    pub fn with_words(&self, local_layout: LocalLayout, word_cache: bool) -> Self {
+        Self {
+            local_layout,
+            word_cache,
+            compare_words: false,
+            ..self.clone()
+        }
+    }
+
+    pub fn word_args(&self) -> String {
+        let layout = match self.local_layout {
+            LocalLayout::Column(layout) => layout.name(),
+            LocalLayout::Cube => "cube",
+        };
+        let cache = if self.word_cache { "on" } else { "off" };
+        format!("--local-layout {layout} --word-cache {cache}")
+    }
+
     pub fn replay(&self) -> String {
         let mut args = format!(
-            "--scene {} --time {} --width {} --height {} --local-layout {} --sun-layout {}",
+            "--scene {} --time {} --width {} --height {} --sun-layout {}",
             self.scene,
             self.time,
             self.size[0],
             self.size[1],
-            self.local_layout.name(),
             self.sun_layout.name()
         );
+        if self.compare_words {
+            args.push_str(" --compare words");
+        } else {
+            args.push(' ');
+            args.push_str(&self.word_args());
+        }
         if let Some(name) = self.local.without() {
             args.push_str(&format!(" --without {name}"));
         }

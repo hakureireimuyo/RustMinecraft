@@ -13,6 +13,7 @@ mod renderer;
 mod timing;
 mod view;
 mod volumes;
+mod words;
 
 use std::time::Instant;
 
@@ -64,7 +65,7 @@ impl Inputs {
         let v = &self.volumes;
         let [fixture, mesh, volumes] = self.cpu_ms;
         let mut report = format!(
-            "lighting | {}\n{}\nblocks={} triangles={} lamps={} glass={} max_lights/section={} dropped_refs={}\nCPU build once (ms) | fixture={fixture:.2} mesh={mesh:.2} volumes+bins={volumes:.2}\n",
+            "lighting | {}\n{}\nblocks={} triangles={} lamps={} glass={} max_lights/section={} dropped_refs={}\nCPU build once (ms) | fixture={fixture:.2} mesh={mesh:.2} volumes+bins={volumes:.2} (local_pack={:.4})\n",
             gpu.description,
             opts.replay(),
             self.fixture.blocks.len(),
@@ -72,7 +73,8 @@ impl Inputs {
             v.lamps,
             v.glass,
             v.max_span,
-            v.dropped
+            v.dropped,
+            v.local_pack_time.as_secs_f64() * 1e3
         );
         if let Some(summary) = &v.summary {
             report.push_str(&summary.report());
@@ -89,7 +91,7 @@ fn counters(gpu: &Gpu, inputs: &Inputs, opts: &Options) -> Result<metrics::Count
 
 fn diagnose(gpu: &Gpu, inputs: &Inputs, opts: &Options) -> Result<Stats, String> {
     counters(gpu, inputs, opts)?
-        .totals()
+        .totals(opts.word_cache)
         .map_err(|e| format!("lighting inspect {}: {e}", opts.replay()))
 }
 
@@ -99,22 +101,28 @@ pub(super) fn inspect(args: &[String]) -> Result<String, String> {
     let inputs = Inputs::build(&opts);
     let baseline = counters(&gpu, &inputs, &opts)?;
     let s = baseline
-        .totals()
+        .totals(opts.word_cache)
         .map_err(|e| format!("lighting inspect {}: {e}", opts.replay()))?;
     let mut report = inputs.report(&gpu, &opts) + &s.report();
+    if opts.compare_words {
+        report.push_str(&words::compare(&gpu, &opts, &inputs, &baseline, &s)?);
+    }
     report.push_str(&path::report(&gpu, &inputs, &opts, &baseline)?);
     Ok(report)
 }
 
 fn picture(gpu: &Gpu, opts: &Options) -> Result<Vec<u8>, String> {
-    let inputs = Inputs::build(opts);
+    picture_from(gpu, &Inputs::build(opts), opts)
+}
+
+fn picture_from(gpu: &Gpu, inputs: &Inputs, opts: &Options) -> Result<Vec<u8>, String> {
     let heatmap = Heatmap::for_channel(CHANNELS[opts.channel]);
     let output = if heatmap.is_some() {
         Output::Work
     } else {
         Output::Color
     };
-    let renderer = Renderer::new(gpu, &inputs, opts, output)?;
+    let renderer = Renderer::new(gpu, inputs, opts, output)?;
     renderer.submit(gpu);
     match heatmap {
         Some(map) => Ok(map.pixels(&renderer.counters(gpu)?)),
@@ -196,7 +204,7 @@ fn check_local_modes(
 }
 
 pub(super) fn check() -> Result<(), String> {
-    use super::layout::Layout;
+    use super::layout::{Layout, LocalLayout};
     let gpu = Gpu::new(false)?;
     for scene in SCENES {
         let mut opts = Options::preset(scene);
@@ -204,7 +212,7 @@ pub(super) fn check() -> Result<(), String> {
         opts.size = [161, 90];
         let inputs = Inputs::build(&opts);
         let baseline = counters(&gpu, &inputs, &opts)?;
-        let s = baseline.totals()?;
+        let s = baseline.totals(opts.word_cache)?;
         let ok = match scene {
             "courtyard" => inputs.volumes.lamps == 64 && s.traced == 0 && s.eligible > 0,
             "walls" => {
@@ -227,32 +235,20 @@ pub(super) fn check() -> Result<(), String> {
         );
         audit::check(&gpu, &opts, &s)?;
         path::check(&gpu, &opts, &baseline)?;
+        print!("{}", words::compare(&gpu, &opts, &inputs, &baseline, &s)?);
         if matches!(scene, "walls" | "atrium") {
             check_local_modes(&gpu, &inputs, &opts, &s)?;
         }
         if scene == "atrium" {
-            opts.local_layout = Layout::Linear;
-            opts.sun_layout = Layout::Linear;
             let reference = picture(&gpu, &opts)?;
             for (local, sun) in [
                 (Layout::Brick, Layout::Morton),
                 (Layout::Morton, Layout::Brick),
             ] {
-                opts.local_layout = local;
+                opts.local_layout = LocalLayout::Column(local);
                 opts.sun_layout = sun;
                 let actual = picture(&gpu, &opts)?;
-                if let Some(byte) = actual.iter().zip(&reference).position(|(a, b)| a != b) {
-                    let pixel = byte as u32 / 4;
-                    return Err(format!(
-                        "lighting capture {}: pixel=({}, {}) byte={} expected={} actual={}",
-                        opts.replay(),
-                        pixel % opts.size[0],
-                        pixel / opts.size[0],
-                        byte % 4,
-                        reference[byte],
-                        actual[byte]
-                    ));
-                }
+                words::compare_pixels(&opts, &reference, &actual)?;
             }
             println!("frame atrium | 3 local/sun layout pairs identical (RGBA8)");
         }

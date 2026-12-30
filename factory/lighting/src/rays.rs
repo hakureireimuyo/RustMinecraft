@@ -2,7 +2,7 @@
 
 use crate::{
     gpu::{Gpu, Job},
-    layout::{Field, Layout},
+    layout::{Field, Layout, Packing, WORD_VARIANTS},
     scene::{CASES, RAYS, Scene},
     trace,
 };
@@ -124,14 +124,26 @@ pub(crate) fn run(mode: Mode, args: &[String]) -> Result<String, String> {
         let (probes, expected) = Scene::probes(field);
         let mut kernels = Vec::new();
         for layout in Layout::ALL {
-            let pipeline = gpu.pipeline(field, layout, tracing)?;
+            let pipeline = gpu.pipeline(field.packing(layout), false, tracing)?;
             let job = gpu.job(&pipeline, &probes, &probes.pack(layout), tracing);
             compare(&probes, &gpu.run(&job)?, &expected, 1e-4)
                 .map_err(|e| format!("{field:?} 手算对照 {layout:?}: {e}"))?;
             kernels.push((layout, pipeline));
         }
+        // The first regular kernel is A. Keep the three-layout address benchmark separate.
+        let mut word_kernels = Vec::new();
+        if mode == Mode::Check && field == Field::Local {
+            for &(label, layout, cache) in &WORD_VARIANTS[1..] {
+                let packing = Packing::Local(layout);
+                let pipeline = gpu.pipeline(packing, cache, false)?;
+                let job = gpu.job(&pipeline, &probes, &packing.pack(&probes.cells), false);
+                compare(&probes, &gpu.run(&job)?, &expected, 1e-4)
+                    .map_err(|e| format!("局部光 {label} 手算对照: {e}"))?;
+                word_kernels.push((label, packing, pipeline));
+            }
+        }
         let clean = tracing
-            .then(|| gpu.pipeline(field, Layout::Linear, false))
+            .then(|| gpu.pipeline(field.packing(Layout::Linear), false, false))
             .transpose()?;
         writeln!(
             out,
@@ -170,6 +182,14 @@ pub(crate) fn run(mode: Mode, args: &[String]) -> Result<String, String> {
                 jobs.push(job);
             }
             let result = baseline.unwrap();
+            for (label, packing, pipeline) in &word_kernels {
+                let job = gpu.job(pipeline, &scene, &packing.pack(&scene.cells), false);
+                compare(&scene, &gpu.run(&job)?, &result, 0.)
+                    .map_err(|e| format!("lighting check | {name} words {label}: {e}"))?;
+            }
+            if !word_kernels.is_empty() {
+                writeln!(out, "  words A/B/C/D identical | per-ray transmission").unwrap();
+            }
             let blocked = result.iter().filter(|v| v[..3] == [0.; 3]).count();
             let clear = result.iter().filter(|v| v[..3] == [1.; 3]).count();
             writeln!(

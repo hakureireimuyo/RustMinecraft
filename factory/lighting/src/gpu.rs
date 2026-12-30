@@ -6,7 +6,7 @@ use pollster::block_on;
 use wgpu::{BufferUsages as Usage, util::DeviceExt};
 
 use super::{
-    layout::{Field, Layout},
+    layout::{Field, Packing},
     scene::Scene,
     shader,
 };
@@ -65,11 +65,11 @@ impl Gpu {
 
     pub fn pipeline(
         &self,
-        field: Field,
-        layout: Layout,
+        packing: Packing,
+        cache: bool,
         trace: bool,
     ) -> Result<wgpu::ComputePipeline, String> {
-        let source = shader::source(field, layout, trace);
+        let source = shader::source(packing, cache, trace);
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let module = self
             .device
@@ -88,7 +88,7 @@ impl Gpu {
                 cache: None,
             });
         if let Some(error) = block_on(scope.pop()) {
-            return Err(format!("{field:?}/{layout:?} 着色器校验失败: {error}"));
+            return Err(format!("{packing:?} cache={cache} 着色器校验失败: {error}"));
         }
         Ok(pipeline)
     }

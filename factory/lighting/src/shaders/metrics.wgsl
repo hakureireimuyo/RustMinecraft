@@ -4,6 +4,10 @@ struct Work {
     eligible: u32,
     traced: u32,
     local_reads: u32,
+    word_reads: u32,
+    last_tile: vec3<i32>,
+    loaded: bool,
+    bad_load: bool,
     ray_reads: u32,
     blocked: u32,
     filtered: u32,
@@ -15,7 +19,18 @@ var<private> work: Work;
 
 fn on_span(count: u32) { work.candidates = count; }
 fn on_eligible() { work.eligible += 1u; }
+fn on_local_word() {
+    work.word_reads += 1u;
+    work.loaded = true;
+}
 fn on_local_read(cell: vec3<i32>, mask: u32) {
+    if LOCAL_WORD_CACHE {
+        let tile = cell / WORD_EXTENT;
+        let expected = work.ray_reads == 0u || any(tile != work.last_tile);
+        work.bad_load = work.bad_load || (expected != work.loaded);
+        work.last_tile = tile;
+        work.loaded = false;
+    }
     observe_local_cell(cell, mask);
     work.local_reads += 1u;
     work.ray_reads += 1u;
@@ -50,9 +65,11 @@ fn collect_metrics(s: Surface) -> Counters {
     if any(l.filter_rgb < vec3<f32>(1.0)) { flags |= 4u; }
     if l.visibility < 1.0 { flags |= 8u; }
     if any(l.direct > vec3<f32>(0.0)) { flags |= 16u; }
+    flags |= work.sun_traced << 5u;
+    if work.bad_load { flags |= 64u; }
     let outcomes = work.blocked | (work.filtered << 8u);
     return Counters(vec4<u32>(work.candidates, work.eligible, work.traced, work.local_reads),
-                    vec4<u32>(outcomes, work.sun_traced, work.sun_reads, flags), work.lengths);
+                    vec4<u32>(outcomes, work.word_reads, work.sun_reads, flags), work.lengths);
 }
 
 @fragment

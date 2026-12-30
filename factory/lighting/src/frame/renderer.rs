@@ -106,7 +106,7 @@ impl Renderer {
             (Output::Path(_), None) => (shader::Probe::Path, Stage::Path, render::PATH_TARGETS),
             (_, Some(_)) => return Err("预判摘要只能用于独立核对帧".into()),
         };
-        let mut wgsl = shader::common(opts.local_layout, opts.sun_layout, probe);
+        let mut wgsl = shader::common(opts.local_layout, opts.sun_layout, opts.word_cache, probe);
         wgsl.push_str(core::LIGHT);
         wgsl.push_str(include_str!("../shaders/frame.wgsl"));
         let module = render::shader(gpu, &wgsl)?;

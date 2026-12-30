@@ -57,7 +57,7 @@ pub(super) fn report(
         blocks.clear();
         for (step, &[key, word]) in path.iter().enumerate() {
             let p = cell(key);
-            let (expected, shift) = field.address(layout, p);
+            let (expected, shift) = field.packing(layout).address(p);
             if word as usize != expected || expected >= field.words() {
                 return Err(format!(
                     "{layout:?} ray={i} step={step} {p:?} GPU word={word}, CPU word={expected}"

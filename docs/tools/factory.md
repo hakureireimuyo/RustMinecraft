@@ -26,12 +26,12 @@ cargo run --release --locked -p lighting -- bench --scene atrium --width 1920 --
 | `courtyard` / `walls` | 午夜同机位、同一片 64 支火把，后者加石墙和红玻璃；同高度快速排除省掉了多少遍历？ |
 | `cave` | 固定种子与页坐标的真实地形切片，在暴露岩面布置萤石；验证不规则地形、多高度遮挡及负坐标 |
 
-- `--width`、`--height`：默认 640×360，单边 16..4096 像素。`--time`：当天秒数 0..86400，默认按场景设置。`--local-layout` 和 `--sun-layout` 分别选 `linear`、`brick`、`morton`，默认均为 `linear`。改变参数只影响本次实验。
+- `--width`、`--height`：默认 640×360，单边 16..4096 像素。`--time`：当天秒数 0..86400，默认按场景设置。`--local-layout` 和 `--sun-layout` 分别选 `linear`、`brick`、`morton`，默认均为 `linear`。仅局部光还可选 `cube`，或用 `--word-cache on` [复用同一条射线内的掩码字](#局部掩码字四组对照)。改变参数只影响本次实验。
 - `--without` 可重复。可在下表的局部光模式之外关闭 `shadow`（太阳深度）、`sun-filter`（日光玻璃过滤）或 `post`（保留 HDR 到显示图的直通输出，`inspect` 不执行后处理）。
 - `capture` / `view` 的 `--channel` 可选 `final`、`ambient`、`direct`（含夜间月光）、`local`、`shadow`（太阳可见度）、`transmission`（太阳透射率）、`emission`。分量图不做最终调色。默认写 `captures/factory/lighting-场景-通道.png`；用 `--output` 区分不同参数的截图。
 - `view`：`Tab` / `Shift+Tab` 换场景并采用其默认时刻，`[` / `]` 换通道，左右键进退一小时（按住 `Shift` 为一分钟），`V` 按下表轮换局部光模式，`L` 关闭局部光或恢复完整模式，`S` / `G` / `O` 切换太阳阴影、太阳透射和后处理，`P` 打印当前截图命令，`Esc` 退出。只在参数改变时重新渲染，窗口缩放只影响显示。
-- `bench`：要求 `TIMESTAMP_QUERY`。`--refresh cached`（默认）预热后复用静态阴影，`every` 每帧重绘，夜间或关闭时标 `off`。使用无探针的正常绘制，分别报告阴影、场景、后处理和首尾总跨度（毫秒，含阶段间间隔）；不含上传、回读和 CPU 构建。`--samples 1..100` 为每轮采样数，默认 15，取三轮各分位数的中位数。短跑只验证计时链路，软件 Vulkan 不用于判断显卡收益。
-- `lighting check` 不接受覆盖参数。核对手算与逐射线结果、四场景的预判及沿路径统计与原始 DDA、中庭和带墙灯阵的四组局部光计数、中庭三组局部光／日光布局组合的最终像素。无适配器时 `cargo test --locked -p lighting` 只验证 CPU 部分。
+- `bench`：要求 `TIMESTAMP_QUERY`。`--refresh cached`（默认）预热后复用静态阴影，`every` 每帧重绘，夜间或关闭时标 `off`。使用无探针的正常绘制，分别报告阴影、场景、后处理和首尾总跨度（毫秒，含阶段间间隔）；不含上传、回读和 CPU 构建。`--samples 1..100` 为每轮采样数，默认 15，取各轮对应分位数的中位数。单组跑三轮，`--compare words` 跑四轮。短跑只验证计时链路，软件 Vulkan 不用于判断显卡收益。
+- `lighting check` 不接受覆盖参数。核对手算与逐射线结果、四场景的掩码字对照、预判及沿路径统计与原始 DDA、中庭和带墙灯阵的四组局部光计数、中庭三组局部光／日光布局组合的最终像素。无适配器时 `cargo test --locked -p lighting` 只验证 CPU 部分。
 
 ### 光影表现对照
 
@@ -86,6 +86,37 @@ foreach ($channel in 'candidates', 'dda', 'voxel-reads') {
 - `sun_filtered` 是受日光过滤的像素数，不是局部射线数。日光的 `dda` 只计进入玻璃包围盒的射线。不同光照贡献的像素数可能重叠。
 - `capture` / `view` 的 `--channel candidates`、`dda`、`voxel-reads` 使用固定色阶：黑色表示没有不透明面，深蓝为零，橙色分别表示每像素达到或超过 64、64、512 次。超出色阶只影响显示，不截断 `inspect` 统计。
 
+### 局部掩码字四组对照
+
+这组实验保留全部局部光计算，只改变[掩码字打包与复用](../design/factory.md#局部掩码字的打包与复用)。在同一设备先核对，再计时。`--compare words` 只用于三维 `inspect` 和 `bench`，不能再指定 `--local-layout`、`--word-cache`、`--precheck`、`--path-tiles` 或关闭局部光环节。
+
+| 组别 | 单独重放参数 | 每个 32 位字覆盖 | 何时读字 |
+| --- | --- | --- | --- |
+| A（默认） | `--local-layout linear --word-cache off` | 1×8×1 | 每次读格 |
+| B | `--local-layout linear --word-cache on` | 1×8×1 | 每条射线首次读格或换字 |
+| C | `--local-layout cube --word-cache off` | 2×2×2 | 每次读格 |
+| D | `--local-layout cube --word-cache on` | 2×2×2 | 每条射线首次读格或换字 |
+
+```powershell
+cargo build --release --locked -p lighting
+if ($LASTEXITCODE) { throw 'build failed' }
+$exe = '.\target\release\lighting.exe'
+& $exe check
+if ($LASTEXITCODE) { throw 'check failed' }
+foreach ($name in 'atrium', 'walls', 'cave') {
+    $scene = @('--scene', $name, '--width', '1920', '--height', '1080', '--compare', 'words')
+    & $exe inspect @scene
+    if ($LASTEXITCODE) { throw "$name inspection failed" }
+    & $exe bench @scene --samples 30
+    if ($LASTEXITCODE) { throw "$name benchmark failed" }
+}
+```
+
+- `inspect` 先列 A 组基线，再报告四组逻辑读字。`word_reads` 是着色器执行掩码加载的次数，`reused = voxel_reads − word_reads`，括号内为复用次数占读格次数的比例；没有读格时为 `n/a`。两者都不是硬件缓存计数。D 组可与同设备、同参数的[边长 2 路径探针](#沿路径统计空区)的 `tile_queries` 核对。
+- `words A/B/C/D identical` 表示除读字外的逐像素计数和最终 RGBA8 均一致。出现偏差会报错并给出复现参数；可用 `lighting capture --scene atrium --local-layout cube --word-cache on --output captures/factory/atrium-D.png` 单独导出。`view` 也接受单组参数。
+- `bench` 分别预热四组，以 ABCD、BCDA、CDAB、DABC 轮换顺序计时，每组每轮采集 `--samples` 帧。比较 A/B 和 C/D 判断复用成本，比较 A/C 和 B/D 判断布局差异。先看 `scene`，再核对 `total` 和尾部耗时。四组同时保留各自的渲染资源，显存紧张时可改用单组命令。
+- `CPU build once` 对应首组，`local_pack` 是 `volumes+bins` 中分配并填充局部掩码缓冲的部分，各组各取一次，不是每帧更新成本。`--word-cache` 不改变 CPU 数据，与 `--refresh cached` 复用太阳阴影无关。[对照依据与软件验证](../history/lighting/word-packing.md)。
+
 ### 三维遮挡预判
 
 `lighting inspect --precheck audit` 只验证[三维占用摘要](../design/factory.md#三维遮挡预判)，**不会跳过射线**。需要完整局部光，不与 `--without local`、`local-filter`、`local-occlusion` 或独立射线 `--case` 混用。普通 `inspect`、`capture`、`view` 和 `bench` 不构建预判摘要。
@@ -119,7 +150,7 @@ foreach ($name in 'atrium', 'walls', 'cave', 'courtyard') {
 
 - `all` 行统计原始 DDA，包括 `zero_reads`；`1-8`、`9-16`、`17+` 按原始实际读格次数分组，不是几何距离。没有进入 DDA 的 `bypassed` 不在其中。分母为零时显示 `n/a`。
 - `tile_queries` 是沿射线进入区域的次数，`empty_tiles` 是其中完全为空的次数。不同射线进入同一区域分别计数。`potential_voxel_reads_saved` 只统计这些空区内的原始读格，不是整条射线的读取总数。
-- `queries/dda` 是每条射线平均查询次数，`saved/query` 是每次查询可能省掉的读格。`modeled_word_reads = voxel_reads − potential_voxel_reads_saved + tile_queries`，括号给出相对原读格数的变化。按一次查询和一次读格各取一个 32 位字估算，**不代表硬件访存或提速**。各尺寸单列位图净荷和构建时间。
+- `queries/dda` 是每条射线平均查询次数，`saved/query` 是每次查询可能省掉的读格。`modeled_word_reads = voxel_reads − potential_voxel_reads_saved + tile_queries`，括号给出相对原读格数的变化。按一次查询和一次读格各取一个 32 位字估算，即使开启字复用也以逐格读取为参照，**不代表硬件访存或提速**。各尺寸单列位图净荷和构建时间。
 - 同一像素的可见性、长度桶、读格总量与基线不符，或空区域内出现非空格时，命令报错并给出像素序号。结果示例见[沿线空区与查询成本](../history/lighting/path-tiles.md)。
 
 ### 射线诊断

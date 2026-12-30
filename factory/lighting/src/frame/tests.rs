@@ -1,5 +1,5 @@
 use super::*;
-use crate::layout::{Field, Layout};
+use crate::layout::{Field, Layout, LocalLayout};
 use mc_content::block;
 
 fn args(text: &str) -> Vec<String> {
@@ -12,7 +12,7 @@ fn overrides_replay_in_any_order_and_modes_do_not_silently_ignore_flags() {
         "--time 200 --scene walls --local-layout brick --sun-layout morton --without shadow --without post",
     )).unwrap();
     assert_eq!(opts.time, 200.);
-    assert_eq!(opts.local_layout, Layout::Brick);
+    assert_eq!(opts.local_layout, LocalLayout::Column(Layout::Brick));
     assert_eq!(opts.sun_layout, Layout::Morton);
     assert!(!opts.shadows && !opts.post);
     assert_eq!(
@@ -22,6 +22,17 @@ fn overrides_replay_in_any_order_and_modes_do_not_silently_ignore_flags() {
         opts.replay()
     );
     for (cmd, text) in [
+        (Command::Inspect, "--sun-layout cube"),
+        (Command::Inspect, "--word-cache auto"),
+        (Command::Inspect, "--compare cube"),
+        (Command::Inspect, "--compare words --compare words"),
+        (Command::Inspect, "--compare words --precheck audit"),
+        (Command::Inspect, "--path-tiles 2 --compare words"),
+        (Command::Bench, "--word-cache off --compare words"),
+        (Command::Bench, "--compare words --local-layout linear"),
+        (Command::Bench, "--compare words --without local"),
+        (Command::View, "--compare words"),
+        (Command::Capture, "--compare words"),
         (Command::Bench, "--channel shadow"),
         (Command::Bench, "--channel dda"),
         (Command::Bench, "--precheck audit"),
@@ -62,6 +73,57 @@ fn overrides_replay_in_any_order_and_modes_do_not_silently_ignore_flags() {
 }
 
 #[test]
+fn word_variants_replay_and_only_repack_local_masks() {
+    use crate::layout::WORD_VARIANTS;
+    let opts = Options::preset("atrium");
+    let fixture = Fixture::new(opts.scene);
+    let baseline = Volumes::build(&fixture, &opts);
+    let start = Field::Local.data_start();
+    let end = start + Field::Local.words();
+    for (label, layout, cache) in WORD_VARIANTS {
+        let variant = opts.with_words(layout, cache);
+        for cmd in [
+            Command::Capture,
+            Command::Inspect,
+            Command::View,
+            Command::Bench,
+        ] {
+            let replay = Options::parse(cmd, &args(&variant.replay())).unwrap();
+            assert_eq!((replay.local_layout, replay.word_cache), (layout, cache));
+            assert!(!replay.compare_words);
+        }
+        let v = Volumes::build(&fixture, &variant);
+        assert_eq!(baseline.sun, v.sun);
+        assert_eq!(baseline.local[..start], v.local[..start]);
+        assert_eq!(baseline.local[end..], v.local[end..]);
+        assert_eq!(baseline.local == v.local, matches!(label, "A" | "B"));
+        assert!(v.path_tiles.is_empty() && v.summary.is_none());
+        if label == "C" {
+            for x in 0..112 {
+                for y in 0..112 {
+                    for z in 0..112 {
+                        let mask = |v: &Volumes, layout: LocalLayout| {
+                            let (word, shift) = layout.address([x, y, z]);
+                            (v.local[start + word] >> shift) & 15
+                        };
+                        assert_eq!(mask(&baseline, opts.local_layout), mask(&v, layout));
+                    }
+                }
+            }
+        }
+    }
+    for cmd in [Command::Inspect, Command::Bench] {
+        let opts = Options::parse(cmd, &args("--compare words --sun-layout brick")).unwrap();
+        assert!(
+            Options::parse(cmd, &args(&opts.replay()))
+                .unwrap()
+                .compare_words
+        );
+        assert_eq!(opts.sun_layout, Layout::Brick);
+    }
+}
+
+#[test]
 fn audit_is_opt_in_and_independent_of_dda_layout() {
     let opts = Options::preset("walls");
     let v = Inputs::build(&opts).volumes;
@@ -69,7 +131,7 @@ fn audit_is_opt_in_and_independent_of_dda_layout() {
     let opts = Options::parse(Command::Inspect, &args("--scene walls --precheck audit")).unwrap();
     let mut other = Options::parse(Command::Inspect, &args(&opts.replay())).unwrap();
     assert_eq!(other.analysis, Analysis::Audit);
-    other.local_layout = Layout::Morton;
+    other.local_layout = LocalLayout::Column(Layout::Morton);
     let a = Inputs::build(&opts).volumes;
     let b = Inputs::build(&other).volumes;
     assert!(a.local != b.local);
@@ -145,7 +207,7 @@ fn fixtures_supply_real_lamps_glass_and_non_cube_blockers() {
     assert_eq!(atrium.fixture.blocks[&p], block::STONE_SLAB);
     let data = &atrium.volumes.local;
     let cell = std::array::from_fn(|i| (p[i] - data[i] as i32) as usize);
-    let (word, shift) = Field::Local.address(opts.local_layout, cell);
+    let (word, shift) = opts.local_layout.address(cell);
     assert_eq!((data[Field::Local.data_start() + word] >> shift) & 15, 1);
     assert!(atrium.mesh.opaque < atrium.mesh.vertices.len() as u32);
     assert!(atrium.volumes.lamps > 0 && atrium.volumes.glass > 0);
@@ -162,10 +224,17 @@ fn fixtures_supply_real_lamps_glass_and_non_cube_blockers() {
 fn only_diagnostics_export_counters() {
     use crate::shader::{self, Probe};
     for probe in [Probe::None, Probe::Work, Probe::Audit, Probe::Path] {
-        let wgsl = shader::common(Layout::Brick, Layout::Linear, probe);
+        let wgsl = shader::common(
+            LocalLayout::Column(Layout::Brick),
+            Layout::Linear,
+            false,
+            probe,
+        );
         let count = probe != Probe::None;
         assert_eq!(wgsl.contains("fn fs_work("), count);
         assert_eq!(wgsl.contains("var<private> work:"), count);
+        assert_eq!(wgsl.contains("work.word_reads"), count);
+        assert_eq!(wgsl.contains("WORD_EXTENT"), count);
         assert_eq!(wgsl.contains("fn predict_local("), probe == Probe::Audit);
         assert_eq!(wgsl.contains("local_occupancy"), probe == Probe::Audit);
         assert_eq!(wgsl.contains("tile_bits"), probe == Probe::Path);

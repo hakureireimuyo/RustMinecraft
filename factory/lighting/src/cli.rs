@@ -16,6 +16,9 @@ lighting: 三维光照渲染与独立射线诊断
   lighting inspect --scene walls --without local-filter
   lighting inspect --scene atrium --precheck audit
   lighting inspect --scene atrium --path-tiles all
+  lighting inspect --scene atrium --compare words
+  lighting bench --scene walls --compare words --samples 30
+  lighting capture --scene cave --local-layout cube --word-cache on
   lighting bench --scene atrium --refresh every --samples 15
   lighting bench --scene atrium --without local-occlusion
   lighting inspect --case walls --ray 0
@@ -27,7 +30,11 @@ lighting: 三维光照渲染与独立射线诊断
   --time <秒>             当天时刻 0..86400，默认按场景设置
   --channel <名称>        view / capture 的分量或热力图（热力图仅统计最近不透明面）
   --output <路径>         capture 的输出 PNG 路径
-  --local-layout / --sun-layout  各自指定 linear、brick、morton
+  --local-layout <布局>   linear、brick、morton（竖列八格）或 cube（2×2×2），默认 linear
+  --sun-layout <布局>     linear、brick、morton，默认 linear
+  --word-cache off|on     局部光在一条射线内复用上一个掩码字，默认 off，不跳格
+  --compare words         inspect 核对四组计数和像素，bench 轮换计时；不与局部光选项混用
+                          A/B=linear、C/D=cube；A/C 逐格读字，B/D 复用
   --precheck audit        仅 inspect 三维完整局部光：逐射线核对三维占用预判，不跳过原 DDA
   --path-tiles 2|4|8|all  仅 inspect 三维完整局部光：沿真实 DDA 统计空区潜力，与 --precheck 互斥
   --without <环节>        局部光三选一: local-filter（去玻璃过滤）、local-occlusion（去全部遮挡）、local（去局部受光）
@@ -36,7 +43,7 @@ lighting: 三维光照渲染与独立射线诊断
   窗口: Tab 换场景，方括号换通道，左右改时刻，V 轮换四种局部光模式，L/S/G/O 切换各环节，P 打印重放命令
   --case <名称|all>       inspect / bench 改跑独立射线诊断，不与三维参数混用
   --ray <编号>            inspect 指定单个 --case 中的一条射线，输出逐格地址
-  --samples <次数>        bench 每轮计时次数，1..100（默认 15，三轮；需要时间戳）
+  --samples <次数>        bench 每轮计时次数，1..100（默认 15，三轮，--compare words 四轮；需要时间戳）
 ";
 
 pub fn run(args: &[String]) -> Result<(), String> {

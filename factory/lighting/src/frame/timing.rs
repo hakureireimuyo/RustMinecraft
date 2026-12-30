@@ -3,7 +3,7 @@ use std::fmt::Write;
 use super::options::{Command, Options};
 use super::render::Timer;
 use super::{Inputs, Renderer};
-use crate::{gpu::Gpu, rays::percentiles};
+use crate::{gpu::Gpu, layout::WORD_VARIANTS, rays::percentiles};
 
 // Each pair is one render pass. Report spans including gaps between consecutive passes,
 // not the sum of their durations (which would miss synchronization between passes).
@@ -59,27 +59,24 @@ fn round(gpu: &Gpu, renderer: &Renderer, opts: &Options) -> Result<Vec<[f64; 4]>
         .collect()
 }
 
-pub(crate) fn bench(args: &[String]) -> Result<(), String> {
-    let opts = Options::parse(Command::Bench, args)?;
-    let gpu = Gpu::new(true)?;
-    let inputs = Inputs::build(&opts);
-    let renderer = Renderer::new(&gpu, &inputs, &opts, super::Output::Color)?;
-    let (shadows, _) = renderer.pass_counts(opts.refresh);
-    let refresh = if opts.refresh { "every" } else { "cached" };
-    let mut report = inputs.report(&gpu, &opts);
-    writeln!(report, "GPU frame (ms) | --refresh {refresh} --samples {} | 3 rounds | no counters / upload / readback", opts.samples).unwrap();
-    renderer.submit(&gpu); // Warm pipelines and populate even the cached cascades once.
-    let mut rounds = [[[0.; 3]; 4]; 3];
-    for result in &mut rounds {
-        let samples = round(&gpu, &renderer, &opts)?;
-        for (i, stage) in result.iter_mut().enumerate() {
-            *stage = percentiles(&mut samples.iter().map(|s| s[i]).collect::<Vec<_>>());
-        }
-    }
+struct Trial {
+    renderer: Renderer,
+    label: String,
+    rounds: Vec<[[f64; 3]; 4]>,
+}
+
+fn median(mut values: Vec<f64>) -> f64 {
+    values.sort_by(f64::total_cmp);
+    (values[(values.len() - 1) / 2] + values[values.len() / 2]) * 0.5
+}
+
+fn report_trial(report: &mut String, trial: &Trial, opts: &Options) {
+    let (shadows, _) = trial.renderer.pass_counts(opts.refresh);
+    report.push_str(&trial.label);
     let post = if opts.post { "post" } else { "resolve" };
     for (i, name) in ["shadow", "scene", post, "total"].into_iter().enumerate() {
         if i == 0 && shadows == 0 {
-            let reason = if renderer.pass_counts(true).0 == 0 {
+            let reason = if trial.renderer.pass_counts(true).0 == 0 {
                 "off"
             } else {
                 "cached"
@@ -88,11 +85,75 @@ pub(crate) fn bench(args: &[String]) -> Result<(), String> {
             continue;
         }
         let [p50, p95, p99]: [f64; 3] =
-            std::array::from_fn(|p| percentiles(&mut rounds.map(|r| r[i][p]))[0]);
+            std::array::from_fn(|p| median(trial.rounds.iter().map(|r| r[i][p]).collect()));
         writeln!(report, "  {name} p50={p50:.4} p95={p95:.4} p99={p99:.4}").unwrap();
+    }
+}
+
+pub(crate) fn bench(args: &[String]) -> Result<(), String> {
+    let opts = Options::parse(Command::Bench, args)?;
+    let gpu = Gpu::new(true)?;
+    let variants = if opts.compare_words {
+        WORD_VARIANTS
+            .map(|(id, layout, cache)| (id, opts.with_words(layout, cache)))
+            .to_vec()
+    } else {
+        vec![("", opts.clone())]
+    };
+    let rounds = if opts.compare_words {
+        variants.len()
+    } else {
+        3
+    };
+    let mut trials = Vec::new();
+    let mut report = String::new();
+    for (id, variant) in variants {
+        let inputs = Inputs::build(&variant);
+        if trials.is_empty() {
+            report = inputs.report(&gpu, &opts);
+        }
+        let label = if opts.compare_words {
+            format!(
+                "{id} | {} | CPU local_pack={:.4} ms\n",
+                variant.word_args(),
+                inputs.volumes.local_pack_time.as_secs_f64() * 1e3
+            )
+        } else {
+            String::new()
+        };
+        let renderer = Renderer::new(&gpu, &inputs, &variant, super::Output::Color)?;
+        renderer.submit(&gpu); // Warm every pipeline and populate its cached cascades.
+        trials.push(Trial {
+            renderer,
+            label,
+            rounds: Vec::with_capacity(rounds),
+        });
+    }
+    // A full rotation gives every variant each position exactly once.
+    let n = trials.len();
+    for r in 0..rounds {
+        for offset in 0..n {
+            let trial = &mut trials[(r + offset) % n];
+            let samples = round(&gpu, &trial.renderer, &opts)?;
+            trial.rounds.push(std::array::from_fn(|i| {
+                percentiles(&mut samples.iter().map(|s| s[i]).collect::<Vec<_>>())
+            }));
+        }
+    }
+    let refresh = if opts.refresh { "every" } else { "cached" };
+    writeln!(report, "GPU frame (ms) | --refresh {refresh} --samples {} | {rounds} rounds | no counters / upload / readback", opts.samples).unwrap();
+    for trial in &trials {
+        report_trial(&mut report, trial, &opts);
     }
     print!("{report}");
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn round_median_handles_both_single_and_rotating_benches() {
+    assert_eq!(median(vec![3., 5., 1.]), 3.);
+    assert_eq!(median(vec![12., 2., 6., 4.]), 5.);
 }
 
 #[cfg(test)]

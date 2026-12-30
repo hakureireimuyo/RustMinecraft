@@ -18,6 +18,7 @@
 | 三维输入、网格、体素缓存与光源 | [fixtures.rs](../../factory/lighting/src/frame/fixtures.rs)、[mesh.rs](../../factory/lighting/src/frame/mesh.rs)、[volumes.rs](../../factory/lighting/src/frame/volumes.rs) |
 | 工厂帧、计时和交互 | [frame.rs](../../factory/lighting/src/frame.rs)、[renderer.rs](../../factory/lighting/src/frame/renderer.rs)、[timing.rs](../../factory/lighting/src/frame/timing.rs)、[view.rs](../../factory/lighting/src/frame/view.rs) |
 | 局部光对照、逐像素计数、射线分布和热力图 | [options.rs](../../factory/lighting/src/frame/options.rs)、[local_lights.wgsl](../../factory/lighting/src/core/local_lights.wgsl)、[metrics.wgsl](../../factory/lighting/src/shaders/metrics.wgsl)、[metrics.rs](../../factory/lighting/src/frame/metrics.rs) |
+| 局部掩码字打包、复用和逐像素核对 | [核心寻址](../../factory/lighting/src/core/layout.rs)、[工厂打包与组别](../../factory/lighting/src/layout.rs)、[words.rs](../../factory/lighting/src/frame/words.rs) |
 | 三维占用摘要、预判、DDA 核对和报告 | [occupancy.rs](../../factory/lighting/src/core/occupancy.rs)、[occupancy.wgsl](../../factory/lighting/src/core/occupancy.wgsl)、[audit.wgsl](../../factory/lighting/src/shaders/audit.wgsl)、[audit.rs](../../factory/lighting/src/frame/audit.rs) |
 | 原始 DDA 路径上的区域占用与读取估算 | [path.rs](../../factory/lighting/src/frame/path.rs)、[path_tiles.wgsl](../../factory/lighting/src/shaders/path_tiles.wgsl)、[手算对照](../../factory/lighting/src/frame/path/tests.rs) |
 | 光照分量、材质受光与最终显示 | [frame.wgsl](../../factory/lighting/src/shaders/frame.wgsl)、[light.wgsl](../../factory/lighting/src/core/light.wgsl)、[post.rs](../../factory/lighting/src/frame/post.rs)、[post.wgsl](../../factory/lighting/src/core/post.wgsl) |
@@ -77,6 +78,14 @@ Record + 探针位置 → inspect / view / capture
 - **先分流，再分类。** 通过距离、法线和贡献筛选的引用分为未遍历与实际 DDA。后者按最终透射率分为全零、部分衰减、无衰减，穿过玻璃又撞墙只算全零。每条 DDA 结束时按实际逻辑读取次数入桶并清零，包括提前退出和零次读取；未遍历的引用不入桶。
 - **计数不得溢出。** 每像素各结果与各桶的上界是[每段选灯上限](../../factory/lighting/src/core/bins.rs)，可在一个 16 位分量中装两个字节计数。逐格读取总数单独占一个 16 位分量。改变上限、缓存边长或遍历方式时须复核[位宽和分桶约束](../../factory/lighting/src/frame/metrics.rs)。桶内射线数之和必须等于 DDA 次数，总读数必须落在各桶允许的范围内。
 
+### 局部掩码字的打包与复用
+
+[四组对照](../tools/factory.md#局部掩码字四组对照)分开改变「一个字装哪八格」和「是否复用上一次读到的字」。不改原始 DDA、灯列表、同高度快速排除或日光缓存，不额外生成位图。空字仍按原顺序逐格处理，例如射线离开玻璃进入空气时仍须检查边框。
+
+1. **打包。** 每格四位，局部缓存仍按 XZ 页连续存放。Linear 的一个字覆盖 1×8×1，Cube 覆盖对齐的 2×2×2。两者在页内都让 Y 方向的字连续。Cube 取 X、Z、Y 各自最低位，依次作为字内槽号的低、中、高位。页内字地址和位移由[候选核心](../../factory/lighting/src/core/layout.rs)同时定义 Rust 与 WGSL 两端；宿主只负责按快照填充和绑定。
+2. **复用。** 每次调用 `local_transmission` 都从无效字地址开始。只在原本要读格的步骤计算完整字地址；关闭复用则每格加载，开启后仅首格或地址改变才加载。命中时仍按当前格重新取四位，缓存不能跨灯或跨射线。布局和开关在着色器装配时固定，不在遍历中选择算法。
+3. **核对。** 在加载处统计读字，在解码后统计读格。诊断用格坐标除以字覆盖尺寸独立核对逐步加载决定，不调用被测地址公式。每像素读字数至少为非零读格射线数，最多为读格数。除读字数外，所有计数、长度桶和最终 RGBA8 都要与 A 组逐像素相等。逐射线透射另用手算探针和固定负载核对。逻辑加载减少不代表硬件缓存命中或整帧提速。
+
 ### 三维遮挡预判
 
 [预判核对模式](../tools/factory.md#三维遮挡预判)只回答「哪些原本需要 DDA 的线段能提前确定结果，证明它要查多少数据」。沿用[固定区域和体素遍历的思路](../research/README.md#已采用的技术参考)，但预判检查的是两端格子围出的整盒，不是再跑一条粗 DDA。
@@ -102,7 +111,7 @@ Record + 探针位置 → inspect / view / capture
 | 局部遮挡 | 每个 XZ 页内按列连续存竖直字 | 同一高度字层内按 4×4 列分砖 | 页内按 16³ 段，交错 X、Z 的低位和竖直字层的一位，再交错 X、Z 剩余位 |
 | 太阳透射 | X 最快，依次 Z、Y | 4³ 砖内依次按 X、Z、Y 排列 | 16³ 段内交错 X、Z、Y，段间线性排列 |
 
-局部遮挡仍用每字八格的竖直打包，页连续；太阳仍每字十格，先排索引再跨砖打包，不补齐每砖尾部。只在局部二次幂域交错位，不对整个非二次幂体积编码。[全域单测](../../factory/lighting/src/rays/tests.rs)逐格检查槽位无重复、无空洞和页归属。
+`--case` 的三种局部布局均用每字八格的竖直打包，页连续；太阳仍每字十格，先排索引再跨砖打包，不补齐每砖尾部。只在局部二次幂域交错位，不对整个非二次幂体积编码。[全域单测](../../factory/lighting/src/rays/tests.rs)逐格检查槽位无重复、无空洞和页归属。`check` 另把局部光射线送给[四组打包与复用策略](#局部掩码字的打包与复用)，和无探针 Linear 基线逐射线比较。
 
 1. **正确性。** 固定探针覆盖空气、实体、半砖上下、光源自身、负向跨字、跨页、玻璃内部起射和边框。例：穿过两整格红玻璃，RGB 应是单格透射率逐通道平方；在末格中点起射则开平方。手算允许各分量绝对误差 `1e-4`。同设备的三种布局逐射线输出必须有限且数值相等，不能用颜色均值掩盖错格。
 2. **访存。** `inspect` 用[独立插桩](../../factory/lighting/src/trace.wgsl)记录每次索引读取的格坐标和字地址，逐步比对路径与 Rust 打包地址，输出再对照无探针原布局。按绑定基址 64 字节对齐、保留真实表头偏移建模。单射线去重衡量沿途复用；分组按第几次读取去重，估计同时访存的集中程度。不模拟真实子组宽度、指令调度或缓存驻留。

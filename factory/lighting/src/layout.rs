@@ -10,7 +10,20 @@ pub(super) enum Field {
     Sun,
 }
 
-pub(super) use super::core::layout::Layout;
+pub(super) use super::core::layout::{Layout, LocalLayout};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Packing {
+    Local(LocalLayout),
+    Sun(Layout),
+}
+
+pub(super) const WORD_VARIANTS: [(&str, LocalLayout, bool); 4] = [
+    ("A", LocalLayout::Column(Layout::Linear), false),
+    ("B", LocalLayout::Column(Layout::Linear), true),
+    ("C", LocalLayout::Cube, false),
+    ("D", LocalLayout::Cube, true),
+];
 
 impl Layout {
     pub const ALL: [Self; 3] = [Self::Linear, Self::Brick, Self::Morton];
@@ -32,41 +45,48 @@ impl Field {
         }
     }
 
-    /// Word relative to masks/cells and bit position within that word.
-    pub fn address(self, layout: Layout, [x, y, z]: [usize; 3]) -> (usize, u32) {
+    pub fn packing(self, layout: Layout) -> Packing {
         match self {
-            Self::Local => {
-                let page = (z / 16 * 7 + x / 16) * 256 * 14;
-                let (x, z, layer) = (x % 16, z % 16, y / 8);
-                let word = layout.local_word(x, z, layer);
-                (page + word, (y % 8 * 4) as u32)
-            }
-            Self::Sun => {
-                let index = layout.sun_cell(x, y, z);
-                // Pack across brick boundaries: no extra padding per brick.
-                (index / 10, (index % 10 * 3) as u32)
-            }
+            Self::Local => Packing::Local(LocalLayout::Column(layout)),
+            Self::Sun => Packing::Sun(layout),
         }
     }
 }
 
 impl Scene {
     pub fn pack(&self, layout: Layout) -> Vec<u32> {
-        self.field.pack(layout, &self.cells)
+        self.field.packing(layout).pack(&self.cells)
     }
 }
 
-impl Field {
-    pub fn pack(self, layout: Layout, cells: &[([usize; 3], u32)]) -> Vec<u32> {
-        let start = self.data_start();
+impl Packing {
+    /// Word relative to masks/cells and bit position within that word.
+    pub fn address(self, cell: [usize; 3]) -> (usize, u32) {
+        match self {
+            Self::Local(layout) => layout.address(cell),
+            Self::Sun(layout) => {
+                let [x, y, z] = cell;
+                let index = layout.sun_cell(x, y, z);
+                // Pack across brick boundaries: no extra padding per brick.
+                (index / 10, (index % 10 * 3) as u32)
+            }
+        }
+    }
+
+    pub fn pack(self, cells: &[([usize; 3], u32)]) -> Vec<u32> {
+        let field = match self {
+            Self::Local(_) => Field::Local,
+            Self::Sun(_) => Field::Sun,
+        };
+        let start = field.data_start();
         // LocalGrid also declares occupied[] and a runtime array (at least one Light).
-        let tail = if self == Field::Local {
+        let tail = if field == Field::Local {
             5488 * 2 + 8
         } else {
             0
         };
-        let mut data = vec![0; start + self.words() + tail];
-        match self {
+        let mut data = vec![0; start + field.words() + tail];
+        match field {
             Field::Local => data[3] = 7,
             Field::Sun => {
                 data[3] = 80;
@@ -84,7 +104,7 @@ impl Field {
             data[i..i + 3].copy_from_slice(&tint.transmission().map(|v| (-v.ln()).to_bits()));
         }
         for &(cell, code) in cells {
-            let (word, shift) = self.address(layout, cell);
+            let (word, shift) = self.address(cell);
             data[start + word] |= code << shift;
         }
         data

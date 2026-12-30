@@ -10,7 +10,7 @@ struct LocalGrid {
     spans: array<vec2<u32>, 343>,
     padding: vec2<u32>,
     absorption: array<vec4<f32>, 5>,
-    masks: array<u32, 175616>, // 7 x 7 pages, 16 x 16 columns, 14 vertical words
+    masks: array<u32, 175616>, // 7 x 7 pages, eight 4-bit masks per word
     occupied: array<vec2<u32>, 5488>,
     lights: array<LocalLight>,
 };
@@ -31,13 +31,21 @@ fn local_transmission(start: vec3<f32>, target_pos: vec3<f32>) -> vec3<f32> {
     var t = 0.0;
     let size = local_grid.origin_size.w;
     let steps = abs(source - cell);
+    // Ray-local only. A valid first address can be zero, and a valid word can be all air.
+    var previous_word = 0xffffffffu;
+    var word = 0u;
     for (var i = 0; i < steps.x + steps.y + steps.z; i++) {
         if all(cell == source) { break; }
         let exit = min(1.0, min(next.x, min(next.y, next.z)));
         if exit > t && all(cell >= vec3<i32>(0)) && all(cell < vec3<i32>(size * 16)) {
             let page = (cell.z / 16) * size + cell.x / 16;
-            let word = local_grid.masks[observe(cell, local_word(cell, page))];
-            let mask = (word >> u32(4 * (cell.y % 8))) & 15u;
+            let address = local_word(cell, page);
+            if !LOCAL_WORD_CACHE || address != previous_word {
+                word = local_grid.masks[observe(cell, address)];
+                previous_word = address;
+                on_local_word();
+            }
+            let mask = (word >> local_shift(cell)) & 15u;
             on_local_read(cell, mask);
             if mask == 3u { return vec3<f32>(0.0); }
             let is_glass = mask > 3u;

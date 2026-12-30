@@ -4,7 +4,7 @@ use super::super::core::bins::{self, Light};
 use glam::IVec3;
 use mc_content::block::{self, Bounds, Medium};
 
-use super::super::layout::Field;
+use super::super::layout::{Field, Packing};
 use super::audit::Summary;
 use super::fixtures::Fixture;
 use super::options::{Analysis, Options};
@@ -12,6 +12,7 @@ use super::path::TileMap;
 
 pub(super) struct Volumes {
     pub local: Vec<u32>,
+    pub local_pack_time: std::time::Duration,
     pub sun: Vec<u32>,
     pub lamps: usize,
     pub glass: usize,
@@ -81,8 +82,10 @@ impl Volumes {
                     .collect(),
             ),
         };
-        let mut local = Field::Local.pack(opts.local_layout, &masks);
-        let mut sun = Field::Sun.pack(opts.sun_layout, &glass);
+        let start = std::time::Instant::now();
+        let mut local = Packing::Local(opts.local_layout).pack(&masks);
+        let local_pack_time = start.elapsed();
+        let mut sun = Packing::Sun(opts.sun_layout).pack(&glass);
         local[..3].copy_from_slice(&local_origin.as_uvec3().to_array());
         sun[..3].copy_from_slice(&sun_origin.as_uvec3().to_array());
         let rows = Field::Local.data_start() + Field::Local.words();
@@ -106,6 +109,7 @@ impl Volumes {
         let max_span = spans.iter().map(|span| span[1] as usize).max().unwrap_or(0);
         Self {
             local,
+            local_pack_time,
             sun,
             lamps: lamps.len(),
             glass: glass.len(),

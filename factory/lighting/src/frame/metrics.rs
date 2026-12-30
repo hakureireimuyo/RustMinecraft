@@ -37,6 +37,7 @@ pub(super) struct Stats {
     pub eligible: u64,
     pub traced: u64,
     pub local_reads: u64,
+    pub word_reads: u64,
     pub blocked: u64,
     pub local_filtered: u64,
     pub lengths: [u64; 8],
@@ -46,13 +47,13 @@ pub(super) struct Stats {
 }
 
 impl Counters {
-    pub fn totals(&self) -> Result<Stats, String> {
+    pub fn totals(&self, word_cache: bool) -> Result<Stats, String> {
         let mut s = Stats {
             audit: self.audit.as_ref().map(|_| Audit::default()),
             ..Stats::default()
         };
         for (i, pixel) in self.local.iter().enumerate() {
-            let [outcomes, sun_traced, sun_reads, flags] = self.other[i].map(u64::from);
+            let [outcomes, words, sun_reads, flags] = self.other[i].map(u64::from);
             if flags & 1 == 0 {
                 continue;
             }
@@ -80,6 +81,17 @@ impl Counters {
                     "局部光计数不一致：pixel={i} candidates={candidates} eligible={eligible} dda={traced} blocked={blocked} filtered={filtered} histogram={rays} reads={reads} expected={min_reads}..{max_reads}"
                 ));
             }
+            // Every nonempty ray loads its own first word. No word holds more than eight cells.
+            let nonempty = traced - u64::from(bins[0] & 255);
+            if flags & 64 != 0
+                || !(nonempty..=reads).contains(&words)
+                || reads > 8 * words
+                || (!word_cache && words != reads)
+            {
+                return Err(format!(
+                    "局部光读字数不一致：pixel={i} nonempty={nonempty} voxel_reads={reads} word_reads={words} cache={word_cache}"
+                ));
+            }
             if let (Some(data), Some(audit)) = (&self.audit, &mut s.audit) {
                 audit.record(i, data[i], traced, reads)?;
             }
@@ -92,9 +104,10 @@ impl Counters {
             s.eligible += eligible;
             s.traced += traced;
             s.local_reads += reads;
+            s.word_reads += words;
             s.blocked += blocked;
             s.local_filtered += filtered;
-            s.sun_traced += sun_traced;
+            s.sun_traced += (flags >> 5) & 1;
             s.sun_reads += sun_reads;
         }
         if let Some(audit) = &s.audit {
@@ -105,11 +118,22 @@ impl Counters {
 }
 
 impl Stats {
+    pub fn words(&self) -> String {
+        let reused = self.local_reads - self.word_reads;
+        let ratio = if self.local_reads == 0 {
+            "n/a".to_owned()
+        } else {
+            format!("{:.2}%", 100. * reused as f64 / self.local_reads as f64)
+        };
+        format!("word_reads={} reused={reused} ({ratio})", self.word_reads)
+    }
+
     pub fn report(&self) -> String {
         let [zero, a, b, c, d, e, f, tail] = self.lengths;
         let mut report = format!(
             "visible opaque samples={} | local_lit={} direct_lit={} shadowed={} sun_filtered={}\n\
              local | candidates={} eligible={} dda={} bypassed={} voxel_reads={}\n\
+             local masks | {} | logical u32 loads, not hardware counters\n\
              local dda | clear={} blocked={} filtered={}\n\
              local reads/dda | 0={zero} 1-4={a} 5-8={b} 9-12={c} 13-16={d} 17-20={e} 21-24={f} 25+={tail}\n\
              sun glass | dda={} voxel_reads={}\n",
@@ -123,6 +147,7 @@ impl Stats {
             self.traced,
             self.eligible - self.traced,
             self.local_reads,
+            self.words(),
             self.traced - self.blocked - self.local_filtered,
             self.blocked,
             self.local_filtered,

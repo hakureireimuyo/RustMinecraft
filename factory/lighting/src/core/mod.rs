@@ -18,6 +18,7 @@ pub const NO_METRICS: &str = r#"
 fn on_span(count: u32) {}
 fn on_eligible() {}
 fn on_local_segment(origin: vec3<i32>, source: vec3<i32>) {}
+fn on_local_word() {}
 fn on_local_read(cell: vec3<i32>, mask: u32) {}
 fn on_local_trace(transmission: vec3<f32>) {}
 fn on_sun_trace() {}

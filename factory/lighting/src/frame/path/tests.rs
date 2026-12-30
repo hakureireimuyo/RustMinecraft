@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     core,
     frame::{counters, render},
-    layout::{Field, Layout},
+    layout::{Field, Layout, LocalLayout},
     scene::{Scene, ray},
     shader,
 };
@@ -87,13 +87,23 @@ fn layouts_have_identical_paths_and_corrupt_empty_bits_fail() {
     opts.size = [63, 36];
     opts.analysis = Analysis::Path(&[2]);
     let mut reference = None;
-    for layout in Layout::ALL {
+    for (layout, cache) in Layout::ALL
+        .map(|layout| (LocalLayout::Column(layout), false))
+        .into_iter()
+        .chain([(LocalLayout::Cube, true)])
+    {
         opts.local_layout = layout;
+        opts.word_cache = cache;
         let inputs = Inputs::build(&opts);
         let baseline = counters(&gpu, &inputs, &opts).unwrap();
         let map = &inputs.volumes.path_tiles[0];
         let actual = map.measure(&gpu, &inputs, &opts, &baseline).unwrap();
         assert!(actual.total.saved > 0 && actual.total.saved < actual.total.reads);
+        if layout == LocalLayout::Cube {
+            let s = baseline.totals(cache).unwrap();
+            assert_eq!(s.word_reads, actual.total.queries);
+            assert!(s.word_reads < s.local_reads);
+        }
         if let Some(expected) = &reference {
             assert_eq!(&actual, expected);
         } else {
@@ -139,7 +149,12 @@ fn hand_counted_paths_stop_at_walls_and_exclude_the_source_cell() {
             along(8.5, 8.5, 16.5),
         ],
     };
-    let mut source = shader::common(Layout::Linear, Layout::Linear, shader::Probe::Path);
+    let mut source = shader::common(
+        core::layout::LOCAL_LAYOUT,
+        Layout::Linear,
+        false,
+        shader::Probe::Path,
+    );
     source.push_str(core::LIGHT);
     source.push_str(include_str!("../../shaders/frame.wgsl"));
     source.push_str(

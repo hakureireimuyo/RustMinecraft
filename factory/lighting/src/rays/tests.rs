@@ -1,5 +1,5 @@
 use super::*;
-use crate::shader;
+use crate::{layout::LocalLayout, shader};
 
 fn args(s: &str) -> Vec<String> {
     s.split_whitespace().map(str::to_owned).collect()
@@ -8,15 +8,21 @@ fn args(s: &str) -> Vec<String> {
 #[test]
 fn every_packed_slot_has_one_owner_and_local_pages_stay_contiguous() {
     for (field, side, bits, per_word) in [(Field::Local, 112, 4, 8), (Field::Sun, 80, 3, 10)] {
-        for layout in Layout::ALL {
+        let mut packings = Layout::ALL.map(|layout| field.packing(layout)).to_vec();
+        if field == Field::Local {
+            packings.push(Packing::Local(LocalLayout::Cube));
+        }
+        for packing in packings {
             let mut used = vec![0u32; field.words()];
             for y in 0..side {
                 for z in 0..side {
                     for x in 0..side {
-                        let (word, shift) = field.address(layout, [x, y, z]);
+                        let (word, shift) = packing.address([x, y, z]);
                         if field == Field::Local {
                             assert_eq!(word / 3584, z / 16 * 7 + x / 16);
-                            assert_eq!(shift as usize, y % 8 * 4);
+                            if packing != Packing::Local(LocalLayout::Cube) {
+                                assert_eq!(shift as usize, y % 8 * 4);
+                            }
                         }
                         assert_eq!(shift % bits, 0);
                         assert!(shift / bits < per_word);
@@ -33,14 +39,59 @@ fn every_packed_slot_has_one_owner_and_local_pages_stay_contiguous() {
 
 #[test]
 fn original_strides_and_known_morton_bits() {
-    let local = |p| Field::Local.address(Layout::Linear, p);
+    let local = |p| Field::Local.packing(Layout::Linear).address(p);
     assert_eq!(local([1, 0, 0]), (14, 0));
     assert_eq!(local([0, 0, 1]), (224, 0));
     assert_eq!(local([0, 7, 0]), (0, 28));
-    assert_eq!(Field::Local.address(Layout::Morton, [1, 8, 1]), (7, 0));
-    assert_eq!(Field::Local.address(Layout::Morton, [2, 0, 0]), (8, 0));
-    assert_eq!(Field::Sun.address(Layout::Morton, [2, 1, 1]), (1, 12));
-    assert_eq!(Field::Sun.address(Layout::Linear, [0, 1, 0]), (640, 0));
+    assert_eq!(
+        Field::Local.packing(Layout::Morton).address([1, 8, 1]),
+        (7, 0)
+    );
+    assert_eq!(
+        Field::Local.packing(Layout::Morton).address([2, 0, 0]),
+        (8, 0)
+    );
+    assert_eq!(
+        Field::Sun.packing(Layout::Morton).address([2, 1, 1]),
+        (1, 12)
+    );
+    assert_eq!(
+        Field::Sun.packing(Layout::Linear).address([0, 1, 0]),
+        (640, 0)
+    );
+}
+
+#[test]
+fn cube_slots_and_page_edges_are_independent_of_the_column_encoding() {
+    let cube = Packing::Local(LocalLayout::Cube);
+    let cells = [
+        ([0, 0, 0], 1),
+        ([1, 0, 0], 2),
+        ([0, 0, 1], 3),
+        ([1, 0, 1], 4),
+        ([0, 1, 0], 5),
+        ([1, 1, 0], 6),
+        ([0, 1, 1], 7),
+        ([1, 1, 1], 8),
+        ([15, 111, 15], 3),
+        ([16, 0, 0], 2),
+        ([0, 0, 16], 1),
+        ([111; 3], 7),
+    ];
+    let packed = cube.pack(&cells);
+    let data = &packed[Field::Local.data_start()..];
+    assert_eq!(data[0], 0x87654321);
+    assert_eq!(data[3583], 3 << 28);
+    assert_eq!(data[3584], 2);
+    assert_eq!(data[7 * 3584], 1);
+    assert_eq!(data[Field::Local.words() - 1], 7 << 28);
+    assert_eq!(cube.address([0, 2, 0]), (1, 0));
+    assert_eq!(cube.address([2, 0, 0]), (56, 0));
+    assert_eq!(cube.address([0, 0, 2]), (448, 0));
+    assert_eq!(
+        packed.len(),
+        Field::Local.packing(Layout::Linear).pack(&cells).len()
+    );
 }
 
 #[test]
@@ -61,7 +112,7 @@ fn shader_variants_share_traversal_and_only_inspect_records_addresses() {
     for field in [Field::Local, Field::Sun] {
         for layout in Layout::ALL {
             for tracing in [true, false] {
-                let wgsl = shader::source(field, layout, tracing);
+                let wgsl = shader::source(field.packing(layout), false, tracing);
                 assert_eq!(wgsl.contains("visits["), tracing);
                 assert_eq!(wgsl.contains("@binding(5)"), tracing);
                 assert!(!wgsl.contains("var<private> work:"));
@@ -105,6 +156,8 @@ fn reject_wrong_result_nonfinite_values_and_invalid_overrides() {
         "--case walls --without local-occlusion",
         "--case walls --precheck audit",
         "--case walls --path-tiles 4",
+        "--case walls --compare words",
+        "--case walls --word-cache on",
         "--samples 1",
     ] {
         assert!(parse(Mode::Inspect, &args(s)).is_err());
@@ -124,8 +177,47 @@ fn reject_wrong_result_nonfinite_values_and_invalid_overrides() {
 #[test]
 #[ignore = "requires a headless compute adapter"]
 fn factory_dda_and_address_probes_match_on_all_workloads() {
-    run(Mode::Check, &[]).unwrap();
+    let checks = run(Mode::Check, &[]).unwrap();
+    assert_eq!(checks.matches("per-ray transmission").count(), 6);
     let text = run(Mode::Inspect, &[]).unwrap();
     assert_eq!(text.matches("3 layouts identical").count(), CASES.len());
     assert_eq!(text.matches("distinct64/ray=").count(), CASES.len() * 3);
+}
+
+#[test]
+#[ignore = "requires a headless compute adapter"]
+fn word_cache_loads_the_first_word_and_changes_only_on_word_boundaries() {
+    use crate::scene::ray;
+    let gpu = Gpu::new(false).unwrap();
+    let scene = Scene {
+        field: Field::Local,
+        cells: vec![([1, 0, 0], 3), ([16, 8, 0], 3)],
+        rays: vec![
+            ray([0.5; 3], [5.5, 0.5, 0.5]), // Second slot in word zero blocks.
+            ray([0.5; 3], [0.5, 9.5, 0.5]),
+            ray([0.5; 3], [0.5, 0.5, 8.5]),
+            ray([14.5, 8.5, 0.5], [20.5, 8.5, 0.5]),
+            ray([7.5; 3], [0.5; 3]), // Negative, simultaneous crossings.
+            ray([0.5; 3], [0.5; 3]),
+            ray([-2.5, 0.5, 0.5], [1.5, 0.5, 0.5]), // Outside, then stops before source.
+        ],
+    };
+    let counts = [
+        [2, 9, 8, 3, 7, 0, 1],
+        [2, 2, 8, 3, 7, 0, 1],
+        [2, 9, 8, 3, 7, 0, 1],
+        [1, 5, 4, 2, 4, 0, 1],
+    ];
+    for ((label, layout, cache), expected) in WORD_VARIANTS.into_iter().zip(counts) {
+        let packing = Packing::Local(layout);
+        let pipeline = gpu.pipeline(packing, cache, true).unwrap();
+        let job = gpu.job(&pipeline, &scene, &packing.pack(&scene.cells), true);
+        let result = gpu.run(&job).unwrap();
+        let log = gpu.trace(&job).unwrap();
+        for (i, count) in expected.into_iter().enumerate() {
+            assert_eq!(log[i * shader::STRIDE][0], count, "{label} ray={i}");
+            let rgb = if matches!(i, 0 | 3) { 0. } else { 1. };
+            assert_eq!(result[i][..3], [rgb; 3], "{label} ray={i}");
+        }
+    }
 }

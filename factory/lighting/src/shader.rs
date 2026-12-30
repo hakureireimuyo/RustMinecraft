@@ -1,5 +1,5 @@
 use super::core;
-use super::layout::{Field, Layout};
+use super::layout::{Layout, LocalLayout, Packing};
 
 pub(super) const STRIDE: usize = 1 + 3 * 112;
 
@@ -12,10 +12,15 @@ pub(super) enum Probe {
     Trace,
 }
 
-pub(super) fn common(local: Layout, sun: Layout, probe: Probe) -> String {
-    let mut source = core::layout::addressing(local, sun);
+pub(super) fn common(local: LocalLayout, sun: Layout, cache: bool, probe: Probe) -> String {
+    let mut source = core::layout::addressing(local, sun, cache);
     source.push_str(include_str!("shaders/globals.wgsl"));
     if matches!(probe, Probe::Work | Probe::Audit | Probe::Path) {
+        // Check the load decision geometrically, without reusing the packed address formula.
+        source.push_str(match local {
+            LocalLayout::Column(_) => "const WORD_EXTENT = vec3<i32>(1, 8, 1);\n",
+            LocalLayout::Cube => "const WORD_EXTENT = vec3<i32>(2, 2, 2);\n",
+        });
         source.push_str(include_str!("shaders/metrics.wgsl"));
         if probe != Probe::Path {
             source.push_str("fn observe_local_cell(cell: vec3<i32>, mask: u32) {}\n");
@@ -45,16 +50,25 @@ fn finish_local_ray(transmission: vec3<f32>, reads: u32) {}
     source
 }
 
-pub(super) fn source(field: Field, layout: Layout, trace: bool) -> String {
+pub(super) fn source(packing: Packing, cache: bool, trace: bool) -> String {
+    let (local, sun, call) = match packing {
+        Packing::Local(layout) => (
+            layout,
+            core::layout::SUN_LAYOUT,
+            "vec4<f32>(local_transmission(r.start.xyz, r.end_point.xyz), 1.0)",
+        ),
+        Packing::Sun(layout) => (
+            core::layout::LOCAL_LAYOUT,
+            layout,
+            "glass_transmission(r.start.xyz, r.end_point.xyz)",
+        ),
+    };
     let mut source = common(
-        layout,
-        layout,
+        local,
+        sun,
+        cache,
         if trace { Probe::Trace } else { Probe::None },
     );
-    let call = match field {
-        Field::Local => "vec4<f32>(local_transmission(r.start.xyz, r.end_point.xyz), 1.0)",
-        Field::Sun => "glass_transmission(r.start.xyz, r.end_point.xyz)",
-    };
     let begin = if trace {
         format!("base = id.x * {STRIDE}u;")
     } else {

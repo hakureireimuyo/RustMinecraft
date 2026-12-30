@@ -120,7 +120,9 @@ fn probe(@builtin(global_invocation_id) i: vec3<u32>) {
     let job = gpu.job(&pipeline, &scene, bytemuck::cast_slice(&tiles), false);
     let predictions = gpu.run(&job).unwrap();
     assert_eq!(predictions.last().unwrap()[1], MAX_TILES as f32);
-    let dda = gpu.pipeline(Field::Local, Layout::Linear, false).unwrap();
+    let dda = gpu
+        .pipeline(Field::Local.packing(Layout::Linear), false, false)
+        .unwrap();
     let reference = gpu
         .run(&gpu.job(&dda, &scene, &scene.pack(Layout::Linear), false))
         .unwrap();
