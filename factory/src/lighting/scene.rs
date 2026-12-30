@@ -24,7 +24,7 @@ pub(super) struct Ray {
     target: [f32; 4],
 }
 
-fn ray([x, y, z]: [f32; 3], [a, b, c]: [f32; 3]) -> Ray {
+pub(super) fn ray([x, y, z]: [f32; 3], [a, b, c]: [f32; 3]) -> Ray {
     Ray {
         start: [x, y, z, 0.],
         target: [a, b, c, 0.],

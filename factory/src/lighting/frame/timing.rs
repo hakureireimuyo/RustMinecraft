@@ -63,7 +63,7 @@ pub(crate) fn bench(args: &[String]) -> Result<(), String> {
     let opts = Options::parse(Command::Bench, args)?;
     let gpu = Gpu::new(true)?;
     let inputs = Inputs::build(&opts);
-    let renderer = Renderer::new(&gpu, &inputs, &opts, false)?;
+    let renderer = Renderer::new(&gpu, &inputs, &opts, super::Output::Color)?;
     let (shadows, _) = renderer.pass_counts(opts.refresh);
     let refresh = if opts.refresh { "every" } else { "cached" };
     let mut report = inputs.report(&gpu, &opts);

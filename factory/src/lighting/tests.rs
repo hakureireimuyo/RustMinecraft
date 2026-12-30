@@ -102,6 +102,8 @@ fn reject_wrong_result_nonfinite_values_and_invalid_overrides() {
         "--case walls --ray 4096",
         "--case unknown",
         "--case walls --without local-occlusion",
+        "--case walls --precheck audit",
+        "--case walls --path-tiles 4",
         "--samples 1",
     ] {
         assert!(parse(Mode::Inspect, &args(s)).is_err());

@@ -1,5 +1,6 @@
 //! Decode the depth-tested integer attachments from metrics.wgsl, never a timed frame.
 
+use super::audit::Audit;
 use crate::canvas::sequential_color;
 use crate::lighting::core::bins::{GRID, LIMIT, SIDE};
 
@@ -7,7 +8,7 @@ use crate::lighting::core::bins::{GRID, LIMIT, SIDE};
 const MAX_READS: usize = 3 * (GRID * SIDE) as usize;
 const _: () = assert!(LIMIT <= u8::MAX as usize);
 const _: () = assert!(LIMIT * MAX_READS <= u16::MAX as usize);
-const READ_RANGES: [(u64, u64); 8] = [
+pub(super) const READ_RANGES: [(u64, u64); 8] = [
     (0, 0),
     (1, 4),
     (5, 8),
@@ -22,6 +23,7 @@ pub(super) struct Counters {
     pub local: Vec<[u16; 4]>,
     pub other: Vec<[u16; 4]>,
     pub lengths: Vec<[u16; 4]>,
+    pub audit: Option<Vec<[u16; 4]>>,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -40,11 +42,15 @@ pub(super) struct Stats {
     pub lengths: [u64; 8],
     pub sun_traced: u64,
     pub sun_reads: u64,
+    pub audit: Option<Audit>,
 }
 
 impl Counters {
     pub fn totals(&self) -> Result<Stats, String> {
-        let mut s = Stats::default();
+        let mut s = Stats {
+            audit: self.audit.as_ref().map(|_| Audit::default()),
+            ..Stats::default()
+        };
         for (i, pixel) in self.local.iter().enumerate() {
             let [outcomes, sun_traced, sun_reads, flags] = self.other[i].map(u64::from);
             if flags & 1 == 0 {
@@ -74,6 +80,9 @@ impl Counters {
                     "局部光计数不一致：pixel={i} candidates={candidates} eligible={eligible} dda={traced} blocked={blocked} filtered={filtered} histogram={rays} reads={reads} expected={min_reads}..{max_reads}"
                 ));
             }
+            if let (Some(data), Some(audit)) = (&self.audit, &mut s.audit) {
+                audit.record(i, data[i], traced, reads)?;
+            }
             s.visible += 1;
             s.local_lit += (flags >> 1) & 1;
             s.sun_filtered += (flags >> 2) & 1;
@@ -88,6 +97,9 @@ impl Counters {
             s.sun_traced += sun_traced;
             s.sun_reads += sun_reads;
         }
+        if let Some(audit) = &s.audit {
+            audit.validate()?;
+        }
         Ok(s)
     }
 }
@@ -95,7 +107,7 @@ impl Counters {
 impl Stats {
     pub fn report(&self) -> String {
         let [zero, a, b, c, d, e, f, tail] = self.lengths;
-        format!(
+        let mut report = format!(
             "visible opaque samples={} | local_lit={} direct_lit={} shadowed={} sun_filtered={}\n\
              local | candidates={} eligible={} dda={} bypassed={} voxel_reads={}\n\
              local dda | clear={} blocked={} filtered={}\n\
@@ -116,7 +128,11 @@ impl Stats {
             self.local_filtered,
             self.sun_traced,
             self.sun_reads
-        )
+        );
+        if let Some(audit) = &self.audit {
+            report.push_str(&audit.report(self.traced, self.local_reads));
+        }
+        report
     }
 }
 

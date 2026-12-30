@@ -26,6 +26,28 @@ pub(super) enum Command {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Analysis {
+    Standard,
+    Audit,
+    Path(&'static [u32]),
+}
+
+impl Analysis {
+    pub const EDGES: &[u32] = &[2, 4, 8];
+
+    fn args(self) -> &'static str {
+        match self {
+            Self::Standard => "",
+            Self::Audit => " --precheck audit",
+            Self::Path([2]) => " --path-tiles 2",
+            Self::Path([4]) => " --path-tiles 4",
+            Self::Path([8]) => " --path-tiles 8",
+            Self::Path(_) => " --path-tiles all",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum LocalMode {
     Full,
     OpaqueOnly,
@@ -62,6 +84,7 @@ pub(super) struct Options {
     pub local_layout: Layout,
     pub sun_layout: Layout,
     pub local: LocalMode,
+    pub analysis: Analysis,
     pub shadows: bool,
     pub sun_filter: bool,
     pub post: bool,
@@ -84,6 +107,7 @@ impl Options {
             local_layout: LOCAL_LAYOUT,
             sun_layout: SUN_LAYOUT,
             local: LocalMode::Full,
+            analysis: Analysis::Standard,
             shadows: true,
             sun_filter: true,
             post: true,
@@ -129,6 +153,20 @@ impl Options {
                 }
                 "--local-layout" => opts.local_layout = layout(value)?,
                 "--sun-layout" => opts.sun_layout = layout(value)?,
+                "--precheck" | "--path-tiles" => {
+                    if cmd != Command::Inspect || opts.analysis != Analysis::Standard {
+                        return Err("仅 inspect lighting 可选一次 --precheck audit 或 --path-tiles 2|4|8|all".into());
+                    }
+                    opts.analysis = match (flag.as_str(), value.as_str()) {
+                        ("--precheck", "audit") => Analysis::Audit,
+                        ("--precheck", _) => return Err("--precheck 仅支持 audit".into()),
+                        (_, "2") => Analysis::Path(&[2]),
+                        (_, "4") => Analysis::Path(&[4]),
+                        (_, "8") => Analysis::Path(&[8]),
+                        (_, "all") => Analysis::Path(Analysis::EDGES),
+                        _ => return Err("--path-tiles 需要 2、4、8 或 all".into()),
+                    };
+                }
                 "--without" => match value.as_str() {
                     "shadow" => opts.shadows = false,
                     "sun-filter" => opts.sun_filter = false,
@@ -171,6 +209,9 @@ impl Options {
                 _ => return Err(format!("三维光照命令不接受 `{flag}`，射线诊断请用 --case")),
             }
         }
+        if opts.analysis != Analysis::Standard && opts.local != LocalMode::Full {
+            return Err("遮挡诊断需要完整局部光作为参照，请移除 --without local、local-filter 或 local-occlusion".into());
+        }
         opts.time = time.unwrap_or_else(|| Self::preset(opts.scene).time);
         Ok(opts)
     }
@@ -188,6 +229,7 @@ impl Options {
         if let Some(name) = self.local.without() {
             args.push_str(&format!(" --without {name}"));
         }
+        args.push_str(self.analysis.args());
         for (on, name) in [
             (self.shadows, "shadow"),
             (self.sun_filter, "sun-filter"),

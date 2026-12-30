@@ -18,6 +18,9 @@
 | 三维输入、网格、体素缓存与光源 | [fixtures.rs](../../factory/src/lighting/frame/fixtures.rs)、[mesh.rs](../../factory/src/lighting/frame/mesh.rs)、[volumes.rs](../../factory/src/lighting/frame/volumes.rs) |
 | 工厂帧、计时和交互 | [frame.rs](../../factory/src/lighting/frame.rs)、[renderer.rs](../../factory/src/lighting/frame/renderer.rs)、[timing.rs](../../factory/src/lighting/frame/timing.rs)、[view.rs](../../factory/src/lighting/frame/view.rs) |
 | 局部光对照、逐像素计数、射线分布和热力图 | [options.rs](../../factory/src/lighting/frame/options.rs)、[local_lights.wgsl](../../factory/src/lighting/core/local_lights.wgsl)、[metrics.wgsl](../../factory/src/lighting/shaders/metrics.wgsl)、[metrics.rs](../../factory/src/lighting/frame/metrics.rs) |
+| 三维占用摘要、预判、DDA 核对和报告 | [occupancy.rs](../../factory/src/lighting/core/occupancy.rs)、[occupancy.wgsl](../../factory/src/lighting/core/occupancy.wgsl)、[audit.wgsl](../../factory/src/lighting/shaders/audit.wgsl)、[audit.rs](../../factory/src/lighting/frame/audit.rs) |
+| 原始 DDA 路径上的区域占用与读取估算 | [path.rs](../../factory/src/lighting/frame/path.rs)、[path_tiles.wgsl](../../factory/src/lighting/shaders/path_tiles.wgsl)、[手算对照](../../factory/src/lighting/frame/path/tests.rs) |
+| 光照分量、材质受光与最终显示 | [frame.wgsl](../../factory/src/lighting/shaders/frame.wgsl)、[light.wgsl](../../factory/src/lighting/core/light.wgsl)、[post.rs](../../factory/src/lighting/frame/post.rs)、[post.wgsl](../../factory/src/lighting/core/post.wgsl) |
 | 独立射线、打包、着色器组装与地址对照 | [lighting.rs](../../factory/src/lighting.rs)、[scene.rs](../../factory/src/lighting/scene.rs)、[layout.rs](../../factory/src/lighting/layout.rs)、[shader.rs](../../factory/src/lighting/shader.rs)、[trace.rs](../../factory/src/lighting/trace.rs) |
 
 ## 一次实验，几种读法
@@ -36,6 +39,17 @@ Record + 探针位置 → inspect / view / capture
 ## 光照工位的对照方法
 
 **问题：复杂场景里哪些表面收到哪些光，代价出在哪个环节？** [光照工位](../tools/factory.md#体素光照工位)默认走三维帧。改变算法、采样、光源选择、材质受光或编码都属于实验；地址对照只是定位问题的一把尺。
+
+### 性能与表现两条路线
+
+两条路线共用场景、机位、时间、候选核心与输出，不维护两套渲染器。区别在于**什么结果允许改变**，不是 CPU 与 GPU 的分工。
+
+| 路线 | 固定什么 | 改什么 | 怎样验收 |
+| --- | --- | --- | --- |
+| 性能 | 受光规则、材质、显示参数和参考画面 | 布局、遍历、剔除和复用 | 先核对透射与像素，再用同设备无探针 `bench` 比较耗时和资源代价 |
+| 表现 | 场景、机位和未研究的环节 | 光源与遮挡模型、间接光、材质响应或后处理，每次选一项 | 用[分量图和最终图](../tools/factory.md#光影表现对照)说明哪里变了，由开发者判断目标效果，同时记录新增耗时 |
+
+例如把点光源硬阴影改成有宽度的半影，是改变光照模型。先保留一份可重放的参考图，再研究怎样用较少采样复现它。若近似会改变画面，先明确允许的误差和不能出现的漏光、闪烁等现象，不能只凭帧时间判定通过。已验收的新效果可以成为下一轮性能对照的基线。
 
 ### 独立演化与移植
 
@@ -62,6 +76,22 @@ Record + 探针位置 → inspect / view / capture
 - **只改变要测的计算。** 保留同一份灯引用、体素掩码、占用摘要和日光数据。`LOCAL_GLASS_FILTER` 与 `LOCAL_OCCLUSION` 是默认开启的 WGSL 管线常量，由工厂宿主对普通表面和诊断片元使用相同配置。关闭过滤不移除玻璃格，只跳过光学厚度和边框计算；关闭遮挡还跳过高度摘要查询和 DDA，仍筛灯并累加受光。关闭整个局部受光则不进入选灯循环，不影响模型自发光。
 - **先分流，再分类。** 通过距离、法线和贡献筛选的引用分为未遍历与实际 DDA。后者按最终透射率分为全零、部分衰减、无衰减，穿过玻璃又撞墙只算全零。每条 DDA 结束时按实际逻辑读取次数入桶并清零，包括提前退出和零次读取；未遍历的引用不入桶。
 - **计数不得溢出。** 每像素各结果与各桶的上界是[每段选灯上限](../../factory/src/lighting/core/bins.rs)，可在一个 16 位分量中装两个字节计数。逐格读取总数单独占一个 16 位分量。改变上限、缓存边长或遍历方式时须复核[位宽和分桶约束](../../factory/src/lighting/frame/metrics.rs)。桶内射线数之和必须等于 DDA 次数，总读数必须落在各桶允许的范围内。
+
+### 三维遮挡预判
+
+[预判核对模式](../tools/factory.md#三维遮挡预判)只回答「哪些原本需要 DDA 的线段能提前确定结果，证明它要查多少数据」。沿用[固定区域和体素遍历的思路](../research/README.md#已采用的技术参考)，但预判检查的是两端格子围出的整盒，不是再跑一条粗 DDA。
+
+1. **同一快照，两种表示。** 宿主把局部缓存坐标下的掩码同时交给原打包器和候选核心。核心按立方区域存两张位图，第一张标记半砖和整格实体，第二张标记玻璃和整格实体。按位或得到一切可能影响透射的格，按位与只得到整格实体。摘要不依赖原体素的地址布局，也不读取日光缓存。
+2. **只接受充分条件。** 在原同高度快速排除之后，取已偏移的起点格和灯心格，逐区域裁出与整数包围盒重叠的部分。除灯自身格外全空才能判畅通。对每个轴，只把严格位于两端之间的格层列为候选；盒内任一非整格实体都排除它所在的三张截面。扫完后若仍有完整实心截面，线段必穿过它，才判阻断。若已见非空且候选截面全被排除，可提前判未知。端点越界、跨度超过[查询上限](../../factory/src/lighting/core/occupancy.wgsl)也回退，不裁短射线。
+3. **预判不参与受光。** 只在核对帧绑定摘要。DDA 前记录预测，DDA 后逐射线对照 RGB 全一或全零；部分衰减不能判作畅通或阻挡。第四个整数附件随同原计数接受深度测试，保留判定、误判、潜在可省读格数与摘要查询次数。三个去向之和必须等于原 DDA 次数。`check lighting` 还对照同设备无预判帧的全部原始计数；[专项测试](../../factory/src/lighting/frame/audit/tests.rs)覆盖跨区域单孔、光源自身、半砖、玻璃、越界和故障注入。
+
+### 沿路径统计空区
+
+[路径模式](../tools/factory.md#沿路径统计空区)不判定整条线段。它问的是：若仅在整块为空时跨过该块，原本执行的读格里有多少能省？借用[分级网格的对齐方式](../research/README.md#已采用的技术参考)，没有实现另一条 DDA。
+
+1. **占用条件。** 工厂从同一份局部掩码为每个指定尺寸生成独立位图。每区一位，任一非零掩码都置位，包括离开射线的障碍、半砖、玻璃和有掩码的灯自身。位图不按射线挖孔。原始 DDA 不读光源格，不计入可省读取。
+2. **沿原路径计数。** 核心只把实际读取的格坐标和掩码交给观察点。每条射线首次读格或换区时查询一次位图，区内复用结果。直线在每个轴上单调，不会离开后再返回同一区域。零长度步、越界段、撞墙后的剩余路径和既有快速排除不产生查询。空区内读到非零掩码必须报错。
+3. **按像素核对。** 同一快照先跑普通计数帧，每个边长再跑一帧，避免把全部射线回读到 CPU。四个整数附件分别保留长度分布（两个空闲高位标记可见和错误）和三个长度组的读格、查询、空区、可省读格。逐像素与基线核对可见性、长度桶和总读格；边长 `e` 的区域至多穿过 `3(e−1)` 个内部格面，因而每次进入后最多读 `3e−2` 格。嵌套区域变大时，查询次数、空区次数和可省读格数都不能增加。
 
 ### 射线级观测
 

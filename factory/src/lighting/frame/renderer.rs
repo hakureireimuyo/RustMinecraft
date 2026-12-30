@@ -4,6 +4,7 @@ use wgpu::{BindingResource, BufferUsages as Usage, TextureView};
 use super::super::{core, gpu::Gpu, shader};
 use super::metrics::Counters;
 use super::options::{LocalMode, Options};
+use super::path::{PathCounters, TileMap};
 use super::render::{self, Draw, Stage, Timer};
 use super::{Inputs, daylight, post, shadow};
 
@@ -84,9 +85,28 @@ pub(super) struct Renderer {
     post: Vec<(Draw, TextureView)>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Output<'a> {
+    Color,
+    Work,
+    Path(&'a TileMap),
+}
+
 impl Renderer {
-    pub fn new(gpu: &Gpu, inputs: &Inputs, opts: &Options, inspect: bool) -> Result<Self, String> {
-        let mut wgsl = shader::common(opts.local_layout, opts.sun_layout, inspect, false);
+    pub fn new(
+        gpu: &Gpu,
+        inputs: &Inputs,
+        opts: &Options,
+        output: Output<'_>,
+    ) -> Result<Self, String> {
+        let (probe, stage, target_count) = match (output, &inputs.volumes.summary) {
+            (Output::Color, None) => (shader::Probe::None, Stage::Opaque, 1),
+            (Output::Work, None) => (shader::Probe::Work, Stage::Work, render::COUNTER_TARGETS),
+            (Output::Work, Some(_)) => (shader::Probe::Audit, Stage::Audit, render::AUDIT_TARGETS),
+            (Output::Path(_), None) => (shader::Probe::Path, Stage::Path, render::PATH_TARGETS),
+            (_, Some(_)) => return Err("预判摘要只能用于独立核对帧".into()),
+        };
+        let mut wgsl = shader::common(opts.local_layout, opts.sun_layout, probe);
         wgsl.push_str(core::LIGHT);
         wgsl.push_str(include_str!("../shaders/frame.wgsl"));
         let module = render::shader(gpu, &wgsl)?;
@@ -124,26 +144,39 @@ impl Renderer {
         } else {
             None
         };
-        let bindings = [
+        let mut bindings = vec![
             params.as_entire_binding(),
             BindingResource::TextureView(&map),
             BindingResource::Sampler(&sampler),
             sun.as_entire_binding(),
             local.as_entire_binding(),
         ];
+        let occupancy = match output {
+            Output::Path(map) => Some(render::buffer(gpu, &map.bits, Usage::STORAGE)),
+            _ => inputs
+                .volumes
+                .summary
+                .as_ref()
+                .map(|summary| render::buffer(gpu, &summary.tiles, Usage::STORAGE)),
+        };
+        if let Some(buffer) = &occupancy {
+            bindings.push(buffer.as_entire_binding());
+        }
         let depth = render::target(gpu, opts.size, 1, render::DEPTH);
         let end = inputs.mesh.vertices.len() as u32;
         let opaque_end = inputs.mesh.opaque;
         // Specialize only surface fragments. All modes see the same lamps and voxel masks.
-        let constants: &[(&str, f64)] = match opts.local {
-            LocalMode::OpaqueOnly => &[("LOCAL_GLASS_FILTER", 0.)],
-            LocalMode::Unoccluded => &[("LOCAL_OCCLUSION", 0.)],
-            LocalMode::Full | LocalMode::Off => &[],
+        let constants: &[(&str, f64)] = match (output, opts.local) {
+            (Output::Path(map), LocalMode::Full) => &[("PATH_EDGE", map.edge as f64)],
+            (Output::Path(_), _) => return Err("路径统计需要完整局部光".into()),
+            (_, LocalMode::OpaqueOnly) => &[("LOCAL_GLASS_FILTER", 0.)],
+            (_, LocalMode::Unoccluded) => &[("LOCAL_OCCLUSION", 0.)],
+            (_, LocalMode::Full | LocalMode::Off) => &[],
         };
         let surface = |stage| Draw::with_constants(gpu, &module, stage, &bindings, constants);
-        let opaque = surface(if inspect { Stage::Work } else { Stage::Opaque })?;
-        let (colors, sky, glass, post) = if inspect {
-            let targets = (0..render::COUNTER_TARGETS)
+        let opaque = surface(stage)?;
+        let (colors, sky, glass, post) = if !matches!(output, Output::Color) {
+            let targets = (0..target_count)
                 .map(|_| render::target(gpu, opts.size, 1, render::METRICS))
                 .collect();
             (targets, None, None, Vec::new())
@@ -223,14 +256,32 @@ impl Renderer {
         Ok(pixels.into_flattened())
     }
 
+    pub fn path_counters(&self, gpu: &Gpu) -> Result<PathCounters, String> {
+        let [lengths, short, medium, long] = self.colors.as_slice() else {
+            return Err("路径统计帧缺少计数附件".into());
+        };
+        Ok(PathCounters {
+            lengths: render::read(gpu, lengths)?,
+            bands: [
+                render::read(gpu, short)?,
+                render::read(gpu, medium)?,
+                render::read(gpu, long)?,
+            ],
+        })
+    }
+
     pub fn counters(&self, gpu: &Gpu) -> Result<Counters, String> {
-        let [local, other, lengths] = self.colors.as_slice() else {
+        let [local, other, lengths, extra @ ..] = self.colors.as_slice() else {
             return Err("计时帧没有诊断附件".into());
         };
         Ok(Counters {
             local: render::read(gpu, local)?,
             other: render::read(gpu, other)?,
             lengths: render::read(gpu, lengths)?,
+            audit: extra
+                .first()
+                .map(|view| render::read(gpu, view))
+                .transpose()?,
         })
     }
 }

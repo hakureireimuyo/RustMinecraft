@@ -15,11 +15,13 @@ var<private> work: Work;
 
 fn on_span(count: u32) { work.candidates = count; }
 fn on_eligible() { work.eligible += 1u; }
-fn on_local_read() {
+fn on_local_read(cell: vec3<i32>, mask: u32) {
+    observe_local_cell(cell, mask);
     work.local_reads += 1u;
     work.ray_reads += 1u;
 }
 fn on_local_trace(transmission: vec3<f32>) {
+    finish_local_ray(transmission, work.ray_reads);
     work.traced += 1u;
     if all(transmission == vec3<f32>(0.0)) {
         work.blocked += 1u;
@@ -41,8 +43,7 @@ struct Counters {
     @location(2) lengths: vec4<u32>,
 };
 
-@fragment
-fn fs_work(s: Surface) -> Counters {
+fn collect_metrics(s: Surface) -> Counters {
     let l = evaluate(s);
     var flags = 1u;
     if any(l.local > vec3<f32>(0.0)) { flags |= 2u; }
@@ -52,4 +53,9 @@ fn fs_work(s: Surface) -> Counters {
     let outcomes = work.blocked | (work.filtered << 8u);
     return Counters(vec4<u32>(work.candidates, work.eligible, work.traced, work.local_reads),
                     vec4<u32>(outcomes, work.sun_traced, work.sun_reads, flags), work.lengths);
+}
+
+@fragment
+fn fs_work(s: Surface) -> Counters {
+    return collect_metrics(s);
 }

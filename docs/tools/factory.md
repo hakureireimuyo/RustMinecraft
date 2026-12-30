@@ -29,7 +29,26 @@ cargo run --release --locked -p mc-factory -- bench lighting --scene atrium --wi
 - `capture` / `view` 的 `--channel` 可选 `final`、`ambient`、`direct`（含夜间月光）、`local`、`shadow`（太阳可见度）、`transmission`（太阳透射率）、`emission`。分量图不做最终调色。默认写 `captures/factory/lighting-场景-通道.png`；用 `--output` 区分不同参数的截图。
 - `view`：`Tab` / `Shift+Tab` 换场景并采用其默认时刻，`[` / `]` 换通道，左右键进退一小时（按住 `Shift` 为一分钟），`V` 按下表轮换局部光模式，`L` 关闭局部光或恢复完整模式，`S` / `G` / `O` 切换太阳阴影、太阳透射和后处理，`P` 打印当前截图命令，`Esc` 退出。只在参数改变时重新渲染，窗口缩放只影响显示。
 - `bench`：要求 `TIMESTAMP_QUERY`。`--refresh cached`（默认）预热后复用静态阴影，`every` 每帧重绘，夜间或关闭时标 `off`。使用无探针的正常绘制，分别报告阴影、场景、后处理和首尾总跨度（毫秒，含阶段间间隔）；不含上传、回读和 CPU 构建。`--samples 1..100` 为每轮采样数，默认 15，取三轮各分位数的中位数。短跑只验证计时链路，软件 Vulkan 不用于判断显卡收益。
-- `check lighting` 不接受覆盖参数。核对手算与逐射线结果、三维场景的负载条件、中庭和带墙灯阵的四组局部光计数、中庭三组局部光／日光布局组合的最终像素。无适配器时 `cargo test --locked -p mc-factory lighting` 只验证 CPU 部分。
+- `check lighting` 不接受覆盖参数。核对手算与逐射线结果、四场景的预判及沿路径统计与原始 DDA、中庭和带墙灯阵的四组局部光计数、中庭三组局部光／日光布局组合的最终像素。无适配器时 `cargo test --locked -p mc-factory lighting` 只验证 CPU 部分。
+
+### 光影表现对照
+
+按[性能与表现两条路线](../design/factory.md#性能与表现两条路线)区分目标。要改变画面，先用同一机位定位是哪一层产生差异。以下命令固定白天中庭，第二次对照改 `$out`，不要覆盖基线。
+
+```powershell
+cargo build --release --locked -p mc-factory
+$exe = '.\target\release\mc-factory.exe'
+$scene = @('lighting', '--scene', 'atrium', '--time', '14400', '--width', '960', '--height', '540')
+$out = 'captures/factory/light-baseline'
+foreach ($channel in 'final', 'ambient', 'direct', 'local', 'shadow', 'transmission', 'emission') {
+    & $exe capture @scene --channel $channel --output "$out/atrium-$channel.png"
+}
+& $exe capture @scene --without post --output "$out/atrium-no-post.png"
+```
+
+- 先比较 `final` 和 `no-post`，区分后处理与场景受光。直通图也要写入显示用 PNG，过亮处会截断，不是 HDR 测量值，不能直接把各分量 PNG 相加还原最终图。
+- 检查背光与补光看 `ambient`；检查日照和材质高光看 `direct`，再用 `shadow`、`transmission` 区分太阳遮挡和日光玻璃透射；灯照到的表面看 `local`，发光物体本身看 `emission`。`shadow` 不是火把的阴影图。
+- 每次只改一个环节。确认变化后，在 `walls` 的玻璃和 `cave` 的暗部复核，再用相同条件的 `bench` 记录成本。当前是固定机位和简化材质，移动稳定性和实际材质仍需在游戏中判断。
 
 ### 局部光四组对照
 
@@ -64,6 +83,42 @@ foreach ($channel in 'candidates', 'dda', 'voxel-reads') {
 - `local dda` 按最终结果分为 `clear`（畅通）、`blocked`（完全阻断）、`filtered`（部分衰减）。`local reads/dda` 按单条射线读取格数分桶，不是几何距离。`0` 桶已经进入遍历但没读格，和 `bypassed` 不同。分类之和、各桶之和都应等于 `dda`。
 - `sun_filtered` 是受日光过滤的像素数，不是局部射线数。日光的 `dda` 只计进入玻璃包围盒的射线。不同光照贡献的像素数可能重叠。
 - `capture` / `view` 的 `--channel candidates`、`dda`、`voxel-reads` 使用固定色阶：黑色表示没有不透明面，深蓝为零，橙色分别表示每像素达到或超过 64、64、512 次。超出色阶只影响显示，不截断 `inspect` 统计。
+
+### 三维遮挡预判
+
+`inspect lighting --precheck audit` 只验证[三维占用摘要](../design/factory.md#三维遮挡预判)，**不会跳过射线**。需要完整局部光，不与 `--without local`、`local-filter`、`local-occlusion` 或独立射线 `--case` 混用。普通 `inspect`、`capture`、`view` 和 `bench` 不构建预判摘要。
+
+```powershell
+cargo build --release --locked -p mc-factory
+$exe = '.\target\release\mc-factory.exe'
+& $exe check lighting
+foreach ($name in 'atrium', 'courtyard', 'walls', 'cave') {
+    & $exe inspect lighting --scene $name --width 1920 --height 1080 --precheck audit
+}
+```
+
+- `precheck audit` 单列摘要的净荷、每条区域记录大小和 CPU 一次构建耗时，不计入 `volumes+bins`。
+- `precheck vs dda` 中的 `clear`、`blocked`、`fallback` 分别表示可判畅通、可判阻断、无法确定，分母是原先实际进入局部 DDA 的射线，不含已被快速排除的 `bypassed`。空地可能没有 DDA，分母为零时显示 `n/a`。
+- `mismatches` 必须为零。预判与原 DDA 透射率不符时命令失败，报告误判数及第一个出错像素的行优先序号（从零开始）。同一设备、同一参数下，加开关前后的原始计数应一致。
+- `potential_voxel_reads_saved` 是判对的射线原本读取的格数；`tile_reads` 是为所有实际 DDA 做预判时查询的区域记录数，包含最终回退的射线。两种读取宽度不同，不能直接相减或当作显存流量。实测对照见[预判覆盖与查询代价](../history/lighting/precheck.md)。
+
+### 沿路径统计空区
+
+`inspect lighting --path-tiles 2|4|8|all` 只观测[原始局部 DDA 读到的区域](../design/factory.md#沿路径统计空区)，不跳步。`all` 在同一次命令里跑一帧基线和三个独立尺寸，不是多级串联；指定一个边长只测该尺寸。仅供三维 `inspect`，不能与 `--precheck`、`--case` 或局部光消融混用。
+
+```powershell
+cargo build --release --locked -p mc-factory
+$exe = '.\target\release\mc-factory.exe'
+& $exe check lighting
+foreach ($name in 'atrium', 'walls', 'cave', 'courtyard') {
+    & $exe inspect lighting --scene $name --width 1920 --height 1080 --path-tiles all
+}
+```
+
+- `all` 行统计原始 DDA，包括 `zero_reads`；`1-8`、`9-16`、`17+` 按原始实际读格次数分组，不是几何距离。没有进入 DDA 的 `bypassed` 不在其中。分母为零时显示 `n/a`。
+- `tile_queries` 是沿射线进入区域的次数，`empty_tiles` 是其中完全为空的次数。不同射线进入同一区域分别计数。`potential_voxel_reads_saved` 只统计这些空区内的原始读格，不是整条射线的读取总数。
+- `queries/dda` 是每条射线平均查询次数，`saved/query` 是每次查询可能省掉的读格。`modeled_word_reads = voxel_reads − potential_voxel_reads_saved + tile_queries`，括号给出相对原读格数的变化。按一次查询和一次读格各取一个 32 位字估算，**不代表硬件访存或提速**。各尺寸单列位图净荷和构建时间。
+- 同一像素的可见性、长度桶、读格总量与基线不符，或空区域内出现非空格时，命令报错并给出像素序号。结果示例见[沿线空区与查询成本](../history/lighting/path-tiles.md)。
 
 ### 射线诊断
 

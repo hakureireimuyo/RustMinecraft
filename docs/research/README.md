@@ -57,6 +57,7 @@
 | 远景 | [Transvoxel](https://transvoxel.org/) | 参考二倍分辨率边界的过渡单元；轴对齐方块改用区间差和过渡面 |
 | GPU | [wgpu RenderPass](https://docs.rs/wgpu/latest/wgpu/struct.RenderPass.html) · [WebGPU](https://www.w3.org/TR/webgpu/) · [WGSL](https://www.w3.org/TR/WGSL/) | 间接绘制、资源使用、采样限制、显式梯度、一致控制流、内存布局 |
 | 光照工位 | [Parker 等，1999 · Memory Bricking](https://users.cs.utah.edu/~map/papers/tvcg99.pdf) · [Karras，2012 · Morton 编码](https://developer.nvidia.com/blog/thinking-parallel-part-iii-tree-construction-gpu/) | [工厂布局对照](../design/factory.md#光照工位的对照方法)：固定尺寸体砖与坐标低位交错，不移植空间树、不改变射线跳步。分砖尺寸按本项目打包粒度选作对照，不直接套用论文性能结论 |
+| 光照工位 | [Amanatides 与 Woo，1987 · 体素遍历](https://www.eecs.yorku.ca/~amana/research/grid.pdf) · [OpenVDB · 分级网格 DDA](https://www.openvdb.org/documentation/doxygen/DDA_8h_source.html) | 保留逐格 DDA 作参照，按二次幂对齐区域[统计实际路径上的空区](../design/factory.md#沿路径统计空区)，没有引入 VDB 树或跳步。[整盒判空与实心截面](../design/factory.md#三维遮挡预判)是另一组项目自定义判据 |
 | 光照工位 | [NVIDIA · Coalesced Access](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#coalesced-access-to-global-memory) · [wgpu 时间戳示例](https://wgpu.rs/doc/wgpu_examples/timestamp_queries/index.html) | 分组按 32 字节区段计数只是一种合并访存模型，不是所有 GPU 的硬件契约。计时使用 pass 首尾时间戳差乘队列时间戳周期，独立于探针 |
 | 光照 | [Filament · PBR](https://google.github.io/filament/main/filament.html) | 粗糙度参数化、能量守恒、直接光和 IBL |
 | 光照 | [Cascaded Shadow Maps](https://learn.microsoft.com/en-us/windows/win32/dxtecharts/cascaded-shadow-maps) | 级联划分、投影拟合、PCF 和级联混合 |

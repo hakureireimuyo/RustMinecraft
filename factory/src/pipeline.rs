@@ -22,6 +22,8 @@ mc-factory: 自然场、连续碰撞与体素光照研究工位
   mc-factory capture lighting --scene atrium --channel voxel-reads
   mc-factory inspect lighting --scene walls --width 1920 --height 1080
   mc-factory inspect lighting --scene walls --without local-filter
+  mc-factory inspect lighting --scene atrium --precheck audit
+  mc-factory inspect lighting --scene atrium --path-tiles all
   mc-factory bench lighting --scene atrium --refresh every --samples 15
   mc-factory bench lighting --scene atrium --without local-occlusion
   mc-factory inspect lighting --case walls --ray 0
@@ -34,6 +36,8 @@ mc-factory: 自然场、连续碰撞与体素光照研究工位
   --channel <名称>        view / capture: final、ambient、direct、local、shadow、transmission、emission
                           局部光热力图: candidates、dda、voxel-reads（仅最近不透明面）
   --local-layout / --sun-layout  各自指定 linear、brick、morton
+  --precheck audit        仅 inspect 三维完整局部光：逐射线核对三维占用预判，不跳过原 DDA
+  --path-tiles 2|4|8|all  仅 inspect 三维完整局部光：沿真实 DDA 统计空区潜力，与 --precheck 互斥
   --without <环节>        局部光三选一: local-filter（去玻璃过滤）、local-occlusion（去全部遮挡）、local（去局部受光）
                           可另加 --without shadow、sun-filter 或 post（inspect 无 post）
   --refresh cached|every  bench 静态阴影预热后复用（默认）或每帧重绘

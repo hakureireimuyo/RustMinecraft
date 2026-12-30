@@ -3,15 +3,40 @@ use super::layout::{Field, Layout};
 
 pub(super) const STRIDE: usize = 1 + 3 * 112;
 
-pub(super) fn common(local: Layout, sun: Layout, count: bool, trace: bool) -> String {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Probe {
+    None,
+    Work,
+    Audit,
+    Path,
+    Trace,
+}
+
+pub(super) fn common(local: Layout, sun: Layout, probe: Probe) -> String {
     let mut source = core::layout::addressing(local, sun);
     source.push_str(include_str!("shaders/globals.wgsl"));
-    source.push_str(if count {
-        include_str!("shaders/metrics.wgsl")
+    if matches!(probe, Probe::Work | Probe::Audit | Probe::Path) {
+        source.push_str(include_str!("shaders/metrics.wgsl"));
+        if probe != Probe::Path {
+            source.push_str("fn observe_local_cell(cell: vec3<i32>, mask: u32) {}\n");
+        }
+        if probe == Probe::Audit {
+            source.push_str(core::occupancy::WGSL);
+            source.push_str(include_str!("shaders/audit.wgsl"));
+        } else if probe == Probe::Path {
+            source.push_str(include_str!("shaders/path_tiles.wgsl"));
+        } else {
+            source.push_str(
+                r#"
+fn on_local_segment(origin: vec3<i32>, source: vec3<i32>) {}
+fn finish_local_ray(transmission: vec3<f32>, reads: u32) {}
+"#,
+            );
+        }
     } else {
-        core::NO_METRICS
-    });
-    source.push_str(if trace {
+        source.push_str(core::NO_METRICS);
+    }
+    source.push_str(if probe == Probe::Trace {
         include_str!("trace.wgsl")
     } else {
         core::NO_TRACE
@@ -21,7 +46,11 @@ pub(super) fn common(local: Layout, sun: Layout, count: bool, trace: bool) -> St
 }
 
 pub(super) fn source(field: Field, layout: Layout, trace: bool) -> String {
-    let mut source = common(layout, layout, false, trace);
+    let mut source = common(
+        layout,
+        layout,
+        if trace { Probe::Trace } else { Probe::None },
+    );
     let call = match field {
         Field::Local => "vec4<f32>(local_transmission(r.start.xyz, r.end_point.xyz), 1.0)",
         Field::Sun => "glass_transmission(r.start.xyz, r.end_point.xyz)",

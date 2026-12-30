@@ -4,8 +4,11 @@ use super::super::core::bins::{self, Light};
 use glam::IVec3;
 use mc_content::block::{self, Bounds, Medium};
 
-use super::super::layout::{Field, Layout};
+use super::super::layout::Field;
+use super::audit::Summary;
 use super::fixtures::Fixture;
+use super::options::{Analysis, Options};
+use super::path::TileMap;
 
 pub(super) struct Volumes {
     pub local: Vec<u32>,
@@ -14,6 +17,8 @@ pub(super) struct Volumes {
     pub glass: usize,
     pub max_span: usize,
     pub dropped: usize,
+    pub summary: Option<Summary>,
+    pub path_tiles: Vec<TileMap>,
 }
 
 fn relative(p: IVec3, origin: IVec3, side: i32) -> Option<[usize; 3]> {
@@ -22,7 +27,7 @@ fn relative(p: IVec3, origin: IVec3, side: i32) -> Option<[usize; 3]> {
 }
 
 impl Volumes {
-    pub fn build(f: &Fixture, local_layout: Layout, sun_layout: Layout) -> Self {
+    pub fn build(f: &Fixture, opts: &Options) -> Self {
         let center = (f.eye / 16.).floor().as_ivec3();
         let local_origin = (center - 3) * 16;
         let sun_origin = (center - 2) * 16;
@@ -65,8 +70,19 @@ impl Volumes {
                 masks.push((cell, code));
             }
         }
-        let mut local = Field::Local.pack(local_layout, &masks);
-        let mut sun = Field::Sun.pack(sun_layout, &glass);
+        let (summary, path_tiles) = match opts.analysis {
+            Analysis::Standard => (None, Vec::new()),
+            Analysis::Audit => (Some(Summary::build(&masks)), Vec::new()),
+            Analysis::Path(edges) => (
+                None,
+                edges
+                    .iter()
+                    .map(|&edge| TileMap::build(edge, &masks))
+                    .collect(),
+            ),
+        };
+        let mut local = Field::Local.pack(opts.local_layout, &masks);
+        let mut sun = Field::Sun.pack(opts.sun_layout, &glass);
         local[..3].copy_from_slice(&local_origin.as_uvec3().to_array());
         sun[..3].copy_from_slice(&sun_origin.as_uvec3().to_array());
         let rows = Field::Local.data_start() + Field::Local.words();
@@ -95,6 +111,8 @@ impl Volumes {
             glass: glass.len(),
             max_span,
             dropped,
+            summary,
+            path_tiles,
         }
     }
 }

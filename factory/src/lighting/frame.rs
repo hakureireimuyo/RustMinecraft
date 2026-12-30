@@ -1,10 +1,12 @@
 //! The frame workstation owns everything after the input snapshot, including GPU passes.
 
 use super::core::{daylight, shadow};
+mod audit;
 mod fixtures;
 mod mesh;
 mod metrics;
 mod options;
+mod path;
 mod post;
 mod render;
 mod renderer;
@@ -21,8 +23,8 @@ pub(crate) use fixtures::SCENES;
 use mesh::Mesh;
 use metrics::{Heatmap, Stats};
 pub(crate) use options::CHANNELS;
-use options::{Command, LocalMode, Options};
-use renderer::Renderer;
+use options::{Analysis, Command, LocalMode, Options};
+use renderer::{Output, Renderer};
 pub(crate) use timing::bench;
 pub(crate) use view::view;
 use volumes::Volumes;
@@ -41,9 +43,15 @@ impl Inputs {
         let built = Instant::now();
         let mesh = Mesh::build(&fixture);
         let meshed = Instant::now();
-        let volumes = Volumes::build(&fixture, opts.local_layout, opts.sun_layout);
-        let cpu_ms =
-            [built - start, meshed - built, meshed.elapsed()].map(|d| d.as_secs_f64() * 1e3);
+        let volumes = Volumes::build(&fixture, opts);
+        let mut volume_time = meshed.elapsed();
+        if let Some(summary) = &volumes.summary {
+            volume_time -= summary.build_time;
+        }
+        for map in &volumes.path_tiles {
+            volume_time -= map.build_time;
+        }
+        let cpu_ms = [built - start, meshed - built, volume_time].map(|d| d.as_secs_f64() * 1e3);
         Self {
             fixture,
             mesh,
@@ -55,7 +63,7 @@ impl Inputs {
     fn report(&self, gpu: &Gpu, opts: &Options) -> String {
         let v = &self.volumes;
         let [fixture, mesh, volumes] = self.cpu_ms;
-        format!(
+        let mut report = format!(
             "lighting | {}\n{}\nblocks={} triangles={} lamps={} glass={} max_lights/section={} dropped_refs={}\nCPU build once (ms) | fixture={fixture:.2} mesh={mesh:.2} volumes+bins={volumes:.2}\n",
             gpu.description,
             opts.replay(),
@@ -65,28 +73,48 @@ impl Inputs {
             v.glass,
             v.max_span,
             v.dropped
-        )
+        );
+        if let Some(summary) = &v.summary {
+            report.push_str(&summary.report());
+        }
+        report
     }
 }
 
-fn diagnose(gpu: &Gpu, inputs: &Inputs, opts: &Options) -> Result<Stats, String> {
-    let renderer = Renderer::new(gpu, inputs, opts, true)?;
+fn counters(gpu: &Gpu, inputs: &Inputs, opts: &Options) -> Result<metrics::Counters, String> {
+    let renderer = Renderer::new(gpu, inputs, opts, Output::Work)?;
     renderer.submit(gpu);
-    renderer.counters(gpu)?.totals()
+    renderer.counters(gpu)
+}
+
+fn diagnose(gpu: &Gpu, inputs: &Inputs, opts: &Options) -> Result<Stats, String> {
+    counters(gpu, inputs, opts)?
+        .totals()
+        .map_err(|e| format!("inspect lighting {}: {e}", opts.replay()))
 }
 
 pub(super) fn inspect(args: &[String]) -> Result<String, String> {
     let opts = Options::parse(Command::Inspect, args)?;
     let gpu = Gpu::new(false)?;
     let inputs = Inputs::build(&opts);
-    let s = diagnose(&gpu, &inputs, &opts)?;
-    Ok(inputs.report(&gpu, &opts) + &s.report())
+    let baseline = counters(&gpu, &inputs, &opts)?;
+    let s = baseline
+        .totals()
+        .map_err(|e| format!("inspect lighting {}: {e}", opts.replay()))?;
+    let mut report = inputs.report(&gpu, &opts) + &s.report();
+    report.push_str(&path::report(&gpu, &inputs, &opts, &baseline)?);
+    Ok(report)
 }
 
 fn picture(gpu: &Gpu, opts: &Options) -> Result<Vec<u8>, String> {
     let inputs = Inputs::build(opts);
     let heatmap = Heatmap::for_channel(CHANNELS[opts.channel]);
-    let renderer = Renderer::new(gpu, &inputs, opts, heatmap.is_some())?;
+    let output = if heatmap.is_some() {
+        Output::Work
+    } else {
+        Output::Color
+    };
+    let renderer = Renderer::new(gpu, &inputs, opts, output)?;
     renderer.submit(gpu);
     match heatmap {
         Some(map) => Ok(map.pixels(&renderer.counters(gpu)?)),
@@ -175,7 +203,8 @@ pub(super) fn check() -> Result<(), String> {
         // Odd width exercises padded readback for both color and counter textures.
         opts.size = [161, 90];
         let inputs = Inputs::build(&opts);
-        let s = diagnose(&gpu, &inputs, &opts)?;
+        let baseline = counters(&gpu, &inputs, &opts)?;
+        let s = baseline.totals()?;
         let ok = match scene {
             "courtyard" => inputs.volumes.lamps == 64 && s.traced == 0 && s.eligible > 0,
             "walls" => {
@@ -196,6 +225,8 @@ pub(super) fn check() -> Result<(), String> {
             "frame {scene} | visible={} local_dda={} sun_dda={} OK",
             s.visible, s.traced, s.sun_traced
         );
+        audit::check(&gpu, &opts, &s)?;
+        path::check(&gpu, &opts, &baseline)?;
         if matches!(scene, "walls" | "atrium") {
             check_local_modes(&gpu, &inputs, &opts, &s)?;
         }

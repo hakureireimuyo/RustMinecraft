@@ -24,6 +24,26 @@ fn overrides_replay_in_any_order_and_modes_do_not_silently_ignore_flags() {
     for (cmd, text) in [
         (Command::Bench, "--channel shadow"),
         (Command::Bench, "--channel dda"),
+        (Command::Bench, "--precheck audit"),
+        (Command::Capture, "--precheck audit"),
+        (Command::View, "--precheck audit"),
+        (Command::Inspect, "--precheck skip"),
+        (Command::Inspect, "--path-tiles 3"),
+        (Command::Inspect, "--path-tiles 4 --path-tiles 8"),
+        (Command::Inspect, "--precheck audit --path-tiles all"),
+        (Command::Inspect, "--path-tiles all --precheck audit"),
+        (Command::Inspect, "--path-tiles 4 --without local-filter"),
+        (Command::Inspect, "--without local-occlusion --path-tiles 8"),
+        (Command::Inspect, "--path-tiles 2 --without local"),
+        (Command::Bench, "--path-tiles all"),
+        (Command::Capture, "--path-tiles 4"),
+        (Command::View, "--path-tiles 2"),
+        (Command::Inspect, "--precheck audit --without local"),
+        (Command::Inspect, "--without local-filter --precheck audit"),
+        (
+            Command::Inspect,
+            "--precheck audit --without local-occlusion",
+        ),
         (Command::Bench, "--samples 0"),
         (Command::Capture, "--scene unknown"),
         (Command::Inspect, "--time NaN"),
@@ -38,6 +58,40 @@ fn overrides_replay_in_any_order_and_modes_do_not_silently_ignore_flags() {
         (Command::View, "--output file.png"),
     ] {
         assert!(Options::parse(cmd, &args(text)).is_err(), "{text}");
+    }
+}
+
+#[test]
+fn audit_is_opt_in_and_independent_of_dda_layout() {
+    let opts = Options::preset("walls");
+    let v = Inputs::build(&opts).volumes;
+    assert!(v.summary.is_none() && v.path_tiles.is_empty());
+    let opts = Options::parse(Command::Inspect, &args("--scene walls --precheck audit")).unwrap();
+    let mut other = Options::parse(Command::Inspect, &args(&opts.replay())).unwrap();
+    assert_eq!(other.analysis, Analysis::Audit);
+    other.local_layout = Layout::Morton;
+    let a = Inputs::build(&opts).volumes;
+    let b = Inputs::build(&other).volumes;
+    assert!(a.local != b.local);
+    assert!(a.path_tiles.is_empty());
+    assert!(a.summary.unwrap().tiles == b.summary.unwrap().tiles);
+}
+
+#[test]
+fn path_sizes_replay_and_only_allocate_requested_tiles() {
+    for size in ["2", "4", "8", "all"] {
+        let opts =
+            Options::parse(Command::Inspect, &args(&format!("--path-tiles {size}"))).unwrap();
+        let replay = Options::parse(Command::Inspect, &args(&opts.replay())).unwrap();
+        assert_eq!(opts.analysis, replay.analysis);
+        let v = Inputs::build(&replay).volumes;
+        assert!(v.summary.is_none());
+        let edges: Vec<_> = v.path_tiles.iter().map(|map| map.edge).collect();
+        if size == "all" {
+            assert_eq!(edges, [2, 4, 8]);
+        } else {
+            assert_eq!(edges, [size.parse::<u32>().unwrap()]);
+        }
     }
 }
 
@@ -106,10 +160,16 @@ fn fixtures_supply_real_lamps_glass_and_non_cube_blockers() {
 
 #[test]
 fn only_diagnostics_export_counters() {
-    for count in [true, false] {
-        let wgsl = crate::lighting::shader::common(Layout::Brick, Layout::Linear, count, false);
+    use crate::lighting::shader::{self, Probe};
+    for probe in [Probe::None, Probe::Work, Probe::Audit, Probe::Path] {
+        let wgsl = shader::common(Layout::Brick, Layout::Linear, probe);
+        let count = probe != Probe::None;
         assert_eq!(wgsl.contains("fn fs_work("), count);
         assert_eq!(wgsl.contains("var<private> work:"), count);
+        assert_eq!(wgsl.contains("fn predict_local("), probe == Probe::Audit);
+        assert_eq!(wgsl.contains("local_occupancy"), probe == Probe::Audit);
+        assert_eq!(wgsl.contains("tile_bits"), probe == Probe::Path);
+        assert_eq!(wgsl.contains("fn fs_path("), probe == Probe::Path);
         assert!(!wgsl.contains("visits["));
     }
 }

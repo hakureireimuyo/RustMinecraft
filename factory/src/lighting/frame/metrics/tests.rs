@@ -3,6 +3,7 @@ use super::*;
 #[test]
 fn packed_counts_separate_zero_length_bypass_and_filtered_rays() {
     let counters = Counters {
+        audit: None,
         local: vec![[64, 63, 62, 1300], [4, 3, 0, 0], [64; 4]],
         other: vec![[20 | (40 << 8), 1, 3, 31], [0, 0, 0, 1], [0; 4]],
         lengths: vec![
@@ -23,6 +24,7 @@ fn packed_counts_separate_zero_length_bypass_and_filtered_rays() {
 #[test]
 fn inconsistent_pixels_cannot_cancel_out_in_the_totals() {
     let mut counters = Counters {
+        audit: None,
         local: vec![[1, 1, 1, 1]; 2],
         other: vec![[0, 0, 0, 1]; 2],
         lengths: vec![[0, 1, 0, 0]; 2],
@@ -44,6 +46,7 @@ fn inconsistent_pixels_cannot_cancel_out_in_the_totals() {
 #[test]
 fn heatmaps_use_fixed_scales_and_distinguish_zero_work_from_background() {
     let counters = Counters {
+        audit: None,
         local: vec![[0; 4], [0; 4], [64, 48, 32, 128], [64, 64, 64, 1024]],
         other: vec![[0; 4], [0, 0, 0, 1], [0, 0, 0, 1], [0, 0, 0, 1]],
         lengths: vec![[0; 4]; 4],

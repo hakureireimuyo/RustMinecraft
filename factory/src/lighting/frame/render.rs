@@ -10,6 +10,8 @@ pub(super) const DEPTH: Format = Format::Depth32Float;
 pub(super) const OUTPUT: Format = Format::Rgba8UnormSrgb;
 pub(super) const METRICS: Format = Format::Rgba16Uint;
 pub(super) const COUNTER_TARGETS: usize = 3;
+pub(super) const AUDIT_TARGETS: usize = COUNTER_TARGETS + 1;
+pub(super) const PATH_TARGETS: usize = 4;
 
 pub(super) fn buffer<T: bytemuck::Pod>(
     gpu: &Gpu,
@@ -114,6 +116,8 @@ pub(super) enum Stage {
     Glass,
     Sky,
     Work,
+    Audit,
+    Path,
     Bright,
     Blur,
     Composite,
@@ -147,11 +151,13 @@ impl Draw {
             Sky => ("vs_sky", Some("fs_sky"), &[HDR]),
             Opaque | Glass => ("vs_surface", Some("fs_surface"), &[HDR]),
             Work => ("vs_surface", Some("fs_work"), &[METRICS; COUNTER_TARGETS]),
+            Audit => ("vs_surface", Some("fs_audit"), &[METRICS; AUDIT_TARGETS]),
+            Path => ("vs_surface", Some("fs_path"), &[METRICS; PATH_TARGETS]),
             Bright => ("vs_post", Some("fs_bright"), &[HDR]),
             Blur => ("vs_post", Some("fs_blur"), &[HDR]),
             Composite => ("vs_post", Some("fs_composite"), &[OUTPUT]),
         };
-        let mesh = matches!(stage, Shadow | Opaque | Glass | Work);
+        let mesh = matches!(stage, Shadow | Opaque | Glass | Work | Audit | Path);
         let buffers = [Some(wgpu::VertexBufferLayout {
             array_stride: size_of::<Vertex>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,

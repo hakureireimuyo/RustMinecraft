@@ -36,9 +36,9 @@ fn local_transmission(start: vec3<f32>, target_pos: vec3<f32>) -> vec3<f32> {
         let exit = min(1.0, min(next.x, min(next.y, next.z)));
         if exit > t && all(cell >= vec3<i32>(0)) && all(cell < vec3<i32>(size * 16)) {
             let page = (cell.z / 16) * size + cell.x / 16;
-            on_local_read();
             let word = local_grid.masks[observe(cell, local_word(cell, page))];
             let mask = (word >> u32(4 * (cell.y % 8))) & 15u;
+            on_local_read(cell, mask);
             if mask == 3u { return vec3<f32>(0.0); }
             let is_glass = mask > 3u;
             if LOCAL_GLASS_FILTER {
@@ -119,6 +119,7 @@ fn local_irradiance(world: vec3<f32>, normal: vec3<f32>, geometric: vec3<f32>, d
                 trace = all((occupied & bits) != vec2<u32>(0u));
             }
             if trace {
+                on_local_segment(origin, target_cell);
                 transmission = local_transmission(start, light.position_range.xyz);
                 on_local_trace(transmission);
             }
