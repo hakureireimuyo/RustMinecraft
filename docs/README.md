@@ -34,6 +34,7 @@
 | [天空与云](design/sky.md) | 昼夜、天气、远景云 |
 | [光影](design/lighting.md) | 经典与增强光照、阴影、大气、后处理 |
 | [组装工厂](design/factory.md) | 怎样让模块独立演化、隔离观察工具、按目录移植光照核心 |
+| [三维刚体模拟与碰撞查询](design/collision.md) | 固定步运动、落地与摩擦、复合拱架、高速撞墙和三维只读回放；尚未接入游戏 |
 
 ## 远期设计（未实现）
 
@@ -45,7 +46,7 @@
 
 ## 开发工具（`tools/`）
 
-- [工厂中的独立程序](tools/factory.md)：`lighting` 分解光照与帧耗时，`collision` 回放连续碰撞，`nature` 查看和试调自然场。
+- [工厂中的独立程序](tools/factory.md)：`lighting` 分解光照与帧耗时，`collision` 回放扫掠、核对刚体运动，`nature` 查看和试调自然场。
 - [space-lab 试验台](tools/space-lab.md)：脱离游戏，单独研究一种画面算法。
 
 ## 开发规范（`dev/`）

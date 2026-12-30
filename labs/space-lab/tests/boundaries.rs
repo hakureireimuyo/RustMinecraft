@@ -193,8 +193,15 @@ fn factory_programs_are_independent_and_share_only_a_view_library() {
         }
     }
 
-    assert!(names(&dependencies(&metadata, "collision")).contains("parry3d"));
-    for package in ["lighting", "nature", "mc-view"] {
-        assert!(!names(&dependencies(&metadata, package)).contains("parry3d"));
+    for package in metadata["packages"].as_array().unwrap() {
+        let name = package["name"].as_str().unwrap();
+        let direct = names(&dependencies(&metadata, name));
+        for backend in ["parry3d", "rapier3d"] {
+            assert_eq!(
+                direct.contains(backend),
+                name == "collision",
+                "only the collision workstation should depend on {backend}; check {name}"
+            );
+        }
     }
 }

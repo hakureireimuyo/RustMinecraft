@@ -16,7 +16,7 @@
 | `mc-content` | `crates/mc-content` | 方块、物品、模型等只读内容 | 纯计算库 |
 | `mc-simulation` | `crates/mc-simulation` | 玩法规则（放置、拆除、熔炉） | `mc-content` |
 | `lighting` | `factory/lighting` | 三维光照渲染、射线诊断与性能对照 | `mc-content`、`mc-nature`、`mc-terrain`、`mc-view`、GPU 等通用库 |
-| `collision` | `factory/collision` | 连续碰撞查询与几何对照 | `mc-content`、`mc-view`、Parry 等通用库 |
+| `collision` | `factory/collision` | 连续碰撞查询、刚体固定步对照与三维回放 | `mc-content`、`mc-view`、Parry、Rapier 等通用库 |
 | `nature` | `factory/nature` | 自然场观测、试调与地表响应 | `mc-nature`、`mc-terrain`、`mc-view` 等 |
 | `mc-view` | `factory/mc-view` | 工厂共用的窗口、RGBA 绘图和 PNG 输出 | 通用库，不依赖任何业务包 |
 | `space-lab` | `labs/space-lab` | 独立的画面试验，不依赖任何业务库 | 通用库 |
@@ -97,7 +97,7 @@ flowchart LR
 
 ## 自研与第三方库
 
-与体素尺度和体素光学紧密相关的部分自己实现：地形、分页共享缓冲、压缩顶点、Hi-Z、远景 LOD、体素光照和玻璃透射。通用能力用成熟的单点库：`glam`（数学）、`glyphon`（文字）、`gltf` / `image`（资产解析）。`parry3d` 只在工厂中验证碰撞查询，游戏尚未接入。后续按需接入 `hecs`（实体）、`kira`（音频）。不整体迁移到通用引擎。
+与体素尺度和体素光学紧密相关的部分自己实现：地形、分页共享缓冲、压缩顶点、Hi-Z、远景 LOD、体素光照和玻璃透射。通用能力用成熟的单点库：`glam`（数学）、`glyphon`（文字）、`gltf` / `image`（资产解析）。`parry3d` 做几何查询，`rapier3d` 推进刚体，两者仅用于[碰撞工位](design/collision.md)，游戏尚未接入。后续按需接入 `hecs`（实体）、`kira`（音频）。不整体迁移到通用引擎。
 
 ## 从症状找第一个偏差
 

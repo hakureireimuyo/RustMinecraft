@@ -12,7 +12,7 @@ use std::time::Instant;
 use pollster::block_on;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{ModifiersState, PhysicalKey};
 use winit::window::{Window, WindowId};
@@ -24,6 +24,8 @@ pub enum Input {
         height: u32,
         x: f32,
         y: f32,
+        /// Pixel movement while the left button is held.
+        drag: Option<(f32, f32)>,
     },
     Scroll(f32),
 }
@@ -67,6 +69,8 @@ pub fn run_window(panel: impl Panel, width: u32, height: u32) -> Result<(), Stri
         panel,
         init_size: (width, height),
         modifiers: ModifiersState::default(),
+        dragging: false,
+        cursor: None,
         dirty: true,
         last_tick: Instant::now(),
         gpu: None,
@@ -345,6 +349,8 @@ struct PanelApp<P> {
     panel: P,
     init_size: (u32, u32),
     modifiers: ModifiersState,
+    dragging: bool,
+    cursor: Option<(f32, f32)>,
     dirty: bool,
     last_tick: Instant,
     gpu: Option<GpuPresenter>,
@@ -389,14 +395,32 @@ impl<P: Panel> ApplicationHandler for PanelApp<P> {
                     self.dirty = true;
                 }
             }
+            WindowEvent::MouseInput {
+                button: MouseButton::Left,
+                state,
+                ..
+            } => {
+                self.dragging = state == ElementState::Pressed;
+            }
+            WindowEvent::Focused(false) | WindowEvent::CursorLeft { .. } => {
+                self.dragging = false;
+                self.cursor = None;
+            }
             WindowEvent::CursorMoved { position, .. } => {
+                let (x, y) = (position.x as f32, position.y as f32);
+                let drag = self
+                    .cursor
+                    .replace((x, y))
+                    .filter(|_| self.dragging)
+                    .map(|(px, py)| (x - px, y - py));
                 if let Some(gpu) = &self.gpu {
                     self.handle(
                         Input::Cursor {
                             width: gpu.config.width,
                             height: gpu.config.height,
-                            x: position.x as f32,
-                            y: position.y as f32,
+                            x,
+                            y,
+                            drag,
                         },
                         event_loop,
                     );

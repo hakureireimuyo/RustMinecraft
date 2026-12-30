@@ -12,7 +12,8 @@
 | 可选的窗口、输入转发、基础绘图和 PNG 输出 | `mc-view` 的 [Panel 与 GpuPresenter](../../factory/mc-view/src/lib.rs)、[画布](../../factory/mc-view/src/canvas.rs)、[截图](../../factory/mc-view/src/capture.rs) |
 | 自然场通道与调参、键鼠、地图 | [workstation.rs](../../factory/nature/src/workstation.rs)、[fields.rs](../../factory/nature/src/fields.rs)、[canvas.rs](../../factory/nature/src/canvas.rs) |
 | 碰撞场景、实际查询、几何参照与比较 | [sweep.rs](../../factory/collision/src/sweep.rs) 的 `CASES`、`Sweep`、`Record` |
-| 碰撞参数、重放、检查与投影 | [session.rs](../../factory/collision/src/sweep/session.rs)、[panel.rs](../../factory/collision/src/sweep/panel.rs) |
+| 刚体碰撞、四元数、角动量和三维回放 | [刚体代码入口](collision.md#代码入口)、[逐步记录](../../factory/collision/src/rigid.rs)、[对照](../../factory/collision/src/rigid/check.rs) |
+| 扫掠参数、重放、检查与投影 | [session.rs](../../factory/collision/src/sweep/session.rs)、[panel.rs](../../factory/collision/src/sweep/panel.rs) |
 | 反例、回放与离屏一致性 | [tests.rs](../../factory/collision/src/sweep/tests.rs) |
 | 光照候选核心 / 游戏稳定核心 | [工厂 core](../../factory/lighting/src/core/mod.rs) / [游戏 lighting_core](../../src/render/lighting_core/mod.rs) |
 | 三维输入、网格、体素缓存与光源 | [fixtures.rs](../../factory/lighting/src/frame/fixtures.rs)、[mesh.rs](../../factory/lighting/src/frame/mesh.rs)、[volumes.rs](../../factory/lighting/src/frame/volumes.rs) |
@@ -30,11 +31,13 @@
 场景预设 + 覆盖参数 → Sweep → mc-content 碰撞框 → Parry 扫掠与逐轴区间参照 → Record
 Record + 手算预期 → check
 Record + 探针位置 → inspect / view / capture
+独立刚体初态 → Rapier 固定步模拟 → 部件、接触冲量与逐步运动状态
+逐步记录 + 独立判据 → check；逐步记录 + 步号与机位 → inspect / view / capture
 ```
 
 1. **条件由工位提供。** 场景给出初值，再应用命令行覆盖。轨迹高度等实验条件改变时重新查询；记录保留实际使用的输入。重放命令包括覆盖值，不只记场景名。
 2. **计算不依赖窗口。** `Record::run` 用同一份几何分别求实测和参照。保留二者，不用参照修补实测。`check` 还要和独立手算的预期核对，首次偏差即停止。空形状是合法的无障碍输入，查询不支持或形状超出工位能力则报错。
-3. **探针不是操作。** `Session` 的播放、暂停、跳转只改变观测位置，不重跑扫掠。帧间隔只决定播放速度；探针能越过首次接触，展示的是请求轨迹，不是物体已经穿墙或被求解器挡住。自然场则按自己的时间和采样范围查询。
+3. **探针不是操作。** 播放、暂停、跳转只改变观测位置，不重跑扫掠或重复响应。扫掠探针展示请求轨迹，能越过首次接触；刚体时间游标展示求解后的实际运动。自然场则按自己的时间和采样范围查询。
 4. **显示是末端。** `Panel::input` 解释键鼠，`tick` 决定是否继续刷新，`draw(&self)` 只读绘制。自然场和碰撞的窗口与 PNG 共用 `draw`，文本报告与固定对照不初始化 GPU。光照的窗口与 PNG 共用 `picture` 离屏渲染，窗口只展示最近一次结果。暂停时窗口等待输入，不空转。
 
 ## 光照工位的对照方法
@@ -120,7 +123,7 @@ Record + 探针位置 → inspect / view / capture
 
 只测边长固定、姿态不变的轴对齐箱体。起点是中心 `p`，位移 `d` 的单位是格，参数 `t ∈ [0,1]` 是整段比例，不是秒。静止方块的最小角在 `(0,8,0)`，从[方块状态](../../crates/mc-content/src/block/state.rs)取实际碰撞框，不用选取框、占格或显示网格。
 
-- **实测**：将 `d` 作为单位时间内的速度，静止箱速度为零。Parry 查询上限为 1，目标间距为零，开始已重叠也报告。报告中的法线是静止箱的外法线；本工位没有旋转。保留 Parry 默认特性，锁定版本的箱体分派需要 `alloc`。
+- **实测**：将 `d` 作为单位时间内的速度，静止箱速度为零。Parry 查询上限为 1，目标间距为零，开始已重叠也报告。报告中的法线是静止箱的外法线；这条扫掠路径没有旋转。保留 Parry 默认特性，锁定版本的箱体分派需要 `alloc`。
 - **参照**：沿每个轴把障碍 `[lo, hi]` 向外扩张移动箱半边长 `r`，求 `lo-r ≤ p+t·d ≤ hi+r` 的时间区间。负向运动交换两端；零速度轴在区间内就不限制时间，在区间外则全程无解。用双精度把三轴区间与 `[0,1]` 取交集，下界是首次接触。闭区间保留刚好擦边和终点接触。来源见[技术参考](../research/README.md#已采用的技术参考)。
 - **判据**：命中与否必须一致，未收敛不能通过。命中时分别检查时间比例误差和中心位置各分量的误差，界限在 [sweep.rs](../../factory/collision/src/sweep.rs)。它们是工位验收阈值，不是放大碰撞框的余量。两条路径共用内容定义，不能据此证明模型的框本身正确。
 
@@ -138,4 +141,4 @@ Record + 探针位置 → inspect / view / capture
 
 用 `cargo test --locked -p lighting`、`cargo test --locked -p collision` 或 `cargo test --locked -p nature` 单独验收。`cargo test --locked -p space-lab --test boundaries` 检查包边界。共享工作区和锁文件意味着清单必须有效，但单独编译一个程序不检查另一个程序的 Rust 源码。
 
-有计算适配器时用 `cargo test --locked -p lighting -- --ignored` 检查光照结果和地址探针。[碰撞固定对照](../tools/factory.md#连续碰撞工位)只组装一处已知的静止形状，不读取世界、不判断缺页，也不创建实体、处理旋转或决定接触后的滑动。真实体素和实体调度的验收另见[当前进度](../status/progress.md)。
+有计算适配器时用 `cargo test --locked -p lighting -- --ignored` 检查光照结果和地址探针。[碰撞固定对照](../tools/factory.md#连续碰撞工位)将单箱几何扫掠和[刚体模拟](collision.md)分开验收。前者有可调轨迹与投影，后者可按步检查三维姿态和接触响应。两者均不读取世界、不判断缺页。真实体素和实体调度的验收另见[当前进度](../status/progress.md)。

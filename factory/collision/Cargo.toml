@@ -2,7 +2,7 @@
 name = "collision"
 version = "0.1.0"
 edition = "2024"
-description = "Compare continuous collision queries against geometric references"
+description = "Check continuous collision queries and rigid-body motion against analytic references"
 publish = false
 
 [dependencies]
@@ -10,6 +10,7 @@ mc-content = { path = "../../crates/mc-content" }
 mc-view = { path = "../mc-view" }
 env_logger = { workspace = true }
 parry3d = "0.31.1"
+rapier3d = "0.36.1"
 
 [dev-dependencies]
 image = { workspace = true }

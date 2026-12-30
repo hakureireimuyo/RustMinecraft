@@ -28,6 +28,7 @@ impl Panel for Workbench {
                 height,
                 x,
                 y,
+                ..
             } => {
                 let Some(norm) = screen_to_map_norm(width, height, x, y) else {
                     return Ok(false);

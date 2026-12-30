@@ -49,6 +49,7 @@
 | 资产 | [SQLite Archive Files](https://www.sqlite.org/sqlar.html) · [SQLite CLI](https://sqlite.org/cli.html) · [SQLite Backup API](https://www.sqlite.org/backup.html) | 资源包文件索引使用 SQLAR 未压缩子集，可用命令行提取；发行沿用源库快照 |
 | 资产 | [glTF-Blender-IO](https://github.com/KhronosGroup/glTF-Blender-IO) · [sqlite3.Connection.serialize](https://docs.python.org/3/library/sqlite3.html#sqlite3.Connection.serialize) · [SQLite 序列化接口](https://www.sqlite.org/c3ref/serialize.html) | Blender 发布插件复用导出器扩展；发布前从写连接生成候选包 |
 | 碰撞 | [Parry · cast_shapes](https://docs.rs/parry3d/latest/parry3d/query/details/fn.cast_shapes.html) · [ShapeCastOptions](https://docs.rs/parry3d/latest/parry3d/query/struct.ShapeCastOptions.html) · [PBRT 4e · Ray–Bounds Intersections](https://pbr-book.org/4ed/Shapes/Basic_Shape_Interface) | [工厂单次扫掠](../design/factory.md#碰撞工位的第二把尺)：Parry 取首次接触；独立参照把障碍向外扩张移动箱半边长，再按三轴区间求交。仅直线平移，不移植渲染用的远端放宽 |
+| 刚体 | [Rapier · PhysicsPipeline](https://rapier.rs/docs/user_guides/rust/simulation_structures/) · [Baraff · 刚体动力学与冲量公式](rigid-body-dynamics.md#独立参照) | [工厂固定步实验](../design/collision.md#固定步实验)：角动量、落地与摩擦、复合形状、静态墙 CCD 对照 |
 | 网格 | [0 FPS · Meshing in a Minecraft Game](https://0fps.net/2012/06/30/meshing-in-a-minecraft-game/) | 外露面与贪心合并对比，网格真值测试 |
 | 网格 | [Binary Greedy Meshing v2](https://github.com/cgerikj/binary-greedy-meshing) | 占用掩码与批量面剔除。示例的 64 边长包含邻域，照搬会改变有效内部尺寸，AO 需独立验证 |
 | 植被 | [GPU Gems · Waving Grass](https://developer.nvidia.com/gpugems/gpugems/part-i-natural-effects/chapter-7-rendering-countless-blades-waving-grass) | 花丛面片、方向变化和风摆；密度与位置由本项目生成器提供 |
@@ -113,5 +114,6 @@
 | 专题页 | 问题边界（回答什么 / 排除什么） | 已收集内容 | 状态 |
 | --- | --- | --- | --- |
 | [automation-control](automation-control.md) | 移动或休眠的装置怎样接收命令、反馈和唤醒；不选动力公式或物理库 | Create、Create Aeronautics、Sable、SimPy、Rapier 的公开文档与对照场景 | 备选收集 |
+| [rigid-body-dynamics](rigid-body-dynamics.md) | 偏心碰撞如何改变平移和自转；不决定游戏集成 | Rapier、四元数与惯量、球撞箱和非主轴旋转对照 | 已采纳（工厂） |
 | [sky-dome-volumetric-clouds](sky-dome-volumetric-clouds.md) | 天空域低空体积云的密度、步进、受光与缓存；不选型，不含地形云影与天气模拟 | Horizon、Nubis、Frostbite、Ghost of Tsushima、FFXV、Godot、bevy_elements 等；Quilez 二维层试验失败记录 | 备选收集；Quilez 用法已排除 |
 | [voxel-cloud-morphology](voxel-cloud-morphology.md) | 有限体素网格内积云/层积云/浓积云的非对称骨架、热泡层级、Worley 侵蚀与悬挑整块化；不含远景排布与着色 | Bouthors & Neyret 2004 热泡簇、Webanck 2018 / Nubis Worley 侵蚀、Dobashi 2000 元胞整块化 | 试验台验证中 |
