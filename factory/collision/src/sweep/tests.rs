@@ -1,6 +1,6 @@
 use super::*;
 use crate::cli::{cmd_capture, cmd_inspect};
-use mc_view::{Input, KeyCode, Panel};
+use view::{Input, KeyCode, Panel};
 
 fn args(s: &str) -> Vec<String> {
     s.split_whitespace().map(String::from).collect()

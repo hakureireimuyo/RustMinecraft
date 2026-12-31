@@ -1,7 +1,7 @@
 //! Timer-only changes outlive evicted chunks. The storage lock serializes all
 //! snapshots, but the simulation never holds the timer lock over disk I/O.
 use super::*;
-use mc_simulation::Bag;
+use simulation::Bag;
 
 impl Storage {
     pub(super) fn load_live(&self, pos: ChunkPos) -> Result<Option<Voxels>> {

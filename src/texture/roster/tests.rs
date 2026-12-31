@@ -58,7 +58,7 @@ fn creates_sqlite_roster_from_non_air_blocks_and_stays_idempotent() {
 fn sync_preserves_originals_order_bindings_and_explicit_clears() {
     let path = temp_db_path("preserve");
     let model = "models/blocks/door.glb";
-    let bytes = include_bytes!("../../../crates/mc-content/models/door.glb");
+    let bytes = include_bytes!("../../../crates/content/models/door.glb");
     pack::import_staged(
         &path,
         &[pack::StagedFile {

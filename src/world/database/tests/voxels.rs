@@ -1,6 +1,6 @@
 use super::*;
 use crate::world::{block, coords::ChunkPos, source::TerrainSource, terrain::TerrainConfig};
-use mc_voxel::CubeBlocks;
+use voxel::CubeBlocks;
 const A: ChunkPos = ChunkPos::new(-1, 0);
 const B: ChunkPos = ChunkPos::new(0, 0);
 fn open(tmp: &Temp) -> Result<Session> {

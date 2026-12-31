@@ -1,9 +1,9 @@
 //! Build both volumes from the same immutable snapshot. No world publication state.
 
+use content::block::{self, Bounds, Medium};
 use glam::IVec3;
-use mc_content::block::{self, Bounds, Medium};
-use mc_lighting::bins::{self, Light};
-use mc_lighting::visibility::{self, Cache, Column};
+use lighting_core::bins::{self, Light};
+use lighting_core::visibility::{self, Cache, Column};
 
 use super::super::layout::{Field, Packing};
 use super::audit::Summary;

@@ -15,7 +15,7 @@ pub enum Command {
     Help,
     Inspect,
     Bag,
-    Give(mc_simulation::Stack),
+    Give(simulation::Stack),
     Discard { index: usize, count: u8 },
     SetBlock([i32; 3], crate::world::block::StateId),
     TimeSet(f32),
@@ -37,9 +37,9 @@ pub fn parse(input: &str) -> Result<Command, String> {
             let [_, item, count] = parts.as_slice() else {
                 return Err("USAGE: /GIVE SAND 2 OR /GIVE JUNGLE_LOG 1".into());
             };
-            let item = mc_simulation::Item::from_name(&item.to_ascii_lowercase())
+            let item = simulation::Item::from_name(&item.to_ascii_lowercase())
                 .ok_or("USE SAND, JUNGLE_LOG OR GLASS")?;
-            Ok(Command::Give(mc_simulation::Stack::new(
+            Ok(Command::Give(simulation::Stack::new(
                 item,
                 quantity(count)?,
             )?))
@@ -76,7 +76,7 @@ pub fn parse(input: &str) -> Result<Command, String> {
 fn quantity(text: &str) -> Result<u8, String> {
     text.parse()
         .ok()
-        .filter(|n| (1..=mc_simulation::Item::LIMIT).contains(n))
+        .filter(|n| (1..=simulation::Item::LIMIT).contains(n))
         .ok_or_else(|| "COUNT MUST BE 1 TO 64".into())
 }
 
@@ -147,7 +147,7 @@ mod tests {
         assert_eq!(
             parse("/GIVE JUNGLE_LOG 64"),
             Ok(Command::Give(
-                mc_simulation::Stack::new(mc_simulation::Item::JungleLog, 64).unwrap()
+                simulation::Stack::new(simulation::Item::JungleLog, 64).unwrap()
             ))
         );
         assert_eq!(

@@ -5,8 +5,8 @@ use std::collections::HashMap;
 
 mod occlusion;
 
-use mc_lighting::bins::{self, BINS, GRID, LIMIT, Light, RADIUS, SIDE};
-use mc_lighting::visibility;
+use lighting_core::bins::{self, BINS, GRID, LIMIT, Light, RADIUS, SIDE};
+use lighting_core::visibility;
 
 // At most 64 KiB of new shadow rows per frame. Unfinished lights use exact traversal.
 const BAKE_BUDGET: usize = 8;

@@ -1,6 +1,6 @@
 use super::*;
 use crate::layout::{Field, Layout, LocalLayout};
-use mc_content::block;
+use content::block;
 
 fn args(text: &str) -> Vec<String> {
     text.split_whitespace().map(str::to_owned).collect()

@@ -1,10 +1,10 @@
 use super::session::Session;
 use super::{CASES, CELL, Record, Vector};
-use mc_view::canvas::{
+use view::canvas::{
     BG, BORDER, PANEL_BG, TEXT_ACCENT, TEXT_DIM, TEXT_MAIN, TEXT_OK, draw_line, draw_text,
     fill_rect, stroke_rect,
 };
-use mc_view::{Input, KeyCode, Panel};
+use view::{Input, KeyCode, Panel};
 
 const IMPACT: [u8; 4] = [255, 182, 82, 255];
 const GRID: [u8; 4] = [32, 40, 50, 255];

@@ -2,9 +2,55 @@
 
 **工具** · [文档导航](../README.md) · [组装工厂的开发原则](../dev/workflow.md#工厂组装的是模块和运行条件) · 相关：[项目架构](../architecture.md) · [自然基底](../design/nature.md) · [地形](../design/terrain.md)
 
-`factory/` 只是目录。直接运行 [activity](#世界活动范围工位)、[lighting](#体素光照工位)、[collision](#连续碰撞工位) 或 [nature](#自然与环境工位)，不启动游戏，不打开世界存档。在仓库根目录用 `cargo run --locked -p lighting -- --help`；进入 `factory/lighting/` 后，直接用 `cargo run --locked -- --help`。其他程序同理。输出路径相对当前工作目录，下文命令均在仓库根目录运行。
+`factory/` 只是目录。直接运行[固定场景工位](#固定场景工位)、[meshing](#近景建网工位)、[activity](#世界活动范围工位)、[lighting](#体素光照工位)、[collision](#连续碰撞工位) 或 [nature](#自然与环境工位)，不启动游戏，不打开世界存档。在仓库根目录用 `cargo run --locked -p lighting -- --help`；进入 `factory/lighting/` 后，直接用 `cargo run --locked -- --help`。其他程序同理。输出路径相对当前工作目录，下文命令均在仓库根目录运行。
 
 `inspect` 输出文本，`capture` 导出 PNG，`view` 打开交互窗口。只有 `view` 需要桌面；光照还需要图形适配器。用程序自己的 `--help` 查看场景和选项。**运行光照或碰撞时，命令后不再写工位名**；PowerShell 的 `$scene` 也从 `--scene` 开始。模块边界见[工厂设计](../design/factory.md)。
+
+## 固定场景工位
+
+从仓库根目录运行。每行是独立的 CPU 程序。`check` 通过时打印判据摘要，失败时返回非零退出码。`inspect` 在核对过程中输出实测数据。[每个核心接收的输入与游戏接入点](../design/factory.md#固定场景工位)
+
+| 问题 | 独立验收 | 查看固定样本 |
+| --- | --- | --- |
+| 相邻地表页会重复种植或覆盖存档吗 | `cargo run --locked -p vegetation -- check` | `cargo run --locked -p vegetation -- inspect field` |
+| 移动时增删哪些页，何时保留父瓦片 | `cargo run --locked -p lod -- check` | `cargo run --locked -p lod -- inspect route` |
+| 墙体开口、相机移动会怎样影响遮挡 | `cargo run --locked -p visibility -- check` | `cargo run --locked -p visibility -- inspect wall` |
+| 帧率会影响滑翔吗，半砖能否迈上去 | `cargo run --locked -p movement -- check` | `cargo run --locked -p movement -- inspect course` |
+| 射线选中哪个格子，动作作用于哪个实例 | `cargo run --locked -p interaction -- check` | `cargo run --locked -p interaction -- inspect objects` |
+
+- `field` 按页输出候选数和实落数。场景含裸岩与占用格，另查道路、水面、岩石遮罩。
+- `route` 输出预生成页数、前后中心、页数、距离与实际步长，再输出各阶段的叶数、缺子和预算拒绝次数。
+- `wall` 按包围盒输出视锥相交、是否隐藏及两次位移后的复用结果。深度由工位构造，真实回读用 `cargo test --locked -p minecraft gpu_depth_capture_returns_visibility_without_a_window -- --ignored` 验收。
+- `course` 输出两种帧率下的位置和速度、着地与迈步的脚底坐标，以及入水、上浮和下潜高度。
+- `objects` 输出命中格、对象根、法线、局部高度，以及火把动作前后的光源位置与强度。
+
+单独运行一个模块的工位与核心测试，例如 `cargo test --locked -p movement -p movement-core`。用 `cargo tree --locked --workspace -i movement-core` 检查游戏和工位指向的源码。
+
+## 近景建网工位
+
+[独立工位](../design/factory.md#近景建网工位)直接生成地形、体素段与编辑轨迹。下列命令只需 CPU。省略 `--out 路径` 时把 CSV 写到标准输出。
+
+```bash
+cargo test --locked -p mesh -p meshing
+cargo run --release --locked -p meshing -- check
+cargo run --release --locked -p meshing -- inspect surface --out metrics/meshing/surface.csv
+cargo run --release --locked -p meshing -- inspect replay --out metrics/meshing/replay.csv
+```
+
+- `check` 同时执行两组对照，包括负坐标、世界边界、对角 AO、连续高度合批、失败回收与迟到任务。几何差异输出场景、段号、通道和首个不同的顶点。
+- `surface` 在种子 42 和 999 上分别放拆。每行对应一种粒度和一个动作。比较 `dirty` 候选段、`changed` 实际变化段、快照次数与字节、快照/建网/打包微秒、顶点、索引、非空写入数及有效字节。八个地表点的写入字节会与[游戏离屏样本](../history/lod/local-mesh-updates.md)核对。
+- `replay` 在超平坦地表 `flat`、种子 42 的 Y=520 上空 `seed42` 和原始列顶 `ground42` 重放相同动作。`positions` 按竖线分隔每个格子的 X Y Z，`block` 记录写入的方块编号。每帧最多完成四个任务，跨帧累积到整批发布。第 0 帧记录初始驻留，写入统计从编辑开始。
+
+| 回放字段 | 读法 |
+| --- | --- |
+| `policy` | `cluster` 每批重建整簇，`local` 按连续高度替换，`idle` 在有覆盖的空闲帧开始整理，`ranges` 还要求范围数大于非空通道数 |
+| `phase`、`revision`、`visible_revision` | 当前任务、最新编辑代次、已发布代次。整理成功沿用内容代次 |
+| `published`、`delay_frames`、`discarded_tasks` | 发生切换、从最早待发布编辑到切换的模拟帧差、被新编辑作废的已建任务。只在内容发布行读延迟 |
+| `draw_ranges`、`active_passes`、`covered` | 同一分配同通道可连续绘制的索引范围数、非空通道数、上次整簇发布以来覆盖过的段数 |
+| `live_bytes`、`hidden_bytes`、`padding_bytes` | 发布表持有的对齐字节，其中已经失去索引引用的几何和对齐填充分别列出 |
+| `retired_bytes`、`peak_bytes`、`capacity_bytes` | 等待回收的字节、整个回放截至本帧的同时占用峰值、当前页容量。顶点和索引池各自按最大空闲范围占总空闲量的补数记碎片率 |
+
+工位的 `bytes` 来自真实建网与打包结果，范围占用由 CPU 分配器记录。逐帧时间只覆盖标出的计算环节，绘制范围未计相机剔除与透明排序。真实设备提交和像素对照另见[离屏验收与复现](../history/lod/meshing-replay.md#游戏离屏验收)。
 
 ## 世界活动范围工位
 
@@ -257,11 +303,11 @@ cargo run --release --locked -p lighting -- bench --case all --samples 15
 
 ### 验证共享光照核心
 
-算法与配套着色器只改 [mc-lighting](../../crates/mc-lighting/src/lib.rs)，无需复制文件。第一条命令应列出 `lighting` 和 `minecraft` 两个使用者。前两条命令不需要 GPU。
+算法与配套着色器只改 [lighting-core](../../crates/lighting-core/src/lib.rs)，无需复制文件。第一条命令应列出 `lighting` 和 `minecraft` 两个使用者。前两条命令不需要 GPU。
 
 ```bash
-cargo tree --locked --workspace -i mc-lighting
-cargo test --locked -p mc-lighting -p mc-voxel -p lighting
+cargo tree --locked --workspace -i lighting-core
+cargo test --locked -p lighting-core -p voxel -p lighting
 cargo run --locked -p lighting -- check
 ```
 
@@ -336,9 +382,9 @@ cargo run --locked -p collision -- capture --case voxel-missing --step 59 --came
 
 | 工位 | 连接模块 | 观测与试调内容 |
 | --- | --- | --- |
-| `foundation` | `mc-nature::foundation` | 静态自然基底通道、群系权重、构造/风系/雨影/干湿参数与相对基线的差值 `Δ` |
-| `dynamic` | `mc-nature::dynamic` | 限定空间内的动态气象通道（气温、锋面、雨带、雾、三层云潜势）、昼夜与季节推演 |
-| `terrain` | `mc-terrain` | 当前试调参数对地表高程、水深、洞穴覆土和生境适生度的影响及高程差 `ΔH` |
+| `foundation` | `nature_core::foundation` | 静态自然基底通道、群系权重、构造/风系/雨影/干湿参数与相对基线的差值 `Δ` |
+| `dynamic` | `nature_core::dynamic` | 限定空间内的动态气象通道（气温、锋面、雨带、雾、三层云潜势）、昼夜与季节推演 |
+| `terrain` | `terrain` | 当前试调参数对地表高程、水深、洞穴覆土和生境适生度的影响及高程差 `ΔH` |
 
 ### 命令
 

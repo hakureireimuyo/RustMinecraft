@@ -6,12 +6,12 @@ description = "Render and measure voxel lighting in controlled 3D scenes"
 publish = false
 
 [dependencies]
-mc-content = { path = "../../crates/mc-content" }
-mc-lighting = { workspace = true }
-mc-nature = { path = "../../crates/mc-nature" }
-mc-terrain = { path = "../../crates/mc-terrain" }
-mc-view = { path = "../mc-view" }
-mc-voxel = { workspace = true }
+content = { path = "../../crates/content" }
+lighting-core = { workspace = true }
+nature-core = { path = "../../crates/nature-core" }
+terrain = { path = "../../crates/terrain" }
+view = { path = "../view" }
+voxel = { workspace = true }
 bytemuck = { workspace = true }
 env_logger = { workspace = true }
 glam = { workspace = true }

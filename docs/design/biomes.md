@@ -8,16 +8,16 @@
 
 | 要做的事 | 从这里开始 |
 | --- | --- |
-| 气候场、权重分区、主导群系 | [crates/mc-terrain/src/terrain/climate.rs](../../crates/mc-terrain/src/terrain/climate.rs) |
-| 群系剖面调度、高度与材质合成 | [crates/mc-terrain/src/terrain/biomes.rs](../../crates/mc-terrain/src/terrain/biomes.rs) |
-| 基准高程、振幅、波长、林地等调参 | [crates/mc-terrain/src/terrain/biomes/tuning.rs](../../crates/mc-terrain/src/terrain/biomes/tuning.rs) |
-| 洞穴覆土策略 | [crates/mc-terrain/src/terrain/cave.rs](../../crates/mc-terrain/src/terrain/cave.rs) |
-| 空岛足迹检查与记忆化 | [crates/mc-terrain/src/terrain/island.rs](../../crates/mc-terrain/src/terrain/island.rs) |
-| 植被选址与远景森林摘要 | [crates/mc-terrain/src/terrain.rs](../../crates/mc-terrain/src/terrain.rs)、[src/world/terrain/tile/forest.rs](../../src/world/terrain/tile/forest.rs) |
+| 气候场、权重分区、主导群系 | [crates/terrain/src/terrain/climate.rs](../../crates/terrain/src/terrain/climate.rs) |
+| 群系剖面调度、高度与材质合成 | [crates/terrain/src/terrain/biomes.rs](../../crates/terrain/src/terrain/biomes.rs) |
+| 基准高程、振幅、波长、林地等调参 | [crates/terrain/src/terrain/biomes/tuning.rs](../../crates/terrain/src/terrain/biomes/tuning.rs) |
+| 洞穴覆土策略 | [crates/terrain/src/terrain/cave.rs](../../crates/terrain/src/terrain/cave.rs) |
+| 空岛足迹检查与记忆化 | [crates/terrain/src/terrain/island.rs](../../crates/terrain/src/terrain/island.rs) |
+| 植被选址与远景森林摘要 | [crates/terrain/src/terrain.rs](../../crates/terrain/src/terrain.rs)、[src/world/terrain/tile/forest.rs](../../src/world/terrain/tile/forest.rs) |
 
 ## 数据流
 
-1. 低频气候场（经 [mc-nature](nature.md) 的 `foundation.rs` 和 `climate.rs`）做固定 domain warp，产生 `temperature`、`moisture`、`province` 三个连续场。
+1. 低频气候场（经 [nature-core](nature.md) 的 `foundation.rs` 和 `climate.rs`）做固定 domain warp，产生 `temperature`、`moisture`、`province` 三个连续场。
 2. 先分出火山省，再按温度分高寒/温暖，温暖区按湿度依次分荒漠、干草原、平原、喀斯特；用宽 smoothstep 保证权重非负且和为 1。
 3. 混合高度：`H = Σ w_i * (B_i + Σ S_ij(w_i) * F_ij) + T`，`B_i` 为母体高程，`F_ij` 为局部特征，`S_ij` 为启用曲线，`T` 为边界过渡地貌起伏（干草缓坡、山麓、石灰岩丘陵、火山碎屑坡）。
 4. 主导群系决定洞穴策略与空岛许可；地表材质按权重和局部特征选择；着色器只消费方块与材质数据，不按气候改写草地颜色。
@@ -31,7 +31,7 @@
 | 高寒 `alpine` | 高原与 U 形冰川谷 | 雪 / 谷底冰 | `UndergroundOnly` | 允许（雪） |
 | 火山 `volcanic` | 玄武岩高原与火山锥 | 玄武岩 | `Disabled` | 禁止 |
 
-具体波长、阈值、高程范围和覆土值以 [climate.rs](../../crates/mc-terrain/src/terrain/climate.rs)、[tuning.rs](../../crates/mc-terrain/src/terrain/biomes/tuning.rs) 和 [cave.rs](../../crates/mc-terrain/src/terrain/cave.rs) 为准。
+具体波长、阈值、高程范围和覆土值以 [climate.rs](../../crates/terrain/src/terrain/climate.rs)、[tuning.rs](../../crates/terrain/src/terrain/biomes/tuning.rs) 和 [cave.rs](../../crates/terrain/src/terrain/cave.rs) 为准。
 
 ## 必须保持的约定
 
@@ -50,7 +50,7 @@
 ## 验证
 
 ```bash
-cargo test --locked -p mc-terrain
+cargo test --locked -p terrain
 cargo run --release -- play --seed 42 --biome steppe   # 单群系检查
 ```
 

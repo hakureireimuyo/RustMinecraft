@@ -1,80 +1,8 @@
-//! Transient instance overrides. Gameplay may sample an animation each frame without
-//! changing a saved state, duplicating a mesh or invalidating the terrain mesh cache.
-use super::{
-    World,
-    block::{self, Geometry, Placement, StateId},
-};
+//! Attach controls to the current root and discard overrides for replaced or unloaded cells.
+use super::World;
 use glam::{Quat, Vec3};
-use std::collections::BTreeMap;
-
-pub(crate) const MAX_TARGETS: usize = 512;
-pub(crate) type Target = ([i32; 3], StateId, u8);
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct NodePose {
-    pub transform: Placement,
-    pub emission: Option<f32>,
-}
-
-#[derive(Clone, Default, PartialEq)]
-pub(crate) struct Controls {
-    pub nodes: BTreeMap<Target, NodePose>,
-    pub lights: BTreeMap<Target, f32>,
-    pub powered: BTreeMap<[i32; 3], StateId>,
-}
-
-impl Controls {
-    pub fn is_powered(&self, cell: [i32; 3], state: StateId) -> bool {
-        state.resolve().model.powered || self.powered.get(&cell) == Some(&state)
-    }
-
-    /// Explicit animations take priority over automatic poses in the GPU table.
-    pub fn poses(&self) -> BTreeMap<Target, NodePose> {
-        let mut poses = self.nodes.clone();
-        for (&cell, &state) in &self.powered {
-            let model = state.resolve().model;
-            if let Geometry::Mesh(nodes) = &model.geometry {
-                for i in 0..nodes.len() {
-                    if poses.len() >= MAX_TARGETS {
-                        return poses;
-                    }
-                    poses.entry((cell, state, i as u8)).or_insert(NodePose {
-                        transform: model.placement,
-                        emission: None,
-                    });
-                }
-            }
-        }
-        poses
-    }
-
-    pub fn light(&self, cell: [i32; 3], state: StateId, index: u8) -> Option<(Vec3, f32)> {
-        let model = state.resolve().model;
-        let lamp = &model.lights[index as usize];
-        let intensity = self
-            .lights
-            .get(&(cell, state, index))
-            .copied()
-            .unwrap_or_else(|| {
-                if self.is_powered(cell, state) {
-                    lamp.intensity
-                } else {
-                    0.
-                }
-            });
-        if intensity == 0. {
-            return None;
-        }
-        let mut pos = lamp.position;
-        if let Some(node) = lamp.node
-            && let Some(pose) = self.nodes.get(&(cell, state, node))
-        {
-            let local = block::info(state.block()).model.lights[index as usize].position;
-            pos = pose.transform.point(local);
-        }
-        Some((pos, intensity))
-    }
-}
+use interaction_core::Target;
+pub(crate) use interaction_core::{Controls, MAX_TARGETS};
 
 impl World {
     // Replacing a page can also detach a supported neighbour. Preserve animations
@@ -90,8 +18,6 @@ impl World {
         self.controls = controls;
     }
 
-    /// Absolute local pose relative to the Blender rest mesh. Call repeatedly for animation.
-    /// Rotation is around the object's exported origin, then placement is applied.
     pub fn pose_node(
         &mut self,
         cell: [i32; 3],
@@ -100,91 +26,23 @@ impl World {
         translation: Vec3,
         emission: Option<f32>,
     ) -> Result<(), String> {
-        let mc_simulation::Object { root: cell, state } =
-            self.object_at(cell).ok_or("目标对象未完整加载")?;
-        let model = state.resolve().model;
-        let Geometry::Mesh(nodes) = &model.geometry else {
-            return Err("仅网格模型支持节点动作".into());
-        };
-        let index = nodes
-            .iter()
-            .position(|n| n.name == name)
-            .ok_or("找不到网格节点")?;
-        let node = &nodes[index];
-        let key = (cell, state, index as u8);
-        if !rotation.is_normalized()
-            || !translation.is_finite()
-            || emission.is_some_and(|gain| !(0.0..=10000.).contains(&gain))
-        {
-            return Err("节点旋转、位移或自发光倍率无效".into());
-        }
-        let transform = model
-            .placement
-            .around_pivot(node.pivot, rotation, translation);
-        // Culling uses the full rotated footprint, including cells in adjacent sections.
-        let max = Vec3::from_array(model.cells.map(f32::from));
-        let valid = |p: Vec3| {
-            let moved = transform.point(p);
-            moved.cmpge(Vec3::splat(-1e-6)).all() && moved.cmple(max + 1e-6).all()
-        };
-        let meshes = block::mesh_library();
-        for i in node.triangles.clone() {
-            if !meshes.triangles[i as usize]
-                .corners
-                .iter()
-                .all(|&[a, b, c, ..]| valid(Vec3::new(a, b, c)))
-            {
-                return Err("动作超出占格".into());
-            }
-        }
-        for lamp in &block::info(state.block()).model.lights {
-            if lamp.node == Some(key.2) && !valid(lamp.position) {
-                return Err("动作使绑定点光源超出占格".into());
-            }
-        }
-        if self.controls.nodes.len() >= MAX_TARGETS && !self.controls.nodes.contains_key(&key) {
-            return Err("同时控制的网格节点已达上限".into());
-        }
-        self.controls.nodes.insert(
-            key,
-            NodePose {
-                transform,
-                emission,
-            },
-        );
-        Ok(())
+        let object = self.object_at(cell).ok_or("目标对象未完整加载")?;
+        self.controls
+            .pose_node(object, name, rotation, translation, emission)
     }
 
-    /// Absolute game intensity. Zero switches only the named light off, independent of the PBR mask.
     pub fn set_model_light(
         &mut self,
         cell: [i32; 3],
         name: &str,
         intensity: f32,
     ) -> Result<(), String> {
-        let mc_simulation::Object { root: cell, state } =
-            self.object_at(cell).ok_or("目标对象未完整加载")?;
-        let index = state
-            .resolve()
-            .model
-            .lights
-            .iter()
-            .position(|l| &*l.name == name)
-            .ok_or("找不到绑定光源")?;
-        let key = (cell, state, index as u8);
-        if !(0.0..=10000.).contains(&intensity) {
-            return Err("光源强度越界".into());
-        }
-        if self.controls.lights.len() >= MAX_TARGETS && !self.controls.lights.contains_key(&key) {
-            return Err("同时控制的光源已达上限".into());
-        }
-        self.controls.lights.insert(key, intensity);
-        Ok(())
+        let object = self.object_at(cell).ok_or("目标对象未完整加载")?;
+        self.controls.set_model_light(object, name, intensity)
     }
 
     pub fn clear_model_controls(&mut self, cell: [i32; 3]) {
         let cell = self.object_at(cell).map_or(cell, |object| object.root);
-        self.controls.nodes.retain(|k, _| k.0 != cell);
-        self.controls.lights.retain(|k, _| k.0 != cell);
+        self.controls.clear_model_controls(cell);
     }
 }

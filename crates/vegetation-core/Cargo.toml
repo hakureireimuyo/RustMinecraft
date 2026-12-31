@@ -1,0 +1,14 @@
+[package]
+name = "vegetation-core"
+version = "0.1.0"
+edition = "2024"
+description = "Plant distribution, ground placement and density summaries"
+publish = false
+
+[features]
+fixtures = []
+
+[dependencies]
+content = { path = "../content" }
+grid = { workspace = true }
+terrain = { path = "../terrain" }

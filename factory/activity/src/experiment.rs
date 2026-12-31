@@ -1,8 +1,8 @@
 //! A small host: supply page requests and delayed publication, then record
 //! the actual furnace rules once per eligible root and simulation step.
 
-use mc_activity::{Area, ChunkPos, PLAYER_RADIUS};
-use mc_simulation::{Furnace, Item, Slot, Stack};
+use activity_core::{Area, ChunkPos, PLAYER_RADIUS};
+use simulation::{Furnace, Item, Slot, Stack};
 use std::{collections::HashSet, rc::Rc};
 
 pub const START: u16 = 1000;

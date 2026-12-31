@@ -1,5 +1,5 @@
 use super::{DARK, GOLD, Hud, StateId, WHITE, icon};
-use mc_simulation::{Bag, COOK_STEPS, FUEL_STEPS, Furnace, Slot, Stack, Transfer};
+use simulation::{Bag, COOK_STEPS, FUEL_STEPS, Furnace, Slot, Stack, Transfer};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Target {
@@ -172,7 +172,7 @@ pub(super) fn draw(
 
 #[test]
 fn furnace_hit_boxes_use_the_draw_layout_at_all_sizes() {
-    use mc_simulation::Item;
+    use simulation::Item;
     let stack = Stack::new(Item::Sand, 7).unwrap();
     let bag = Bag::from_slots([Some(stack); 9]);
     let machine = Furnace::from_parts([Some(stack), None, None], 0, 0).unwrap();

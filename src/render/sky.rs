@@ -1,6 +1,6 @@
 //! 太阳高度角驱动的天空与光照调色板。
 //!
-//! 季节、锋面、雾与分层云潜势等气象演化统一由底层 [`mc_nature::dynamic`] 负责；
+//! 季节、锋面、雾与分层云潜势等气象演化统一由底层 [`nature_core::dynamic`] 负责；
 //! 本模块只负责把动态环境结果与太阳高度角映射为线性光学参数。
 //!
 //! 分档参照天文曙暮光（太阳中心高度角）：
@@ -22,7 +22,7 @@ use glam::Vec3;
 use super::shadow;
 use crate::settings::Air;
 use crate::world::terrain::Environment;
-use mc_lighting::daylight::sample;
+use lighting_core::daylight::sample;
 
 /// 远景大气透视只由天气类型决定，不读取时刻、玩家位置、海拔或局地气候。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -71,14 +71,14 @@ pub(super) struct Weather {
 }
 
 pub(super) fn weather_with(
-    params: &mc_nature::DynamicParams,
+    params: &nature_core::DynamicParams,
     air: Air,
     elapsed: f32,
     site: Environment,
 ) -> Weather {
-    let sample = mc_nature::dynamic::evaluate_with(
+    let sample = nature_core::dynamic::evaluate_with(
         params,
-        &mc_nature::DynamicOverride::default(),
+        &nature_core::DynamicOverride::default(),
         air.to_nature_mode(),
         elapsed,
         site,
@@ -97,7 +97,7 @@ pub(super) fn weather_with(
 
 #[cfg(test)]
 pub(super) fn weather(air: Air, elapsed: f32, site: Environment) -> Weather {
-    weather_with(&mc_nature::DynamicParams::default(), air, elapsed, site)
+    weather_with(&nature_core::DynamicParams::default(), air, elapsed, site)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

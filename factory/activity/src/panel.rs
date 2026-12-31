@@ -1,8 +1,8 @@
 use crate::experiment::{Case, END, OUTER, REMOTE, ROOTS, START, Zone};
 use crate::session::Session;
-use mc_activity::ChunkPos;
-use mc_view::{Input, KeyCode, Panel, canvas::*};
+use activity_core::ChunkPos;
 use std::time::Duration;
+use view::{Input, KeyCode, Panel, canvas::*};
 
 const UPDATE: [u8; 4] = [28, 112, 95, 255];
 const FULL: [u8; 4] = [47, 75, 114, 255];

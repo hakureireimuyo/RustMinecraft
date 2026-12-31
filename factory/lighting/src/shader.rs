@@ -1,5 +1,5 @@
 use super::layout::{Layout, LocalLayout, Packing};
-use mc_lighting::layout;
+use lighting_core::layout;
 
 pub(super) const STRIDE: usize = 1 + 3 * 112;
 
@@ -16,7 +16,7 @@ pub(super) fn lightmap() -> String {
     [
         include_str!("shaders/globals.wgsl"),
         include_str!("shaders/sky.wgsl"),
-        mc_lighting::reference::SURFACE,
+        lighting_core::reference::SURFACE,
         include_str!("shaders/lightmap.wgsl"),
     ]
     .concat()
@@ -30,7 +30,7 @@ pub(super) fn frame(
     visibility: bool,
 ) -> String {
     let mut source = common(local, sun, cache, probe, visibility);
-    source.push_str(mc_lighting::LIGHT);
+    source.push_str(lighting_core::LIGHT);
     source.push_str(include_str!("shaders/sky.wgsl"));
     source.push_str(include_str!("shaders/frame.wgsl"));
     source
@@ -53,7 +53,7 @@ pub(super) fn common(
         source.push_str(
             "@group(0) @binding(5) var<storage, read> local_visibility: LocalVisibility;\n",
         );
-        source.push_str(mc_lighting::visibility::WGSL);
+        source.push_str(lighting_core::visibility::WGSL);
     } else {
         source
             .push_str("fn cached_visibility(index: u32, delta: vec3<i32>) -> u32 { return 0u; }\n");
@@ -69,7 +69,7 @@ pub(super) fn common(
             source.push_str("fn observe_local_cell(cell: vec3<i32>, mask: u32) {}\n");
         }
         if probe == Probe::Audit {
-            source.push_str(mc_lighting::occupancy::WGSL);
+            source.push_str(lighting_core::occupancy::WGSL);
             source.push_str(include_str!("shaders/audit.wgsl"));
         } else if probe == Probe::Path {
             source.push_str(include_str!("shaders/path_tiles.wgsl"));
@@ -82,14 +82,14 @@ fn finish_local_ray(transmission: vec3<f32>, reads: u32) {}
             );
         }
     } else {
-        source.push_str(mc_lighting::NO_METRICS);
+        source.push_str(lighting_core::NO_METRICS);
     }
     source.push_str(if probe == Probe::Trace {
         include_str!("trace.wgsl")
     } else {
-        mc_lighting::NO_TRACE
+        lighting_core::NO_TRACE
     });
-    source.push_str(mc_lighting::VOLUMES);
+    source.push_str(lighting_core::VOLUMES);
     source
 }
 

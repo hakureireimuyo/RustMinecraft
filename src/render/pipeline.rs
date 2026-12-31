@@ -14,7 +14,7 @@
 use crate::gpu::GpuContext;
 use crate::gpu::buffer::vertex_layout;
 use crate::render_mode::RenderMode;
-use mc_lighting::layout;
+use lighting_core::layout;
 
 #[cfg(test)]
 mod tests;
@@ -105,7 +105,7 @@ fn create_sky_pipeline(
             source: scene_shader(
                 &[
                     include_str!("../../shaders/lighting.wgsl"),
-                    mc_lighting::LIGHT,
+                    lighting_core::LIGHT,
                     include_str!("../../shaders/cloud.wgsl"),
                     include_str!("../../shaders/sky.wgsl"),
                 ]
@@ -156,14 +156,14 @@ fn create_sky_pipeline(
 pub(super) fn lighting_shader() -> String {
     [
         include_str!("../../shaders/lighting.wgsl"),
-        mc_lighting::LIGHT,
+        lighting_core::LIGHT,
         include_str!("../../shaders/transmission.wgsl"),
         include_str!("../../shaders/local_lights.wgsl"),
         &layout::addressing(layout::LOCAL_LAYOUT, layout::SUN_LAYOUT, false),
-        mc_lighting::visibility::WGSL,
-        mc_lighting::NO_TRACE,
-        mc_lighting::NO_METRICS,
-        mc_lighting::VOLUMES,
+        lighting_core::visibility::WGSL,
+        lighting_core::NO_TRACE,
+        lighting_core::NO_METRICS,
+        lighting_core::VOLUMES,
     ]
     .join("\n")
 }

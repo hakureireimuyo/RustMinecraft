@@ -1,0 +1,11 @@
+[package]
+name = "terrain"
+version = "0.1.0"
+edition = "2024"
+description = "Deterministic, renderer-independent terrain generation"
+publish = false
+
+[dependencies]
+content = { path = "../content" }
+grid = { workspace = true }
+nature-core = { path = "../nature-core" }

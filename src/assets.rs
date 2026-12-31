@@ -159,7 +159,7 @@ fn repository_resolves_single_assets_root_without_requiring_local_sqlite_packs()
 
 #[test]
 fn model_files_are_named_after_their_block() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/mc-content/models");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/content/models");
     assert_eq!(
         validate_model_file(&dir.join("torch.glb")).unwrap(),
         "torch"

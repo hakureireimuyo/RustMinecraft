@@ -19,9 +19,9 @@ mod words;
 use std::time::Instant;
 
 use super::gpu::Gpu;
+use ::view::{FrameOpts, save_pixels};
 use fixtures::Fixture;
 pub(crate) use fixtures::SCENES;
-use mc_view::{FrameOpts, save_pixels};
 use mesh::Mesh;
 use metrics::{Heatmap, Stats};
 use options::{Analysis, Command, LocalMode, Options};

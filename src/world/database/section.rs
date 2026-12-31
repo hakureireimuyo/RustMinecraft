@@ -5,8 +5,8 @@ use crate::world::{
     block::StateId,
     coords::VOXEL_SECTION_SIZE as SIDE,
 };
-use mc_voxel::CubeBlocks;
 use std::collections::BTreeMap;
+use voxel::CubeBlocks;
 
 const COUNT: usize = SIDE * SIDE * SIDE;
 fn width(n: usize) -> usize {

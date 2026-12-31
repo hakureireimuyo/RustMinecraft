@@ -6,7 +6,7 @@
 //! 椤哄簭锛氫寒搴︽彁鍙栧埌 1/4 鍒嗚鲸鐜?鈫?鍒嗙楂樻柉妯＄硦 鈫?鍚堟垚鏃?FXAA + 璋冭壊 + 鏆楄銆?
 
 use crate::render::pipeline::SCENE_FORMAT;
-use mc_lighting::post::{self, PostParams};
+use lighting_core::post::{self, PostParams};
 
 struct Pipelines {
     bright_layout: wgpu::BindGroupLayout,

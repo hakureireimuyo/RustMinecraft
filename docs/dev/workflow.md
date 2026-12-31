@@ -21,20 +21,26 @@
 实验室交付的是**知识**：哪条假设成立、依赖哪些简化、什么反例会使它失败。实验程序不成为正式依赖。**工厂负责模块级的独立演化，游戏负责接入与验收。** 独立的是核心与宿主的职责，不要求每个核心都维护两份源码。
 
 ```text
-activity ──→ mc-activity ←── minecraft
-lighting ──→ mc-lighting ←── minecraft
+activity    ──→ activity-core    ←── minecraft
+meshing     ──→ mesh             ←── minecraft
+lighting    ──→ lighting-core    ←── minecraft
+vegetation  ──→ vegetation-core  ←── minecraft
+lod         ──→ lod-core         ←── minecraft
+visibility  ──→ visibility-core  ←── minecraft
+movement    ──→ movement-core    ←── minecraft
+interaction ──→ interaction-core ←── minecraft
 ```
 
 - **一个独立研究，一个程序。** 每个程序有自己的包、入口、依赖、命令和测试，不向总程序注册，也不依赖其他研究程序。同一个研究的场景、视图和对照方式由该程序自己组织。见[新增研究的约定](../design/factory.md#什么时候扩展工厂)。
 - **工厂的共用代码也放在工厂。** 窗口和绘图等通用能力以库的形式放在 `factory/` 下，由各程序按需引用。库不反向依赖研究程序，不提供总入口。`tools/` 用于外部工具或脚本。
 - **核心与宿主分开。** 地形、内容定义等条件优先复用底层库。场景、控制台、交互、探针记录、对照基准留在工厂宿主，正式世界、存档与资源生命周期留在游戏宿主。核心不依赖任何一侧宿主。
-- **需要两端运行同一实现时，共享一个包。** [世界活动范围](../design/factory.md#世界活动范围工位)和[光照](../design/factory.md#共享核心与独立验收)在 `crates/` 下各有唯一源码，两个宿主经 Cargo 工作区路径依赖它，不需要复制、发布、子模块或额外仓库。由工位的实验需要决定算法和接口，游戏负责适配新接口，不在核心保留旧游戏专用分支。
+- **需要两端运行同一实现时，共享一个包。** [世界活动范围](../design/factory.md#世界活动范围工位)、[近景建网](../design/factory.md#近景建网工位)、[光照](../design/factory.md#共享核心与独立验收)和[固定场景工位](../design/factory.md#固定场景工位)的算法在 `crates/` 下各有唯一源码，两个宿主经 Cargo 工作区路径依赖它，不需要复制、发布、子模块或额外仓库。由工位的实验需要决定算法和接口，游戏负责适配新接口，不在核心保留旧游戏专用分支。
 
-共享包的代价是**没有独立的稳定版本**。工作区共用锁文件，各包清单必须有效。接口变化可能暂时使游戏源码编译失败，行为变化也可能不报错就影响游戏。研究时可以用 `cargo test --locked -p activity -p mc-activity` 或 `cargo test --locked -p lighting -p mc-lighting` 单独验证；交付前在游戏接入处完成适配，跑游戏与[工作区回归](testing.md)，不能只看工位通过。
+共享包的代价是**没有独立的稳定版本**。工作区共用锁文件，各包清单必须有效。接口变化可能暂时使游戏源码编译失败，行为变化也可能不报错就影响游戏。研究时可以用 `cargo test --locked -p activity -p activity-core` 或 `cargo test --locked -p lighting -p lighting-core` 单独验证；交付前在游戏接入处完成适配，跑游戏与[工作区回归](testing.md)，不能只看工位通过。
 
 **按规则真正需要的信息划边界。** 传动求解需要设备、连接和负载，不需要知道它们来自哪张存档表。若更换存储方式就得改每种齿轮，先检查哪些存储细节进了规则。反过来，若外部条件确实会改变结果，就把它明确列为输入，不能为了让工位跑通而写死。
 
-已有例子：[自然与环境工位](../tools/factory.md)直接调用 `mc-nature` 和 `mc-terrain`。改变雨影参数时，可以先看连续降水场、地形剖面和相对基线的差值，不必等着色器和远景都完成。要判断游戏中远山是否断裂，则必须回到真实的采样、建网与显示路径。
+已有例子：[自然与环境工位](../tools/factory.md)直接调用 `nature-core` 和 `terrain`。改变雨影参数时，可以先看连续降水场、地形剖面和相对基线的差值，不必等着色器和远景都完成。要判断游戏中远山是否断裂，则必须回到真实的采样、建网与显示路径。
 
 ### 例：断轴后，离合器接合能否让磨机重新获得动力
 

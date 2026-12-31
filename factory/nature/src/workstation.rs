@@ -1,10 +1,10 @@
 //! 自然场观测状态：三个视图共用试调参数、差值基线与因果链探针。
 
-use mc_nature::{
+use nature_core::{
     AirMode, Biome, BoundedDomain, DAY_CYCLE_SECONDS, DynamicChannel, DynamicOverride, FieldGrid,
     FoundationChannel, NatureModel,
 };
-use mc_terrain::terrain::{CavePolicy, Terrain, TerrainConfig};
+use terrain::terrain::{CavePolicy, Terrain, TerrainConfig};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StationId {

@@ -5,10 +5,10 @@ mod session;
 #[cfg(test)]
 mod tests;
 
+use activity_core::ChunkPos;
 use experiment::{Case, END, Inputs, START};
-use mc_activity::ChunkPos;
-use mc_view::{FrameOpts, capture, run_window};
 use session::Session;
+use view::{FrameOpts, capture, run_window};
 
 const HELP: &str = "\
 activity: 早期区块更新范围模型与熔炉对照（不含自动唤醒）

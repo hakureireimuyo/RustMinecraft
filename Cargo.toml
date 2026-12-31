@@ -5,14 +5,20 @@ edition = "2024"
 
 [workspace]
 members = [
-    "crates/mc-activity",
-    "crates/mc-content",
-    "crates/mc-grid",
-    "crates/mc-lighting",
-    "crates/mc-nature",
-    "crates/mc-simulation",
-    "crates/mc-terrain",
-    "crates/mc-voxel",
+    "crates/activity-core",
+    "crates/content",
+    "crates/grid",
+    "crates/interaction-core",
+    "crates/lighting-core",
+    "crates/lod-core",
+    "crates/mesh",
+    "crates/movement-core",
+    "crates/nature-core",
+    "crates/simulation",
+    "crates/terrain",
+    "crates/vegetation-core",
+    "crates/visibility-core",
+    "crates/voxel",
     "factory/*",
     "labs/space-lab",
 ]
@@ -21,10 +27,16 @@ default-members = ["."]
 resolver = "3"
 
 [workspace.dependencies]
-mc-activity = { path = "crates/mc-activity" }
-mc-grid = { path = "crates/mc-grid" }
-mc-lighting = { path = "crates/mc-lighting" }
-mc-voxel = { path = "crates/mc-voxel" }
+activity-core = { path = "crates/activity-core" }
+grid = { path = "crates/grid" }
+interaction-core = { path = "crates/interaction-core" }
+lighting-core = { path = "crates/lighting-core" }
+lod-core = { path = "crates/lod-core" }
+mesh = { path = "crates/mesh" }
+movement-core = { path = "crates/movement-core" }
+vegetation-core = { path = "crates/vegetation-core" }
+visibility-core = { path = "crates/visibility-core" }
+voxel = { path = "crates/voxel" }
 bytemuck = { version = "1.25.2", features = ["derive"] }
 env_logger = "0.11.12"
 glam = "0.34.3"
@@ -42,19 +54,43 @@ winit = "0.30.13"
 [profile.dev.package.minecraft]
 opt-level = 2
 
+[profile.dev.package.interaction-core]
+opt-level = 2
+
+[profile.dev.package.lod-core]
+opt-level = 2
+
+[profile.dev.package.mesh]
+opt-level = 2
+
+[profile.dev.package.movement-core]
+opt-level = 2
+
+[profile.dev.package.vegetation-core]
+opt-level = 2
+
+[profile.dev.package.visibility-core]
+opt-level = 2
+
 [features]
 # 地形生成算法的离线可视化验证：cargo run --release --features rerun -- export rerun
 rerun = ["dep:rerun"]
 
 [dependencies]
-mc-activity = { workspace = true }
-mc-content = { path = "crates/mc-content" }
-mc-grid = { workspace = true }
-mc-lighting = { workspace = true }
-mc-nature = { path = "crates/mc-nature" }
-mc-simulation = { path = "crates/mc-simulation" }
-mc-terrain = { path = "crates/mc-terrain" }
-mc-voxel = { workspace = true }
+activity-core = { workspace = true }
+content = { path = "crates/content" }
+grid = { workspace = true }
+interaction-core = { workspace = true }
+lighting-core = { workspace = true }
+lod-core = { workspace = true }
+mesh = { workspace = true }
+movement-core = { workspace = true }
+nature-core = { path = "crates/nature-core" }
+simulation = { path = "crates/simulation" }
+terrain = { path = "crates/terrain" }
+vegetation-core = { workspace = true }
+visibility-core = { workspace = true }
+voxel = { workspace = true }
 getrandom = "0.4.3"
 bytemuck = { workspace = true }
 env_logger = { workspace = true }
@@ -72,3 +108,7 @@ serde_json = { workspace = true }
 sysinfo = { version = "0.37", default-features = false, features = ["system"] }
 wgpu = { workspace = true }
 winit = { workspace = true }
+
+[dev-dependencies]
+mesh = { workspace = true, features = ["reference"] }
+vegetation-core = { workspace = true, features = ["fixtures"] }

@@ -3,7 +3,7 @@ use image::{RgbaImage, imageops};
 
 use super::options::{LocalMode, Look};
 use super::{Command, Gpu, Options, SCENES, picture, replay};
-use mc_view::{Input, KeyCode, Panel};
+use view::{Input, KeyCode, Panel};
 
 struct Viewer {
     gpu: Gpu,
@@ -22,7 +22,7 @@ pub(crate) fn view(args: &[String]) -> Result<(), String> {
     let gpu = Gpu::new(false)?;
     let image = capture(&gpu, &opts)?;
     replay(&opts);
-    mc_view::run_window(Viewer { gpu, opts, image }, w.max(640), h.max(420))
+    view::run_window(Viewer { gpu, opts, image }, w.max(640), h.max(420))
 }
 
 impl Panel for Viewer {
@@ -96,7 +96,7 @@ impl Panel for Viewer {
                 } else {
                     step
                 };
-                opts.time = (opts.time + delta).rem_euclid(mc_nature::DAY_CYCLE_SECONDS);
+                opts.time = (opts.time + delta).rem_euclid(nature_core::DAY_CYCLE_SECONDS);
             }
             KeyCode::KeyL => {
                 opts.local = if opts.local == LocalMode::Off {

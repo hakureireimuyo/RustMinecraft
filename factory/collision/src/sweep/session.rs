@@ -1,7 +1,7 @@
 //! Editable inputs and a read-only cursor on the most recent measurement.
 
 use super::{CASES, Record, Vector};
-use mc_view::FrameOpts;
+use view::FrameOpts;
 
 pub(crate) struct Session {
     pub(super) case: usize,

@@ -1,0 +1,12 @@
+[package]
+name = "interaction"
+version = "0.1.0"
+edition = "2024"
+description = "Voxel targeting and transient model controls workstation"
+publish = false
+
+[dependencies]
+glam = { workspace = true }
+content = { path = "../../crates/content" }
+interaction-core = { workspace = true }
+simulation = { path = "../../crates/simulation" }

@@ -14,7 +14,7 @@
 | 进度 `MCST` | [src/world/state.rs](../../src/world/state.rs) |
 | 区块表、段位图、空间版本、恢复重建 | [src/world/database/chunks.rs](../../src/world/database/chunks.rs) |
 | 多格对象引用校验 | [src/world/database/chunks/ownership.rs](../../src/world/database/chunks/ownership.rs) |
-| 内存中的体素段 / 游戏区块装配 | [mc-voxel](../../crates/mc-voxel/src/lib.rs) / [src/world/chunk.rs](../../src/world/chunk.rs) |
+| 内存中的体素段 / 游戏区块装配 | [voxel](../../crates/voxel/src/lib.rs) / [src/world/chunk.rs](../../src/world/chunk.rs) |
 | 体素段编码 `MCVS` | [src/world/database/section.rs](../../src/world/database/section.rs) |
 | 区块体素快照与待保存段 | [src/world/database/voxels.rs](../../src/world/database/voxels.rs) |
 | 背包与方块实体 `MCBG` / `MCBE` | [src/world/database/containers.rs](../../src/world/database/containers.rs) |
@@ -25,7 +25,7 @@
 | 流式调度、新区块后台生成与发布 | [src/world/streaming.rs](../../src/world/streaming.rs) |
 | 写入线程（单队列批量提交） | [src/world/streaming/writer.rs](../../src/world/streaming/writer.rs) |
 | 编辑翻译与整批提交 | [src/world/edit.rs](../../src/world/edit.rs) |
-| 模拟区范围 / 根的挂接与卸载 | [mc-activity](../../crates/mc-activity/src/lib.rs) / [src/world/simulation.rs](../../src/world/simulation.rs) |
+| 模拟区范围 / 根的挂接与卸载 | [activity-core](../../crates/activity-core/src/lib.rs) / [src/world/simulation.rs](../../src/world/simulation.rs) |
 | 预生成区域文件 | [src/world/store.rs](../../src/world/store.rs)、[src/world/bake.rs](../../src/world/bake.rs) |
 | 有界二进制读写 | [src/world/binary.rs](../../src/world/binary.rs) |
 | 测试 | [src/world/database/tests.rs](../../src/world/database/tests.rs)、[src/world/database/active/tests.rs](../../src/world/database/active/tests.rs) |
@@ -87,7 +87,7 @@
 
 ## 完整区块的生成与读取
 
-[`mc-voxel` 的段和层状态](world-state.md#从格网到完整区块)是内存表示，不是存档格式。`Voxels` 快照在游戏侧记录区块位置、世界身份、恢复代次、修订号、脏段和方块实体。修改单格时由体素段报告状态是否变化，快照据此标脏；`MCVS` 编解码、校验和与提交仍由存档层负责。
+[`voxel` 的段和层状态](world-state.md#从格网到完整区块)是内存表示，不是存档格式。`Voxels` 快照在游戏侧记录区块位置、世界身份、恢复代次、修订号、脏段和方块实体。修改单格时由体素段报告状态是否变化，快照据此标脏；`MCVS` 编解码、校验和与提交仍由存档层负责。
 
 1. 区块进入完整加载范围时，先复用内存中已驻留的数据或待保存快照，不让更旧的磁盘记录覆盖它。
 2. 否则查 `chunks`。有记录就读段，校验位图、校验和、编码、多格引用和方块实体。读取失败、缺段、未知方块都报错。只有查询成功且没有区块头才允许生成。
@@ -102,7 +102,7 @@
 [流式调度](../../src/world/streaming.rs)是唯一决定哪些区块保持完整体素的地方。玩家附近的需求与 `World::set_active_chunks` 指定的额外区块在下一次调度时合并，重叠区块只加载一次。活动区索引与数据库分开加锁，玩家移动不必等待正在进行的事务。
 
 - 完整区：流式加载保持完整体素的区块，用于编辑、碰撞、近景建网，也把精确列共享给 LOD。扩大视距可以增加完整区。
-- 模拟区：[早期范围选择器](../../crates/mc-activity/src/lib.rs)在完整页请求中选出位于玩家固定半径内或被额外指定的区块。扩大视距不改变这个半径；移动观察相机、预生成和远景请求不授予更新资格。
+- 模拟区：[早期范围选择器](../../crates/activity-core/src/lib.rs)在完整页请求中选出位于玩家固定半径内或被额外指定的区块。扩大视距不改变这个半径；移动观察相机、预生成和远景请求不授予更新资格。
 - 请求不等于就绪。只有完整页发布后，[游戏宿主](../../src/world/simulation.rs)才挂接其中有工作的根；卸载时摘除。每个在模拟区内的就绪工作根每步只推进一次，玩家与额外指定重叠也不重复。
 - 离开模拟区就冻结局部计时，返回时从暂停处继续，不按世界时间或现实时间补算。暂停菜单、加载页和游离观察会暂停全部熔炉模拟。
 - 编辑涉及的所有格子（包括多格对象的成员和附着物）都必须在活动区就绪。两侧完整区块重新共同就绪时，只检查新交界两侧的候选列，清除失去支撑的墙挂物。

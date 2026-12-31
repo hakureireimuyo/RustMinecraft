@@ -1,0 +1,10 @@
+[package]
+name = "lod"
+version = "0.1.0"
+edition = "2024"
+description = "Page ranges, detail bands and quadtree selection workstation"
+publish = false
+
+[dependencies]
+grid = { workspace = true }
+lod-core = { workspace = true }

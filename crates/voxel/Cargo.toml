@@ -1,0 +1,9 @@
+[package]
+name = "voxel"
+version = "0.1.0"
+edition = "2024"
+description = "Sparse voxel columns and exact block state storage"
+publish = false
+
+[dependencies]
+content = { path = "../content" }

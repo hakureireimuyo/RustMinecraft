@@ -4,13 +4,13 @@ use crate::units::VOXEL_SECTION_HEIGHT;
 use crate::world::block::{self, BlockId, StateId};
 use crate::world::coords::{GENERATION_PAGE_X, GENERATION_PAGE_Z};
 use crate::world::surface::SurfaceChunk;
-use mc_voxel::{ChunkError, CubeBlocks, LayerState, SectionColumn};
+use voxel::{ChunkError, CubeBlocks, LayerState, SectionColumn};
 
 #[derive(Clone)]
 pub struct Chunk {
     surface: std::sync::Arc<SurfaceChunk>,
     sections: SectionColumn,
-    pub(super) entities: std::collections::BTreeMap<mc_simulation::Cell, mc_simulation::Furnace>,
+    pub(super) entities: std::collections::BTreeMap<simulation::Cell, simulation::Furnace>,
 }
 
 impl Chunk {

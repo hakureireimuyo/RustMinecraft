@@ -1,0 +1,17 @@
+[package]
+name = "mesh"
+version = "0.1.0"
+edition = "2024"
+description = "CPU voxel meshing, section updates and shared range allocation"
+publish = false
+
+[features]
+# 逐格参照与旧 LOD 对照使用的平面构造器。
+reference = []
+
+[dependencies]
+bytemuck = { workspace = true }
+content = { path = "../content" }
+grid = { workspace = true }
+terrain = { path = "../terrain" }
+voxel = { workspace = true }

@@ -56,7 +56,7 @@ fn block_commands_and_inspection_work_before_graphics_initialization() {
 #[test]
 fn furnace_panel_and_fixed_steps_replay_identically_without_a_renderer() {
     use crate::{command::parse, creative::Panel};
-    use mc_simulation::{Item, Slot, Stack};
+    use simulation::{Item, Slot, Stack};
     let cell = [0, 7, 0];
     let mut expected = None;
     for fps in [1, 30, 144] {

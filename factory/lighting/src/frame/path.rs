@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use super::metrics::{Counters, READ_RANGES};
 use super::{Analysis, Gpu, Inputs, Options, Output, Renderer};
-use mc_lighting::bins::{GRID, LIMIT, SIDE};
+use lighting_core::bins::{GRID, LIMIT, SIDE};
 
 const SIDE_CELLS: usize = (GRID * SIDE) as usize;
 const _: () = assert!(LIMIT < 128); // The high bits of two length buckets carry flags.

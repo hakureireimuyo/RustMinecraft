@@ -1,7 +1,7 @@
 use crate::experiment::{Case, END, Inputs, ROOTS, Record, START, Sample};
-use mc_simulation::FixedStep;
-use mc_view::KeyCode;
+use simulation::FixedStep;
 use std::{fmt::Write, time::Duration};
+use view::KeyCode;
 
 pub struct Session {
     pub record: Record,

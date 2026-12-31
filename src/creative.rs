@@ -7,7 +7,7 @@ use crate::{
     },
 };
 use glam::{Vec3, Vec3Swizzles};
-use mc_simulation::{Intent, item_for};
+use simulation::{Intent, item_for};
 
 pub const SLOTS: usize = 9;
 
@@ -15,7 +15,7 @@ pub const SLOTS: usize = 9;
 pub enum Panel {
     Closed,
     Creative,
-    Furnace(mc_simulation::Cell),
+    Furnace(simulation::Cell),
 }
 
 pub struct Inventory {

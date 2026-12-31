@@ -1,6 +1,6 @@
 use glam::{Vec3, camera::rh};
-use mc_lighting::{daylight, shadow};
-use mc_terrain::units::MAX_WORLD_HEIGHT;
+use lighting_core::{daylight, shadow};
+use terrain::units::MAX_WORLD_HEIGHT;
 use wgpu::{BindingResource, BufferUsages as Usage, TextureView};
 
 use super::super::{gpu::Gpu, shader};
@@ -60,7 +60,8 @@ impl Globals {
             sky_light: rgba(sky.ambient, sky.ambient_scale),
             sky_phase: [sky.night, sky.twilight, 0., 0.],
             sky_params: [
-                opts.time.rem_euclid(mc_nature::DAY_CYCLE_SECONDS) / mc_nature::DAY_CYCLE_SECONDS,
+                opts.time.rem_euclid(nature_core::DAY_CYCLE_SECONDS)
+                    / nature_core::DAY_CYCLE_SECONDS,
                 0.,
                 0.,
                 sky.daylight,

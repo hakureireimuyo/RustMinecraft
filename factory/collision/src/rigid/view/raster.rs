@@ -2,7 +2,7 @@
 
 use super::{Color, Vector};
 use crate::rigid::session::Camera;
-use mc_view::canvas::put_pixel;
+use view::canvas::put_pixel;
 
 pub(super) struct Viewport<'a> {
     pixels: &'a mut [u8],

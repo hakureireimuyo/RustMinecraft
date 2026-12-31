@@ -28,7 +28,7 @@ impl Drop for TempDir {
 }
 
 fn bundled_door_glb() -> Vec<u8> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/mc-content/models/door.glb");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/content/models/door.glb");
     fs::read(path).unwrap()
 }
 

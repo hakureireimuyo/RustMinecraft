@@ -1,9 +1,9 @@
 //! Window controls for the continuous-field workstations.
-use mc_nature::{AirMode, DAY_CYCLE_SECONDS};
+use nature_core::{AirMode, DAY_CYCLE_SECONDS};
 
 use crate::canvas::{render_dashboard, screen_to_map_norm};
 use crate::workstation::Workbench;
-use mc_view::{Input, KeyCode, Panel};
+use view::{Input, KeyCode, Panel};
 
 impl Panel for Workbench {
     const TITLE: &'static str =

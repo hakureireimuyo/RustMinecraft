@@ -4,7 +4,7 @@
 
 use crate::workstation::{ColorScale, Workbench};
 
-use mc_view::canvas::{
+use view::canvas::{
     BG, BORDER, PANEL_BG, TEXT_ACCENT, TEXT_DIM, TEXT_MAIN, TEXT_OK, draw_line, draw_text,
     fill_rect, lerp_rgb, put_pixel, sequential_color, stroke_rect,
 };

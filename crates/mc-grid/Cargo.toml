@@ -1,6 +1,0 @@
-[package]
-name = "mc-grid"
-version = "0.1.0"
-edition = "2024"
-description = "Block, chunk and section coordinates, dimensions and bounds"
-publish = false

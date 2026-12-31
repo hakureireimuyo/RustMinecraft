@@ -14,7 +14,7 @@
 
 ```bash
 cargo run --locked -- roster --output door.sqlite          # 创建或同步方块名单
-cargo run --locked -- pack import door.sqlite crates/mc-content/models/door.glb --as models/blocks/door.glb
+cargo run --locked -- pack import door.sqlite crates/content/models/door.glb --as models/blocks/door.glb
 cargo run --locked -- pack check --combine door.sqlite      # 校验（可传入多个包，按优先级从低到高排列）
 cargo run --locked -- pack export-model exported models/blocks/door.glb door.sqlite
 MC_RESOURCE_PACK=door.sqlite cargo run --locked -- play --map door-study
@@ -22,14 +22,14 @@ MC_RESOURCE_PACK=door.sqlite cargo run --locked -- play --map door-study
 
 - `pack import <包> <目录>` 批量导入，目录按 `models/blocks/`、`textures/<材质名>/` 组织。
 - `models [文件.glb]` 校验内置模型或单个导出文件。**校验不会安装模型。**
-- 内置模型在 [crates/mc-content/models/](../../crates/mc-content/models/)。
+- 内置模型在 [crates/content/models/](../../crates/content/models/)。
 
 ## 用 Blender 制作
 
 独立插件 `MinecraftPbrBlenderExpand`（MC PBR 6.0.1，要求 Blender 5.1+）可以直接发布 v2 包。游戏运行不依赖插件。在 Blender 的插件偏好设置中从磁盘安装 `mc_pbr_manager-6.0.1.zip`，启用后把「游戏校验程序」设为本机可信的 `minecraft` 可执行文件绝对路径。
 
 - **用配套工程**：另行解压 `mc_pbr_projects-6.0.1.zip`，打开 `examples/examples.blend`（示例）或 `blocks/blocks.blend`（完整名单）。移动工程时保留各自的 `library.sqlite`、`assets/` 和已有的 `drafts/`，不要混用两套母库。游戏读取的是各自的 `assets/pbr/materials.sqlite`。
-- **从空工程开始**：运行 `cargo run --locked -- roster --output work/materials.sqlite`。在 3D 视图按 N 打开「MC PBR」面板：「v2 游戏包」指向新包，「内置 GLB 目录」指向 `crates/mc-content/models/`。
+- **从空工程开始**：运行 `cargo run --locked -- roster --output work/materials.sqlite`。在 3D 视图按 N 打开「MC PBR」面板：「v2 游戏包」指向新包，「内置 GLB 目录」指向 `crates/content/models/`。
 - **绘制与保存**：打开未固定的空白 `Image Editor`。切换材质时保留可用通道，否则回到新材质的 `Color`。材质预览模式下，刷新名单、保存再重开不应改变仍有效的绘制目标。固定的编辑器和无关图像不会被替换。
 - **发布**：保存 `.blend` 和母库不会更新游戏包。使用「发布材质」或「发布当前定义」，游戏校验完整候选包后才提交。重启游戏查看结果。
 

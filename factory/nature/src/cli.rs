@@ -1,6 +1,6 @@
 use crate::workstation::{AnyChannel, KNOBS, StationId, Workbench};
-use mc_nature::DAY_CYCLE_SECONDS;
-use mc_view::{FrameOpts, capture, run_window};
+use nature_core::DAY_CYCLE_SECONDS;
+use view::{FrameOpts, capture, run_window};
 
 const HELP: &str = "\
 nature: 自然与环境观测
@@ -156,7 +156,7 @@ fn parse_station_opts(args: &[String]) -> Result<StationOpts, String> {
 fn build_workbench(opts: &StationOpts) -> Result<Workbench, String> {
     let mut bench = Workbench::new(opts.seed, opts.station);
     bench.domain =
-        mc_nature::BoundedDomain::new(opts.center.0, opts.center.1, opts.extent, opts.resolution);
+        nature_core::BoundedDomain::new(opts.center.0, opts.center.1, opts.extent, opts.resolution);
     bench.elapsed_seconds = opts.day * DAY_CYCLE_SECONDS + opts.time;
     bench.diff_mode = opts.diff;
     if let Some((px, pz)) = opts.probe_at {

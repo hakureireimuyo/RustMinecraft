@@ -1,0 +1,12 @@
+[package]
+name = "vegetation"
+version = "0.1.0"
+edition = "2024"
+description = "Plant distribution, ground placement and density summaries workstation"
+publish = false
+
+[dependencies]
+content = { path = "../../crates/content" }
+grid = { workspace = true }
+terrain = { path = "../../crates/terrain" }
+vegetation-core = { workspace = true, features = ["fixtures"] }

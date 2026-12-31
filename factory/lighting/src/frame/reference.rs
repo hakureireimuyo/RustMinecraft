@@ -1,7 +1,7 @@
 //! Check the shader port independently of rasterization, then check its two switches.
 use super::options::Look;
 use super::{Gpu, Options, picture, render, words};
-use mc_lighting::reference::{DISPLAY, SURFACE};
+use lighting_core::reference::{DISPLAY, SURFACE};
 
 // Captured from the Mellow 3.5.1 GLSL functions with the inputs in reference_probe.wgsl.
 // Per pair: linear RGB after terrain lighting, static visibility, then display RGB

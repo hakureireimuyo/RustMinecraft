@@ -5,7 +5,7 @@ use crate::world::{
     coords::{ChunkPos, VOXEL_SECTION_SIZE},
 };
 use glam::{IVec3, Vec3};
-use mc_lighting::layout::SUN_LAYOUT;
+use lighting_core::layout::SUN_LAYOUT;
 
 const PAGE: i32 = VOXEL_SECTION_SIZE as i32;
 const RADIUS: i32 = 2;

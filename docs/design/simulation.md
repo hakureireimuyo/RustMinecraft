@@ -2,27 +2,29 @@
 
 **现行设计** · [文档导航](../README.md) · 相关：[架构](../architecture.md) · [方块与模型](blocks.md) · [存档](persistence.md)
 
-`mc-simulation` 是纯玩法规则库：只依赖 `mc-content`，不碰窗口、GPU、文件、SQLite、环境变量或真实时钟。给定相同的内容、已就绪的世界、模拟步序号和有序操作，无窗口回放和游戏运行应产生完全相同的结果。
+`simulation` 是纯玩法规则库：只依赖 `content`，不碰窗口、GPU、文件、SQLite、环境变量或真实时钟。给定相同的内容、已就绪的世界、模拟步序号和有序操作，无窗口回放和游戏运行应产生完全相同的结果。
 
 ## 代码入口
 
 | 要做的事 | 从这里开始 |
 | --- | --- |
-| 模拟入口、`Intent`、`Change`、固定步长 | [crates/mc-simulation/src/lib.rs](../../crates/mc-simulation/src/lib.rs) |
-| 多格对象根与成员查询 | [crates/mc-simulation/src/occupancy.rs](../../crates/mc-simulation/src/occupancy.rs) |
-| 熔炉配方与加工步进 | [crates/mc-simulation/src/furnace.rs](../../crates/mc-simulation/src/furnace.rs) |
-| 有限物品定义（`sand`、`jungle_log`、`glass`） | [crates/mc-content/src/item.rs](../../crates/mc-content/src/item.rs) |
+| 模拟入口、`Intent`、`Change`、固定步长 | [crates/simulation/src/lib.rs](../../crates/simulation/src/lib.rs) |
+| 玩家运动、占格与操作命中 | [movement-core](../../crates/movement-core/src/lib.rs)、[interaction-core](../../crates/interaction-core/src/selection.rs)、[工位对照](../tools/factory.md#固定场景工位) |
+| 多格对象根与成员查询 | [crates/simulation/src/occupancy.rs](../../crates/simulation/src/occupancy.rs) |
+| 熔炉配方与加工步进 | [crates/simulation/src/furnace.rs](../../crates/simulation/src/furnace.rs) |
+| 有限物品定义（`sand`、`jungle_log`、`glass`） | [crates/content/src/item.rs](../../crates/content/src/item.rs) |
 | 宿主把操作翻译为输入并整批提交 | [src/world/edit.rs](../../src/world/edit.rs)、[src/world/database/runtime.rs](../../src/world/database/runtime.rs) |
-| 区块更新资格 / 已发布根的计时 | [mc-activity](../../crates/mc-activity/src/lib.rs) / [src/world/simulation.rs](../../src/world/simulation.rs) |
+| 区块更新资格 / 已发布根的计时 | [activity-core](../../crates/activity-core/src/lib.rs) / [src/world/simulation.rs](../../src/world/simulation.rs) |
 | 游戏内指令 / 创造背包 / 有限背包界面 | [src/command.rs](../../src/command.rs) / [src/creative.rs](../../src/creative.rs) / [src/ui/inventory.rs](../../src/ui/inventory.rs) |
 | 无窗口回放验证 | [src/app/playback.rs](../../src/app/playback.rs) |
 
 ## 职责边界
 
-- `mc-content`：只读的方块、物品、状态、支撑规则和已校验模型。
-- `mc-simulation`：根据 `Intent` 和只读世界查询计算 `Change` 列表或拒绝原因；按固定步推进工作对象。
-- `mc-activity`：只依赖 `mc-grid` 的区块坐标，从完整页请求中选择有更新资格的区块；不知道有哪些熔炉、哪些页已到达，也不负责计时。
-- `mc-voxel`：保存[段内精确状态](world-state.md#从格网到完整区块)，不保存熔炉库存或进度。模拟规则面向宿主提供的查询，不依赖段的压缩方式。
+- `content`：只读的方块、物品、状态、支撑规则和已校验模型。
+- `simulation`：根据 `Intent` 和只读世界查询计算 `Change` 列表或拒绝原因；按固定步推进工作对象。
+- `movement-core` 根据宿主提供的体素、输入和时间计算运动状态与 `Body`。`interaction-core` 根据射线和完整对象产生 `Hit`。二者共用 `simulation` 的对象定义，游戏把结果组装为 `Intent`。
+- `activity-core`：只依赖 `grid` 的区块坐标，从完整页请求中选择有更新资格的区块；不知道有哪些熔炉、哪些页已到达，也不负责计时。
+- `voxel`：保存[段内精确状态](world-state.md#从格网到完整区块)，不保存熔炉库存或进度。模拟规则面向宿主提供的查询，不依赖段的压缩方式。
 - 游戏宿主：维护活动区与已就绪的工作根、转换输入、校验旧状态、在同一事务内提交并发布。存储层不推断支撑或掉落。
 - 表现层：只读已发布状态；关闭渲染也不影响模拟结果。
 
@@ -48,7 +50,7 @@
 ## 背包与熔炉
 
 - **固定步**：以 50 ms（20 Hz）累计整数时间，长帧一次推进多步。暂停、加载页和游离视角冻结计时，打开面板不暂停。昼夜指令不影响炉内时间。
-- **容器与配方**：每世界有九格有限背包（与无限创造快捷栏独立）。配方、燃烧步数和加工步数以 [furnace.rs](../../crates/mc-simulation/src/furnace.rs) 为准。取空输入清除未完工进度；缺料或输出满不点新燃料；拆炉前先尝试把三槽全部放回背包，放不下则拒绝拆除；原地转向保留炉内容。
+- **容器与配方**：每世界有九格有限背包（与无限创造快捷栏独立）。配方、燃烧步数和加工步数以 [furnace.rs](../../crates/simulation/src/furnace.rs) 为准。取空输入清除未完工进度；缺料或输出满不点新燃料；拆炉前先尝试把三槽全部放回背包，放不下则拒绝拆除；原地转向保留炉内容。
 - **调度与保存**：只有玩家周围固定半径及额外指定区域内的就绪根参与推进（见[存档](persistence.md)），离开冻结、不补算。空炉不占 `block_entities` 记录。
 
 未来的[非玩家操作](item-transfer.md#谁发起操作谁接收产物)需要明确消耗来源和回收去向；[自动合成](logistics.md)也要遵守同一套熔炉规则。
@@ -70,7 +72,7 @@
 ## 验证
 
 ```bash
-cargo test --locked -p mc-content -p mc-simulation       # 状态键、放置规则、熔炉步进
+cargo test --locked -p content -p simulation       # 状态键、放置规则、熔炉步进
 cargo run --locked -p activity -- check                 # 人工请求与就绪条件下的更新资格和实际步数
 cargo test --locked block_commands_and_inspection       # 无窗口命令与检查
 cargo test --locked multi_cell                          # 跨段、跨区块、孤儿存档拒绝

@@ -8,8 +8,8 @@
 
 | 要做的事 | 从这里开始 |
 | --- | --- |
-| 时间、天气采样与太阳阶段参数 | [src/render/sky.rs](../../src/render/sky.rs)、[src/render/clock.rs](../../src/render/clock.rs)、[日照色板](../../crates/mc-lighting/src/daylight.rs) |
-| 分层云潜势与覆盖率（纯计算） | [crates/mc-nature/src/dynamic.rs](../../crates/mc-nature/src/dynamic.rs) |
+| 时间、天气采样与太阳阶段参数 | [src/render/sky.rs](../../src/render/sky.rs)、[src/render/clock.rs](../../src/render/clock.rs)、[日照色板](../../crates/lighting-core/src/daylight.rs) |
+| 分层云潜势与覆盖率（纯计算） | [crates/nature-core/src/dynamic.rs](../../crates/nature-core/src/dynamic.rs) |
 | 帧参数 `weather` 打包 | [src/render/frame.rs](../../src/render/frame.rs)、[src/render/uniforms.rs](../../src/render/uniforms.rs) |
 | 天空合成顺序 | [shaders/sky.wgsl](../../shaders/sky.wgsl) |
 | 远云轮廓与受光 | [shaders/cloud.wgsl](../../shaders/cloud.wgsl) |
@@ -17,7 +17,7 @@
 
 ## 数据流
 
-1. [sky.rs](../../src/render/sky.rs) 调用 `mc-nature::dynamic`，从累计时间、下垫面和天气预设得到降水、阴天程度、谷雾和分层云潜势。实时视觉时间按分钟步进，固定截图用指定时刻。
+1. [sky.rs](../../src/render/sky.rs) 调用 `nature_core::dynamic`，从累计时间、下垫面和天气预设得到降水、阴天程度、谷雾和分层云潜势。实时视觉时间按分钟步进，固定截图用指定时刻。
 2. [frame.rs](../../src/render/frame.rs) 把结果打包到 `weather`（`x/y/z` 为谷雾、地平线淡出、阴天程度，`w` 为云量 `0..1`）。隐藏云时只清零 `w`，阴天对直射光的衰减保留。
 3. `sky.wgsl` 的 `fs_sky` 在深度等于远平面时按顺序计算：日月星空 → `cloud.wgsl::skybox_far_clouds` → 雾色。输出为线性 HDR 颜色，曝光与色调映射交给后处理。
 
@@ -29,7 +29,7 @@
 
 ## 太阳高度角阶段
 
-阶段之间用 smoothstep 过渡，直射光和阴影在日落前后淡出。[阶段分类](../../src/render/sky.rs)与[日照配色](../../crates/mc-lighting/src/daylight.rs)分别维护：白昼（> +6°）、黄金时刻（+6°..0°）、民用曙暮光（0°..−6°）、蓝调时刻（−6°..−12°）、天文曙暮光（−12°..−18°）、夜晚（< −18°）。
+阶段之间用 smoothstep 过渡，直射光和阴影在日落前后淡出。[阶段分类](../../src/render/sky.rs)与[日照配色](../../crates/lighting-core/src/daylight.rs)分别维护：白昼（> +6°）、黄金时刻（+6°..0°）、民用曙暮光（0°..−6°）、蓝调时刻（−6°..−12°）、天文曙暮光（−12°..−18°）、夜晚（< −18°）。
 
 ## 已知限制
 

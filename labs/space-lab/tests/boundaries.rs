@@ -4,6 +4,23 @@ use std::process::Command;
 
 use serde_json::Value;
 
+const CORES: &[&str] = &[
+    "activity-core",
+    "content",
+    "grid",
+    "interaction-core",
+    "lighting-core",
+    "lod-core",
+    "mesh",
+    "movement-core",
+    "nature-core",
+    "simulation",
+    "terrain",
+    "vegetation-core",
+    "visibility-core",
+    "voxel",
+];
+
 fn metadata() -> Value {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
@@ -63,29 +80,50 @@ fn workspace_names(dependencies: &[&Value]) -> BTreeSet<String> {
 #[test]
 fn foundation_crates_have_no_upward_or_platform_dependencies() {
     let metadata = metadata();
-    assert!(dependencies(&metadata, "mc-grid").is_empty());
-    assert!(workspace_names(&dependencies(&metadata, "mc-nature")).is_empty());
-    assert!(workspace_names(&dependencies(&metadata, "mc-content")).is_empty());
+    assert!(dependencies(&metadata, "grid").is_empty());
+    assert!(workspace_names(&dependencies(&metadata, "nature-core")).is_empty());
+    assert!(workspace_names(&dependencies(&metadata, "content")).is_empty());
     assert_eq!(
-        workspace_names(&dependencies(&metadata, "mc-simulation")),
-        BTreeSet::from(["mc-content".to_owned()])
+        workspace_names(&dependencies(&metadata, "simulation")),
+        BTreeSet::from(["content".to_owned()])
     );
     assert_eq!(
-        workspace_names(&dependencies(&metadata, "mc-terrain")),
-        BTreeSet::from(["mc-content", "mc-grid", "mc-nature"].map(str::to_owned))
+        workspace_names(&dependencies(&metadata, "terrain")),
+        BTreeSet::from(["content", "grid", "nature-core"].map(str::to_owned))
     );
     assert_eq!(
-        names(&dependencies(&metadata, "mc-activity")),
-        BTreeSet::from(["mc-grid".to_owned()])
+        names(&dependencies(&metadata, "activity-core")),
+        BTreeSet::from(["grid".to_owned()])
     );
     assert_eq!(
-        workspace_names(&dependencies(&metadata, "mc-lighting")),
-        BTreeSet::from(["mc-grid", "mc-nature"].map(str::to_owned))
+        workspace_names(&dependencies(&metadata, "lighting-core")),
+        BTreeSet::from(["grid", "nature-core"].map(str::to_owned))
     );
     assert_eq!(
-        names(&dependencies(&metadata, "mc-voxel")),
-        BTreeSet::from(["mc-content".to_owned()])
+        names(&dependencies(&metadata, "voxel")),
+        BTreeSet::from(["content".to_owned()])
     );
+    assert_eq!(
+        names(&dependencies(&metadata, "mesh")),
+        BTreeSet::from(["bytemuck", "content", "grid", "terrain", "voxel"].map(str::to_owned))
+    );
+
+    for (name, expected) in [
+        ("interaction-core", &["glam", "content", "simulation"][..]),
+        ("lod-core", &["glam", "grid"]),
+        (
+            "movement-core",
+            &["glam", "content", "simulation", "visibility-core"],
+        ),
+        ("vegetation-core", &["grid", "content", "terrain"]),
+        ("visibility-core", &["glam"]),
+    ] {
+        assert_eq!(
+            names(&dependencies(&metadata, name)),
+            expected.iter().map(|&dep| dep.to_owned()).collect(),
+            "{name} should use only its declared inputs"
+        );
+    }
 
     let platform_crates: BTreeSet<String> = [
         "cpal",
@@ -104,16 +142,7 @@ fn foundation_crates_have_no_upward_or_platform_dependencies() {
     .into_iter()
     .map(str::to_owned)
     .collect();
-    for package in [
-        "mc-activity",
-        "mc-grid",
-        "mc-lighting",
-        "mc-nature",
-        "mc-content",
-        "mc-simulation",
-        "mc-terrain",
-        "mc-voxel",
-    ] {
+    for &package in CORES {
         let actual = names(&dependencies(&metadata, package));
         let leaked: Vec<_> = actual.intersection(&platform_crates).collect();
         assert!(
@@ -163,17 +192,7 @@ fn space_lab_has_no_repository_dependencies_and_the_game_cannot_see_it() {
         if let Some(path) = dependency["path"].as_str() {
             let name = dependency["name"].as_str().expect("dependency name");
             assert!(
-                matches!(
-                    name,
-                    "mc-activity"
-                        | "mc-content"
-                        | "mc-grid"
-                        | "mc-lighting"
-                        | "mc-nature"
-                        | "mc-simulation"
-                        | "mc-terrain"
-                        | "mc-voxel"
-                ),
+                CORES.contains(&name),
                 "game acquired an upward path dependency: {name} at {path}"
             );
         }
@@ -184,30 +203,47 @@ fn space_lab_has_no_repository_dependencies_and_the_game_cannot_see_it() {
 fn hosts_and_components_use_the_same_workspace_sources() {
     let metadata = metadata();
     let crates = Path::new(metadata["workspace_root"].as_str().unwrap()).join("crates");
-    for (core, consumers) in [
-        ("mc-activity", &["activity", "minecraft"][..]),
-        ("mc-lighting", &["lighting", "minecraft"][..]),
+    // Check every edge, including transitive consumers and test-only inputs.
+    for package in metadata["packages"].as_array().unwrap() {
+        let name = package["name"].as_str().unwrap();
+        for dep in dependencies(&metadata, name) {
+            let core = dep["name"].as_str().unwrap();
+            if CORES.contains(&core) {
+                assert_eq!(
+                    dep["path"].as_str(),
+                    crates.join(core).to_str(),
+                    "{name} -> {core}"
+                );
+            }
+        }
+    }
+
+    // A missing edge is also a regression, even when the remaining paths are all valid.
+    for (consumer, expected) in [
+        ("minecraft", CORES),
+        ("activity", &["activity-core", "simulation"]),
+        ("collision", &["content", "grid", "voxel"]),
         (
-            "mc-grid",
-            &[
-                "collision",
-                "mc-activity",
-                "mc-lighting",
-                "mc-terrain",
-                "minecraft",
-            ][..],
+            "interaction",
+            &["content", "interaction-core", "simulation"],
         ),
-        ("mc-voxel", &["collision", "lighting", "minecraft"][..]),
-        ("mc-content", &["collision", "mc-voxel", "minecraft"][..]),
+        ("lighting", &["lighting-core", "voxel"]),
+        ("lod", &["grid", "lod-core"]),
+        ("meshing", &["content", "grid", "mesh", "terrain", "voxel"]),
+        (
+            "movement",
+            &["content", "movement-core", "simulation", "visibility-core"],
+        ),
+        ("nature", &["nature-core", "terrain"]),
+        (
+            "vegetation",
+            &["content", "grid", "terrain", "vegetation-core"],
+        ),
+        ("visibility", &["visibility-core"]),
     ] {
-        for &consumer in consumers {
-            let deps = dependencies(&metadata, consumer);
-            let shared = deps.iter().find(|d| d["name"] == core).unwrap();
-            assert_eq!(
-                shared["path"].as_str(),
-                crates.join(core).to_str(),
-                "{consumer} -> {core}"
-            );
+        let deps = workspace_names(&dependencies(&metadata, consumer));
+        for &core in expected {
+            assert!(deps.contains(core), "{consumer} must import {core}");
         }
     }
 }
@@ -220,7 +256,7 @@ fn collision_fixtures_do_not_pull_in_world_generation() {
     while let Some(name) = pending.pop() {
         if seen.insert(name.clone()) {
             assert!(
-                !matches!(name.as_str(), "mc-terrain" | "mc-nature"),
+                !matches!(name.as_str(), "terrain" | "nature-core"),
                 "collision should use fixed voxel fixtures, not {name}"
             );
             pending.extend(workspace_names(&dependencies(&metadata, &name)));
@@ -234,7 +270,7 @@ fn factory_programs_are_independent_and_share_only_a_view_library() {
     let root = Path::new(metadata["workspace_root"].as_str().unwrap());
     let factory = root.join("factory");
     assert!(!factory.join("Cargo.toml").exists());
-    assert!(factory.join("mc-view/Cargo.toml").is_file());
+    assert!(factory.join("view/Cargo.toml").is_file());
 
     for package in metadata["packages"].as_array().unwrap() {
         let manifest = Path::new(package["manifest_path"].as_str().unwrap());
@@ -245,7 +281,7 @@ fn factory_programs_are_independent_and_share_only_a_view_library() {
         assert_eq!(manifest, factory.join(name).join("Cargo.toml"));
         let targets = package["targets"].as_array().unwrap();
         let local_deps = workspace_names(&dependencies(&metadata, name));
-        if name == "mc-view" {
+        if name == "view" {
             assert!(
                 local_deps.is_empty(),
                 "the view must not import research code"
@@ -262,18 +298,7 @@ fn factory_programs_are_independent_and_share_only_a_view_library() {
         );
         for dep in local_deps {
             assert!(
-                matches!(
-                    dep.as_str(),
-                    "mc-activity"
-                        | "mc-content"
-                        | "mc-grid"
-                        | "mc-lighting"
-                        | "mc-nature"
-                        | "mc-simulation"
-                        | "mc-terrain"
-                        | "mc-voxel"
-                        | "mc-view"
-                ),
+                dep == "view" || CORES.contains(&dep.as_str()),
                 "{name} acquired an upward or cross-program dependency: {dep}"
             );
         }

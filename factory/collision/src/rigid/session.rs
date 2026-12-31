@@ -1,5 +1,5 @@
 use super::{CASES, Experiment, HZ, Record, Vector, view};
-use mc_view::{FrameOpts, Input, KeyCode, Panel};
+use ::view::{FrameOpts, Input, KeyCode, Panel};
 use std::fmt::Write;
 
 #[derive(Clone, Copy, Debug, PartialEq)]

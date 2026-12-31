@@ -1,7 +1,8 @@
 use super::*;
 use crate::world::surface::Surface;
 use crate::world::terrain::{TerrainConfig, push_span};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 fn synthetic_summary(key: TileKey, error: u16) -> TileSummary {
     TileSummary {

@@ -1,7 +1,7 @@
 //! Fixed material inputs isolate the lighting passes from texture streaming and LOD.
 
+use content::block::{self, Geometry};
 use glam::{IVec3, Vec3};
-use mc_content::block::{self, Geometry};
 
 use super::fixtures::Fixture;
 use super::lightmap::Lightmap;

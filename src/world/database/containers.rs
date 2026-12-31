@@ -5,8 +5,8 @@ use crate::world::{
     block::EntityKind,
     coords::ChunkPos,
 };
-use mc_simulation::{Bag, Cell, Furnace, Item, Slot, Stack};
 use rusqlite::{Connection, params};
+use simulation::{Bag, Cell, Furnace, Item, Slot, Stack};
 use std::collections::BTreeMap;
 
 pub(super) const TABLE: &str = "

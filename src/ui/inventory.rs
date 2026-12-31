@@ -9,7 +9,7 @@ pub mod furnace;
 pub struct View<'a> {
     pub inventory: &'a Inventory,
     pub cursor: Option<(f64, f64)>,
-    pub furnace: Option<(mc_simulation::Bag, mc_simulation::Furnace)>,
+    pub furnace: Option<(simulation::Bag, simulation::Furnace)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

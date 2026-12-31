@@ -1,5 +1,5 @@
 use crate::{rigid, sweep};
-use mc_view::{capture, run_window};
+use view::{capture, run_window};
 
 const HELP: &str = "\
 collision: 连续碰撞与刚体模拟对照

@@ -1,4 +1,4 @@
-use mc_lighting::post::{self, PostParams};
+use lighting_core::post::{self, PostParams};
 use wgpu::{
     BindingResource::{Sampler, TextureView},
     BufferUsages,
@@ -92,13 +92,13 @@ fn reference_stages(
     sampler: &wgpu::Sampler,
 ) -> Result<Vec<(Draw, wgpu::TextureView)>, String> {
     let source = [
-        mc_lighting::reference::DISPLAY,
+        lighting_core::reference::DISPLAY,
         include_str!("../shaders/reference_post.wgsl"),
     ]
     .concat();
     let module = render::shader(gpu, &source)?;
     let mut passes = Vec::new();
-    let sizes = mc_lighting::reference::bloom_sizes(size);
+    let sizes = lighting_core::reference::bloom_sizes(size);
     let mut previous = hdr.clone();
     for level in sizes {
         let draw = Draw::new(

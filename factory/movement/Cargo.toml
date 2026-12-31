@@ -1,0 +1,13 @@
+[package]
+name = "movement"
+version = "0.1.0"
+edition = "2024"
+description = "Player locomotion, voxel contacts and fixed-step gliding workstation"
+publish = false
+
+[dependencies]
+glam = { workspace = true }
+content = { path = "../../crates/content" }
+movement-core = { workspace = true }
+simulation = { path = "../../crates/simulation" }
+visibility-core = { workspace = true }

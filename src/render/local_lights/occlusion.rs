@@ -1,5 +1,5 @@
 use super::*;
-use mc_lighting::{
+use lighting_core::{
     layout::LOCAL_LAYOUT,
     visibility::{Cache, Column},
 };

@@ -1,44 +1,13 @@
-//! 近景局部建网实验。用整页结果检查未重建段，也检查修改段内的索引顺序和顶点属性。
+//! 游戏验收：存档首次写入、玩法连锁修改和状态变体经世界适配器交给共享建网器。
 
 use super::*;
-use crate::units::RENDER_CLUSTER_BLOCKS;
 use crate::world::{MapKind, block::StateId, coords::SectionPos, terrain::TerrainConfig};
-use mc_simulation::{Cell, Intent, ReadError};
+use mesh::cluster::ClusterPos;
+use simulation::{Cell, Intent, ReadError};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
-/// 外露面读法线方向一格，角点 AO 还会读同一外侧平面上的边和角。
-/// 每轴的三个采样位置最多横跨两个段，取两端就能覆盖全部段号。
-pub(crate) fn affected(
-    cells: impl IntoIterator<Item = Cell>,
-    height: usize,
-) -> BTreeSet<SectionPos> {
-    let mut sections = BTreeSet::new();
-    for [x, y, z] in cells {
-        for nx in [x.saturating_sub(1), x.saturating_add(1)] {
-            for ny in [(y - 1).max(0), (y + 1).min(height as i32 - 1)] {
-                for nz in [z.saturating_sub(1), z.saturating_add(1)] {
-                    sections.insert(SectionPos::from_block(nx, ny, nz, height).unwrap());
-                }
-            }
-        }
-    }
-    sections
-}
-
-pub(crate) fn build_band(input: &MeshSnapshot, first: SectionPos, last: SectionPos) -> MeshData {
-    assert_eq!(input.pos, ChunkPos::new(first.x, first.z));
-    assert_eq!(input.pos, ChunkPos::new(last.x, last.z));
-    assert_eq!(input.step, 1);
-    assert!(input.center_chunk.is_some());
-    let start = first.origin()[1] as usize;
-    let end = last.origin()[1] as usize + SECTION_HEIGHT;
-    let range = YRange::new(start, end.min(input.height)).unwrap();
-    let mesh = build_mesh_input(input, input.pos, true, input.origin, 1, range).unwrap();
-    let counts = &mesh.section_counts[first.y as usize..=last.y as usize];
-    assert_eq!(counts.iter().sum::<u32>() as usize, mesh.indices.len());
-    mesh
-}
+use mesh::update::{Band, affected};
 
 pub(crate) fn scene(seed: u32, kind: MapKind, center: ChunkPos, detail: i32) -> World {
     let config = TerrainConfig::from_seed(seed).with_height(2048);
@@ -52,12 +21,6 @@ pub(crate) fn scene(seed: u32, kind: MapKind, center: ChunkPos, detail: i32) -> 
         Instant::now() + Duration::from_secs(20),
     );
     world
-}
-
-fn cluster_origin(page: ChunkPos) -> [i32; 3] {
-    let (x, z) = page.origin();
-    let edge = RENDER_CLUSTER_BLOCKS as i32;
-    [x.div_euclid(edge) * edge, 0, z.div_euclid(edge) * edge]
 }
 
 type Corners = Vec<([u16; 4], u32)>;
@@ -87,7 +50,7 @@ fn reference(world: &World, cells: &[Cell]) -> BTreeMap<SectionPos, Corners> {
     for (x, z) in pages {
         let page = ChunkPos::new(x, z);
         assert!(world.chunk(page).is_some());
-        let mesh = build_mesh(world, page, true, cluster_origin(page), 1).unwrap();
+        let mesh = build_mesh(world, page, true, ClusterPos::from_chunk(page).origin(), 1).unwrap();
         let mut indices = mesh.indices.as_slice();
         for (layer, &count) in mesh.section_counts.iter().enumerate() {
             let (part, rest) = indices.split_at(count as usize);
@@ -105,7 +68,7 @@ fn check_edit(
     state: StateId,
     expected_cells: usize,
 ) -> BTreeSet<SectionPos> {
-    let changes = mc_simulation::plan(Intent::Set { cell, state }, |[x, y, z]| {
+    let changes = simulation::plan(Intent::Set { cell, state }, |[x, y, z]| {
         world.state_at(x, y, z).ok_or(ReadError::Unavailable)
     })
     .unwrap();
@@ -126,8 +89,8 @@ fn check_edit(
         .collect();
     for section in affected(cells, world.height()) {
         let page = ChunkPos::new(section.x, section.z);
-        let input = snapshot(world, page, cluster_origin(page), 1).unwrap();
-        let mesh = build_band(&input, section, section);
+        let input = snapshot(world, page, ClusterPos::from_chunk(page).origin(), 1).unwrap();
+        let mesh = input.build_band(Band::single(section), true).unwrap();
         *patched.get_mut(&section).unwrap() = corners(&mesh, &mesh.indices);
     }
     for (key, expected) in complete {
@@ -141,35 +104,6 @@ fn check_edit(
         );
     }
     changed
-}
-
-#[test]
-fn halo_clips_to_world_and_deduplicates_sparse_edits() {
-    for (cell, count) in [
-        ([8, 24, 8], 1),
-        ([-1, 24, 8], 2),
-        ([-1, 24, 0], 4),
-        ([-1, 31, 0], 8),
-        ([8, 0, 8], 1),
-        ([8, 2047, 8], 1),
-    ] {
-        assert_eq!(affected([cell], 2048).len(), count);
-    }
-    let cells = [[-8, 24, 8], [-7, 25, 8], [56, 56, 56]];
-    assert_eq!(
-        affected(cells, 2048),
-        BTreeSet::from([SectionPos::new(-1, 1, 0), SectionPos::new(3, 3, 3)])
-    );
-}
-
-#[test]
-fn corner_ao_changes_a_diagonal_section_across_three_boundaries() {
-    let mut world = scene(42, MapKind::Superflat, ChunkPos::new(0, 0), 64);
-    let stone = StateId::default_for(block::STONE).unwrap();
-    check_edit(&mut world, [-1, 31, -1], stone, 1);
-    let changed = check_edit(&mut world, [0, 32, 0], stone, 1);
-    assert!(changed.contains(&SectionPos::new(-1, 1, -1)));
-    assert_eq!(changed, check_edit(&mut world, [0, 32, 0], StateId::AIR, 1));
 }
 
 #[test]
@@ -230,52 +164,8 @@ fn natural_edits_match_full_neighborhood_on_first_write_and_removal() {
                 assert!(!changed.is_empty());
                 if x == 63 {
                     assert_eq!(affected([cell], world.height()).len(), 4);
-                    println!(
-                        "CORNER,{seed},{state:?},changed={} {changed:?}",
-                        changed.len()
-                    );
                 } else {
                     assert_eq!(changed, affected([cell], world.height()));
-                }
-            }
-        }
-    }
-}
-
-pub(crate) fn batch_cases() -> [(&'static str, Vec<Cell>); 2] {
-    let row = (20..28).map(|x| [x, 520, 24]).collect();
-    let column = (0..8)
-        .map(|i| [24, 520 + SectionPos::SIZE * i, 24])
-        .collect();
-    [("row", row), ("column", column)]
-}
-
-#[test]
-fn consecutive_layers_share_a_snapshot_without_changing_the_result() {
-    for seed in [42, 999] {
-        let mut world = scene(seed, MapKind::Natural, ChunkPos::new(1, 1), 64);
-        for (case, cells) in batch_cases() {
-            let sections = affected(cells.iter().copied(), world.height());
-            let first = *sections.first().unwrap();
-            let last = *sections.last().unwrap();
-            let page = ChunkPos::new(first.x, first.z);
-            let mut patched = reference(&world, &cells);
-            for block in [block::STONE, block::AIR] {
-                for &cell in &cells {
-                    assert!(world.set_block(cell, block).unwrap());
-                }
-                let input = snapshot(&world, page, cluster_origin(page), 1).unwrap();
-                let mesh = build_band(&input, first, last);
-                let mut indices = mesh.indices.as_slice();
-                for &pos in &sections {
-                    let (part, rest) =
-                        indices.split_at(mesh.section_counts[pos.y as usize] as usize);
-                    *patched.get_mut(&pos).unwrap() = corners(&mesh, part);
-                    indices = rest;
-                }
-                assert!(indices.is_empty());
-                for (pos, expected) in reference(&world, &cells) {
-                    assert!(patched[&pos] == expected, "{seed} {case} {block} {pos:?}");
                 }
             }
         }

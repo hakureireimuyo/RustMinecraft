@@ -311,7 +311,7 @@ fn multi_pack_overlay_inherits_unmodified_maps_skips_overridden_blobs_and_honors
 fn bundled(block_name: &str) -> Vec<u8> {
     std::fs::read(
         Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(format!("crates/mc-content/models/{block_name}.glb")),
+            .join(format!("crates/content/models/{block_name}.glb")),
     )
     .unwrap()
 }

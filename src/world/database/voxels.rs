@@ -4,8 +4,8 @@ use crate::world::{
     chunk::Chunk,
     coords::{ChunkPos, VOXEL_SECTION_SIZE as SIDE},
 };
-use mc_voxel::{CubeBlocks, SectionColumn};
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
+use voxel::{CubeBlocks, SectionColumn};
 
 impl Definition {
     pub(super) fn layers(&self) -> usize {
@@ -24,7 +24,7 @@ pub(super) struct Voxels {
     pub(super) revision: Option<i64>,
     pub(super) cubes: BTreeMap<usize, CubeBlocks>,
     pub(super) dirty: BTreeSet<usize>,
-    pub(super) entities: BTreeMap<mc_simulation::Cell, mc_simulation::Furnace>,
+    pub(super) entities: BTreeMap<simulation::Cell, simulation::Furnace>,
     layers: usize,
 }
 impl Voxels {

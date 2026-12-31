@@ -1,0 +1,10 @@
+[package]
+name = "visibility"
+version = "0.1.0"
+edition = "2024"
+description = "Camera projection, frustum tests and hierarchical depth culling workstation"
+publish = false
+
+[dependencies]
+glam = { workspace = true }
+visibility-core = { workspace = true }

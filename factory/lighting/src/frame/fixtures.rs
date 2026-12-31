@@ -2,9 +2,9 @@
 
 use std::collections::BTreeMap;
 
+use content::block::{self, BlockId};
 use glam::Vec3;
-use mc_content::block::{self, BlockId};
-use mc_terrain::{
+use terrain::{
     coords::ChunkPos,
     terrain::{Terrain, TerrainConfig},
 };

@@ -5,51 +5,11 @@ use wgpu::util::DeviceExt;
 
 use crate::gpu::buffer::{PoolAlloc, PoolStats, RangePool};
 use crate::vertex::Vertex;
-use crate::world::block::{self, Geometry};
-
-// Keep opaque indices first, followed by PBR translucent blocks (so shadow draws cover
-// `0..opaque_count + translucent_count` in one range), and procedural water last.
-pub(super) fn split_transparent(
-    vertices: &[Vertex],
-    indices: &mut Vec<u32>,
-    translucent: &mut Vec<u32>,
-    water: &mut Vec<u32>,
-) {
-    let mut write = 0;
-    for start in (0..indices.len()).step_by(3) {
-        let vertex = vertices[indices[start] as usize];
-        // UV meshes always use the opaque/cutout pass. Their ID field is a state slot.
-        if !vertex.is_model_corner() {
-            let block_id = (vertex.packed >> Vertex::BLOCK_SHIFT) as u16;
-            let model = block::info(block_id).model;
-            match &model.geometry {
-                Geometry::Fluid => {
-                    water.extend_from_slice(&indices[start..start + 3]);
-                    continue;
-                }
-                Geometry::Cube if model.uses_translucent_pass() => {
-                    translucent.extend_from_slice(&indices[start..start + 3]);
-                    continue;
-                }
-                Geometry::Invisible | Geometry::PlantInstance => continue,
-                Geometry::Cube | Geometry::Mesh(_) => {}
-            }
-        }
-        if write != start {
-            indices.copy_within(start..start + 3, write);
-        }
-        write += 3;
-    }
-    indices.truncate(write);
-}
-
-const SHARED_VERTEX_PAGE_BYTES: u64 = 4 * 1024 * 1024;
-const SHARED_INDEX_PAGE_BYTES: u64 = 4 * 1024 * 1024;
-// Draws bind whole pages and address base_vertex in 12-byte units. A triangle
-// no longer guarantees a multiple of four vertices at the next allocation.
-const VERTEX_ALIGNMENT: u64 = 4 * size_of::<Vertex>() as u64;
-const INDEX_ALIGNMENT: u64 = 16;
-pub const SHARED_RETIRE_DELAY_FRAMES: u64 = 2;
+pub(super) use mesh::pack::split_transparent;
+pub use mesh::pool::SHARED_RETIRE_DELAY_FRAMES;
+use mesh::pool::{
+    INDEX_ALIGNMENT, SHARED_INDEX_PAGE_BYTES, SHARED_VERTEX_PAGE_BYTES, VERTEX_ALIGNMENT,
+};
 
 #[derive(Clone, Copy, Debug)]
 pub struct SharedMesh {

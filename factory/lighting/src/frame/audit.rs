@@ -2,7 +2,7 @@
 use std::time::{Duration, Instant};
 
 use super::{Gpu, Inputs, Options, Stats, diagnose};
-use mc_lighting::{bins, occupancy};
+use lighting_core::{bins, occupancy};
 
 pub(super) struct Summary {
     pub tiles: Vec<occupancy::Tile>,

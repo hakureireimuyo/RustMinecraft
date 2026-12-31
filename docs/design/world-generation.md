@@ -31,7 +31,7 @@
 
 ## 组合原则
 
-共同原因保留在上游；多个模块会改同一个结果时，由唯一入口（如 [terrain.rs](../../crates/mc-terrain/src/terrain.rs)）明确先后顺序和裁决规则，避免各自重算。
+共同原因保留在上游；多个模块会改同一个结果时，由唯一入口（如 [terrain.rs](../../crates/terrain/src/terrain.rs)）明确先后顺序和裁决规则，避免各自重算。
 
 ## 生成 LOD：从最粗表示开始设计
 

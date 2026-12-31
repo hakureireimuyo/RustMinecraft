@@ -30,8 +30,8 @@ mod binary;
 mod database;
 mod edit;
 mod simulation;
+pub use content::block;
 pub(crate) use database::maintenance;
-pub use mc_content::block;
 pub mod chunk;
 pub mod coords;
 #[cfg(test)]
@@ -207,11 +207,11 @@ impl World {
         }
     }
 
-    pub(crate) fn dynamic_params(&self) -> mc_nature::DynamicParams {
+    pub(crate) fn dynamic_params(&self) -> nature_core::DynamicParams {
         match self.terrain.as_ref() {
             TerrainSource::Generated { terrain, .. } => terrain.config.dynamic,
             TerrainSource::Superflat { .. } | TerrainSource::Stored { .. } => {
-                mc_nature::DynamicParams::default()
+                nature_core::DynamicParams::default()
             }
         }
     }

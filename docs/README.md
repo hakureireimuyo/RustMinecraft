@@ -23,8 +23,8 @@
 
 | 子系统 | 解决什么 |
 | --- | --- |
-| [自然基底](design/nature.md) | 气候、构造与动态天气场（`mc-nature`） |
-| [地形生成](design/terrain.md) | 高程、洞穴、空岛、水域、植被的生成与采样精度（`mc-terrain`） |
+| [自然基底](design/nature.md) | 气候、构造与动态天气场（`nature-core`） |
+| [地形生成](design/terrain.md) | 高程、洞穴、空岛、水域、植被的生成与采样精度（`terrain`） |
 | [群系](design/biomes.md) | 气候怎样决定地貌和地表，以及调参入口 |
 | [程序化世界设计原则](design/world-generation.md) | 设计生成算法时，怎样划定问题、组合结果、保留粗精度下的关键特征 |
 | [存档](design/persistence.md) | 世界库、活动区、区块提交、备份与恢复 |
@@ -34,7 +34,7 @@
 | [资产协议](design/assets.md) | SQLite 资源包、GLB/PNG、多包覆盖与发行 |
 | [天空与云](design/sky.md) | 昼夜、天气、远景云 |
 | [光影](design/lighting.md) | 经典与增强光照、阴影、大气、后处理 |
-| [组装工厂](design/factory.md) | 隔离观察工具，与游戏共享活动范围和光照核心 |
+| [组装工厂](design/factory.md) | 共享核心、宿主接入和固定场景的独立判据 |
 | [三维刚体模拟与碰撞查询](design/collision.md) | [体素世界对照](tools/factory.md#体素世界对照)、落地与摩擦、复合拱架、高速撞墙和三维只读回放；尚未接入游戏 |
 
 ## 远期设计（未实现）
@@ -47,7 +47,8 @@
 
 ## 开发工具（`tools/`）
 
-- [工厂中的独立程序](tools/factory.md)：[activity](tools/factory.md#世界活动范围工位) 对照区块更新范围与熔炉步数，`lighting` 分解光照与帧耗时，`collision` 回放扫掠、核对刚体运动，`nature` 查看和试调自然场。
+- [固定场景工位](tools/factory.md#固定场景工位)可单独检查植被落点、近远景选档、视锥与遮挡、玩家运动和方块交互。
+- [工厂中的独立程序](tools/factory.md)：[activity](tools/factory.md#世界活动范围工位) 对照区块更新范围与熔炉步数，[meshing](tools/factory.md#近景建网工位) 复现按段更新与后台整理，`lighting` 分解光照与帧耗时，`collision` 回放扫掠、核对刚体运动，`nature` 查看和试调自然场。
 - [space-lab 试验台](tools/space-lab.md)：脱离游戏，单独研究一种画面算法。
 
 ## 开发规范（`dev/`）

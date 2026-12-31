@@ -22,10 +22,17 @@ checksum = "366ffbaa4442f4684d91e2cd7c5ea7c4ed8add41959a31447066e279e432b618"
 name = "activity"
 version = "0.1.0"
 dependencies = [
+ "activity-core",
  "env_logger",
- "mc-activity",
- "mc-simulation",
- "mc-view",
+ "simulation",
+ "view",
+]
+
+[[package]]
+name = "activity-core"
+version = "0.1.0"
+dependencies = [
+ "grid",
 ]
 
 [[package]]
@@ -832,14 +839,14 @@ dependencies = [
 name = "collision"
 version = "0.1.0"
 dependencies = [
+ "content",
  "env_logger",
+ "grid",
  "image",
- "mc-content",
- "mc-grid",
- "mc-view",
- "mc-voxel",
  "parry3d",
  "rapier3d",
+ "view",
+ "voxel",
 ]
 
 [[package]]
@@ -940,6 +947,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-xid",
+]
+
+[[package]]
+name = "content"
+version = "0.1.0"
+dependencies = [
+ "glam 0.34.3",
+ "gltf",
+ "serde_json",
 ]
 
 [[package]]
@@ -1852,6 +1868,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "grid"
+version = "0.1.0"
+
+[[package]]
 name = "h2"
 version = "0.4.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2263,6 +2283,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a257582fdcde896fd96463bf2d40eefea0580021c0712a0e2b028b60b47a837a"
 
 [[package]]
+name = "interaction"
+version = "0.1.0"
+dependencies = [
+ "content",
+ "glam 0.34.3",
+ "interaction-core",
+ "simulation",
+]
+
+[[package]]
+name = "interaction-core"
+version = "0.1.0"
+dependencies = [
+ "content",
+ "glam 0.34.3",
+ "simulation",
+]
+
+[[package]]
 name = "is_terminal_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2620,17 +2659,27 @@ name = "lighting"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "content",
  "env_logger",
  "glam 0.34.3",
  "image",
- "mc-content",
- "mc-lighting",
- "mc-nature",
- "mc-terrain",
- "mc-view",
- "mc-voxel",
+ "lighting-core",
+ "nature-core",
  "pollster",
+ "terrain",
+ "view",
+ "voxel",
  "wgpu",
+]
+
+[[package]]
+name = "lighting-core"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "glam 0.34.3",
+ "grid",
+ "nature-core",
 ]
 
 [[package]]
@@ -2674,6 +2723,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "lod"
+version = "0.1.0"
+dependencies = [
+ "grid",
+ "lod-core",
+]
+
+[[package]]
+name = "lod-core"
+version = "0.1.0"
+dependencies = [
+ "glam 0.34.3",
+ "grid",
+]
+
+[[package]]
 name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2711,74 +2776,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "mc-activity"
-version = "0.1.0"
-dependencies = [
- "mc-grid",
-]
-
-[[package]]
-name = "mc-content"
-version = "0.1.0"
-dependencies = [
- "glam 0.34.3",
- "gltf",
- "serde_json",
-]
-
-[[package]]
-name = "mc-grid"
-version = "0.1.0"
-
-[[package]]
-name = "mc-lighting"
-version = "0.1.0"
-dependencies = [
- "bytemuck",
- "glam 0.34.3",
- "mc-grid",
- "mc-nature",
-]
-
-[[package]]
-name = "mc-nature"
-version = "0.1.0"
-
-[[package]]
-name = "mc-simulation"
-version = "0.1.0"
-dependencies = [
- "glam 0.34.3",
- "mc-content",
-]
-
-[[package]]
-name = "mc-terrain"
-version = "0.1.0"
-dependencies = [
- "mc-content",
- "mc-grid",
- "mc-nature",
-]
-
-[[package]]
-name = "mc-view"
-version = "0.1.0"
-dependencies = [
- "image",
- "pollster",
- "wgpu",
- "winit",
-]
-
-[[package]]
-name = "mc-voxel"
-version = "0.1.0"
-dependencies = [
- "mc-content",
-]
-
-[[package]]
 name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2804,6 +2801,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "mesh"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "content",
+ "grid",
+ "terrain",
+ "voxel",
+]
+
+[[package]]
+name = "meshing"
+version = "0.1.0"
+dependencies = [
+ "content",
+ "grid",
+ "mesh",
+ "terrain",
+ "voxel",
+]
+
+[[package]]
 name = "mime"
 version = "0.3.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2825,29 +2844,35 @@ dependencies = [
 name = "minecraft"
 version = "0.1.0"
 dependencies = [
+ "activity-core",
  "bytemuck",
+ "content",
  "env_logger",
  "flate2",
  "getrandom 0.4.3",
  "glam 0.34.3",
  "glyphon",
+ "grid",
  "image",
+ "interaction-core",
+ "lighting-core",
+ "lod-core",
  "log",
- "mc-activity",
- "mc-content",
- "mc-grid",
- "mc-lighting",
- "mc-nature",
- "mc-simulation",
- "mc-terrain",
- "mc-voxel",
+ "mesh",
+ "movement-core",
+ "nature-core",
  "pollster",
  "rayon",
  "rerun",
  "rusqlite",
  "serde",
  "serde_json",
+ "simulation",
  "sysinfo 0.37.2",
+ "terrain",
+ "vegetation-core",
+ "visibility-core",
+ "voxel",
  "wgpu",
  "winit",
 ]
@@ -2881,6 +2906,27 @@ dependencies = [
  "libc",
  "wasi",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "movement"
+version = "0.1.0"
+dependencies = [
+ "content",
+ "glam 0.34.3",
+ "movement-core",
+ "simulation",
+ "visibility-core",
+]
+
+[[package]]
+name = "movement-core"
+version = "0.1.0"
+dependencies = [
+ "content",
+ "glam 0.34.3",
+ "simulation",
+ "visibility-core",
 ]
 
 [[package]]
@@ -2973,10 +3019,14 @@ name = "nature"
 version = "0.1.0"
 dependencies = [
  "env_logger",
- "mc-nature",
- "mc-terrain",
- "mc-view",
+ "nature-core",
+ "terrain",
+ "view",
 ]
+
+[[package]]
+name = "nature-core"
+version = "0.1.0"
 
 [[package]]
 name = "ndarray"
@@ -5753,6 +5803,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "simulation"
+version = "0.1.0"
+dependencies = [
+ "content",
+ "glam 0.34.3",
+]
+
+[[package]]
 name = "siphasher"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6034,6 +6092,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "06794f8f6c5c898b3275aebefa6b8a1cb24cd2c6c79397ab15774837a0bc5755"
 dependencies = [
  "winapi-util",
+]
+
+[[package]]
+name = "terrain"
+version = "0.1.0"
+dependencies = [
+ "content",
+ "grid",
+ "nature-core",
 ]
 
 [[package]]
@@ -6569,10 +6636,61 @@ dependencies = [
 ]
 
 [[package]]
+name = "vegetation"
+version = "0.1.0"
+dependencies = [
+ "content",
+ "grid",
+ "terrain",
+ "vegetation-core",
+]
+
+[[package]]
+name = "vegetation-core"
+version = "0.1.0"
+dependencies = [
+ "content",
+ "grid",
+ "terrain",
+]
+
+[[package]]
 name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[package]]
+name = "view"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "pollster",
+ "wgpu",
+ "winit",
+]
+
+[[package]]
+name = "visibility"
+version = "0.1.0"
+dependencies = [
+ "glam 0.34.3",
+ "visibility-core",
+]
+
+[[package]]
+name = "visibility-core"
+version = "0.1.0"
+dependencies = [
+ "glam 0.34.3",
+]
+
+[[package]]
+name = "voxel"
+version = "0.1.0"
+dependencies = [
+ "content",
+]
 
 [[package]]
 name = "walkdir"

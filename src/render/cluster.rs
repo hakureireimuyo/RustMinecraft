@@ -37,45 +37,7 @@ const MESH_RESERVED_BYTES_LIMIT: usize = 8 * 1024 * 1024;
 const UPLOAD_BUDGET_BYTES: usize = 4 * 1024 * 1024;
 const UPLOAD_TIME_BUDGET: Duration = Duration::from_millis(3);
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(super) struct ClusterPos {
-    x: i32,
-    z: i32,
-}
-
-impl ClusterPos {
-    pub(super) fn coords(self) -> (i32, i32) {
-        (self.x, self.z)
-    }
-
-    fn from_chunk(pos: ChunkPos) -> Self {
-        Self {
-            x: pos.x.div_euclid(CLUSTER_CHUNKS),
-            z: pos.z.div_euclid(CLUSTER_CHUNKS),
-        }
-    }
-
-    fn first_chunk(self) -> ChunkPos {
-        ChunkPos::new(self.x * CLUSTER_CHUNKS, self.z * CLUSTER_CHUNKS)
-    }
-
-    fn chunk_at(self, index: usize) -> ChunkPos {
-        let first = self.first_chunk();
-        ChunkPos::new(
-            first.x + index as i32 % CLUSTER_CHUNKS,
-            first.z + index as i32 / CLUSTER_CHUNKS,
-        )
-    }
-
-    /// 鑱氱皣鍘熺偣锛堜笘鐣屽潗鏍囷級
-    fn origin(self) -> [i32; 3] {
-        [
-            self.x * CLUSTER_CHUNKS * GENERATION_PAGE_X as i32,
-            0,
-            self.z * CLUSTER_CHUNKS * GENERATION_PAGE_Z as i32,
-        ]
-    }
-}
+pub(super) use mesh::cluster::ClusterPos;
 
 // 鍗曟鎵弿鍙€冭檻鍙儤鐒欑殑鑱氱皣锛岄伩鍏嶆湭鍔犺浇鏃跺弽澶嶆悳绱㈠悓涓€鐗囧尯鍩熴€?
 fn nearest_ready_cluster(
@@ -326,47 +288,33 @@ impl PartialCluster {
     }
 
     fn pack_cells(&mut self, origin: [i32; 3]) -> (Vec<u32>, Vec<SectionDraw>, u32, u32) {
-        let mut indices = Vec::with_capacity(self.cell_indices.iter().map(Vec::len).sum());
-        let mut sections = Vec::new();
-        let mut translucent = Vec::new();
-        let mut water = Vec::new();
-        for mut cell in self.cell_indices.drain(..).filter(|v| !v.is_empty()) {
-            let id = section_bounds(&self.vertices, &cell, origin);
+        let packed = mesh::pack::pack_cells(
+            &self.vertices,
+            std::mem::take(&mut self.cell_indices),
+            |_, cell| section_bounds(&self.vertices, cell, origin),
+        );
+        let mut sections = Vec::with_capacity(packed.parts.len());
+        for part in packed.parts {
+            let id = part.owner;
             let [min_local, max_local] = id.map(|p| {
                 Vec3::from_array(std::array::from_fn(|axis| (p[axis] - origin[axis]) as f32))
             });
             self.min_local = self.min_local.min(min_local);
             self.max_local = self.max_local.max(max_local);
-            let translucent_start = translucent.len() as u32;
-            let water_start = water.len() as u32;
-            super::mesh::split_transparent(
-                &self.vertices,
-                &mut cell,
-                &mut translucent,
-                &mut water,
-            );
+            let [opaque, translucent, water] = part.passes;
             sections.push(SectionDraw {
-                translucent_start,
-                translucent_count: translucent.len() as u32 - translucent_start,
-                water_start,
-                water_count: water.len() as u32 - water_start,
-                index_start: indices.len() as u32,
-                index_count: cell.len() as u32,
+                index_start: opaque.start,
+                index_count: opaque.end - opaque.start,
+                translucent_start: translucent.start,
+                translucent_count: translucent.end - translucent.start,
+                water_start: water.start,
+                water_count: water.end - water.start,
                 min_local,
                 max_local,
                 id,
             });
-            indices.append(&mut cell);
         }
-        let opaque_count = indices.len() as u32;
-        let translucent_count = translucent.len() as u32;
-        for section in &mut sections {
-            section.translucent_start += opaque_count;
-            section.water_start += opaque_count + translucent_count;
-        }
-        indices.append(&mut translucent);
-        indices.append(&mut water);
-        (indices, sections, opaque_count, translucent_count)
+        (packed.indices, sections, packed.opaque_count, packed.translucent_count)
     }
 }
 
@@ -535,7 +483,7 @@ impl Renderer {
                 break;
             };
             self.mesh_build_ms += snapshot_start.elapsed().as_secs_f32() * 1000.0;
-            let reserved_bytes = mesher::snapshot_bytes(&snapshot);
+            let reserved_bytes = mesher::snapshot_reservation(world, pos, &snapshot);
             if self.mesh_reserved_bytes > 0
                 && self.mesh_reserved_bytes + reserved_bytes > MESH_RESERVED_BYTES_LIMIT
             {

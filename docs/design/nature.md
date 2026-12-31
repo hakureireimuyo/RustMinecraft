@@ -1,17 +1,17 @@
-# 自然基底与动态环境（`mc-nature`）
+# 自然基底与动态环境（`nature-core`）
 
 **现行设计** · [文档导航](../README.md) · 相关：[架构](../architecture.md) · [地形](terrain.md) · [天空与云](sky.md) · [观测台](../tools/factory.md)
 
-`mc-nature` 是纯计算的底层自然场库：只依赖纯计算 crate，不碰体素、文件、环境变量、窗口或 GPU。上游是世界种子与参数，下游是 `mc-terrain`（消费静态基底生成地貌）、渲染层（消费动态环境驱动天空与云雾）和 `nature`（直接观测与试调）。
+`nature-core` 是纯计算的底层自然场库：只依赖纯计算 crate，不碰体素、文件、环境变量、窗口或 GPU。上游是世界种子与参数，下游是 `terrain`（消费静态基底生成地貌）、渲染层（消费动态环境驱动天空与云雾）和 `nature`（直接观测与试调）。
 
 ## 代码入口
 
 | 要做的事 | 从这里开始 |
 | --- | --- |
-| 静态气候、构造、雨影、群系权重 | [crates/mc-nature/src/foundation.rs](../../crates/mc-nature/src/foundation.rs) |
-| 动态锋面、气温、雾、三层云潜势 | [crates/mc-nature/src/dynamic.rs](../../crates/mc-nature/src/dynamic.rs) |
-| 有界观测域与试调差值 `Δ` | [crates/mc-nature/src/domain.rs](../../crates/mc-nature/src/domain.rs) |
-| 基础噪声原语 | [crates/mc-nature/src/noise.rs](../../crates/mc-nature/src/noise.rs) |
+| 静态气候、构造、雨影、群系权重 | [crates/nature-core/src/foundation.rs](../../crates/nature-core/src/foundation.rs) |
+| 动态锋面、气温、雾、三层云潜势 | [crates/nature-core/src/dynamic.rs](../../crates/nature-core/src/dynamic.rs) |
+| 有界观测域与试调差值 `Δ` | [crates/nature-core/src/domain.rs](../../crates/nature-core/src/domain.rs) |
+| 基础噪声原语 | [crates/nature-core/src/noise.rs](../../crates/nature-core/src/noise.rs) |
 
 ## 核心协议
 
@@ -27,6 +27,6 @@
 ## 验证
 
 ```bash
-cargo test --locked -p mc-nature
+cargo test --locked -p nature-core
 cargo test --locked --workspace
 ```

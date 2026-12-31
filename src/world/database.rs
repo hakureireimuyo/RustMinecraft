@@ -32,7 +32,7 @@ struct Header {
     epoch: i64,
     definition: Definition,
     progress: WorldState,
-    bag: mc_simulation::Bag,
+    bag: simulation::Bag,
 }
 struct Session {
     db: Connection,
@@ -196,7 +196,7 @@ impl Session {
         &mut self,
         progress: WorldState,
         batch: &mut [Voxels],
-        bag: mc_simulation::Bag,
+        bag: simulation::Bag,
         entities: &Changes,
     ) -> Result<()> {
         let mut changed = vec![];
@@ -231,7 +231,7 @@ impl Session {
     fn commit(
         &mut self,
         progress: WorldState,
-        bag: mc_simulation::Bag,
+        bag: simulation::Bag,
         restore: Option<i64>,
         apply: impl FnOnce(&Connection, &Header, i64) -> Result<()>,
     ) -> Result<()> {

@@ -14,7 +14,7 @@ fn deadline() -> Instant {
 }
 
 fn fuel(world: &mut World, cell: [i32; 3]) {
-    use mc_simulation::{Item, Stack, Transfer};
+    use simulation::{Item, Stack, Transfer};
     for (item, count) in [(Item::Sand, 2), (Item::JungleLog, 1)] {
         world.give(Stack::new(item, count).unwrap()).unwrap();
         world

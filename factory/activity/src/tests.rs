@@ -1,7 +1,7 @@
 use crate::experiment::{Case, END, Inputs, OUTER, REMOTE, Record, START, Zone};
 use crate::{Session, parse, run};
-use mc_view::{Input, KeyCode, Panel};
 use std::time::Duration;
+use view::{Input, KeyCode, Panel};
 
 fn args(s: &str) -> Vec<String> {
     s.split_whitespace().map(str::to_owned).collect()

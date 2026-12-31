@@ -5,66 +5,58 @@ use crate::camera::Camera;
 use crate::render::RendererOptions;
 use crate::settings::{Air, Settings};
 use crate::texture::MaterialLibrary;
-use mc_simulation::Cell;
-use std::collections::BTreeMap;
+use mesh::layout::{Kind, Layout, Plan, SectionSource};
 
 const CLUSTER: ClusterPos = ClusterPos { x: 0, z: 0 };
 
-#[derive(Default)]
-struct Overlay {
-    epoch: u64,
-    dirty: BTreeSet<SectionPos>,
-    live: BTreeMap<SectionPos, Resident>,
+impl SectionSource for Resident {
+    fn owners(&self) -> impl Iterator<Item = SectionPos> {
+        self.sections.iter().map(|(pos, _)| *pos)
+    }
 }
 
-impl Overlay {
-    fn invalidate(&mut self, world: &World, cells: &[Cell]) {
-        self.epoch += 1;
-        self.dirty
-            .extend(affected(cells.iter().copied(), world.height()));
-    }
-
-    fn build(&self, world: &World) -> (u64, Vec<Packed>) {
-        let mut work = Work::default();
-        let packets = self
-            .dirty
+fn build(layout: &Layout<Resident>, world: &World, kind: Kind) -> (Plan, Vec<Packed>) {
+    let plan = layout.plan(kind).unwrap();
+    let packets = if kind == Kind::Patch {
+        plan.bands()
             .iter()
-            .map(|&pos| prepare(world, Unit::Band(pos, pos), &mut work))
-            .collect();
-        (self.epoch, packets)
-    }
+            .map(|&band| prepare(world, CLUSTER, Some(band)))
+            .collect()
+    } else {
+        vec![prepare(world, CLUSTER, None)]
+    };
+    (plan, packets)
+}
 
-    fn publish(
-        &mut self,
-        gpu: &GpuContext,
-        renderer: &mut Renderer,
-        (epoch, packets): (u64, Vec<Packed>),
-    ) -> bool {
-        if epoch != self.epoch || self.dirty.is_empty() || packets.len() != self.dirty.len() {
-            return false;
-        }
-        for (pos, packet) in self.dirty.iter().zip(&packets) {
-            assert!(packet.sections.iter().all(|(owner, _)| owner == pos));
-        }
-        let frame = renderer.cluster_frame;
-        let Some(items) = upload(
-            gpu,
-            &mut renderer.cluster_pool,
-            &mut renderer.mesh_upload_belt,
-            frame,
-            packets,
-        ) else {
-            return false;
-        };
-        for (pos, item) in std::mem::take(&mut self.dirty).into_iter().zip(items) {
-            if let Some(old) = self.live.insert(pos, item) {
-                renderer.cluster_pool.retire_mesh(old.mesh, frame);
-            }
-        }
+fn publish(
+    layout: &mut Layout<Resident>,
+    gpu: &GpuContext,
+    renderer: &mut Renderer,
+    (plan, packets): (Plan, Vec<Packed>),
+) -> bool {
+    if !layout.current(&plan) {
+        return false;
+    }
+    let frame = renderer.cluster_frame;
+    let Some(items) = upload(
+        gpu,
+        &mut renderer.cluster_pool,
+        &mut renderer.mesh_upload_belt,
+        frame,
+        packets,
+    ) else {
+        return false;
+    };
+    let result = layout.publish(&plan, items);
+    let accepted = result.is_ok();
+    for item in result.unwrap_or_else(|rejected| rejected) {
+        renderer.cluster_pool.retire_mesh(item.mesh, frame);
+    }
+    if accepted && plan.kind() != Kind::Compact {
         renderer.mark_geometry_changed();
         renderer.invalidate_shadows();
-        true
     }
+    accepted
 }
 
 // 测试适配器。每个连续区间临时作为一个只读绘制视图，让游戏的主通道和阴影
@@ -138,17 +130,16 @@ fn compare_frame(
     gpu: &mut GpuContext,
     renderer: &mut Renderer,
     world: &World,
-    base: &Resident,
-    overlay: &Overlay,
+    layout: &Layout<Resident>,
     label: &str,
 ) -> Vec<u8> {
     let camera = Camera::new(Vec3::new(32., 10., 34.), 0., -0.45);
     renderer.update_environment(world, camera.position);
     assert!(renderer.clusters.is_empty());
     let slot = renderer.origin_slots.alloc(CLUSTER.origin());
-    let mut views = draw_views(base, |key| overlay.live.contains_key(key), slot);
-    for item in overlay.live.values() {
-        views.extend(draw_views(item, |_| false, slot));
+    let mut views = Vec::new();
+    for (item, visible) in layout.live() {
+        views.extend(draw_views(item, |key| !visible.contains(key), slot));
     }
     // 渲染只遍历值。临时键区分同一原点的多个只读视图，绝不交给流送或分配回收。
     for (i, view) in views.into_iter().enumerate() {
@@ -246,7 +237,7 @@ fn replacing_and_clearing_sections_matches_full_render() {
     ] {
         assert!(world.set_block(cell, id).unwrap());
     }
-    let initial = prepare(&world, Unit::Cluster(CLUSTER), &mut Work::default());
+    let initial = prepare(&world, CLUSTER, None);
     let base = upload(
         &gpu,
         &mut renderer.cluster_pool,
@@ -257,45 +248,48 @@ fn replacing_and_clearing_sections_matches_full_render() {
     .unwrap()
     .pop()
     .unwrap();
-    let mut patches = Overlay::default();
-    let before = compare_frame(&mut gpu, &mut renderer, &world, &base, &patches, "initial");
+    let mut patches = Layout::new(CLUSTER, base);
+    let before = compare_frame(&mut gpu, &mut renderer, &world, &patches, "initial");
     let triangles = renderer.stats.triangles;
 
     // 高处方块在相机视锥外，只有它投在地上的阴影可见。
     assert!(world.set_block(high, block::AIR).unwrap());
-    patches.invalidate(&world, &[high]);
-    let update = patches.build(&world);
-    assert!(patches.publish(&gpu, &mut renderer, update));
-    assert_eq!(patches.live[&SectionPos::new(2, 1, 1)].mesh.index_count, 0);
-    let unshadowed = compare_frame(&mut gpu, &mut renderer, &world, &base, &patches, "shadow");
+    patches.invalidate(affected([high], world.height()));
+    let update = build(&patches, &world, Kind::Patch);
+    assert!(publish(&mut patches, &gpu, &mut renderer, update));
+    assert!(
+        patches
+            .live()
+            .all(|(_, visible)| !visible.contains(&SectionPos::new(2, 1, 1)))
+    );
+    let unshadowed = compare_frame(&mut gpu, &mut renderer, &world, &patches, "shadow");
     assert_eq!(renderer.stats.triangles, triangles);
     assert_ne!(before, unshadowed);
 
     assert!(world.set_block(left, block::STONE).unwrap());
-    patches.invalidate(&world, &[left]);
-    let update = patches.build(&world);
-    assert!(patches.publish(&gpu, &mut renderer, update));
-    let changed = compare_frame(&mut gpu, &mut renderer, &world, &base, &patches, "added");
+    patches.invalidate(affected([left], world.height()));
+    let update = build(&patches, &world, Kind::Patch);
+    assert!(publish(&mut patches, &gpu, &mut renderer, update));
+    let changed = compare_frame(&mut gpu, &mut renderer, &world, &patches, "added");
     assert_ne!(unshadowed, changed);
 
     // 同一对段在结果交回前又发生了新编辑。仅比较任务数量无法发现过期。
     assert!(world.set_block(left, block::AIR).unwrap());
-    patches.invalidate(&world, &[left]);
-    let old = patches.build(&world);
+    patches.invalidate(affected([left], world.height()));
+    let old = build(&patches, &world, Kind::Patch);
     for cell in [right, glass, water] {
         assert!(world.set_block(cell, block::AIR).unwrap());
     }
-    patches.invalidate(&world, &[right, glass, water]);
-    assert_eq!(old.1.len(), patches.dirty.len());
+    patches.invalidate(affected([right, glass, water], world.height()));
+    assert_eq!(old.1.len(), patches.dirty().len());
     let writes = renderer.cluster_pool.stats().writes;
-    assert!(!patches.publish(&gpu, &mut renderer, old));
+    assert!(!publish(&mut patches, &gpu, &mut renderer, old));
     assert_eq!(renderer.cluster_pool.stats().writes, writes);
 
-    let previous = |overlay: &Overlay| {
-        overlay
-            .live
-            .iter()
-            .map(|(&pos, item)| (pos, item.mesh.vertex, item.mesh.index))
+    let previous = |layout: &Layout<Resident>| {
+        layout
+            .live()
+            .map(|(item, visible)| (visible.clone(), item.mesh.vertex, item.mesh.index))
             .collect::<Vec<_>>()
     };
     let live = previous(&patches);
@@ -305,8 +299,8 @@ fn replacing_and_clearing_sections_matches_full_render() {
     pool.reclaim(frame);
     let stats = pool.stats();
     pool.fail_at_write = Some(stats.writes + 1);
-    let update = patches.build(&world);
-    assert!(!patches.publish(&gpu, &mut renderer, update));
+    let update = build(&patches, &world, Kind::Patch);
+    assert!(!publish(&mut patches, &gpu, &mut renderer, update));
     assert_eq!(previous(&patches), live);
     assert_eq!(renderer.geometry_generation, generation);
     assert_eq!(renderer.cluster_pool.stats().writes, stats.writes + 1);
@@ -314,15 +308,22 @@ fn replacing_and_clearing_sections_matches_full_render() {
         renderer.cluster_pool.stats().vertices.retired_pending,
         stats.vertices.retired_pending + 1
     );
-    let retry = patches.build(&world);
-    assert!(patches.publish(&gpu, &mut renderer, retry));
+    let retry = build(&patches, &world, Kind::Patch);
+    assert!(publish(&mut patches, &gpu, &mut renderer, retry));
     assert_eq!(renderer.geometry_generation, generation + 1);
-    assert!(patches.dirty.is_empty());
-    let cleared = compare_frame(&mut gpu, &mut renderer, &world, &base, &patches, "cleared");
+    assert!(patches.dirty().is_empty());
+    let cleared = compare_frame(&mut gpu, &mut renderer, &world, &patches, "cleared");
     assert_ne!(changed, cleared);
+    let generation = renderer.geometry_generation;
+    let compact = build(&patches, &world, Kind::Compact);
+    assert!(publish(&mut patches, &gpu, &mut renderer, compact));
+    assert_eq!(renderer.geometry_generation, generation);
+    assert_eq!(patches.live().count(), 1);
+    let compacted = compare_frame(&mut gpu, &mut renderer, &world, &patches, "compacted");
+    assert_eq!(compacted, cleared);
     let pool = &mut renderer.cluster_pool;
     let frame = renderer.cluster_frame;
-    for item in patches.live.into_values().chain([base]) {
+    for item in patches.into_items() {
         pool.retire_mesh(item.mesh, frame);
     }
     pool.reclaim(frame + 1);

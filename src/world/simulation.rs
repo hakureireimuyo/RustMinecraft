@@ -5,7 +5,7 @@ use super::{
     database::Changes,
     model_controls::Controls,
 };
-use mc_simulation::{Bag, Cell, FixedStep, Furnace, Stack, Transfer};
+use simulation::{Bag, Cell, FixedStep, Furnace, Stack, Transfer};
 use std::{
     collections::{BTreeSet, HashSet},
     time::Duration,
@@ -28,9 +28,9 @@ impl Simulation {
         full: &HashSet<ChunkPos>,
         pinned: &HashSet<ChunkPos>,
     ) {
-        mc_activity::Area {
+        activity_core::Area {
             center,
-            radius: mc_activity::PLAYER_RADIUS,
+            radius: activity_core::PLAYER_RADIUS,
         }
         .select_updates(full, pinned, &mut self.active);
     }

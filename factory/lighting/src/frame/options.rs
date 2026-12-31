@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use super::fixtures::SCENES;
-use mc_lighting::layout::{LOCAL_LAYOUT, Layout, LocalLayout, SUN_LAYOUT};
+use lighting_core::layout::{LOCAL_LAYOUT, Layout, LocalLayout, SUN_LAYOUT};
 
 // The first seven indices select a surface output in frame.wgsl. Heatmaps use metrics.wgsl.
 pub(crate) const CHANNELS: [&str; 10] = [
@@ -216,7 +216,7 @@ impl Options {
                         value
                             .parse::<f32>()
                             .ok()
-                            .filter(|n| (0.0..=mc_nature::DAY_CYCLE_SECONDS).contains(n))
+                            .filter(|n| (0.0..=nature_core::DAY_CYCLE_SECONDS).contains(n))
                             .ok_or("--time 需要 0..86400 的秒数")?,
                     );
                 }

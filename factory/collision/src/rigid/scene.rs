@@ -4,7 +4,7 @@ use super::{
     HZ, Part,
     voxel::{self, Cell, Gate, Grid, RADIUS, VoxelPart},
 };
-use mc_content::block::{STONE, StateId};
+use content::block::{STONE, StateId};
 use rapier3d::prelude::{ColliderBuilder, PhysicsWorld, RigidBodyBuilder, RigidBodyHandle, Vector};
 
 #[derive(Clone, Copy)]
@@ -326,7 +326,7 @@ impl Experiment {
 mod tests {
     use super::*;
     use crate::rigid::Record;
-    use mc_content::block::DOOR;
+    use content::block::DOOR;
 
     #[test]
     fn nearer_voxel_wins_in_both_collider_orders() {

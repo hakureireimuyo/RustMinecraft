@@ -6,10 +6,10 @@ description = "Check continuous collision queries and rigid-body motion against 
 publish = false
 
 [dependencies]
-mc-content = { path = "../../crates/mc-content" }
-mc-grid = { workspace = true }
-mc-voxel = { workspace = true }
-mc-view = { path = "../mc-view" }
+content = { path = "../../crates/content" }
+grid = { workspace = true }
+voxel = { workspace = true }
+view = { path = "../view" }
 env_logger = { workspace = true }
 parry3d = "0.31.1"
 rapier3d = "0.36.1"

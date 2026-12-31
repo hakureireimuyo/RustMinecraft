@@ -14,7 +14,7 @@ use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crate::lod::{LodLayout, chunk_cluster_distance_blocks};
+use crate::lod::{LodLayout, chunk_cluster_distance_blocks, demand::PageDisk};
 
 use super::source::TerrainSource;
 use super::state::WorldState;
@@ -24,9 +24,6 @@ use super::{ChunkKind, ChunkPos, ChunkSlot, ColumnStep, GenerationTarget, Stream
 
 /// 相机移动超过这么多区块才视为瞬移并重建需求集合。
 const TELEPORT_CHUNKS: i32 = 4;
-/// 全细节精度要多铺出去的生成页数。
-const FULL_MARGIN_CHUNKS: i32 = 4;
-const FULL_MARGIN_BLOCKS: i32 = FULL_MARGIN_CHUNKS * super::coords::GENERATION_PAGE_X as i32;
 const IO_QUEUE_CAPACITY: usize = 64;
 const RESERVE_FULL_BYTES: usize = 64 * 1024;
 const RESERVE_SURFACE_BYTES: usize = 16 * 1024;
@@ -382,56 +379,6 @@ fn slot_for(
     })
 }
 
-fn ceil_div(n: i32, d: i32) -> i32 {
-    n.div_euclid(d) + i32::from(n.rem_euclid(d) != 0)
-}
-
-fn isqrt_i64(value: i64) -> i64 {
-    let mut root = (value.max(0) as f64).sqrt() as i64;
-    while (root + 1).saturating_mul(root + 1) <= value {
-        root += 1;
-    }
-    while root.saturating_mul(root) > value {
-        root -= 1;
-    }
-    root
-}
-
-fn outer_limit_sq(load_radius_blocks: i32) -> i64 {
-    let page = super::coords::GENERATION_PAGE_X as i64;
-    let outer = i64::from(load_radius_blocks.saturating_add(page as i32));
-    outer.saturating_mul(outer) / (page * page)
-}
-
-fn row_x_range(world_z: i32, center: ChunkPos, limit_sq: i64) -> Option<(i64, i64)> {
-    let dz = i64::from(world_z) - i64::from(center.z);
-    let remaining = limit_sq - dz * dz;
-    if remaining < 0 {
-        return None;
-    }
-    let rx = isqrt_i64(remaining);
-    Some((i64::from(center.x) - rx, i64::from(center.x) + rx))
-}
-
-fn interval_difference(a: (i64, i64), b: Option<(i64, i64)>, mut visit: impl FnMut(i64)) {
-    let Some((blo, bhi)) = b else {
-        for x in a.0..=a.1 {
-            visit(x);
-        }
-        return;
-    };
-    if blo > a.0 {
-        for x in a.0..=a.1.min(blo - 1) {
-            visit(x);
-        }
-    }
-    if bhi < a.1 {
-        for x in a.0.max(bhi + 1)..=a.1 {
-            visit(x);
-        }
-    }
-}
-
 impl World {
     fn chunk_satisfies(&self, pos: ChunkPos, target: GenerationTarget) -> bool {
         if self.stream.committing.contains_key(&pos) {
@@ -459,9 +406,7 @@ impl World {
         flat: bool,
         requested: u32,
     ) -> u32 {
-        let dx = i64::from(pos.x) - i64::from(center.x);
-        let dz = i64::from(pos.z) - i64::from(center.z);
-        if dx * dx + dz * dz > outer_limit_sq(load) {
+        if !PageDisk::loading(load).contains(center, pos) {
             return requested;
         }
         let layout = LodLayout::from_block_radii(detail, load);
@@ -478,14 +423,7 @@ impl World {
         layout: &LodLayout,
         flat: bool,
     ) -> GenerationTarget {
-        let page = super::coords::GENERATION_PAGE_X as i64;
-        let detail_blocks = i64::from(detail_radius_blocks.saturating_add(FULL_MARGIN_BLOCKS));
-        let dx = i64::from(pos.x) - i64::from(center.x);
-        let dz = i64::from(pos.z) - i64::from(center.z);
-        let d2_blocks = (dx * dx + dz * dz)
-            .checked_mul(page * page)
-            .expect("加载半径平方溢出");
-        if d2_blocks <= detail_blocks * detail_blocks {
+        if PageDisk::full(detail_radius_blocks).contains(center, pos) {
             GenerationTarget::Full
         } else {
             // Uniform flat layers can use the render grid without losing any columns.
@@ -662,28 +600,11 @@ impl World {
         self.stream.detail_blocks = detail_radius_blocks;
         self.stream.load_blocks = load_radius_blocks;
         let layout = LodLayout::from_block_radii(detail_radius_blocks, load_radius_blocks);
-        let page = super::coords::GENERATION_PAGE_X as i32;
-        let outer_rings = ceil_div(load_radius_blocks.saturating_add(page), page);
-        let limit_sq = outer_limit_sq(load_radius_blocks);
-        for world_z in (center.z - outer_rings)..=(center.z + outer_rings) {
-            let Some((lo, hi)) = row_x_range(world_z, center, limit_sq) else {
-                continue;
-            };
-            for x in lo..=hi {
-                let (Ok(x), Ok(z)) = (i32::try_from(x), i32::try_from(world_z)) else {
-                    continue;
-                };
-                let pos = ChunkPos::new(x, z);
-                let target = Self::target_for(
-                    pos,
-                    center,
-                    detail_radius_blocks,
-                    &layout,
-                    self.terrain.is_flat(),
-                );
-                self.add_demand_at(pos, target);
-            }
-        }
+        let flat = self.terrain.is_flat();
+        PageDisk::loading(load_radius_blocks).visit_new(center, None, |pos| {
+            let target = Self::target_for(pos, center, detail_radius_blocks, &layout, flat);
+            self.add_demand_at(pos, target);
+        });
         if previous_center.is_some() {
             self.unload_outside(
                 center,
@@ -805,62 +726,30 @@ impl World {
         if old_center == center {
             return;
         }
-        let old_limit = outer_limit_sq(load_radius_blocks);
-        let page = super::coords::GENERATION_PAGE_X as i32;
-        let outer_rings = ceil_div(load_radius_blocks.saturating_add(page), page);
-        let min_z = (old_center.z - outer_rings).min(center.z - outer_rings);
-        let max_z = (old_center.z + outer_rings).max(center.z + outer_rings);
-        let mut removed = Vec::new();
-        let mut added = Vec::new();
-        for world_z in min_z..=max_z {
-            let old_range = row_x_range(world_z, old_center, old_limit);
-            let new_range = row_x_range(world_z, center, old_limit);
-            if let Some(old_range) = old_range {
-                interval_difference(old_range, new_range, |x| {
-                    if let (Ok(x), Ok(z)) = (i32::try_from(x), i32::try_from(world_z)) {
-                        removed.push(ChunkPos::new(x, z));
-                    }
-                });
-            }
-            if let Some(new_range) = new_range {
-                interval_difference(new_range, old_range, |x| {
-                    if let (Ok(x), Ok(z)) = (i32::try_from(x), i32::try_from(world_z)) {
-                        added.push(ChunkPos::new(x, z));
-                    }
-                });
-            }
-        }
-        for pos in removed {
+        let loading = PageDisk::loading(load_radius_blocks);
+        loading.visit_new(old_center, Some(center), |pos| {
             self.remove_demand_at(pos, true);
-        }
+        });
         self.stream.center = Some(center);
         self.stream.detail_blocks = detail_radius_blocks;
         self.stream.load_blocks = load_radius_blocks;
-        for pos in added {
+        loading.visit_new(center, Some(old_center), |pos| {
             let target = Self::target_for(pos, center, detail_radius_blocks, &layout, flat);
             self.add_demand_at(pos, target);
-        }
+        });
         // 小步移动时，加载圆内部的地表页也可能刚进入全精度范围。
-        let full_radius = detail_radius_blocks.saturating_add(FULL_MARGIN_BLOCKS);
-        let full_limit = (i64::from(full_radius).pow(2) / i64::from(page).pow(2)).min(old_limit);
-        let rows = isqrt_i64(full_limit) as i32;
-        for z in center.z - rows..=center.z + rows {
-            let Some(range) = row_x_range(z, center, full_limit) else {
-                continue;
-            };
-            interval_difference(range, row_x_range(z, old_center, full_limit), |x| {
-                let pos = ChunkPos::new(x as i32, z);
-                if self
-                    .stream
-                    .demands
-                    .get(&pos)
-                    .is_some_and(|d| d.target != GenerationTarget::Full)
-                {
-                    self.remove_demand_at(pos, false);
-                    self.add_demand_at(pos, GenerationTarget::Full);
-                }
-            });
-        }
+        let full_detail = PageDisk::full(detail_radius_blocks).min(loading);
+        full_detail.visit_new(center, Some(old_center), |pos| {
+            if self
+                .stream
+                .demands
+                .get(&pos)
+                .is_some_and(|d| d.target != GenerationTarget::Full)
+            {
+                self.remove_demand_at(pos, false);
+                self.add_demand_at(pos, GenerationTarget::Full);
+            }
+        });
         let mut full = std::mem::take(&mut self.stream.ready.full).into_vec();
         for Reverse(entry) in &mut full {
             let mut key = self.ready_key(entry.pos);
@@ -1369,30 +1258,19 @@ impl World {
         refined
     }
 
-    /// 出生点附近全精度生成进度；半径包含三圈邻居安全边距，口径与 `target_for` 一致。
+    /// 出生点附近全精度生成进度；半径包含四圈邻居安全边距，口径与 `target_for` 一致。
     pub fn full_region_progress(
         &self,
         center: ChunkPos,
         detail_radius_blocks: i32,
     ) -> (usize, usize) {
-        let page = super::coords::GENERATION_PAGE_X as i64;
-        let radius_blocks = detail_radius_blocks.saturating_add(FULL_MARGIN_BLOCKS);
-        let limit_sq = i64::from(radius_blocks) * i64::from(radius_blocks);
-        let rings = ceil_div(radius_blocks, page as i32);
         let (mut ready, mut total) = (0usize, 0usize);
-        for dz in -rings..=rings {
-            for dx in -rings..=rings {
-                let d2_pages = i64::from(dx) * i64::from(dx) + i64::from(dz) * i64::from(dz);
-                if d2_pages * page * page > limit_sq {
-                    continue;
-                }
-                total += 1;
-                let pos = ChunkPos::new(center.x + dx, center.z + dz);
-                if matches!(self.chunks.get(&pos), Some(ChunkSlot::Full(_))) {
-                    ready += 1;
-                }
+        PageDisk::full(detail_radius_blocks).visit_new(center, None, |pos| {
+            total += 1;
+            if matches!(self.chunks.get(&pos), Some(ChunkSlot::Full(_))) {
+                ready += 1;
             }
-        }
+        });
         (ready, total)
     }
 
@@ -1596,33 +1474,13 @@ impl World {
         detail_radius_blocks: i32,
         load_radius_blocks: i32,
     ) -> Vec<(ChunkPos, GenerationTarget)> {
-        let page = super::coords::GENERATION_PAGE_X as i64;
-        let outer_blocks = load_radius_blocks.saturating_add(page as i32);
-        let outer2 = i64::from(outer_blocks) * i64::from(outer_blocks);
         let layout = LodLayout::from_block_radii(detail_radius_blocks, load_radius_blocks);
-        let outer_rings = ceil_div(outer_blocks, page as i32);
+        let flat = self.terrain.is_flat();
         let mut queue = Vec::new();
-        for ring in 0..=outer_rings {
-            for dz in -ring..=ring {
-                let stride = if dz.abs() == ring { 1 } else { 2 * ring };
-                for dx in (-ring..=ring).step_by(stride as usize) {
-                    let d2_pages = i64::from(dx) * i64::from(dx) + i64::from(dz) * i64::from(dz);
-                    let d2_blocks = d2_pages.checked_mul(page * page).expect("加载半径平方溢出");
-                    if d2_blocks > outer2 {
-                        continue;
-                    }
-                    let pos = ChunkPos::new(center.x + dx, center.z + dz);
-                    let target = Self::target_for(
-                        pos,
-                        center,
-                        detail_radius_blocks,
-                        &layout,
-                        self.terrain.is_flat(),
-                    );
-                    queue.push((pos, target));
-                }
-            }
-        }
+        PageDisk::loading(load_radius_blocks).visit_rings(center, |pos| {
+            let target = Self::target_for(pos, center, detail_radius_blocks, &layout, flat);
+            queue.push((pos, target));
+        });
         queue
     }
 

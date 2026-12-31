@@ -1,10 +1,10 @@
 //! 用工位的有界光场核对游戏网格能保留哪些光级采样点。
-//! 求解器见 `crates/mc-voxel/src/light.rs`，游戏实际渲染按像素计算局部光。
+//! 求解器见 `crates/voxel/src/light.rs`，游戏实际渲染按像素计算局部光。
 
 use crate::world::coords::{ChunkPos, GENERATION_PAGE_X, GENERATION_PAGE_Z};
 use crate::world::surface::{SolidSpan, Surface, SurfaceChunk};
 use crate::world::{Chunk, ChunkSlot, MapKind, TerrainConfig, World, block, mesher};
-use mc_voxel::light::LightField;
+use voxel::light::LightField;
 
 #[test]
 fn merged_floor_vertices_miss_the_light_around_a_central_torch() {

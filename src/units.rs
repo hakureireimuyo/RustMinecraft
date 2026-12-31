@@ -1,12 +1,9 @@
-//! 游戏组合格网尺寸与地形配置；视距、渲染聚簇和命令行参数由宿主决定。
+//! 游戏组合格网尺寸与地形配置；视距和命令行参数由宿主决定。
 
-pub use mc_grid::units::*;
-pub use mc_terrain::units::*;
+pub use grid::units::*;
+pub use terrain::units::*;
 
-/// 一个渲染聚簇包含多少个生成页。
-pub const RENDER_CLUSTER_CHUNKS: usize = 4;
-/// 一个渲染聚簇的水平边长（方块）。
-pub const RENDER_CLUSTER_BLOCKS: usize = RENDER_CLUSTER_CHUNKS * GENERATION_PAGE_X;
+pub use grid::cluster::{RENDER_CLUSTER_BLOCKS, RENDER_CLUSTER_CHUNKS};
 
 /// 默认全细节半径（生成页计）。
 pub const DEFAULT_DETAIL_CHUNKS: i32 = 16;

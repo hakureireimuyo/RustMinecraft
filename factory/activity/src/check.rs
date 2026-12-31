@@ -1,5 +1,5 @@
 use crate::experiment::{Case, END, Inputs, REMOTE, ROOTS, Record, START, Scope, Zone};
-use mc_activity::ChunkPos;
+use activity_core::ChunkPos;
 use std::collections::HashSet;
 
 // Fixed controls only: inclusive half-width of each row from the center out.

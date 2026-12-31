@@ -4,8 +4,8 @@ use super::{
     params, section,
 };
 use crate::world::block::StateId;
-use mc_voxel::CubeBlocks;
 use std::collections::HashMap;
+use voxel::CubeBlocks;
 
 pub(super) fn verify(db: &Connection, h: &Header, chunk: &Voxels, layers: &[usize]) -> Result<()> {
     let (ox, oz) = chunk.pos.origin();

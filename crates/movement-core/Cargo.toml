@@ -1,0 +1,12 @@
+[package]
+name = "movement-core"
+version = "0.1.0"
+edition = "2024"
+description = "Player locomotion, voxel contacts and fixed-step gliding"
+publish = false
+
+[dependencies]
+glam = { workspace = true }
+content = { path = "../content" }
+simulation = { path = "../simulation" }
+visibility-core = { workspace = true }

@@ -1,0 +1,10 @@
+[package]
+name = "simulation"
+version = "0.1.0"
+edition = "2024"
+description = "Deterministic gameplay rules over exact, active world data"
+publish = false
+
+[dependencies]
+glam = { workspace = true }
+content = { path = "../content" }

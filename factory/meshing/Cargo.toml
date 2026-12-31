@@ -1,0 +1,13 @@
+[package]
+name = "meshing"
+version = "0.1.0"
+edition = "2024"
+description = "Fixed-scene voxel mesh update workstation"
+publish = false
+
+[dependencies]
+content = { path = "../../crates/content" }
+grid = { workspace = true }
+mesh = { workspace = true }
+terrain = { path = "../../crates/terrain" }
+voxel = { workspace = true }

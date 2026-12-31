@@ -1,7 +1,7 @@
 //! Translate active world data into simulation inputs, then commit the whole operation.
 
 use super::{ChunkPos, World, block};
-use mc_simulation::{Cell, Intent, ReadError, Rejected};
+use simulation::{Cell, Intent, ReadError, Rejected};
 use std::collections::{BTreeSet, HashSet};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -22,8 +22,8 @@ impl World {
     }
 
     /// Resolve a selection or collision against exact voxels, including all other members.
-    pub(crate) fn object_at(&self, cell: Cell) -> Option<mc_simulation::Object> {
-        mc_simulation::object_at(cell, |[x, y, z]| {
+    pub(crate) fn object_at(&self, cell: Cell) -> Option<simulation::Object> {
+        simulation::object_at(cell, |[x, y, z]| {
             self.state_at(x, y, z).ok_or(ReadError::Unavailable)
         })
         .ok()
@@ -41,7 +41,7 @@ impl World {
         let _timer = crate::runtime_log::EDIT.start();
         let db = self.database.as_ref().ok_or("TEMPORARY WORLD")?;
         let plan =
-            db.with_active(|active| mc_simulation::plan(intent, |p| self.active_state(active, p)))?;
+            db.with_active(|active| simulation::plan(intent, |p| self.active_state(active, p)))?;
         let changes = match plan {
             Ok(changes) => changes,
             Err(Rejected::Read(error)) if matches!(intent, Intent::Set { .. }) => {
@@ -92,7 +92,7 @@ impl World {
             let mut changes = Vec::new();
             for cell in candidates {
                 let plan =
-                    mc_simulation::plan(Intent::Recheck { cell }, |p| self.active_state(active, p))
+                    simulation::plan(Intent::Recheck { cell }, |p| self.active_state(active, p))
                         .map_err(|e| format!("{cell:?} {e:?}"))?;
                 changes.extend(plan);
             }

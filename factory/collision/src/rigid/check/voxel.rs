@@ -3,7 +3,7 @@ use crate::rigid::{
     VOXEL_DEPTH_BUDGET,
     voxel::{Gate, VoxelPart},
 };
-use mc_content::block::{STONE, StateId};
+use content::block::{STONE, StateId};
 
 pub(super) fn shot(r: &Record, gate: Gate) -> Result<String, String> {
     let trace = r.voxel.as_ref().ok_or("没有体素记录")?;

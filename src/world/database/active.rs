@@ -3,8 +3,8 @@ use super::{Definition, Result, Session, Voxels, WorldState};
 use crate::world::{
     ChunkSlot, MapKind, World, block::BlockId, coords::ChunkPos, mesher, terrain::TerrainConfig,
 };
-use mc_voxel::CubeBlocks;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use voxel::CubeBlocks;
 mod lod;
 mod tests;
 
@@ -223,13 +223,13 @@ impl ActiveWorld {
         Ok(counts)
     }
     fn edit(&mut self, edits: &[([i32; 3], BlockId)]) -> Result<()> {
-        use mc_content::block::StateId;
-        use mc_simulation::{Intent, ReadError};
+        use content::block::StateId;
+        use simulation::{Intent, ReadError};
         // This test host batches edits. Later operations see the preceding plans.
         let mut staged = std::collections::BTreeMap::new();
         for &(cell, id) in edits {
             let state = StateId::default_for(id).ok_or("未知方块")?;
-            let changes = mc_simulation::plan(Intent::Set { cell, state }, |p @ [x, y, z]| {
+            let changes = simulation::plan(Intent::Set { cell, state }, |p @ [x, y, z]| {
                 if !self.active(ChunkPos::from_block(x, z)) {
                     return Err(ReadError::Unavailable);
                 }

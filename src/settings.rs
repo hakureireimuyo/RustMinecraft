@@ -41,16 +41,16 @@ impl Air {
         Self::ALL[(index + direction).rem_euclid(Self::ALL.len() as i32) as usize]
     }
 
-    pub fn to_nature_mode(self) -> mc_nature::AirMode {
+    pub fn to_nature_mode(self) -> nature_core::AirMode {
         match self {
-            Self::Auto => mc_nature::AirMode::Auto,
-            Self::Clear => mc_nature::AirMode::Clear,
-            Self::Overcast => mc_nature::AirMode::Overcast,
-            Self::Mist => mc_nature::AirMode::Mist,
-            Self::Ground => mc_nature::AirMode::Ground,
-            Self::Fog => mc_nature::AirMode::Fog,
-            Self::Storm => mc_nature::AirMode::Storm,
-            Self::Off => mc_nature::AirMode::Off,
+            Self::Auto => nature_core::AirMode::Auto,
+            Self::Clear => nature_core::AirMode::Clear,
+            Self::Overcast => nature_core::AirMode::Overcast,
+            Self::Mist => nature_core::AirMode::Mist,
+            Self::Ground => nature_core::AirMode::Ground,
+            Self::Fog => nature_core::AirMode::Fog,
+            Self::Storm => nature_core::AirMode::Storm,
+            Self::Off => nature_core::AirMode::Off,
         }
     }
 }

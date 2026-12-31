@@ -1,6 +1,6 @@
 use super::*;
 use crate::world::block::{Facing, StateId};
-use mc_simulation::{Bag, Furnace, Item, Slot, Stack, Transfer};
+use simulation::{Bag, Furnace, Item, Slot, Stack, Transfer};
 
 const ROOT: [i32; 3] = [-1, 31, 3];
 const PAGE: ChunkPos = ChunkPos::new(-1, 0);

@@ -1,6 +1,6 @@
 //! A single translation, not a physics step. The probe never changes the cast.
 
-use mc_content::block::{AIR, BlockId, STONE, STONE_SLAB, StateId};
+use content::block::{AIR, BlockId, STONE, STONE_SLAB, StateId};
 use parry3d::math::{Pose, Vector};
 use parry3d::query::{ShapeCastHit, ShapeCastOptions, ShapeCastStatus, cast_shapes};
 use parry3d::shape::Cuboid;

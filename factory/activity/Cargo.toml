@@ -6,7 +6,7 @@ description = "Observe chunk update eligibility and replay furnace activity"
 publish = false
 
 [dependencies]
-mc-activity = { workspace = true }
-mc-simulation = { path = "../../crates/mc-simulation" }
-mc-view = { path = "../mc-view" }
+activity-core = { workspace = true }
+simulation = { path = "../../crates/simulation" }
+view = { path = "../view" }
 env_logger = { workspace = true }

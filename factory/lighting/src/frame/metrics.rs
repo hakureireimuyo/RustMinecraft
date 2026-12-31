@@ -1,8 +1,8 @@
 //! Decode the depth-tested integer attachments from metrics.wgsl, never a timed frame.
 
 use super::audit::Audit;
-use mc_lighting::bins::{GRID, LIMIT, SIDE};
-use mc_view::canvas::sequential_color;
+use lighting_core::bins::{GRID, LIMIT, SIDE};
+use view::canvas::sequential_color;
 
 // Each grid plane can be crossed at most once. Outcomes use bytes, total reads a u16.
 const MAX_READS: usize = 3 * (GRID * SIDE) as usize;

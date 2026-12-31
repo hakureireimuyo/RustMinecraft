@@ -1,9 +1,9 @@
 //! A small, stationary snapshot. Reading a cell never generates or loads a section.
 
-use mc_content::block::{GRASS, STONE, StateId};
-use mc_grid::coords::{ChunkPos, SectionPos, VOXEL_SECTION_SIZE as SIDE};
-use mc_voxel::{ChunkError, CubeBlocks, SectionColumn};
+use content::block::{GRASS, STONE, StateId};
+use grid::coords::{ChunkPos, SectionPos, VOXEL_SECTION_SIZE as SIDE};
 use std::collections::{BTreeMap, HashMap};
+use voxel::{ChunkError, CubeBlocks, SectionColumn};
 
 pub(super) type Cell = [i32; 3];
 pub(super) const TARGET: Cell = [0, 16, 0];

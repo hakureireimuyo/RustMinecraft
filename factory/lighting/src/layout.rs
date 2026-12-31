@@ -1,6 +1,6 @@
 //! Preserve the game's packed word sizes and the independently replaceable XZ pages.
 
-use mc_content::block::GlassTint;
+use content::block::GlassTint;
 
 use super::scene::Scene;
 
@@ -10,7 +10,7 @@ pub(super) enum Field {
     Sun,
 }
 
-pub(super) use mc_lighting::layout::{Layout, LocalLayout};
+pub(super) use lighting_core::layout::{Layout, LocalLayout};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Packing {

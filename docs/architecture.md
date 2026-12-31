@@ -8,42 +8,63 @@
 
 项目按[实验室、组装工厂与游戏](dev/workflow.md)分工。实验室验证原理，工厂让模块独立演化，游戏负责接入与验收。三者是开发环境，不是逐层依赖的三个库。下表列出当前已经接入的能力。
 
+共享库和工位直接按职责命名，目录名与 Cargo 包名一致。两者同名时，工位使用短名（如 `lighting`），共享库加 `-core`（如 `lighting-core`，在 Rust 中写作 `lighting_core`）。
+
 | 包 | 路径 | 职责 | 可以依赖 |
 | --- | --- | --- | --- |
 | `minecraft` | `src/` | 游戏宿主：窗口、调度、存档、GPU、界面 | 全部底层库 |
-| `mc-grid` | `crates/mc-grid` | 格网尺寸、区块与段坐标、纵向边界和半径 | 无 |
-| `mc-nature` | `crates/mc-nature` | 自然基底：气候、构造、动态天气 | 纯计算库 |
-| `mc-terrain` | `crates/mc-terrain` | 确定性地形生成 | `mc-grid`、`mc-content`、`mc-nature` |
-| `mc-content` | `crates/mc-content` | 方块、物品、模型等只读内容 | 纯计算库 |
-| `mc-voxel` | `crates/mc-voxel` | 稀疏体素段、已知与占用状态、精确格读写、有界天空光与方块光 | `mc-content` |
-| `mc-simulation` | `crates/mc-simulation` | 玩法规则（放置、拆除、熔炉） | `mc-content` |
-| `mc-activity` | `crates/mc-activity` | 早期调度模型：从完整页请求中选择可更新区块 | `mc-grid` |
-| `mc-lighting` | `crates/mc-lighting` | 日照、级联阴影、局部光与透射、光照图受光、后处理参数和 WGSL 源码 | `mc-grid`、`mc-nature`、`glam`、`bytemuck` |
-| `activity` | `factory/activity` | 构造范围与缺页输入，用三台熔炉对照实际推进步数 | `mc-activity`、`mc-simulation`、`mc-view` 等 |
-| `lighting` | `factory/lighting` | 固定场景受光与显示对照、射线诊断与性能对照 | `mc-lighting`、`mc-voxel`、`mc-content`、`mc-nature`、`mc-terrain`、`mc-view`、GPU 等通用库 |
-| `collision` | `factory/collision` | 连续碰撞查询、局部体素场景、刚体固定步对照与三维回放 | `mc-grid`、`mc-voxel`、`mc-content`、`mc-view`、Parry、Rapier 等通用库 |
-| `nature` | `factory/nature` | 自然场观测、试调与地表响应 | `mc-nature`、`mc-terrain`、`mc-view` 等 |
-| `mc-view` | `factory/mc-view` | 工厂共用的窗口、RGBA 绘图和 PNG 输出 | 通用库，不依赖任何业务包 |
+| `grid` | `crates/grid` | 格网尺寸、区块、段与渲染聚簇坐标、纵向边界和半径 | 无 |
+| `nature-core` | `crates/nature-core` | 自然基底：气候、构造、动态天气 | 纯计算库 |
+| `terrain` | `crates/terrain` | 确定性地形生成 | `grid`、`content`、`nature-core` |
+| `content` | `crates/content` | 方块、物品、模型等只读内容 | 纯计算库 |
+| `voxel` | `crates/voxel` | 稀疏体素段、已知与占用状态、精确格读写、有界天空光与方块光 | `content` |
+| `simulation` | `crates/simulation` | 玩法规则（放置、拆除、熔炉） | `content` |
+| `activity-core` | `crates/activity-core` | 早期调度模型：从完整页请求中选择可更新区块 | `grid` |
+| `vegetation-core` | `crates/vegetation-core` | 草本候选、地表落点、实例和区域摘要 | `grid`、`content`、`terrain` |
+| `lod-core` | `crates/lod-core` | 圆盘范围差分、近景距离带与滞回、远景选档 | `grid`、`glam` |
+| `visibility-core` | `crates/visibility-core` | 相机、视锥和 Hi-Z 深度判定 | `glam` |
+| `movement-core` | `crates/movement-core` | 玩家运动、占格、碰撞和模式转换 | `visibility-core` 的相机、`content`、`simulation`、`glam` |
+| `interaction-core` | `crates/interaction-core` | 方块射线命中、节点姿态和光源覆盖 | `content`、`simulation`、`glam` |
+| `mesh` | `crates/mesh` | 贪心建网、段范围、通道打包、分配和发布表 | `grid`、`content`、`terrain`、`voxel`、`bytemuck` |
+| `lighting-core` | `crates/lighting-core` | 日照、级联阴影、局部光与透射、光照图受光、后处理参数和 WGSL 源码 | `grid`、`nature-core`、`glam`、`bytemuck` |
+| `activity` | `factory/activity` | 构造范围与缺页输入，用三台熔炉对照实际推进步数 | `activity-core`、`simulation`、`view` 等 |
+| `vegetation` | `factory/vegetation` | 四页花田落点与遮罩对照 | `vegetation-core`、`grid`、`content`、`terrain` |
+| `lod` | `factory/lod` | 跨零点路线、档位切换、预算、缺页与接管 | `lod-core`、`grid` |
+| `visibility` | `factory/visibility` | 固定深度图、开口及相机变化 | `visibility-core`、`glam` |
+| `movement` | `factory/movement` | 体素赛道、滑翔帧率与运动模式回放 | `movement-core`、`visibility-core`、`content`、`simulation`、`glam` |
+| `interaction` | `factory/interaction` | 拾取边界、跨格归属、实例动作与灯位 | `interaction-core`、`content`、`simulation`、`glam` |
+| `meshing` | `factory/meshing` | 固定地形、局部编辑、逐帧对照、故障注入与 CSV | `mesh`、`grid`、`voxel`、`content`、`terrain` |
+| `lighting` | `factory/lighting` | 固定场景受光与显示对照、射线诊断与性能对照 | `lighting-core`、`voxel`、`content`、`nature-core`、`terrain`、`view`、GPU 等通用库 |
+| `collision` | `factory/collision` | 连续碰撞查询、局部体素场景、刚体固定步对照与三维回放 | `grid`、`voxel`、`content`、`view`、Parry、Rapier 等通用库 |
+| `nature` | `factory/nature` | 自然场观测、试调与地表响应 | `nature-core`、`terrain`、`view` 等 |
+| `view` | `factory/view` | 工厂共用的窗口、RGBA 绘图和 PNG 输出 | 通用库，不依赖任何业务包 |
 | `space-lab` | `labs/space-lab` | 独立的画面试验，不依赖任何业务库 | 通用库 |
 
-`factory/` 只存放[独立研究程序](design/factory.md)和它们的共用库，各包在根工作区平级。研究程序不互相依赖，不依赖游戏或实验室。`mc-view` 只提供显示能力，不注册或启动研究。`tools/` 留给外部工具和脚本，不存放工厂程序的运行依赖。底层库不碰窗口、GPU、SQLite、图像解码和日志，游戏不依赖工厂或实验室。包边界由 [boundaries.rs](../labs/space-lab/tests/boundaries.rs) 检查。
+`factory/` 只存放[独立研究程序](design/factory.md)和它们的共用库，各包在根工作区平级。研究程序不互相依赖，不依赖游戏或实验室。`view` 只提供显示能力，不注册或启动研究。`tools/` 留给外部工具和脚本，不存放工厂程序的运行依赖。底层库不碰窗口、GPU、SQLite、图像解码和日志，游戏不依赖工厂或实验室。包边界由 [boundaries.rs](../labs/space-lab/tests/boundaries.rs) 检查。
 
-**核心独立于两侧宿主。** `activity` 和 `lighting` 分别与 `minecraft` 通过[工作区路径依赖](../Cargo.toml)共享 `mc-activity` 和 [mc-lighting](../crates/mc-lighting/src/lib.rs)。工位主导规则和接口的演化，游戏接入处跟进，不复制源码。光照核心嵌入 WGSL 文本，不依赖 GPU 库；两端各自绑定资源、组装管线并验收。见[模块边界与取舍](dev/workflow.md#工厂组装的是模块和运行条件)。
+**两个宿主共享同一份算法。** [工位和游戏](dev/workflow.md#工厂组装的是模块和运行条件)通过[工作区路径](../Cargo.toml)引用相同的核心。固定输入和对照判据由工位提供，游戏适配真实世界与硬件。光照核心嵌入 WGSL 文本，两端各自绑定资源、组装管线并验收。
 
-**按需要装配。** 判断更新范围只需要 `mc-grid` 的区块坐标，不必生成地形或读取体素。[碰撞工位](design/collision.md#局部体素场景)用同一套坐标、`mc-voxel` 段列和 `mc-content` 碰撞框手工装配局部场景。游戏才把地形列、体素段和熔炉记录组合成[完整区块](design/world-state.md#从格网到完整区块)，负责加载、提交与发布。
+**按需要装配。** 判断更新范围只需要 `grid` 的区块坐标，不必生成地形或读取体素。[碰撞工位](design/collision.md#局部体素场景)用同一套坐标、`voxel` 段列和 `content` 碰撞框手工装配局部场景。游戏才把地形列、体素段和熔炉记录组合成[完整区块](design/world-state.md#从格网到完整区块)，负责加载、提交与发布。
 
 ## 一帧画面的数据流
 
 ```mermaid
 flowchart LR
-  N["mc-nature 自然基底"] --> T["mc-terrain 地形"]
-  T --> S["streaming 流式调度"]
+  N["nature-core 自然基底"] --> T["terrain 地形"]
+  T --> V["vegetation-core 草本"]
+  V --> S["streaming 流式调度"]
+  T --> S
+  D["lod-core 近远景选档"] --> S
   DB[("world.sqlite / cache.sqlite")] <--> S
-  S --> M["mesher / tile 建网"]
-  SIM["mc-simulation 玩法"] --> DB
+  S --> M["mesh 近景建网 / tile 远景建网"]
+  P["movement-core 玩家包围盒"] --> A["游戏操作"]
+  I["interaction-core 射线命中"] --> A
+  A --> SIM["simulation 玩法"]
+  SIM --> E["游戏提交"] --> DB
+  C["visibility-core 相机与遮挡"] --> R
   M --> R["render 渲染"]
   N --> R
-  L["mc-lighting 光影核心"] --> R
+  L["lighting-core 光影核心"] --> R
 ```
 
 | 层 | 负责什么 | 交给下一层 | 设计 |
@@ -66,29 +87,33 @@ flowchart LR
 | 程序入口、命令行解析 | [main.rs](../src/main.rs) → [cli.rs](../src/cli.rs) → [launch.rs](../src/launch.rs) |
 | 环境变量、启动配置 / 用户设置 | [config.rs](../src/config.rs) / [settings.rs](../src/settings.rs) |
 | 窗口事件循环、游戏会话 | [app.rs](../src/app.rs)、[app/](../src/app/) |
-| 玩家移动、鞘翅 / 相机 / 输入 | [player.rs](../src/player.rs) / [camera.rs](../src/camera.rs) / [input.rs](../src/input.rs) |
+| 玩家运动 / 世界查询 / 输入 | [movement-core](../crates/movement-core/src/lib.rs) / [player.rs](../src/player.rs) / [input.rs](../src/input.rs) |
+| 相机 / 视锥 / Hi-Z 判定 | [camera.rs](../crates/visibility-core/src/camera.rs) / [frustum.rs](../crates/visibility-core/src/frustum.rs) / [hiz.rs](../crates/visibility-core/src/hiz.rs) |
 | 游戏内指令 / 创造背包 | [command.rs](../src/command.rs) / [creative.rs](../src/creative.rs) |
-| 区块和段坐标 / 格网尺寸与边界 / 游戏视距和渲染聚簇 | [mc-grid/coords.rs](../crates/mc-grid/src/coords.rs) / [mc-grid/units.rs](../crates/mc-grid/src/units.rs) / [src/units.rs](../src/units.rs) |
-| 自然基底与天气 | [crates/mc-nature/src/](../crates/mc-nature/src/) |
-| 地形算法（气候、群系、洞穴、空岛、水） | [crates/mc-terrain/src/terrain/](../crates/mc-terrain/src/terrain/) |
-| 方块状态、模型、物品 | [crates/mc-content/src/](../crates/mc-content/src/) |
-| 稀疏体素段与层状态 / 游戏区块装配 | [mc-voxel](../crates/mc-voxel/src/lib.rs) / [world/chunk.rs](../src/world/chunk.rs) |
-| 有界光场求解 / 工位角点采样 / 光影包算法 | [light.rs](../crates/mc-voxel/src/light.rs) / [lightmap.rs](../factory/lighting/src/frame/lightmap.rs) / [reference.rs](../crates/mc-lighting/src/reference.rs) |
-| 放置、拆除、熔炉规则 | [crates/mc-simulation/src/](../crates/mc-simulation/src/) |
-| 区块更新资格 / 独立对照 | [mc-activity](../crates/mc-activity/src/lib.rs) / [activity 工位](design/factory.md#世界活动范围工位) |
+| 区块和段坐标 / 格网尺寸与边界 / 游戏视距 / 渲染聚簇 | [grid/coords.rs](../crates/grid/src/coords.rs) / [grid/units.rs](../crates/grid/src/units.rs) / [src/units.rs](../src/units.rs) / [cluster.rs](../crates/grid/src/cluster.rs) |
+| 自然基底与天气 | [crates/nature-core/src/](../crates/nature-core/src/) |
+| 地形算法（气候、群系、洞穴、空岛、水） | [crates/terrain/src/terrain/](../crates/terrain/src/terrain/) |
+| 方块状态、模型、物品 | [crates/content/src/](../crates/content/src/) |
+| 稀疏体素段与层状态 / 游戏区块装配 | [voxel](../crates/voxel/src/lib.rs) / [world/chunk.rs](../src/world/chunk.rs) |
+| 有界光场求解 / 工位角点采样 / 光影包算法 | [light.rs](../crates/voxel/src/light.rs) / [lightmap.rs](../factory/lighting/src/frame/lightmap.rs) / [reference.rs](../crates/lighting-core/src/reference.rs) |
+| 放置、拆除、熔炉规则 | [crates/simulation/src/](../crates/simulation/src/) |
+| 区块更新资格 / 独立对照 | [activity-core](../crates/activity-core/src/lib.rs) / [activity 工位](design/factory.md#世界活动范围工位) |
 | 把玩法结果提交到世界 | [world/edit.rs](../src/world/edit.rs)、[world/simulation.rs](../src/world/simulation.rs) |
 | 世界文件 `.world` / 二进制读写 | [world/spec.rs](../src/world/spec.rs) / [world/binary.rs](../src/world/binary.rs) |
 | SQLite 存档、活动区、备份恢复 | [world/database/](../src/world/database/) |
 | 流式加载与调度 | [world/streaming.rs](../src/world/streaming.rs)、[world/source.rs](../src/world/source.rs) |
-| LOD 分层 / 远景瓦片 | [lod.rs](../src/lod.rs) / [world/terrain/tile.rs](../src/world/terrain/tile.rs) |
-| 近景建网 / 遮挡剔除 / 射线选取 | [world/mesher.rs](../src/world/mesher.rs) / [world/occlusion.rs](../src/world/occlusion.rs) / [world/selection.rs](../src/world/selection.rs) |
-| 植被 | [world/vegetation.rs](../src/world/vegetation.rs)、[render/vegetation.rs](../src/render/vegetation.rs) |
+| LOD 分层 / 加载页差分 / 四叉树选档 / 游戏摘要 | [lod-core](../crates/lod-core/src/lib.rs) / [demand.rs](../crates/lod-core/src/demand.rs) / [tile.rs](../crates/lod-core/src/tile.rs) / [world/terrain/tile.rs](../src/world/terrain/tile.rs) |
+| 近景建网、模型与压缩顶点 / 局部编辑对照 | [mesher.rs](../crates/mesh/src/mesher.rs)、[models.rs](../crates/mesh/src/mesher/models.rs)、[vertex.rs](../crates/mesh/src/vertex.rs) / [meshing 工位](design/factory.md#近景建网工位) |
+| 世界建网适配 / 地表列遮挡查询 | [world/mesher.rs](../src/world/mesher.rs) / [world/occlusion.rs](../src/world/occlusion.rs) |
+| 射线选取 / 模型控制 / 游戏接入 | [selection.rs](../crates/interaction-core/src/selection.rs) / [controls.rs](../crates/interaction-core/src/controls.rs) / [拾取](../src/world/selection.rs)、[实例](../src/world/model_controls.rs) |
+| 植被生成 / 调度 / 绘制 | [vegetation-core](../crates/vegetation-core/src/lib.rs) / [scheduler.rs](../src/world/vegetation/scheduler.rs) / [render/vegetation.rs](../src/render/vegetation.rs) |
 | 固定场景 / 预生成 / Rerun 导出 | [world/scene.rs](../src/world/scene.rs) / [world/bake.rs](../src/world/bake.rs) / [world/viz.rs](../src/world/viz.rs) |
 | GPU 上下文 | [gpu/](../src/gpu/) |
 | 渲染总入口、聚簇绘制、Hi-Z | [render/mod.rs](../src/render/mod.rs)、[render/cluster.rs](../src/render/cluster.rs)、[render/hiz.rs](../src/render/hiz.rs) |
 | 天空与昼夜 / 阴影 / 后处理 | [render/sky.rs](../src/render/sky.rs)、[render/clock.rs](../src/render/clock.rs) / [render/shadow.rs](../src/render/shadow.rs) / [render/post.rs](../src/render/post.rs) |
 | 点光源 / 玻璃透射 | [render/local_lights.rs](../src/render/local_lights.rs) / [render/transmission.rs](../src/render/transmission.rs) |
-| 光照算法与配套着色器 / 游戏绑定及其他着色器 | [mc-lighting](../crates/mc-lighting/src/lib.rs) / [render/pipeline.rs](../src/render/pipeline.rs)、[shaders/](../shaders/) |
+| 通道打包 / CPU 范围池 / GPU 绑定 | [pack.rs](../crates/mesh/src/pack.rs) / [pool.rs](../crates/mesh/src/pool.rs) / [render/mesh.rs](../src/render/mesh.rs) |
+| 光照算法与配套着色器 / 游戏绑定及其他着色器 | [lighting-core](../crates/lighting-core/src/lib.rs) / [render/pipeline.rs](../src/render/pipeline.rs)、[shaders/](../shaders/) |
 | 资源包、贴图编译 | [assets.rs](../src/assets.rs)、[texture/](../src/texture/) |
 | 界面（标题、菜单、HUD、背包） | [ui/](../src/ui/)、[render/hud.rs](../src/render/hud.rs) |
 | 无窗口截图 / 性能指标 / 运行日志 | [capture.rs](../src/capture.rs) / [metrics.rs](../src/metrics.rs) / [runtime_log.rs](../src/runtime_log.rs) |

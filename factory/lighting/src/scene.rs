@@ -1,6 +1,6 @@
 //! Coordinates are in the light cache's local block space, not screen pixels.
 
-use mc_content::block::GlassTint;
+use content::block::GlassTint;
 
 use super::layout::Field;
 

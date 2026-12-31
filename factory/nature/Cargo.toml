@@ -6,7 +6,7 @@ description = "Observe and tune natural fields and their terrain responses"
 publish = false
 
 [dependencies]
-mc-nature = { path = "../../crates/mc-nature" }
-mc-terrain = { path = "../../crates/mc-terrain" }
-mc-view = { path = "../mc-view" }
+nature-core = { path = "../../crates/nature-core" }
+terrain = { path = "../../crates/terrain" }
+view = { path = "../view" }
 env_logger = { workspace = true }

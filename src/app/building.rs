@@ -162,7 +162,7 @@ impl App {
 
     pub(super) fn furnace_click(
         &mut self,
-        cell: mc_simulation::Cell,
+        cell: simulation::Cell,
         screen: (u32, u32),
         cursor: (f64, f64),
         whole: bool,

@@ -176,12 +176,7 @@ impl TerrainSource {
     }
 
     pub(super) fn materialize(&self, pos: ChunkPos, mut page: SurfaceChunk) -> Chunk {
-        use super::vegetation::{PlantSource, Species, SurfaceKey, VegetationSource, WorldRect};
-        use super::{
-            block,
-            coords::{GENERATION_PAGE_X, GENERATION_PAGE_Z},
-            surface::PlantVoxel,
-        };
+        use super::vegetation::PlantSource;
         if matches!(self, Self::Superflat { .. }) && page.plants().is_none() {
             page.set_plants(Vec::new());
         }
@@ -189,40 +184,7 @@ impl TerrainSource {
             && let Self::Generated { terrain, .. } = self
         {
             let source = PlantSource::on_terrain(terrain.config.seed, terrain.clone());
-            let (ox, oz) = pos.origin();
-            let bounds = WorldRect::new(
-                ox as f32,
-                oz as f32,
-                ox as f32 + GENERATION_PAGE_X as f32,
-                oz as f32 + GENERATION_PAGE_Z as f32,
-            );
-            let mut plants = Vec::new();
-            for candidate in source.instances_in(SurfaceKey::ground(), bounds) {
-                let [wx, wz] = candidate.position.map(|v| v.floor() as i32);
-                let (x, z) = (ChunkPos::local_x(wx), ChunkPos::local_z(wz));
-                let Some(ground) = page
-                    .column(x, z)
-                    .iter()
-                    .find(|s| s.surface.supports_grass())
-                else {
-                    continue;
-                };
-                let y = ground.end;
-                if usize::from(y) >= self.height() || page.get(x, y.into(), z) != block::AIR {
-                    continue;
-                }
-                let id = match candidate.key.species {
-                    Species::Grass => block::SHORT_GRASS,
-                    Species::Lavender => block::LAVENDER,
-                };
-                plants.push(PlantVoxel {
-                    x: x as u8,
-                    z: z as u8,
-                    y,
-                    id,
-                });
-            }
-            page.set_plants(plants);
+            source.populate_page(pos, &mut page, self.height());
         }
         let mut chunk = Chunk::from_surface_ready(page, self.height());
         if let Self::Stored { scene, .. } = self {

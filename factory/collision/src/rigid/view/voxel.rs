@@ -1,6 +1,6 @@
 use super::{Color, IMPULSE, Session, TEXT_ACCENT, TEXT_OK, Vector, Viewport, geometry};
 use crate::rigid::{session::Camera, voxel::RADIUS};
-use mc_content::block::{GRASS, STONE_SLAB};
+use content::block::{GRASS, STONE_SLAB};
 
 pub(super) const WARNING: Color = [255, 113, 99, 255];
 

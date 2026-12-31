@@ -8,25 +8,25 @@
 
 | 要做的事 | 从这里开始 |
 | --- | --- |
-| 加方块、改属性组合、支撑能力、介质 | [crates/mc-content/src/block.rs](../../crates/mc-content/src/block.rs) |
-| 状态索引、规范键解析、朝向/挂法/半砖转换 | [crates/mc-content/src/block/state.rs](../../crates/mc-content/src/block/state.rs) |
-| glTF 解析、模型上限、内置模型、第二姿态 | [crates/mc-content/src/block/catalog.rs](../../crates/mc-content/src/block/catalog.rs) |
-| 放置变换（朝向、上半砖、挂墙） | [crates/mc-content/src/block/catalog/placement.rs](../../crates/mc-content/src/block/catalog/placement.rs) |
-| 几何类型、光学介质与透射率 | [crates/mc-content/src/block/model.rs](../../crates/mc-content/src/block/model.rs) |
-| 1/16 格包围盒 | [crates/mc-content/src/block/parts.rs](../../crates/mc-content/src/block/parts.rs) |
-| 内置 GLB | [crates/mc-content/models/](../../crates/mc-content/models/) |
-| 近景建网（立方体合并、网格模型） | [src/world/mesher.rs](../../src/world/mesher.rs)、[src/world/mesher/models.rs](../../src/world/mesher/models.rs) |
+| 加方块、改属性组合、支撑能力、介质 | [crates/content/src/block.rs](../../crates/content/src/block.rs) |
+| 状态索引、规范键解析、朝向/挂法/半砖转换 | [crates/content/src/block/state.rs](../../crates/content/src/block/state.rs) |
+| glTF 解析、模型上限、内置模型、第二姿态 | [crates/content/src/block/catalog.rs](../../crates/content/src/block/catalog.rs) |
+| 放置变换（朝向、上半砖、挂墙） | [crates/content/src/block/catalog/placement.rs](../../crates/content/src/block/catalog/placement.rs) |
+| 几何类型、光学介质与透射率 | [crates/content/src/block/model.rs](../../crates/content/src/block/model.rs) |
+| 1/16 格包围盒 | [crates/content/src/block/parts.rs](../../crates/content/src/block/parts.rs) |
+| 内置 GLB | [crates/content/models/](../../crates/content/models/) |
+| 近景建网（立方体合并、网格模型） | [共享建网器](../../crates/mesh/src/mesher.rs)、[网格模型](../../crates/mesh/src/mesher/models.rs)、[世界适配器](../../src/world/mesher.rs) |
 | 共享角点表、放置表 | [src/texture/model_vertices.rs](../../src/texture/model_vertices.rs)、[src/render/model_poses.rs](../../src/render/model_poses.rs) |
-| 程序控制节点姿态和灯 | [src/world/model_controls.rs](../../src/world/model_controls.rs) |
-| 射线选取 | [src/world/selection.rs](../../src/world/selection.rs) |
-| 近景点光源索引、局部遮挡缓存 | [灯页管理](../../src/render/local_lights.rs)、[分段选灯](../../crates/mc-lighting/src/bins.rs)、[局部遮挡缓存](../../src/render/local_lights/occlusion.rs)、[local_lights.wgsl](../../crates/mc-lighting/src/local_lights.wgsl) |
-| 近景玻璃透射 | [src/render/transmission.rs](../../src/render/transmission.rs)、[transmission.wgsl](../../crates/mc-lighting/src/transmission.wgsl) |
+| 程序控制节点姿态和灯 | [节点与光源控制](../../crates/interaction-core/src/controls.rs)、[src/world/model_controls.rs](../../src/world/model_controls.rs) |
+| 射线选取 | [射线与模型求交](../../crates/interaction-core/src/selection.rs)、[游戏适配器](../../src/world/selection.rs) |
+| 近景点光源索引、局部遮挡缓存 | [灯页管理](../../src/render/local_lights.rs)、[分段选灯](../../crates/lighting-core/src/bins.rs)、[局部遮挡缓存](../../src/render/local_lights/occlusion.rs)、[local_lights.wgsl](../../crates/lighting-core/src/local_lights.wgsl) |
+| 近景玻璃透射 | [src/render/transmission.rs](../../src/render/transmission.rs)、[transmission.wgsl](../../crates/lighting-core/src/transmission.wgsl) |
 | 地形顶点格式 | [shaders/chunk.wgsl](../../shaders/chunk.wgsl) |
-| 有界体素光场与工位角点光级 | [光场求解](../../crates/mc-voxel/src/light.rs)、[工位采样](../../factory/lighting/src/frame/lightmap.rs) |
+| 有界体素光场与工位角点光级 | [光场求解](../../crates/voxel/src/light.rs)、[工位采样](../../factory/lighting/src/frame/lightmap.rs) |
 
 ## 方块状态
 
-- 每个体素占一个 16 位 `StateId`。[注册表](../../crates/mc-content/src/block.rs)为每种方块列出合法属性组合，第一项是默认状态。[状态表](../../crates/mc-content/src/block/state.rs)在编译期建立索引。
+- 每个体素占一个 16 位 `StateId`。[注册表](../../crates/content/src/block.rs)为每种方块列出合法属性组合，第一项是默认状态。[状态表](../../crates/content/src/block/state.rs)在编译期建立索引。
 - 规范键由同一组属性生成，命令、存档和名单都用它。裸名选默认状态：`stone_slab` 是下半砖，`stone_slab[half=top]` 是上半砖。未注册、缺项、重复或顺序错误的键一律拒绝。
 - 存档按键而不是运行时编号保存（段调色板），所以调整内部编号不改变存档含义。朝向没有单独的列。固定场景也可以写完整状态键。远景列只保留方块 ID。
 - 放置时沿玩家视线反向取水平主轴，炉口朝向玩家；正上正下取北。北为 −Z，东为 +X。`/inspect` 显示完整键。
@@ -47,8 +47,8 @@
 
 - glTF 右手系，`+Y` 向上，1 米 = 1 格，北为 `-Z`。文件原点是根格最小角。Blender 内置导出器自动完成 Z 上到 Y 上的换算。UV 原点在左上。
 - 占格由注册表声明（门 `(1,2,1)`，长凳 `(2,1,1)`，其余一格），不从顶点或框反推。网格、框和灯必须留在占格内。
-- 第二姿态（上半砖上移半格、火把北墙的倾角和偏移）写在[注册规则](../../crates/mc-content/src/block/catalog.rs)，其余朝向绕竖直轴旋转。Blender 只做一种姿态。
-- 每个模型的节点、框、灯、三角形数和全库材质名数都有上限，常量在 [catalog.rs](../../crates/mc-content/src/block/catalog.rs)。缓冲必须内嵌在 BIN 块。
+- 第二姿态（上半砖上移半格、火把北墙的倾角和偏移）写在[注册规则](../../crates/content/src/block/catalog.rs)，其余朝向绕竖直轴旋转。Blender 只做一种姿态。
+- 每个模型的节点、框、灯、三角形数和全库材质名数都有上限，常量在 [catalog.rs](../../crates/content/src/block/catalog.rs)。缓冲必须内嵌在 BIN 块。
 
 | glTF 元素 | 游戏含义 |
 | --- | --- |
@@ -80,7 +80,7 @@ world.clear_model_controls(cell);
 
 ## 交互与遮挡
 
-- 碰撞和选取形状各自可以是空、整格、单箱或多箱，整格走快速路径。[射线](../../src/world/selection.rs)在有限距离内用 DDA 穿格，逆变换到模型空间与选取箱求交，只接受当前格内的交点，所以斜插火把不会误选包围盒空角。碰撞用变换后向外取整的轴对齐箱。
+- 碰撞和选取形状各自可以是空、整格、单箱或多箱，整格走快速路径。[射线](../../crates/interaction-core/src/selection.rs)在有限距离内用 DDA 穿格，逆变换到模型空间与选取箱求交，只接受当前格内的交点，所以斜插火把不会误选包围盒空角。碰撞用变换后向外取整的轴对齐箱。
 - 中键、左键、`/inspect` 和门的右键开关作用于整个对象；在对象旁放置方块用实际命中格。
 - 半砖：点侧面按交点高度选上下半格，中线归上；顶面放下半砖，底面放上半砖；点下半砖顶面或上半砖底面时优先填本格空缺。目标格已有互补半砖时按整块 `stone` 检查玩家碰撞并原格合并。相邻格的两块半砖各自保存。步行可跨上半格高差。
 - 支撑：`StateId::support_offset()` 从挂法或落地属性得到支撑格。能否提供支撑由注册的 `supports_attachment` 决定：玻璃、冰、树叶能，半砖、火把、熔炉、门、长凳不能。换视觉网格不影响支撑。失去支撑时只移除确实依附于该格的火把、草本或整扇门。
@@ -91,7 +91,7 @@ world.clear_model_controls(cell);
 
 - 模型显式列出零到多个点光源，每盏给出位置、线性 RGB、强度、发光尺寸、射程和是否投影。墙挂火把的灯和几何共享变换，熄灭时关闭。PBR 自发光贴图只让像素自身发亮，不会生成世界光源；场景补光也不进入资产。
 - `glowstone[lit=false]` 和熄灭的火把与点亮状态共用模型和材质，只关闭默认灯和自发光倍率。
-- 光学介质由注册的 `Medium` 决定（如 `Medium::Glass` 的四种玻璃），透射按 `T = exp(-sigma_a * d)` 逐通道计算，d 为实际穿越长度，连续介质在线性空间相乘。给出参考厚度透射率时先换算吸收系数。Alpha 混合与透射率互相独立。数值在 [model.rs](../../crates/mc-content/src/block/model.rs)。
+- 光学介质由注册的 `Medium` 决定（如 `Medium::Glass` 的四种玻璃），透射按 `T = exp(-sigma_a * d)` 逐通道计算，d 为实际穿越长度，连续介质在线性空间相乘。给出参考厚度透射率时先换算吸收系数。Alpha 混合与透射率互相独立。数值在 [model.rs](../../crates/content/src/block/model.rs)。
 
 近景 GPU 缓存以相机所在段为中心，只读已加载的完整区块，不请求地形、不写存档、相机转向不重建：
 
@@ -102,8 +102,8 @@ world.clear_model_controls(cell);
 | [局部遮挡](../../src/render/local_lights/occlusion.rs) | 每格区分空气、上/下半砖、整格实体、四种玻璃；另存每页可能挡光的坐标掩码 | 编辑、卸载、重载按页替换，跨段重建 |
 | [静态遮挡结论](lighting.md#静态遮挡与动态受光) | 灯心格到接收格的畅通、阻断或需逐格检查 | 光源换格或遮挡页变化时分帧刷新，未就绪时实时计算 |
 
-- 太阳：增强光影开启阴影时，[着色器](../../crates/mc-lighting/src/transmission.wgsl)把接收点朝太阳的射线裁到玻璃范围，逐格累加吸收再求指数，作用于地形和草本的直射光与高光。玻璃不写二值阴影深度，避免和吸收重复遮光。玻璃外表面按距边缘的距离近似 1/16 格宽的边框阴影，内部接缝不加深；这是视觉近似，不读贴图、不模拟折射。
-- 点光源：[着色器](../../crates/mc-lighting/src/local_lights.wgsl)只遍历接收段的灯，按法线、距离、半径和射程算漫反射，在色调映射前叠加。开启 `casts_shadows` 的灯先查同高度掩码与静态遮挡结论，无法确定时从接收面朝灯心逐格检查：整块实体挡光，半砖只在光线穿过其半格时挡光，玻璃按同一吸收和边框规则染色。远离相机时逐步提高弱光阈值并淡出，不重建索引。点光源不依赖太阳阴影开关。
+- 太阳：增强光影开启阴影时，[着色器](../../crates/lighting-core/src/transmission.wgsl)把接收点朝太阳的射线裁到玻璃范围，逐格累加吸收再求指数，作用于地形和草本的直射光与高光。玻璃不写二值阴影深度，避免和吸收重复遮光。玻璃外表面按距边缘的距离近似 1/16 格宽的边框阴影，内部接缝不加深；这是视觉近似，不读贴图、不模拟折射。
+- 点光源：[着色器](../../crates/lighting-core/src/local_lights.wgsl)只遍历接收段的灯，按法线、距离、半径和射程算漫反射，在色调映射前叠加。开启 `casts_shadows` 的灯先查同高度掩码与静态遮挡结论，无法确定时从接收面朝灯心逐格检查：整块实体挡光，半砖只在光线穿过其半格时挡光，玻璃按同一吸收和边框规则染色。远离相机时逐步提高弱光阈值并淡出，不重建索引。点光源不依赖太阳阴影开关。
 
 ## 活动范围与远景
 
@@ -135,9 +135,11 @@ world.clear_model_controls(cell);
 
 ## 验证
 
+[交互工位](../tools/factory.md#固定场景工位)用内置模型检查跨格选取、节点动作和绑定光源。游戏侧再核对真实存档与资源包。
+
 ```bash
-cargo test --locked -p mc-content -p mc-simulation      # 状态键、放置属性、模型约束
-cargo test --locked -p mc-content block::catalog         # 各姿态交互约束、绑定灯
+cargo test --locked -p content -p simulation      # 状态键、放置属性、模型约束
+cargo test --locked -p content block::catalog         # 各姿态交互约束、绑定灯
 cargo test --locked furnace_direction_survives_a_real_save_and_reopen
 cargo test --locked furnace_gpu -- --ignored --nocapture # 有离屏设备时：熔炉余火、材质自发光、局部灯
 ```

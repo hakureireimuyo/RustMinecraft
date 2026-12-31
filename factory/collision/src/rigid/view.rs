@@ -2,10 +2,10 @@ mod raster;
 mod voxel;
 
 use super::{HZ, Part, Pose, Vector, session::Session};
-use mc_view::canvas::{
+use raster::Viewport;
+use view::canvas::{
     BG, BORDER, PANEL_BG, TEXT_ACCENT, TEXT_DIM, TEXT_MAIN, TEXT_OK, draw_text, fill_rect,
 };
-use raster::Viewport;
 
 type Color = [u8; 4];
 const AXES: [Color; 3] = [

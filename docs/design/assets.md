@@ -15,8 +15,8 @@
 | `roster` 名单同步 | [src/texture/roster.rs](../../src/texture/roster.rs) |
 | 材质库、面绑定布局、纹理数组上传 | [src/texture/mod.rs](../../src/texture/mod.rs)、[src/texture/gpu.rs](../../src/texture/gpu.rs) |
 | 按用途生成 mip | [src/texture/mipmap.rs](../../src/texture/mipmap.rs) |
-| glTF 解析、模型上限、内置模型 | [crates/mc-content/src/block/catalog.rs](../../crates/mc-content/src/block/catalog.rs) |
-| glTF 材质描述（具名套装或标准材质） | [crates/mc-content/src/block/catalog/material.rs](../../crates/mc-content/src/block/catalog/material.rs) |
+| glTF 解析、模型上限、内置模型 | [crates/content/src/block/catalog.rs](../../crates/content/src/block/catalog.rs) |
+| glTF 材质描述（具名套装或标准材质） | [crates/content/src/block/catalog/material.rs](../../crates/content/src/block/catalog/material.rs) |
 | 命令行 `roster`、`models`、`pack` | [src/cli.rs](../../src/cli.rs) |
 | 发行快照与打包 | [tools/package_release.py](../../tools/package_release.py)、[测试](../../tools/test_package_release.py) |
 | 材质着色（视差、自发光） | [shaders/material.wgsl](../../shaders/material.wgsl) |
@@ -35,7 +35,7 @@
 | --- | --- | --- |
 | 制作工具 | 产出标准 GLB 与 PNG；工程和草稿留在制作端 | —— |
 | 资源包 | 用逻辑路径索引原件，名单、六面绑定、版本、原子发布 | 不拆媒体内容，不建与文件头重复的属性表 |
-| `mc-content` | 稳定名称、占格、支撑、允许的模型；从字节解析 glTF | 不碰 SQLite、磁盘路径、图片解码或 GPU |
+| `content` | 稳定名称、占格、支撑、允许的模型；从字节解析 glTF | 不碰 SQLite、磁盘路径、图片解码或 GPU |
 | 宿主运行时 | 选择来源、解析图片 URI、`image` 解码、生成材质层与 mip | 不把槽号、缓存写回原件 |
 
 ## 容器约定
@@ -72,7 +72,7 @@
 
 ## 方块身份、名单与面绑定
 
-六面键为 `right`、`left`、`top`、`bottom`、`front`、`back`，方块用[注册表](../../crates/mc-content/src/block.rs)里的稳定名称（如 `dry_grass`）。运行时槽位和纹理层号不写入任何文件。
+六面键为 `right`、`left`、`top`、`bottom`、`front`、`back`，方块用[注册表](../../crates/content/src/block.rs)里的稳定名称（如 `dry_grass`）。运行时槽位和纹理层号不写入任何文件。
 
 - `mode = 'all'`：非空 `all_material` 绑定六面；空值表示本包不声明，继承下层。
 - `mode = 'faces'`：只看 `block_faces`。缺行继承下层，空字符串显式清空并回到内置回退，非空值是具名套装名。
@@ -130,7 +130,7 @@
 ## 运行时编译
 
 1. 宿主只读打开各包，在同一批读取快照中完成索引和内容读取。先查键、大小和关系，只读最终胜出的原件，不把所有 BLOB 读入内存。
-2. 合并模型覆盖，按 [catalog.rs](../../crates/mc-content/src/block/catalog.rs) 的单文件大小和复杂度上限校验。`mc-content` 只接收字节，返回模型和材质引用；图片 URI 由宿主解析，`image` 从内存解码。解码前检查文件大小、尺寸和像素预算。
+2. 合并模型覆盖，按 [catalog.rs](../../crates/content/src/block/catalog.rs) 的单文件大小和复杂度上限校验。`content` 只接收字节，返回模型和材质引用；图片 URI 由宿主解析，`image` 从内存解码。解码前检查文件大小、尺寸和像素预算。
 3. `ModelCatalog::prepare` 构建候选目录，宿主按其材质顺序生成纹理层，成功后 `install` 一次发布。这一步必须在任何世界线程或隐式模型查询之前完成。主菜单、游玩、离屏捕获和 `pack check` 用同一套选择规则（[`Selection`](../../src/assets.rs)）。
 4. 生成面绑定、纹理数组和 mip，核对层数和设备上限。渲染循环只用已解析的句柄，不逐帧查 SQL。修改资源后需重启，没有热重载。
 
@@ -173,7 +173,7 @@ Blender 插件（独立仓库 `MinecraftPbrBlenderExpand`）向同一容器发�
 ## 验证
 
 ```bash
-cargo test --locked -p mc-content block::catalog   # 各姿态交互约束、绑定灯、材质因子、不支持的特性
+cargo test --locked -p content block::catalog   # 各姿态交互约束、绑定灯、材质因子、不支持的特性
 cargo test --locked texture::v2::tests             # 模型覆盖、面清空、读快照、整包隔离、失败后重试、带依赖导出、发行检查
 cargo test --locked texture::roster                # 重复同步不改原件和绑定
 python3 -m unittest tools.test_package_release     # 快照含 WAL、校验后源库变化不混入 ZIP

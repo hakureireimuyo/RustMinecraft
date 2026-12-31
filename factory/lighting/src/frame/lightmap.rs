@@ -1,9 +1,9 @@
 //! Build the two vertex light levels and separate corner AO that an Iris host supplies.
 //! One bounded solve includes a one-cell air border for all exposed faces and corners.
 
+use content::block;
 use glam::{IVec3, Vec3};
-use mc_content::block;
-use mc_voxel::light::{LightField, LightLevels};
+use voxel::light::{LightField, LightLevels};
 
 use super::fixtures::Fixture;
 

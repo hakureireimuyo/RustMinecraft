@@ -149,7 +149,7 @@ fn hand_counted_paths_stop_at_walls_and_exclude_the_source_cell() {
         ],
     };
     let mut source = shader::frame(
-        mc_lighting::layout::LOCAL_LAYOUT,
+        lighting_core::layout::LOCAL_LAYOUT,
         Layout::Linear,
         false,
         shader::Probe::Path,

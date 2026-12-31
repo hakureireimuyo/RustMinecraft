@@ -251,7 +251,7 @@ impl World {
 
     pub(in crate::world) fn commit_changes(
         &mut self,
-        changes: &[mc_simulation::Change],
+        changes: &[simulation::Change],
     ) -> Result<()> {
         let db = self.database.as_ref().ok_or("TEMPORARY WORLD")?;
         let mut edits = std::collections::BTreeMap::new();

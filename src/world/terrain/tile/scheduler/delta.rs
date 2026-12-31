@@ -87,17 +87,8 @@ impl SelectionCache {
             if changed <= selection_revision {
                 continue;
             }
-            let mut selection = TileSelection::default();
-            let mut budget = config.max_tiles;
-            super::super::visit_tile::<false>(
-                root,
-                config,
-                focal,
-                &scheduler.published,
-                &mut selection,
-                &mut budget,
-                0,
-            );
+            let selection =
+                lod_core::tile::select_subtree(root, config, focal, &scheduler.published);
             if selection.rejected_budget != 0 {
                 return None;
             }

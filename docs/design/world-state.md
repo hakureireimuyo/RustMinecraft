@@ -10,19 +10,19 @@
 
 | 要判断的事 | 从哪里开始 |
 | --- | --- |
-| 怎样定位区块、体素段和段内的格子 | [mc-grid 坐标](../../crates/mc-grid/src/coords.rs) · [尺寸和边界](../../crates/mc-grid/src/units.rs) |
-| 哪些层已知、怎样读写精确状态 | [mc-voxel](../../crates/mc-voxel/src/lib.rs) · [独立测试](../../crates/mc-voxel/src/tests.rs) |
+| 怎样定位区块、体素段和段内的格子 | [grid 坐标](../../crates/grid/src/coords.rs) · [尺寸和边界](../../crates/grid/src/units.rs) |
+| 哪些层已知、怎样读写精确状态 | [voxel](../../crates/voxel/src/lib.rs) · [独立测试](../../crates/voxel/src/tests.rs) |
 | 怎样从地形或存档装配游戏区块 | [Chunk](../../src/world/chunk.rs) · [存档快照](../../src/world/database/voxels.rs) |
-| 哪些属性构成紧凑的方块状态 | [方块状态](blocks.md#方块状态) · [状态表](../../crates/mc-content/src/block/state.rs) |
-| 怎样从占格找到多格对象 | [多格对象约定](simulation.md#多格对象约定) · [占格查询](../../crates/mc-simulation/src/occupancy.rs) |
-| 哪些状态独立于体素保存 | [世界库](persistence.md#世界库) · [熔炉规则](../../crates/mc-simulation/src/furnace.rs) |
+| 哪些属性构成紧凑的方块状态 | [方块状态](blocks.md#方块状态) · [状态表](../../crates/content/src/block/state.rs) |
+| 怎样从占格找到多格对象 | [多格对象约定](simulation.md#多格对象约定) · [占格查询](../../crates/simulation/src/occupancy.rs) |
+| 哪些状态独立于体素保存 | [世界库](persistence.md#世界库) · [熔炉规则](../../crates/simulation/src/furnace.rs) |
 | 谁校验并发布一次操作 | [一次世界操作](simulation.md#一次世界操作) · [宿主提交](../../src/world/database/runtime.rs) |
 
 ## 从格网到完整区块
 
-`mc-grid` 只回答位置与范围。世界坐标用欧几里得除法换算为页或段坐标，负坐标也拿到非负的局部偏移。纵向范围含下界、不含上界。格网不选择世界高度档位、视距或更新策略。
+`grid` 只回答位置与范围。世界坐标用欧几里得除法换算为页或段坐标，负坐标也拿到非负的局部偏移。纵向范围含下界、不含上界。格网不选择世界高度档位、视距或更新策略。
 
-`mc-voxel` 按调用方给出的段边长、层号和局部坐标读写方块状态。`SectionColumn` 用位图区分四种层状态，只有已物化层才持有 `CubeBlocks`。`voxel_state` 查询越界返回 `None`，不能据此认定为空。
+`voxel` 按调用方给出的段边长、层号和局部坐标读写方块状态。`SectionColumn` 用位图区分四种层状态，只有已物化层才持有 `CubeBlocks`。`voxel_state` 查询越界返回 `None`，不能据此认定为空。
 
 | 层状态 | 能确定什么 | 精确格查询 |
 | --- | --- | --- |
@@ -35,7 +35,7 @@
 
 游戏的 `Chunk` 组合地形列、体素段和独立的熔炉记录。生成时宿主从地形列和植株填充段，读档时从[已校验的快照](persistence.md#完整区块的生成与读取)装配。建网可以回查地表列；玩法通过 [`World::state_at`](../../src/world/mod.rs) 只读完整页的精确状态。段能单独表示，不代表游戏已能按段独立加载或调度。
 
-用 `cargo test --locked -p mc-grid -p mc-voxel` 独立验证坐标换算、跨字位图、缺层查询、状态修改和压缩；用 `cargo test --locked -p minecraft -- world::chunk::tests world::database::tests::voxels world::scene::tests` 验证宿主装配与存档。
+用 `cargo test --locked -p grid -p voxel` 独立验证坐标换算、跨字位图、缺层查询、状态修改和压缩；用 `cargo test --locked -p minecraft -- world::chunk::tests world::database::tests::voxels world::scene::tests` 验证宿主装配与存档。
 
 ## 新增一种状态，应该放在哪里
 
@@ -65,7 +65,7 @@
 
 ## 一次修改如何保持一致
 
-沿用 `Intent → Change` 的分工。`mc-content` 声明只读属性，`mc-simulation` 根据已就绪的输入计算结果，宿主校验并整批发布。**不能只比较修改前后的体素来推断发生了什么。**
+沿用 `Intent → Change` 的分工。`content` 声明只读属性，`simulation` 根据已就绪的输入计算结果，宿主校验并整批发布。**不能只比较修改前后的体素来推断发生了什么。**
 
 | 操作 | 空间上看到了什么 | 必须保留的区别 |
 | --- | --- | --- |
