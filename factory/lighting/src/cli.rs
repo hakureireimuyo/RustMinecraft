@@ -17,6 +17,8 @@ lighting: 三维光照渲染与独立射线诊断
   lighting capture --scene atrium --channel voxel-reads
   lighting inspect mountain    固定远山、低太阳，核对接缝、换档和转身的地面阴影
   lighting capture mountain [--output 路径]
+  lighting inspect mountain --compare proxy
+  lighting capture mountain --compare proxy [--output 路径]
   lighting inspect --scene walls --width 1920 --height 1080
   lighting inspect --scene walls --without local-filter
   lighting inspect --scene atrium --precheck audit
@@ -45,6 +47,7 @@ lighting: 三维光照渲染与独立射线诊断
   --visibility-cache off|on  按灯缓存静态遮挡，默认 off；不与其他遮挡诊断或四组对照混用
   --compare words         inspect 核对四组计数和像素，bench 轮换计时；不与局部光选项混用
                           A/B=linear、C/D=cube；A/C 逐格读字，B/D 复用
+  --compare proxy         mountain 专用，比较独立投影、山洞与自然地形分块，报告建网耗时和上传量
   --precheck audit        仅 inspect 三维完整局部光：逐射线核对三维占用预判，不跳过原 DDA
   --path-tiles 2|4|8|all  仅 inspect 三维完整局部光：沿真实 DDA 统计空区潜力，与 --precheck 互斥
   --without <环节>        局部光三选一: local-filter（去玻璃过滤）、local-occlusion（去全部遮挡）、local（去局部受光）

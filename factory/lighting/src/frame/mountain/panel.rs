@@ -1,4 +1,4 @@
-use super::{SIDE, Sample, Samples};
+use super::{SIDE, Sample, Samples, proxy::Comparison};
 use std::path::PathBuf;
 use view::{
     FrameOpts,
@@ -25,6 +25,28 @@ pub(super) fn save(samples: &Samples, output: Option<PathBuf>) -> Result<(), Str
         ],
         output,
         "lighting-mountain",
+    )
+}
+
+pub(super) fn proxy(s: &Samples, p: &Comparison, output: Option<PathBuf>) -> Result<(), String> {
+    grid(
+        [
+            ("MISSING / RED = LOST", &s.missing, Some(&s.joined)),
+            ("PROXY / RIDGE ONLY", &p.alone, Some(&s.joined)),
+            ("JOINED L4 REFERENCE", &s.joined, None),
+            ("TUNNEL REFERENCE", &p.tunnel_reference, None),
+            ("PROXY / LAYERS", &p.tunnel, Some(&p.tunnel_reference)),
+            (
+                "HEIGHT / CYAN = EXTRA",
+                &p.envelope,
+                Some(&p.tunnel_reference),
+            ),
+            ("HOLD L4 VS L3", &p.held, Some(&s.refined)),
+            ("PROXY / FOUR L3", &p.refined, Some(&s.refined)),
+            ("JOINED L3 REFERENCE", &s.refined, None),
+        ],
+        output,
+        "lighting-mountain-proxy",
     )
 }
 

@@ -1,4 +1,4 @@
-//! Only the main ridge reaches the east tile boundary.
+//! Only the main ridge reaches the east tile boundary. Its middle can be excavated.
 use glam::{IVec3, Vec3};
 use lod_core::tile::{TileKey, TileMetrics, TileSelectionConfig, select_subtree};
 use mesh::{exposed_side, face_corners};
@@ -30,13 +30,64 @@ fn height(x: i32, z: i32) -> u16 {
     FLOOR + crest.min(x - 3840) as u16
 }
 
-fn neighbor_column(leaves: &[TileKey], x: i32, z: i32) -> Option<u16> {
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Profile {
+    Ridge,
+    Tunnel,
+    // Fault injection: fill every void below the highest surviving surface.
+    Envelope,
+}
+
+pub(super) struct Column([(u16, u16); 2]);
+
+impl AsRef<[(u16, u16)]> for Column {
+    fn as_ref(&self) -> &[(u16, u16)] {
+        if self.0[1].1 == 0 {
+            &self.0[..1]
+        } else {
+            &self.0
+        }
+    }
+}
+
+impl Profile {
+    fn column(self, x: i32, z: i32) -> Column {
+        let top = height(x, z);
+        if self == Self::Ridge || !(192..320).contains(&z) {
+            return Column([(0, top), (0, 0)]);
+        }
+        // The center ray at one degree crosses x=4096 near y=136.
+        // Excavate [96,156) along the entire path through the central ridge.
+        if top <= 156 {
+            Column([(0, top.min(96)), (0, 0)])
+        } else if self == Self::Envelope {
+            Column([(0, top), (0, 0)])
+        } else {
+            Column([(0, 96), (156, top)])
+        }
+    }
+
+    pub fn columns(self, key: TileKey) -> Vec<Column> {
+        let [ox, oz] = key.origin();
+        let step = key.sample_step() as usize;
+        (oz..oz + key.width_blocks())
+            .step_by(step)
+            .flat_map(|z| {
+                (ox..ox + key.width_blocks())
+                    .step_by(step)
+                    .map(move |x| self.column(x, z))
+            })
+            .collect()
+    }
+}
+
+fn neighbor_column(leaves: &[TileKey], x: i32, z: i32, profile: Profile) -> Option<Column> {
     let key = leaves.iter().find(|key| {
         let width = key.width_blocks();
         x.div_euclid(width) == key.x && z.div_euclid(width) == key.z
     })?;
     let step = key.sample_step();
-    Some(height(x.div_euclid(step) * step, z.div_euclid(step) * step))
+    Some(profile.column(x.div_euclid(step) * step, z.div_euclid(step) * step))
 }
 
 // The 1080p selection view and the ground measurement grid are independent.
@@ -100,28 +151,51 @@ impl Tile {
         self.vertices.extend([0, 1, 2, 0, 2, 3].map(|i| points[i]));
     }
 
+    pub fn proxy(key: TileKey, columns: &[impl AsRef<[(u16, u16)]>]) -> Self {
+        let [x, z] = key.origin();
+        Self::proxy_grid(IVec3::new(x, 0, z), key.sample_step() as u16, columns)
+    }
+
+    pub fn proxy_grid(origin: IVec3, step: u16, columns: &[impl AsRef<[(u16, u16)]>]) -> Self {
+        let mut tile = Self::empty();
+        mesh::shadow::sun_quads(columns, step, |quad| {
+            tile.quad(quad.map(|v| origin + IVec3::from(v.map(i32::from))));
+        });
+        tile
+    }
+
     pub fn build(key: TileKey, leaves: &[TileKey]) -> Self {
+        Self::reference(key, leaves, Profile::Ridge)
+    }
+
+    // Explicit, unmerged faces with cross-tile lookup serve as the independent reference.
+    pub fn reference(key: TileKey, leaves: &[TileKey], profile: Profile) -> Self {
         let mut tile = Self::empty();
         let [ox, oz] = key.origin();
         let step = key.sample_step();
         let faces: Vec<_> = face_corners().collect();
         for z in (oz..oz + key.width_blocks()).step_by(step as usize) {
             for x in (ox..ox + key.width_blocks()).step_by(step as usize) {
-                let top = height(x, z);
+                let column = profile.column(x, z);
                 let mut quad = |face: usize, lo: u16, hi: u16| {
                     let origin = IVec3::new(x, lo.into(), z);
                     let scale = IVec3::new(step, (hi - lo).into(), step);
                     tile.quad(faces[face].map(|v| origin + IVec3::from(v) * scale));
                 };
-                quad(2, top, top);
+                for &(_, top) in column.as_ref() {
+                    quad(2, top, top);
+                }
                 for (face, nx, nz) in [
                     (0, x + step, z),
                     (1, x - 1, z),
                     (4, x, z + step),
                     (5, x, z - 1),
                 ] {
-                    let neighbor = neighbor_column(leaves, nx, nz).map(|h| std::iter::once((0, h)));
-                    exposed_side(0, top, neighbor, |a, b| quad(face, a, b));
+                    let neighbor = neighbor_column(leaves, nx, nz, profile);
+                    for &(lo, hi) in column.as_ref() {
+                        let spans = neighbor.as_ref().map(|c| c.as_ref().iter().copied());
+                        exposed_side(lo, hi, spans, |a, b| quad(face, a, b));
+                    }
                 }
             }
         }

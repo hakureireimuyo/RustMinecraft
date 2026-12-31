@@ -25,7 +25,7 @@
 | `visibility-core` | `crates/visibility-core` | 相机、视锥和 Hi-Z 深度判定 | `glam` |
 | `movement-core` | `crates/movement-core` | 玩家运动、占格、碰撞和模式转换 | `visibility-core` 的相机、`content`、`simulation`、`glam` |
 | `interaction-core` | `crates/interaction-core` | 方块射线命中、节点姿态和光源覆盖 | `content`、`simulation`、`glam` |
-| `mesh` | `crates/mesh` | 贪心建网、远景侧壁判定、段范围、通道打包、分配和发布表 | `grid`、`content`、`terrain`、`voxel`、`bytemuck` |
+| `mesh` | `crates/mesh` | 贪心建网、远景侧壁与独立太阳投影几何、段范围、通道打包、分配和发布表 | `grid`、`content`、`terrain`、`voxel`、`bytemuck` |
 | `lighting-core` | `crates/lighting-core` | 日照、级联阴影、局部光与透射、光照图受光、后处理参数和 WGSL 源码 | `grid`、`nature-core`、`glam`、`bytemuck` |
 | `activity` | `factory/activity` | 构造范围与缺页输入，用三台熔炉对照实际推进步数 | `activity-core`、`simulation`、`view` 等 |
 | `vegetation` | `factory/vegetation` | 四页花田落点与遮罩对照 | `vegetation-core`、`grid`、`content`、`terrain` |
@@ -105,6 +105,7 @@ flowchart LR
 | LOD 分层 / 加载页差分 / 四叉树选档 / 游戏摘要 | [lod-core](../crates/lod-core/src/lib.rs) / [demand.rs](../crates/lod-core/src/demand.rs) / [tile.rs](../crates/lod-core/src/tile.rs) / [world/terrain/tile.rs](../src/world/terrain/tile.rs) |
 | 近景建网、模型与压缩顶点 / 局部编辑对照 | [mesher.rs](../crates/mesh/src/mesher.rs)、[models.rs](../crates/mesh/src/mesher/models.rs)、[vertex.rs](../crates/mesh/src/vertex.rs) / [meshing 工位](design/factory.md#近景建网工位) |
 | 远景侧壁判定 / 游戏接缝 / 工位远山投影 | [side.rs](../crates/mesh/src/side.rs) / [joins.rs](../src/world/terrain/tile/mesh/joins.rs) / [mountain.rs](../factory/lighting/src/frame/mountain.rs) |
+| 独立太阳投影几何 / 工位驻留与更新 | [shadow.rs](../crates/mesh/src/shadow.rs) / [proxy.rs](../factory/lighting/src/frame/mountain/proxy.rs) |
 | 世界建网适配 / 地表列遮挡查询 | [world/mesher.rs](../src/world/mesher.rs) / [world/occlusion.rs](../src/world/occlusion.rs) |
 | 射线选取 / 模型控制 / 游戏接入 | [selection.rs](../crates/interaction-core/src/selection.rs) / [controls.rs](../crates/interaction-core/src/controls.rs) / [拾取](../src/world/selection.rs)、[实例](../src/world/model_controls.rs) |
 | 植被生成 / 调度 / 绘制 | [vegetation-core](../crates/vegetation-core/src/lib.rs) / [scheduler.rs](../src/world/vegetation/scheduler.rs) / [render/vegetation.rs](../src/render/vegetation.rs) |

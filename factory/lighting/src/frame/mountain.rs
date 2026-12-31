@@ -1,6 +1,7 @@
 //! Fixed receivers distinguish missing casters from a change of camera pixels.
 mod panel;
 mod probe;
+mod proxy;
 mod ridge;
 
 use crate::gpu::Gpu;
@@ -15,25 +16,24 @@ use visibility_core::Camera;
 const CENTER: usize = SIDE / 2 * SIDE + SIDE / 2;
 
 pub(crate) fn command(cmd: &str, args: &[String]) -> Result<(), String> {
-    let output = match args {
-        [] => None,
-        [flag, path]
-            if cmd == "capture"
-                && flag == "--output"
-                && !path.is_empty()
-                && !path.starts_with("--") =>
-        {
-            Some(path.into())
+    let mut output = None;
+    let mut compare = false;
+    for pair in args.chunks(2) {
+        match pair {
+            [flag, mode] if flag == "--compare" && mode == "proxy" && !compare => compare = true,
+            [flag, path] if cmd == "capture" && flag == "--output" && output.is_none()
+                && !path.is_empty() && !path.starts_with("--") => output = Some(path.into()),
+            _ => return Err("远山只接受一次 `--compare proxy`，截图还可指定 `--output 路径`。请运行 `lighting help` 查看用法".into()),
         }
-        _ => {
-            return Err(
-                "远山截图可指定一次 `--output 路径`。请运行 `lighting help` 查看用法".into(),
-            );
-        }
-    };
+    }
     let gpu = Gpu::new(false)?;
     let samples = experiment(&gpu)?;
-    if cmd == "capture" {
+    if compare {
+        let comparison = proxy::experiment(&gpu, &samples, true)?;
+        if cmd == "capture" {
+            panel::proxy(&samples, &comparison, output)?;
+        }
+    } else if cmd == "capture" {
         panel::save(&samples, output)?;
     }
     Ok(())
@@ -213,5 +213,5 @@ pub(super) fn check(gpu: &Gpu) -> Result<(), String> {
         return Err("相邻分钟对照失败，请核对太阳高度角和中央山脊的投影".into());
     }
     println!("mountain | seam, LOD handoff, turn, fault injection and sky step OK");
-    Ok(())
+    proxy::experiment(gpu, &s, false)?.check(&s)
 }

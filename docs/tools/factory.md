@@ -122,6 +122,24 @@ cargo run --locked -p lighting -- capture mountain
 
 `camera` 是相机视锥内的瓦片数，`draws` 是各级太阳深度绘制次数之和，`wall` 是山脊东侧接缝处朝 +X 的侧壁面积。`shadow` 统计可见度小于 0.5 的格数，`lost` 和 `gained` 分别统计跨过阈值的丢影和增影，`changed` 和 `max_delta` 比较原始浮点值。前两排以补齐的父级为基线，下排分别对照前一分钟和同一时刻的完整接缝。[实测数据](../history/lighting/mountain.md)
 
+### 独立投影对照
+
+```bash
+cargo run --release --locked -p lighting -- inspect mountain --compare proxy
+cargo run --release --locked -p lighting -- capture mountain --compare proxy
+cargo run --release --locked -p lighting -- check
+```
+
+[`--compare proxy`](../design/lighting.md#独立太阳投影网格)先打印远山基线，再用同一批受影点检查独立投影。`capture` 默认输出 `captures/factory/lighting-mountain-proxy.png`，可指定 `--output 路径`。红色标出相对参照丢失的阴影，青色标出额外遮挡。
+
+- **上排**依次为缺邻居的旧网格、单独驻留的山体投影、补齐接缝的 L4 参照。
+- **中排**依次为贯通山洞的逐列参照、保留全部实体段的投影、只保留最高顶面并填满下方的反例。
+- **下排**以完整 L3 为参照，左图继续使用 L4，中图切换到四个独立 L3，右图为 L3 参照。
+
+文本中 `rebuild` 和 `upload` 给出本次新建的瓦片数和位置缓冲字节。`triangles` 和 `bytes` 统计当前集合的三角形与位置缓冲总量，每块只计一次。独立投影的 `wall` 包含实体在边界处的完整截面。`proxy CPU` 从已备好的列开始计时，报告单块建网微秒数的 P50、P95。时间范围包括顶点展开和包围盒计算。地形采样、GPU 上传与绘制都在计时范围外。
+
+`natural` 记录固定种子、原点、步长与多段列数。比较同一分辨率的整片和四块，`dy=0` 是原高度，另一组把整片沿 Y 平移到影边穿过受影面的高度。`check` 跳过计时，逐格核对与同档参照的明暗，检查重建范围、转身、卸载重载、时刻、山洞反例和自然地形分块。[测量条件和开销](../history/lighting/shadow-proxy.md)
+
 ### 光影表现对照
 
 用 `cargo run --release --locked -p lighting -- view --scene atrium --time 14400 --width 960 --height 540` 打开固定机位。窗口数字键对应下表，终端显示档名和重放参数。移植自 [Mellow 3.5.1](../research/mellow.md) 的算法随工位编译，运行只需本项目和可用的图形适配器。

@@ -64,6 +64,7 @@
 | 光照工位 | [TheCMK · Mellow 3.5.1](mellow.md) · [Iris 光照坐标](https://shaders.properties/current/reference/attributes/gl_multitexcoord1/) | [固定场景移植](../design/factory.md#光影包的固定场景移植)的双通道光级、静态阴影、昼夜配色、三级泛光与显示转换 |
 | 局部光 | [Woo 与 Amanatides，1990 · Voxel Occlusion Testing](https://graphicsinterface.org/wp-content/uploads/gi1990-26.pdf) | [按光源和接收格缓存三态可见性](../design/lighting.md#静态遮挡与动态受光)，不确定时继续追踪。只借用视点无关的分类机制；整盒判空、实心截面、列位图和增量失效是项目自己的实现 |
 | 光照 | [Cascaded Shadow Maps](https://learn.microsoft.com/en-us/windows/win32/dxtecharts/cascaded-shadow-maps) | 级联划分、投影拟合、PCF 和级联混合 |
+| 光照工位 | [Epic · Proxy Geometry Shadows](shadow-proxy.md) | 让独立几何承担投影，按本项目的不透明列区间生成远山投影面 |
 | 光照 | [Hillaire · Sky Atmosphere](https://github.com/sebh/UnrealEngineSkyAtmosphere) | 天空与大气透视统一计算的参考 |
 | 后处理 | [XeGTAO](https://github.com/GameTechDev/XeGTAO) | 屏幕空间 AO 的深度预处理、估计与降噪参考 |
 | 后处理 | [Jimenez · Dynamic Temporal AA](https://www.activision.com/cdn/research/Dynamic_Temporal_Antialiasing_and_Upsampling_in_Call_of_Duty_v4.pdf) | 历史重投影、邻域截断和残影诊断 |
@@ -119,5 +120,6 @@
 | [local-mesh-updates](local-mesh-updates.md) | 步长 1 下编辑一格需要重建哪些体素段，怎样局部上传和回收 | block-mesh 邻域、Sodium 区域上传、连续高度建网、共享页替换与后台整理 | 建网工位验证中 |
 | [mellow](mellow.md) | 晴天固定场景下，光影包依赖哪些宿主输入，怎样区分受光与显示 | Mellow 3.5.1、Iris 输入与执行顺序、角点采样、原包算子核对方法 | 已采纳（光照工位） |
 | [rigid-body-dynamics](rigid-body-dynamics.md) | 偏心碰撞如何改变平移和自转；不决定游戏集成 | Rapier、四元数与惯量、球撞箱和非主轴旋转对照 | 已采纳（工厂） |
+| [shadow-proxy](shadow-proxy.md) | 远山到达而邻居缺失时如何保留侧壁投影，怎样检出填死空洞与换档误差 | Epic 代理投影、Godot 阴影网格、meshoptimizer 阴影索引与体素分层截面 | 光照工位验证中 |
 | [sky-dome-volumetric-clouds](sky-dome-volumetric-clouds.md) | 天空域低空体积云的密度、步进、受光与缓存；不选型，不含地形云影与天气模拟 | Horizon、Nubis、Frostbite、Ghost of Tsushima、FFXV、Godot、bevy_elements 等；Quilez 二维层试验失败记录 | 备选收集；Quilez 用法已排除 |
 | [voxel-cloud-morphology](voxel-cloud-morphology.md) | 有限体素网格内积云/层积云/浓积云的非对称骨架、热泡层级、Worley 侵蚀与悬挑整块化；不含远景排布与着色 | Bouthors & Neyret 2004 热泡簇、Webanck 2018 / Nubis Worley 侵蚀、Dobashi 2000 元胞整块化 | 试验台验证中 |

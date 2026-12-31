@@ -10,6 +10,7 @@
 | --- | --- |
 | 太阳级联阴影、时刻与 GPU 接入 | [投影与时间换算](../../crates/lighting-core/src/shadow.rs)、[游戏帧](../../src/render/frame.rs)、[矩阵绑定](../../src/render/shadow.rs) |
 | 远山投影与加载顺序 | [工位](../../factory/lighting/src/frame/mountain.rs)、[侧壁判定](../../crates/mesh/src/side.rs)、[游戏瓦片提交](../../src/render/tile.rs)、[视觉时钟](../../src/render/clock.rs) |
+| 独立太阳投影网格 | [按列生成几何](../../crates/mesh/src/shadow.rs)、[工位驻留和换档](../../factory/lighting/src/frame/mountain/proxy.rs)、[自然地形对照](../../factory/lighting/src/frame/mountain/proxy/natural.rs) |
 | 环境光、直射、镜面、日照色板 | [light.wgsl](../../crates/lighting-core/src/light.wgsl)、[daylight.rs](../../crates/lighting-core/src/daylight.rs) |
 | 全局参数、大气透视与天气 | [shaders/lighting.wgsl](../../shaders/lighting.wgsl)、[src/render/sky.rs](../../src/render/sky.rs) |
 | 材质、法线、视差、AO | [shaders/material.wgsl](../../shaders/material.wgsl) |
@@ -70,6 +71,16 @@
 [远山实验](../tools/factory.md#远山投影对照)手动安排缺邻居、平地已到但山体沿用旧网格、接缝已重建三种状态。基线使用单层不透明列，中央山脊延伸到接缝，两翼终止于瓦片内部。工位按共享选档结果替换父子瓦片。
 
 每组强制重绘四级太阳深度，另记相机视锥可见数。故障组故意先套相机视锥，验证能检出画外投影物丢失。接收面固定在世界坐标，调用 `lighting-core` 的 `sun_visibility` 逐点回读浮点可见度。转身时只改朝向，跨分钟时只改时刻。[实测与判据](../history/lighting/mountain.md)
+
+### 独立太阳投影网格
+
+游戏的[太阳深度绘制](../../src/render/frame.rs)复用已提交的远景网格。光照工位的 [`--compare proxy`](../tools/factory.md#独立投影对照)给每块瓦片额外生成一份只含位置的投影几何，解决山体已经驻留、相邻瓦片尚未就绪时的侧壁缺口。
+
+- **按实体段建网。** `mesh::shadow::sun_quads` 接收按 Z 行、X 列排列的方格，每列由升序、不重叠的不透明高度区间 `[lo, hi)` 构成。内部扣除邻列遮挡，外缘逐段保留本列截面。两片相接处重合的实体截面位于实体内部，段间的空气仍可透光。太阳在上半球，背面剔除允许省去底面。核心沿行合并连续同高面，输出瓦片局部四角。
+- **按瓦片持有缓冲。** 工位用固定地形剖面标识内容版本。相邻瓦片到达或离开仅影响自己的缓冲，挖洞和恢复仅替换山体。父级保持覆盖直到四个子级就绪，再整组接管。转身和太阳移动复用顶点，每次观测都重绘深度。
+- **分开验证采样和分块。** 山脊和山洞与同档、跨瓦片查邻的逐列网格对照。只取最高面的反例会封死山洞。自然地形用同一批简化列分别构造整片和四块，原高度和统一平移后的掠射条件都逐格核对。平移量由中线的太阳射线算出。[方法来源](../research/shadow-proxy.md) · [实测](../history/lighting/shadow-proxy.md)
+
+该路径依赖山体本身的数据。生成器样本按段顶材质筛选不透明段，直接保留所有入选段。游戏的[水平漏采和垂直截断](lod.md#已知限制)、真实存档的混合来源、近景接管、植被与透光材质、异步代次和级联失效仍需分别验收。
 
 ## 验证
 

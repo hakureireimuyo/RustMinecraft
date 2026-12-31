@@ -28,6 +28,7 @@
 | 参考管线入口与原包样本核对 | [地表](../../factory/lighting/src/shaders/lightmap.wgsl)、[后处理](../../factory/lighting/src/shaders/reference_post.wgsl)、[固定输入](../../factory/lighting/src/shaders/reference_probe.wgsl)、[数值与像素核对](../../factory/lighting/src/frame/reference.rs) |
 | 工厂帧、计时和交互 | [frame.rs](../../factory/lighting/src/frame.rs)、[renderer.rs](../../factory/lighting/src/frame/renderer.rs)、[timing.rs](../../factory/lighting/src/frame/timing.rs)、[view.rs](../../factory/lighting/src/frame/view.rs) |
 | 远山投影、换档、转身与整分钟对照 | [实验与判据](../../factory/lighting/src/frame/mountain.rs)、[山体](../../factory/lighting/src/frame/mountain/ridge.rs)、[GPU 探针](../../factory/lighting/src/frame/mountain/probe.rs)、[固定受影面](../../factory/lighting/src/shaders/receiver.wgsl) |
+| 独立太阳投影、分层山洞与分块开销 | [投影建网](../../crates/mesh/src/shadow.rs)、[缓冲更新与参照](../../factory/lighting/src/frame/mountain/proxy.rs)、[自然地形分块](../../factory/lighting/src/frame/mountain/proxy/natural.rs) |
 | 局部光对照、逐像素计数、射线分布和热力图 | [options.rs](../../factory/lighting/src/frame/options.rs)、[local_lights.wgsl](../../crates/lighting-core/src/local_lights.wgsl)、[metrics.wgsl](../../factory/lighting/src/shaders/metrics.wgsl)、[metrics.rs](../../factory/lighting/src/frame/metrics.rs) |
 | 局部掩码字打包、复用和逐像素核对 | [核心寻址](../../crates/lighting-core/src/layout.rs)、[工厂打包与组别](../../factory/lighting/src/layout.rs)、[words.rs](../../factory/lighting/src/frame/words.rs) |
 | 三维占用摘要、预判、DDA 核对和报告 | [occupancy.rs](../../crates/lighting-core/src/occupancy.rs)、[occupancy.wgsl](../../crates/lighting-core/src/occupancy.wgsl)、[audit.wgsl](../../factory/lighting/src/shaders/audit.wgsl)、[audit.rs](../../factory/lighting/src/frame/audit.rs) |
@@ -103,7 +104,7 @@ Record + 探针位置 → inspect / view / capture
 | 边界 | 包含 | 不包含 |
 | --- | --- | --- |
 | 复用输入 | `terrain` 的地形页和经它重导出的 `grid` 坐标、`content` 的模型几何、灯参数和介质属性、`voxel` 的有界光场、昼夜周期 | 游戏世界实例、渲染器、游戏目录中的 WGSL |
-| [远山投影](lighting.md#远山投影工位) | `lod-core` 选档、`mesh` 侧壁判定、`visibility-core` 视锥与相机 | 游戏的瓦片调度、存档摘要、共享显存页和级联缓存 |
+| [远山投影](lighting.md#远山投影工位) | `lod-core` 选档、`mesh` 侧壁判定和独立投影几何、`visibility-core` 视锥与相机、`terrain` 的简化列。工位持有逐瓦片位置缓冲 | 游戏的瓦片调度、存档摘要、共享显存页和级联缓存 |
 | `lighting-core` | 太阳与级联矩阵、日照色板、[分段选灯](../../crates/lighting-core/src/bins.rs)、[CPU 与 GPU 寻址](../../crates/lighting-core/src/layout.rs)、局部遮挡与透射、环境光、直射、高光、[后处理参数](../../crates/lighting-core/src/post.rs)与配套 WGSL | 窗口、世界发布、GPU 资源分配、命令行、探针缓冲与报告 |
 | 工厂宿主 | 构造快照和接收面、完整打包、独立资源绑定、分量显示、计数和计时 | 游戏的增量调度、材质包、存档与玩家交互 |
 | 游戏宿主 | 读取已发布页、脏页更新、实际材质与天气、绑定和提交、游戏回归测试 | 工厂预设、替身、调参面板、实验记录 |

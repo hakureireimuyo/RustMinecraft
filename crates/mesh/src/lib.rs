@@ -4,6 +4,7 @@ pub mod layout;
 mod mesher;
 pub mod pack;
 pub mod pool;
+pub mod shadow;
 mod side;
 pub mod update;
 mod vertex;
