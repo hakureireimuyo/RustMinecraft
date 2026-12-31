@@ -4,13 +4,13 @@
 
 ## 现有功能
 
-- **地形**：六种群系（平原、干草原、荒漠、喀斯特、高寒、火山），由气候场平滑过渡；有洞穴、悬崖、空岛、水域和植被。同一种子总是生成相同的地形。
+- **地形**：[九种群系](docs/design/biomes.md)（平原、干草原、荒漠、喀斯特、高寒、火山、森林、沼泽、恶地），由气候场平滑过渡；有洞穴、悬崖、空岛、水域和植被。同一种子总是生成相同的地形。
 - **超远视距**：近景逐方块绘制，远景用分层 LOD 和共享 GPU 缓冲，按帧预算多线程生成。
 - **存档**：命名世界保存在 SQLite 中，支持备份、恢复和缓存重建。
 - **玩法**：创造背包、方块放置规则、多格对象（门、长凳）、熔炉和有限背包、游戏内指令。
 - **画面**：在[光影页](docs/guide/play.md#光照模式)选择经典、增强或 Mellow Display。两种增强方案共用昼夜与天气、远景云、级联阴影、PBR、视差和点光源。
 - **资产**：标准 glTF 模型和 PNG 贴图，打包在 SQLite 资源包中，可以用独立的 Blender 插件发布。
-- **开发工具**：无窗口截图、运行日志、性能曲线、Rerun 地形导出、[组装工厂](docs/tools/factory.md)（[植被、选档、可见性、运动和交互](docs/tools/factory.md#固定场景工位)、[世界活动范围对照](docs/tools/factory.md#世界活动范围工位)、[局部建网回放](docs/tools/factory.md#近景建网工位)、[固定场景光影对照](docs/tools/factory.md#光影表现对照)、自然场观测、[体素碰撞对照](docs/tools/factory.md#体素世界对照)与[三维刚体回放](docs/tools/factory.md#三维刚体回放)）、独立画面试验台（space-lab）。
+- **开发工具**：无窗口截图、运行日志、性能曲线、Rerun 地形导出、[组装工厂](docs/tools/factory.md)（[植被、选档、可见性、运动和交互](docs/tools/factory.md#固定场景工位)、[世界活动范围对照](factory/activity/README.md)、[局部建网回放](factory/meshing/README.md)、[固定场景光影对照](factory/lighting/README.md#光影表现对照)、[自然场观测](factory/nature/README.md)、[体素碰撞对照](factory/collision/README.md#体素世界对照)与[三维刚体回放](factory/collision/README.md#三维刚体回放)）、[独立画面试验台](labs/space-lab/README.md)。
 
 项目处于活跃开发阶段，存档格式不向后兼容。当前进度见 [status/progress.md](docs/status/progress.md)。
 
@@ -33,8 +33,8 @@ cargo test --locked                 # 运行测试
 | --- | --- |
 | `src/` | 游戏程序：窗口、世界调度、存档、渲染、界面 |
 | `crates/grid` | 区块、体素段与渲染聚簇坐标、尺寸、边界和半径（无依赖） |
-| `crates/nature-core` | 自然基底：气候、构造、动态天气（纯计算） |
-| `crates/terrain` | 确定性地形生成（纯计算） |
+| [`crates/nature-core`](crates/nature-core/README.md) | 自然基底：气候、构造、动态天气（纯计算） |
+| [`crates/terrain`](crates/terrain/README.md) | 确定性地形生成（纯计算） |
 | `crates/vegetation-core` | 草本密度场、逐页落点、稳定实例与区域摘要 |
 | `crates/lod-core` | 加载页范围与差分、近景档位和远景四叉树选档 |
 | `crates/visibility-core` | 相机与视锥、分层深度判定和快照复用 |
@@ -43,12 +43,12 @@ cargo test --locked                 # 运行测试
 | `crates/simulation` | 玩法规则：放置、拆除、熔炉（纯计算） |
 | `crates/movement-core` | 玩家行走、游泳、飞行、滑翔和体素接触 |
 | `crates/interaction-core` | 方块射线选取、实例姿态与绑定光源控制 |
-| `crates/activity-core` | 工位与游戏共用的早期区块更新范围模型（纯计算） |
-| `crates/mesh` | 建网工位与游戏共用的贪心建网、压缩顶点、分通道打包与范围管理 |
-| `crates/lighting-core` | 光照工位与游戏共用的光影算法、参数与 WGSL（不创建设备） |
+| [`crates/activity-core`](crates/activity-core/README.md) | 工位与游戏共用的早期区块更新范围模型（纯计算） |
+| [`crates/mesh`](crates/mesh/README.md) | 建网工位与游戏共用的贪心建网、压缩顶点、分通道打包与范围管理 |
+| [`crates/lighting-core`](crates/lighting-core/README.md) | 光照工位与游戏共用的光影算法、参数与 WGSL（不创建设备） |
 | `shaders/` | 游戏的 WGSL 绑定、绘制入口与其他着色器 |
 | `factory/` | [各自可运行的研究程序](docs/tools/factory.md)与共用显示库 `view/` |
-| `labs/space-lab` | 独立画面算法试验台 |
+| [`labs/space-lab`](labs/space-lab/README.md) | 独立画面算法试验台 |
 | `tools/` | 外部工具和脚本：文档检查、场景生成、发行打包等 |
 | `assets/` | 固定场景、字体、资源包目录 |
 

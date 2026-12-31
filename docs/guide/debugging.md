@@ -75,7 +75,7 @@ cargo run --release --features rerun -- export rerun --seed 42 --output before.r
 
 ## 其他工具
 
-- 不可见的自然场（气候、锋面、云潜势）用[工厂观测台](../tools/factory.md)查看。
-- 研究箱体一步越过障碍时的首次接触，用[连续碰撞工位](../tools/factory.md#连续碰撞工位)。它不运行游戏中的玩家移动。
+- 不可见的自然场（气候、锋面、云潜势）用[自然工位](../../factory/nature/README.md)查看。
+- 研究箱体一步越过障碍时的首次接触，用[连续碰撞工位](../../factory/collision/README.md)。它不运行游戏中的玩家移动。
 - 单独研究一种画面表现，用 [space-lab](../tools/space-lab.md)。
 - 远景 LOD 的离线追踪脚本：[lod_trace.py](../../tools/lod_trace.py)。

@@ -1,6 +1,6 @@
 # Mellow 3.5.1 的光照图与显示流程
 
-**已采纳（工位受光与显示、游戏显示）** · [外部资料](README.md) · [固定场景移植](../design/factory.md#光影包的固定场景移植) · [四档重放](../tools/factory.md#光影表现对照)
+**已采纳（工位受光与显示、游戏显示）** · [外部资料](README.md) · [固定场景移植](../../factory/lighting/docs/validation.md#光影包的固定场景移植) · [四档重放](../../factory/lighting/README.md#光影表现对照)
 
 ## 光影包从哪里取得光
 

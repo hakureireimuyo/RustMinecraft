@@ -104,7 +104,7 @@ cargo run --release -- play --algorithm superflat --height 512   # 临时超平�
 
 ## 观察地形
 
-自然地形由气候决定群系分布。用 `--biome <plains|desert|karst|alpine|volcanic|steppe>` 或 `MC_BIOME` 可以让整张地图只生成一个群系。下列种子的出生点附近能看到群系过渡带（沿 X 轴正向移动可进入平原）：
+自然地形由气候决定群系分布。用 `--biome <plains|desert|karst|alpine|volcanic|steppe|forest|marsh|badlands>` 或 `MC_BIOME` 可以让整张地图只生成一个群系。用 `--biome none` 恢复自然分布。下列种子的出生点附近能看到群系过渡带（沿 X 轴正向移动可进入平原）：
 
 | 种子 | 与平原相邻的群系 |
 | --- | --- |

@@ -11,7 +11,7 @@
 | 使用命令行、管理存档 | [命令行](guide/cli.md) |
 | 截图、看日志、分析性能 | [调试](guide/debugging.md) |
 | 做模型和贴图、打发行包 | [资产制作](guide/assets.md) |
-| 开始参与开发 | [项目架构](architecture.md) → [工程规范](dev/conventions.md) → 相关设计页 |
+| 开始参与开发 | [项目架构](architecture.md) → [工程规范](dev/conventions.md) → [按模块查找](#按模块查找) |
 | 拿到新目标，不知道该先做什么 | [实验室、组装工厂与游戏](dev/workflow.md)：选择最小验证环境，明确何时接入游戏 |
 | 判断新状态该放在格子、对象还是模拟系统里 | [体素、对象与模拟的职责边界](design/world-state.md)：格网与体素段、区块装配、状态归属与整批修改 |
 | 不知道从哪里验证世界模拟 | [从一台熔炉开始](dev/simulation-validation.md)：先分清更新范围与实际推进，再做游戏异地对照 |
@@ -19,12 +19,27 @@
 | 了解当前在做什么 | [当前进度](status/progress.md) · [远期方向](status/roadmap.md) |
 | 安排开发顺序，判断哪些工作可以并行 | [开发科技树](status/tech-tree.md)：各分支的验收前置与合流场景 |
 
-## 现行设计（`design/`）
+## 按模块查找
+
+共享库的接口和约定放在库目录，工位的复现命令和判据放在工位目录。涉及游戏装配时，从同一行进入对应的设计页。
+
+| 研究对象 | 模块内文档 | 独立验证 | 游戏接入 |
+| --- | --- | --- | --- |
+| 气候、构造与天气 | [nature-core](../crates/nature-core/README.md) | [自然场观测](../factory/nature/README.md) | [自然场的使用方](design/nature.md) |
+| 地形与群系 | [terrain](../crates/terrain/README.md) · [地貌出现频率与稀有火山（待讨论）](../crates/terrain/docs/distribution.md) | [火山区与山锥](../factory/nature/README.md#怎样区分火山区和单座火山) | [地形生成](design/terrain.md) · [群系](design/biomes.md) |
+| 建网与投影几何 | [mesh](../crates/mesh/README.md) | [局部更新回放](../factory/meshing/README.md) · [独立投影](../factory/lighting/README.md#独立投影对照) | [远景 LOD](design/lod.md) |
+| 光照与后处理 | [lighting-core](../crates/lighting-core/README.md) | [固定场景](../factory/lighting/README.md) · [局部光](../factory/lighting/docs/local-lights.md) | [游戏光影](design/lighting.md) |
+| 区块更新资格 | [activity-core](../crates/activity-core/README.md) | [三台熔炉](../factory/activity/README.md) | [活动区](design/persistence.md#活动区只有一个调度入口) |
+| 三维碰撞 | [固定步与扫掠判据](../factory/collision/docs/validation.md) | [碰撞回放](../factory/collision/README.md) | [接入方向](design/collision.md) |
+
+[植被](../factory/vegetation/README.md)、[选档](../factory/lod/README.md)、[可见性](../factory/visibility/README.md)、[玩家运动](../factory/movement/README.md)和[方块交互](../factory/interaction/README.md)各有一个固定场景，工位页给出核心输入和游戏侧的对照点。
+
+## 游戏与跨模块设计（`design/`）
 
 | 子系统 | 解决什么 |
 | --- | --- |
-| [自然基底](design/nature.md) | 气候、构造与动态天气场（`nature-core`） |
-| [地形生成](design/terrain.md) | 高程、洞穴、空岛、水域、植被的生成与采样精度（`terrain`） |
+| [自然基底](design/nature.md) | 地形、游戏环境和天空如何取用同一套自然场 |
+| [地形生成](design/terrain.md) | 地形列怎样交给近景物化、植被和远景瓦片 |
 | [群系](design/biomes.md) | 气候怎样决定地貌和地表，以及调参入口 |
 | [程序化世界设计原则](design/world-generation.md) | 设计生成算法时，怎样划定问题、组合结果、保留粗精度下的关键特征 |
 | [存档](design/persistence.md) | 世界库、活动区、区块提交、备份与恢复 |
@@ -33,9 +48,9 @@
 | [游戏模拟](design/simulation.md) | 放置与拆除、多格对象、背包与熔炉 |
 | [资产协议](design/assets.md) | SQLite 资源包、GLB/PNG、多包覆盖与发行 |
 | [天空与云](design/sky.md) | 昼夜、天气、远景云 |
-| [光影](design/lighting.md) | 经典与增强光照、阴影、大气、后处理 |
+| [光影](design/lighting.md) | 经典、增强与 Mellow Display，阴影、大气和后处理 |
 | [组装工厂](design/factory.md) | 共享核心、宿主接入和固定场景的独立判据 |
-| [三维刚体模拟与碰撞查询](design/collision.md) | [体素世界对照](tools/factory.md#体素世界对照)、落地与摩擦、复合拱架、高速撞墙和三维只读回放；尚未接入游戏 |
+| [三维刚体模拟与碰撞查询](design/collision.md) | [体素世界对照](../factory/collision/README.md#体素世界对照)、落地与摩擦、复合拱架、高速撞墙和三维只读回放；尚未接入游戏 |
 
 ## 远期设计（未实现）
 
@@ -45,11 +60,10 @@
 - [物品、容器与资源守恒](design/item-transfer.md)：物品状态、共享库存、端口权限和原子交接。
 - [物流、生产与自动合成](design/logistics.md)：订单预留、配方依赖、独立货箱运输与箱内物品交接。
 
-## 开发工具（`tools/`）
+## 开发工具
 
-- [固定场景工位](tools/factory.md#固定场景工位)可单独检查植被落点、近远景选档、视锥与遮挡、玩家运动和方块交互。
-- [工厂中的独立程序](tools/factory.md)：[activity](tools/factory.md#世界活动范围工位) 对照区块更新范围与熔炉步数，[meshing](tools/factory.md#近景建网工位) 复现按段更新与后台整理，`lighting` 分解光照与帧耗时，`collision` 回放扫掠、核对刚体运动，`nature` 查看和试调自然场。
-- [space-lab 试验台](tools/space-lab.md)：脱离游戏，单独研究一种画面算法。
+- [工厂中的独立程序](tools/factory.md)按研究问题选择工位，查看命令约定和对应的历史实测。
+- [Space Lab 试验台](../labs/space-lab/README.md)提供高度场、天空盒和两种云的实验。[实验方法与迁移](tools/space-lab.md)说明怎样固定条件和带回游戏。
 
 ## 开发规范（`dev/`）
 

@@ -6,7 +6,7 @@
 
 - **要回答的问题**：在有限三维体素网格内生成风格化方块云原型时，外部成熟算法如何打破对称居中金字塔模板，构造平凝结底面、非对称多核云脊、菜花状隆起悬挑与积雨云砧顶，同时消除单格毛刺与窄茎蘑菇桩。
 - **明确排除的范围**：不包含远景水平分布场、多视角图集渲染、画家算法叠绘、光线步进照明与动态天气演化。
-- **关联模块或实验**：`labs/space-lab/src/experiments/block_cloud/voxel.rs`；实验说明见 [block-cloud](../tools/space-lab/block-cloud.md)。
+- **关联模块或实验**：`labs/space-lab/src/experiments/block_cloud/voxel.rs`；实验说明见 [block-cloud](../../labs/space-lab/docs/block-cloud.md)。
 
 ---
 

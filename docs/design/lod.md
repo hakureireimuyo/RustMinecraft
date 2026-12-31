@@ -31,7 +31,7 @@
 
 **LOD 1 是完整体素。** LOD 2 从叶节点提取上下外露面（忽略连续实心内部界面）；更粗一级覆盖四个直接子节点，沿用全局对齐的偶数采样点，把高度和上下材质一致的相邻区域合并成矩形。
 
-**近景编辑按聚簇替换。** [世界提交](../../src/world/database/runtime.rs)成功后记录修改的区块坐标。[流式加载](../../src/world/streaming.rs)将它们与精化通知一并交给渲染器。每个通知使该区块及八邻页涉及的聚簇失效，每簇重新建网并整体上传，成功前继续绘制旧网格。步长 1 的贪心矩形受体素段边界约束，段索引用于剔除和绘制。[局部替换和整理](../research/local-mesh-updates.md)由[建网工位](../tools/factory.md#近景建网工位)驱动，游戏测试通过[离屏对照](../../src/render/cluster/local_update/overlay.rs)验收。
+**近景编辑按聚簇替换。** [世界提交](../../src/world/database/runtime.rs)成功后记录修改的区块坐标。[流式加载](../../src/world/streaming.rs)将它们与精化通知一并交给渲染器。每个通知使该区块及八邻页涉及的聚簇失效，每簇重新建网并整体上传，成功前继续绘制旧网格。步长 1 的贪心矩形受体素段边界约束，段索引用于剔除和绘制。[局部替换和整理](../research/local-mesh-updates.md)由[建网工位](../../factory/meshing/README.md)驱动，游戏测试通过[离屏对照](../../src/render/cluster/local_update/overlay.rs)验收。
 
 - **近景与远景共用的叶节点**：`cache.sqlite` 的 `lod_patches` 深度 0 每区块一条记录（`MLLF` v2），无损保留列区间、材质与草本坐标。近景按需从中以步长 1/2/4/8 采样；远景自上向下取外露面。石台阶投影为一格石材，火把排除在高度合并之外；回到活动区后从体素段恢复特殊模型。
 - **未生成区域的算法瓦片缓存**：仅当瓦片覆盖的全部采样位置（含共享边界与细分探针）都未生成时，才读写 `generated_tiles`（`MGTS` 与 `TILE_SUMMARY_VERSION`）。已有区块哪怕全空也优先采用真实数据；混合瓦片只缓存真实部分，未知部分按当前级直接采样，不写入整张算法瓦片。
@@ -64,7 +64,7 @@
 
 ## 验证
 
-[固定场景工位](../tools/factory.md#固定场景工位)中的 `lod` 与 `visibility` 可独立核对选档和遮挡。真实存档路线使用下列命令。
+[lod 工位](../../factory/lod/README.md)与 [visibility 工位](../../factory/visibility/README.md) 可独立核对选档和遮挡。真实存档路线使用下列命令。
 
 ```bash
 cargo test --release -p minecraft --offline --locked saved_play_spawn_edit_move_reopen -- --ignored --nocapture

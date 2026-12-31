@@ -2,7 +2,7 @@
 
 **参考资料** · [文档导航](../README.md) · 相关：[space-lab](../tools/space-lab.md)、[程序化世界的演化架构](../design/world-generation.md)
 
-遇到自然形态、光学表现、物理近似或跨尺度数据结构这类陌生问题时，先找前人验证过的公式、课件或开源实现，再移植和验证，不凭空试凑公式。本目录存三类内容：寻源方法、外部入口、按问题收集的资料专题。这里记录的是「外部怎么做」，不代表仓库已经实现；现行行为以 `design/` 为准。
+遇到自然形态、光学表现、物理近似或跨尺度数据结构这类陌生问题时，先找前人验证过的公式、课件或开源实现，再移植和验证，不凭空试凑公式。本目录存三类内容：寻源方法、外部入口、按问题收集的资料专题。这里记录的是「外部怎么做」，不代表仓库已经实现；现行行为见[各模块和游戏接入页](../README.md#按模块查找)。
 
 ## 寻源四步
 
@@ -48,8 +48,8 @@
 | 资产 | [W3C PNG](https://www.w3.org/TR/png-3/) | 贴图原件采用标准 PNG，见[资产与资源包](../design/assets.md) |
 | 资产 | [SQLite Archive Files](https://www.sqlite.org/sqlar.html) · [SQLite CLI](https://sqlite.org/cli.html) · [SQLite Backup API](https://www.sqlite.org/backup.html) | 资源包文件索引使用 SQLAR 未压缩子集，可用命令行提取；发行沿用源库快照 |
 | 资产 | [glTF-Blender-IO](https://github.com/KhronosGroup/glTF-Blender-IO) · [sqlite3.Connection.serialize](https://docs.python.org/3/library/sqlite3.html#sqlite3.Connection.serialize) · [SQLite 序列化接口](https://www.sqlite.org/c3ref/serialize.html) | Blender 发布插件复用导出器扩展；发布前从写连接生成候选包 |
-| 碰撞 | [Parry · cast_shapes](https://docs.rs/parry3d/latest/parry3d/query/details/fn.cast_shapes.html) · [ShapeCastOptions](https://docs.rs/parry3d/latest/parry3d/query/struct.ShapeCastOptions.html) · [PBRT 4e · Ray–Bounds Intersections](https://pbr-book.org/4ed/Shapes/Basic_Shape_Interface) | [工厂单次扫掠](../design/factory.md#碰撞工位的第二把尺)：Parry 取首次接触；独立参照把障碍向外扩张移动箱半边长，再按三轴区间求交。仅直线平移，不移植渲染用的远端放宽 |
-| 刚体 | [Rapier · PhysicsPipeline](https://rapier.rs/docs/user_guides/rust/simulation_structures/) · [Baraff · 刚体动力学与冲量公式](rigid-body-dynamics.md#独立参照) | [工厂固定步实验](../design/collision.md#固定步实验)：角动量、落地与摩擦、复合形状、静态墙 CCD 对照 |
+| 碰撞 | [Parry · cast_shapes](https://docs.rs/parry3d/latest/parry3d/query/details/fn.cast_shapes.html) · [ShapeCastOptions](https://docs.rs/parry3d/latest/parry3d/query/struct.ShapeCastOptions.html) · [PBRT 4e · Ray–Bounds Intersections](https://pbr-book.org/4ed/Shapes/Basic_Shape_Interface) | [工厂单次扫掠](../../factory/collision/docs/validation.md#碰撞工位的第二把尺)：Parry 取首次接触；独立参照把障碍向外扩张移动箱半边长，再按三轴区间求交。仅直线平移，不移植渲染用的远端放宽 |
+| 刚体 | [Rapier · PhysicsPipeline](https://rapier.rs/docs/user_guides/rust/simulation_structures/) · [Baraff · 刚体动力学与冲量公式](rigid-body-dynamics.md#独立参照) | [工厂固定步实验](../../factory/collision/docs/validation.md#固定步实验)：角动量、落地与摩擦、复合形状、静态墙 CCD 对照 |
 | 网格 | [0 FPS · Meshing in a Minecraft Game](https://0fps.net/2012/06/30/meshing-in-a-minecraft-game/) | 外露面与贪心合并对比，网格真值测试 |
 | 网格 | [Binary Greedy Meshing v2](https://github.com/cgerikj/binary-greedy-meshing) | 占用掩码与批量面剔除。示例的 64 边长包含邻域，照搬会改变有效内部尺寸，AO 需独立验证 |
 | 植被 | [GPU Gems · Waving Grass](https://developer.nvidia.com/gpugems/gpugems/part-i-natural-effects/chapter-7-rendering-countless-blades-waving-grass) | 花丛面片、方向变化和风摆；密度与位置由本项目生成器提供 |
@@ -57,11 +57,11 @@
 | 远景 | [GPU Gems 2 · Geometry Clipmaps](https://developer.nvidia.com/gpugems/gpugems2/part-i-geometric-complexity/chapter-2-terrain-rendering-using-gpu-based-geometry) | 分层定密度网格、增量更新与渐变；洞穴和空岛仍由多层数据表达 |
 | 远景 | [Transvoxel](https://transvoxel.org/) | 参考二倍分辨率边界的过渡单元；轴对齐方块改用区间差和过渡面 |
 | GPU | [wgpu RenderPass](https://docs.rs/wgpu/latest/wgpu/struct.RenderPass.html) · [WebGPU](https://www.w3.org/TR/webgpu/) · [WGSL](https://www.w3.org/TR/WGSL/) | 间接绘制、资源使用、采样限制、显式梯度、一致控制流、内存布局 |
-| 光照工位 | [Parker 等，1999 · Memory Bricking](https://users.cs.utah.edu/~map/papers/tvcg99.pdf) · [Karras，2012 · Morton 编码](https://developer.nvidia.com/blog/thinking-parallel-part-iii-tree-construction-gpu/) | [工厂布局对照](../design/factory.md#光照工位的对照方法)：固定尺寸体砖与坐标低位交错，不移植空间树、不改变射线跳步。分砖尺寸按本项目打包粒度选作对照，不直接套用论文性能结论 |
-| 光照工位 | [Amanatides 与 Woo，1987 · 体素遍历](https://www.eecs.yorku.ca/~amana/research/grid.pdf) · [OpenVDB · 分级网格 DDA](https://www.openvdb.org/documentation/doxygen/DDA_8h_source.html) | 保留逐格 DDA 作参照，按二次幂对齐区域[统计实际路径上的空区](../design/factory.md#沿路径统计空区)，没有引入 VDB 树或跳步。[整盒判空与实心截面](../design/factory.md#三维遮挡预判)是另一组项目自定义判据 |
+| 光照工位 | [Parker 等，1999 · Memory Bricking](https://users.cs.utah.edu/~map/papers/tvcg99.pdf) · [Karras，2012 · Morton 编码](https://developer.nvidia.com/blog/thinking-parallel-part-iii-tree-construction-gpu/) | [工厂布局对照](../../factory/lighting/docs/validation.md)：固定尺寸体砖与坐标低位交错，不移植空间树、不改变射线跳步。分砖尺寸按本项目打包粒度选作对照，不直接套用论文性能结论 |
+| 光照工位 | [Amanatides 与 Woo，1987 · 体素遍历](https://www.eecs.yorku.ca/~amana/research/grid.pdf) · [OpenVDB · 分级网格 DDA](https://www.openvdb.org/documentation/doxygen/DDA_8h_source.html) | 保留逐格 DDA 作参照，按二次幂对齐区域[统计实际路径上的空区](../../factory/lighting/docs/validation.md#沿路径统计空区)，没有引入 VDB 树或跳步。[整盒判空与实心截面](../../factory/lighting/docs/validation.md#三维遮挡预判)是另一组项目自定义判据 |
 | 光照工位 | [NVIDIA · Coalesced Access](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#coalesced-access-to-global-memory) · [wgpu 时间戳示例](https://wgpu.rs/doc/wgpu_examples/timestamp_queries/index.html) | 分组按 32 字节区段计数只是一种合并访存模型，不是所有 GPU 的硬件契约。计时使用 pass 首尾时间戳差乘队列时间戳周期，独立于探针 |
 | 光照 | [Filament · PBR](https://google.github.io/filament/main/filament.html) | 粗糙度参数化、能量守恒、直接光和 IBL |
-| 光照工位 | [TheCMK · Mellow 3.5.1](mellow.md) · [Iris 光照坐标](https://shaders.properties/current/reference/attributes/gl_multitexcoord1/) | [固定场景移植](../design/factory.md#光影包的固定场景移植)的双通道光级、静态阴影、昼夜配色、三级泛光与显示转换 |
+| 光照工位 | [TheCMK · Mellow 3.5.1](mellow.md) · [Iris 光照坐标](https://shaders.properties/current/reference/attributes/gl_multitexcoord1/) | [固定场景移植](../../factory/lighting/docs/validation.md#光影包的固定场景移植)的双通道光级、静态阴影、昼夜配色、三级泛光与显示转换 |
 | 局部光 | [Woo 与 Amanatides，1990 · Voxel Occlusion Testing](https://graphicsinterface.org/wp-content/uploads/gi1990-26.pdf) | [按光源和接收格缓存三态可见性](../design/lighting.md#静态遮挡与动态受光)，不确定时继续追踪。只借用视点无关的分类机制；整盒判空、实心截面、列位图和增量失效是项目自己的实现 |
 | 光照 | [Cascaded Shadow Maps](https://learn.microsoft.com/en-us/windows/win32/dxtecharts/cascaded-shadow-maps) | 级联划分、投影拟合、PCF 和级联混合 |
 | 光照工位 | [Epic · Proxy Geometry Shadows](shadow-proxy.md) | 让独立几何承担投影，按本项目的不透明列区间生成远山投影面 |
@@ -87,7 +87,7 @@
 | `备选收集` | 已收集，未实验 | 新建页时登记专题索引 |
 | `试验台验证中` | 已提取对齐卡，在 `space-lab` 验证 | 实验页链接本页或原出处 |
 | `已排除` | 实验推翻，写明反例与原因 | —— |
-| `已采纳` | 成为现行实现的依据 | 行为写进 `design/` 对应页，来源登记到[已采用的技术参考](#已采用的技术参考) |
+| `已采纳` | 成为现行实现的依据 | 行为写进模块文档或游戏设计页，来源登记到[已采用的技术参考](#已采用的技术参考) |
 
 ### 专题页模板
 

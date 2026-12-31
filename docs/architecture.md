@@ -2,7 +2,7 @@
 
 [文档导航](README.md) · [工程规范](dev/conventions.md)
 
-本页回答三个问题：系统分哪几层、每样东西的代码在哪里、跨模块时必须遵守什么。模块内部细节见各 `design/` 页。
+本页回答三个问题：系统分哪几层、每样东西的代码在哪里、跨模块时必须遵守什么。模块内部约定和复现命令见[按模块查找](README.md#按模块查找)。`design/` 记录游戏接入和跨模块约定。
 
 ## 工作区
 
@@ -14,37 +14,37 @@
 | --- | --- | --- | --- |
 | `minecraft` | `src/` | 游戏宿主：窗口、调度、存档、GPU、界面 | 全部底层库 |
 | `grid` | `crates/grid` | 格网尺寸、区块、段与渲染聚簇坐标、纵向边界和半径 | 无 |
-| `nature-core` | `crates/nature-core` | 自然基底：气候、构造、动态天气 | 纯计算库 |
-| `terrain` | `crates/terrain` | 确定性地形生成 | `grid`、`content`、`nature-core` |
+| `nature-core` | [`crates/nature-core`](../crates/nature-core/README.md) | 自然基底：气候、构造、动态天气 | 纯计算库 |
+| `terrain` | [`crates/terrain`](../crates/terrain/README.md) | 确定性地形生成 | `grid`、`content`、`nature-core` |
 | `content` | `crates/content` | 方块、物品、模型等只读内容 | 纯计算库 |
 | `voxel` | `crates/voxel` | 稀疏体素段、已知与占用状态、精确格读写、有界天空光与方块光 | `content` |
 | `simulation` | `crates/simulation` | 玩法规则（放置、拆除、熔炉） | `content` |
-| `activity-core` | `crates/activity-core` | 早期调度模型：从完整页请求中选择可更新区块 | `grid` |
+| `activity-core` | [`crates/activity-core`](../crates/activity-core/README.md) | 早期调度模型：从完整页请求中选择可更新区块 | `grid` |
 | `vegetation-core` | `crates/vegetation-core` | 草本候选、地表落点、实例和区域摘要 | `grid`、`content`、`terrain` |
 | `lod-core` | `crates/lod-core` | 圆盘范围差分、近景距离带与滞回、远景选档 | `grid`、`glam` |
 | `visibility-core` | `crates/visibility-core` | 相机、视锥和 Hi-Z 深度判定 | `glam` |
 | `movement-core` | `crates/movement-core` | 玩家运动、占格、碰撞和模式转换 | `visibility-core` 的相机、`content`、`simulation`、`glam` |
 | `interaction-core` | `crates/interaction-core` | 方块射线命中、节点姿态和光源覆盖 | `content`、`simulation`、`glam` |
-| `mesh` | `crates/mesh` | 贪心建网、远景侧壁与独立太阳投影几何、段范围、通道打包、分配和发布表 | `grid`、`content`、`terrain`、`voxel`、`bytemuck` |
-| `lighting-core` | `crates/lighting-core` | 日照、级联阴影、局部光与透射、光照图受光、后处理参数和 WGSL 源码 | `grid`、`nature-core`、`glam`、`bytemuck` |
-| `activity` | `factory/activity` | 构造范围与缺页输入，用三台熔炉对照实际推进步数 | `activity-core`、`simulation`、`view` 等 |
-| `vegetation` | `factory/vegetation` | 四页花田落点与遮罩对照 | `vegetation-core`、`grid`、`content`、`terrain` |
-| `lod` | `factory/lod` | 跨零点路线、档位切换、预算、缺页与接管 | `lod-core`、`grid` |
-| `visibility` | `factory/visibility` | 固定深度图、开口及相机变化 | `visibility-core`、`glam` |
-| `movement` | `factory/movement` | 体素赛道、滑翔帧率与运动模式回放 | `movement-core`、`visibility-core`、`content`、`simulation`、`glam` |
-| `interaction` | `factory/interaction` | 拾取边界、跨格归属、实例动作与灯位 | `interaction-core`、`content`、`simulation`、`glam` |
-| `meshing` | `factory/meshing` | 固定地形、局部编辑、逐帧对照、故障注入与 CSV | `mesh`、`grid`、`voxel`、`content`、`terrain` |
-| `lighting` | `factory/lighting` | 固定场景受光与显示对照、远山投影、射线诊断与性能对照 | `lighting-core`、`lod-core`、`mesh`、`visibility-core`、`voxel`、`content`、`nature-core`、`terrain`、`view`、GPU 等通用库 |
-| `collision` | `factory/collision` | 连续碰撞查询、局部体素场景、刚体固定步对照与三维回放 | `grid`、`voxel`、`content`、`view`、Parry、Rapier 等通用库 |
-| `nature` | `factory/nature` | 自然场观测、试调与地表响应 | `nature-core`、`terrain`、`view` 等 |
+| `mesh` | [`crates/mesh`](../crates/mesh/README.md) | 贪心建网、远景侧壁与独立太阳投影几何、段范围、通道打包、分配和发布表 | `grid`、`content`、`terrain`、`voxel`、`bytemuck` |
+| `lighting-core` | [`crates/lighting-core`](../crates/lighting-core/README.md) | 日照、级联阴影、局部光与透射、光照图受光、后处理参数和 WGSL 源码 | `grid`、`nature-core`、`glam`、`bytemuck` |
+| `activity` | [`factory/activity`](../factory/activity/README.md) | 构造范围与缺页输入，用三台熔炉对照实际推进步数 | `activity-core`、`simulation`、`view` 等 |
+| `vegetation` | [`factory/vegetation`](../factory/vegetation/README.md) | 四页花田落点与遮罩对照 | `vegetation-core`、`grid`、`content`、`terrain` |
+| `lod` | [`factory/lod`](../factory/lod/README.md) | 跨零点路线、档位切换、预算、缺页与接管 | `lod-core`、`grid` |
+| `visibility` | [`factory/visibility`](../factory/visibility/README.md) | 固定深度图、开口及相机变化 | `visibility-core`、`glam` |
+| `movement` | [`factory/movement`](../factory/movement/README.md) | 体素赛道、滑翔帧率与运动模式回放 | `movement-core`、`visibility-core`、`content`、`simulation`、`glam` |
+| `interaction` | [`factory/interaction`](../factory/interaction/README.md) | 拾取边界、跨格归属、实例动作与灯位 | `interaction-core`、`content`、`simulation`、`glam` |
+| `meshing` | [`factory/meshing`](../factory/meshing/README.md) | 固定地形、局部编辑、逐帧对照、故障注入与 CSV | `mesh`、`grid`、`voxel`、`content`、`terrain` |
+| `lighting` | [`factory/lighting`](../factory/lighting/README.md) | 固定场景受光与显示对照、远山投影、射线诊断与性能对照 | `lighting-core`、`lod-core`、`mesh`、`visibility-core`、`voxel`、`content`、`nature-core`、`terrain`、`view`、GPU 等通用库 |
+| `collision` | [`factory/collision`](../factory/collision/README.md) | 连续碰撞查询、局部体素场景、刚体固定步对照与三维回放 | `grid`、`voxel`、`content`、`view`、Parry、Rapier 等通用库 |
+| `nature` | [`factory/nature`](../factory/nature/README.md) | 自然场观测、试调与地表响应 | `nature-core`、`terrain`、`view` 等 |
 | `view` | `factory/view` | 工厂共用的窗口、RGBA 绘图和 PNG 输出 | 通用库，不依赖任何业务包 |
-| `space-lab` | `labs/space-lab` | 独立的画面试验，不依赖任何业务库 | 通用库 |
+| `space-lab` | [`labs/space-lab`](../labs/space-lab/README.md) | 独立的画面试验，不依赖任何业务库 | 通用库 |
 
 `factory/` 只存放[独立研究程序](design/factory.md)和它们的共用库，各包在根工作区平级。研究程序不互相依赖，不依赖游戏或实验室。`view` 只提供显示能力，不注册或启动研究。`tools/` 留给外部工具和脚本，不存放工厂程序的运行依赖。底层库不碰窗口、GPU、SQLite、图像解码和日志，游戏不依赖工厂或实验室。包边界由 [boundaries.rs](../labs/space-lab/tests/boundaries.rs) 检查。
 
 **两个宿主共享同一份算法。** [工位和游戏](dev/workflow.md#工厂组装的是模块和运行条件)通过[工作区路径](../Cargo.toml)引用相同的核心。固定输入和对照判据由工位提供，游戏适配真实世界与硬件。光照核心嵌入 WGSL 文本，两端各自绑定资源、组装管线并验收。
 
-**按需要装配。** 判断更新范围只需要 `grid` 的区块坐标，不必生成地形或读取体素。[碰撞工位](design/collision.md#局部体素场景)用同一套坐标、`voxel` 段列和 `content` 碰撞框手工装配局部场景。游戏才把地形列、体素段和熔炉记录组合成[完整区块](design/world-state.md#从格网到完整区块)，负责加载、提交与发布。
+**按需要装配。** 判断更新范围只需要 `grid` 的区块坐标，不必生成地形或读取体素。[碰撞工位](../factory/collision/docs/validation.md#局部体素场景)用同一套坐标、`voxel` 段列和 `content` 碰撞框手工装配局部场景。游戏才把地形列、体素段和熔炉记录组合成[完整区块](design/world-state.md#从格网到完整区块)，负责加载、提交与发布。
 
 ## 一帧画面的数据流
 
@@ -93,19 +93,19 @@ flowchart LR
 | 相机 / 视锥 / Hi-Z 判定 | [camera.rs](../crates/visibility-core/src/camera.rs) / [frustum.rs](../crates/visibility-core/src/frustum.rs) / [hiz.rs](../crates/visibility-core/src/hiz.rs) |
 | 游戏内指令 / 创造背包 | [command.rs](../src/command.rs) / [creative.rs](../src/creative.rs) |
 | 区块和段坐标 / 格网尺寸与边界 / 游戏视距 / 渲染聚簇 | [grid/coords.rs](../crates/grid/src/coords.rs) / [grid/units.rs](../crates/grid/src/units.rs) / [src/units.rs](../src/units.rs) / [cluster.rs](../crates/grid/src/cluster.rs) |
-| 自然基底与天气 | [crates/nature-core/src/](../crates/nature-core/src/) |
-| 地形算法（气候、群系、洞穴、空岛、水） | [crates/terrain/src/terrain/](../crates/terrain/src/terrain/) |
+| 自然基底与天气 | [自然场协议](../crates/nature-core/README.md) · [crates/nature-core/src/](../crates/nature-core/src/) |
+| 地形算法（气候、群系、洞穴、空岛、水） | [地形生成](../crates/terrain/README.md) · [crates/terrain/src/terrain/](../crates/terrain/src/terrain/) |
 | 方块状态、模型、物品 | [crates/content/src/](../crates/content/src/) |
 | 稀疏体素段与层状态 / 游戏区块装配 | [voxel](../crates/voxel/src/lib.rs) / [world/chunk.rs](../src/world/chunk.rs) |
 | 有界光场求解 / 工位角点采样 / 光影包算法 | [light.rs](../crates/voxel/src/light.rs) / [lightmap.rs](../factory/lighting/src/frame/lightmap.rs) / [reference.rs](../crates/lighting-core/src/reference.rs) |
 | 放置、拆除、熔炉规则 | [crates/simulation/src/](../crates/simulation/src/) |
-| 区块更新资格 / 独立对照 | [activity-core](../crates/activity-core/src/lib.rs) / [activity 工位](design/factory.md#世界活动范围工位) |
+| 区块更新资格 / 独立对照 | [activity-core](../crates/activity-core/src/lib.rs) / [activity 工位](../factory/activity/README.md#输入与判据) |
 | 把玩法结果提交到世界 | [world/edit.rs](../src/world/edit.rs)、[world/simulation.rs](../src/world/simulation.rs) |
 | 世界文件 `.world` / 二进制读写 | [world/spec.rs](../src/world/spec.rs) / [world/binary.rs](../src/world/binary.rs) |
 | SQLite 存档、活动区、备份恢复 | [world/database/](../src/world/database/) |
 | 流式加载与调度 | [world/streaming.rs](../src/world/streaming.rs)、[world/source.rs](../src/world/source.rs) |
 | LOD 分层 / 加载页差分 / 四叉树选档 / 游戏摘要 | [lod-core](../crates/lod-core/src/lib.rs) / [demand.rs](../crates/lod-core/src/demand.rs) / [tile.rs](../crates/lod-core/src/tile.rs) / [world/terrain/tile.rs](../src/world/terrain/tile.rs) |
-| 近景建网、模型与压缩顶点 / 局部编辑对照 | [mesher.rs](../crates/mesh/src/mesher.rs)、[models.rs](../crates/mesh/src/mesher/models.rs)、[vertex.rs](../crates/mesh/src/vertex.rs) / [meshing 工位](design/factory.md#近景建网工位) |
+| 近景建网、模型与压缩顶点 / 局部编辑对照 | [mesher.rs](../crates/mesh/src/mesher.rs)、[models.rs](../crates/mesh/src/mesher/models.rs)、[vertex.rs](../crates/mesh/src/vertex.rs) / [meshing 工位](../factory/meshing/README.md#输入与判据) |
 | 远景侧壁判定 / 游戏接缝 / 工位远山投影 | [side.rs](../crates/mesh/src/side.rs) / [joins.rs](../src/world/terrain/tile/mesh/joins.rs) / [mountain.rs](../factory/lighting/src/frame/mountain.rs) |
 | 独立太阳投影几何 / 游戏适配与驻留 / 工位对照 | [shadow.rs](../crates/mesh/src/shadow.rs) / [实体列](../src/world/terrain/tile/mesh/shadow.rs)、[上传](../src/render/tile.rs) / [proxy.rs](../factory/lighting/src/frame/mountain/proxy.rs) |
 | 世界建网适配 / 地表列遮挡查询 | [world/mesher.rs](../src/world/mesher.rs) / [world/occlusion.rs](../src/world/occlusion.rs) |
@@ -136,7 +136,7 @@ flowchart LR
 - **进图按完整首帧放行。** 应用先显示加载页，基础地形就绪后再准备渲染数据。当前视距的整圈 [LOD 和接缝](design/lod.md#进图和首帧)就绪并完成首次绘制后，才启动玩法时钟、输入和常规流式调度。
 - **更新资格不等于推进。** 现有模型只在完整页请求中选出玩家附近或额外指定的区块。游戏只推进其中已就绪、有工作的根；离开冻结，返回不补算。按工作原因登记、唤醒与休眠见[按需模拟与活动段（远期，未实现）](design/simulation-scheduling.md)。
 - **玩法修改整批提交。** 模拟层计算出全部修改，宿主校验后一次写入，失败就整体取消，然后才发布给渲染层。
-- **自然场在被量化成方块或像素之前就可以单独测试。** 天气和气候问题先在 [nature](tools/factory.md#自然与环境工位) 里检查，再查地形或着色器。
+- **自然场在被量化成方块或像素之前就可以单独测试。** 天气和气候问题先在 [nature](../factory/nature/README.md) 里检查，再查地形或着色器。
 
 ## 自研与第三方库
 

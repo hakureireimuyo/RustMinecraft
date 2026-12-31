@@ -9,7 +9,7 @@
 | 要做的事 | 从这里开始 |
 | --- | --- |
 | 模拟入口、`Intent`、`Change`、固定步长 | [crates/simulation/src/lib.rs](../../crates/simulation/src/lib.rs) |
-| 玩家运动、占格与操作命中 | [movement-core](../../crates/movement-core/src/lib.rs)、[interaction-core](../../crates/interaction-core/src/selection.rs)、[工位对照](../tools/factory.md#固定场景工位) |
+| 玩家运动、占格与操作命中 | [movement-core](../../crates/movement-core/src/lib.rs)、[interaction-core](../../crates/interaction-core/src/selection.rs)、[运动工位](../../factory/movement/README.md)、[交互工位](../../factory/interaction/README.md) |
 | 多格对象根与成员查询 | [crates/simulation/src/occupancy.rs](../../crates/simulation/src/occupancy.rs) |
 | 熔炉配方与加工步进 | [crates/simulation/src/furnace.rs](../../crates/simulation/src/furnace.rs) |
 | 有限物品定义（`sand`、`jungle_log`、`glass`） | [crates/content/src/item.rs](../../crates/content/src/item.rs) |
@@ -67,7 +67,7 @@
 - 门直接切换开关两个端点，无中间动画和碰撞过渡。
 - 长凳没有坐下行为；固定场景只支持纵向多格对象。
 - 有限背包目前只服务一条熔炼配方；移动实体尚未实现。
-- [活动范围工位](factory.md#世界活动范围工位)隔离的是现行规则。范围外冻结不等于[按工作来源登记、休眠和唤醒](simulation-scheduling.md#三种工作来源)，后者未实现。
+- [活动范围工位](../../factory/activity/README.md#输入与判据)隔离的是现行规则。范围外冻结不等于[按工作来源登记、休眠和唤醒](simulation-scheduling.md#三种工作来源)，后者未实现。
 
 ## 验证
 
