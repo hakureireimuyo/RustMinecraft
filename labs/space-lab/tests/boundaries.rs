@@ -4,7 +4,7 @@ use std::process::Command;
 
 use serde_json::Value;
 
-const CORES: &[&str] = &[
+const GAME_CORES: &[&str] = &[
     "activity-core",
     "content",
     "grid",
@@ -20,6 +20,13 @@ const CORES: &[&str] = &[
     "visibility-core",
     "voxel",
 ];
+
+// This core is exercised by the factory first. Joining the game is a separate boundary.
+const FACTORY_CORES: &[&str] = &["voxel-spaces-core"];
+
+fn is_core(name: &str) -> bool {
+    GAME_CORES.contains(&name) || FACTORY_CORES.contains(&name)
+}
 
 fn metadata() -> Value {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -117,6 +124,17 @@ fn foundation_crates_have_no_upward_or_platform_dependencies() {
         ),
         ("vegetation-core", &["grid", "content", "terrain"]),
         ("visibility-core", &["glam"]),
+        (
+            "voxel-spaces-core",
+            &[
+                "content",
+                "glam",
+                "grid",
+                "interaction-core",
+                "simulation",
+                "voxel",
+            ],
+        ),
     ] {
         assert_eq!(
             names(&dependencies(&metadata, name)),
@@ -142,7 +160,7 @@ fn foundation_crates_have_no_upward_or_platform_dependencies() {
     .into_iter()
     .map(str::to_owned)
     .collect();
-    for &package in CORES {
+    for &package in GAME_CORES.iter().chain(FACTORY_CORES) {
         let actual = names(&dependencies(&metadata, package));
         let leaked: Vec<_> = actual.intersection(&platform_crates).collect();
         assert!(
@@ -192,7 +210,7 @@ fn space_lab_has_no_repository_dependencies_and_the_game_cannot_see_it() {
         if let Some(path) = dependency["path"].as_str() {
             let name = dependency["name"].as_str().expect("dependency name");
             assert!(
-                CORES.contains(&name),
+                GAME_CORES.contains(&name),
                 "game acquired an upward path dependency: {name} at {path}"
             );
         }
@@ -208,7 +226,7 @@ fn hosts_and_components_use_the_same_workspace_sources() {
         let name = package["name"].as_str().unwrap();
         for dep in dependencies(&metadata, name) {
             let core = dep["name"].as_str().unwrap();
-            if CORES.contains(&core) {
+            if is_core(core) {
                 assert_eq!(
                     dep["path"].as_str(),
                     crates.join(core).to_str(),
@@ -220,7 +238,7 @@ fn hosts_and_components_use_the_same_workspace_sources() {
 
     // A missing edge is also a regression, even when the remaining paths are all valid.
     for (consumer, expected) in [
-        ("minecraft", CORES),
+        ("minecraft", GAME_CORES),
         ("activity", &["activity-core", "simulation"]),
         ("collision", &["content", "grid", "voxel"]),
         (
@@ -249,6 +267,10 @@ fn hosts_and_components_use_the_same_workspace_sources() {
             &["content", "grid", "terrain", "vegetation-core"],
         ),
         ("visibility", &["visibility-core"]),
+        (
+            "voxel-spaces",
+            &["content", "simulation", "voxel-spaces-core"],
+        ),
     ] {
         let deps = workspace_names(&dependencies(&metadata, consumer));
         for &core in expected {
@@ -307,7 +329,7 @@ fn factory_programs_are_independent_and_share_only_a_view_library() {
         );
         for dep in local_deps {
             assert!(
-                dep == "view" || CORES.contains(&dep.as_str()),
+                dep == "view" || is_core(&dep),
                 "{name} acquired an upward or cross-program dependency: {dep}"
             );
         }

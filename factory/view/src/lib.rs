@@ -2,8 +2,10 @@
 
 pub mod canvas;
 mod capture;
+pub mod raster;
 
 pub use capture::{FrameOpts, capture, save_pixels};
+pub use winit::event::MouseButton;
 pub use winit::keyboard::KeyCode;
 
 use std::sync::Arc;
@@ -12,7 +14,7 @@ use std::time::Instant;
 use pollster::block_on;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{ModifiersState, PhysicalKey};
 use winit::window::{Window, WindowId};
@@ -24,7 +26,7 @@ pub enum Input {
         height: u32,
         x: f32,
         y: f32,
-        /// Pixel movement while the left button is held.
+        /// Pixel movement while the panel's drag button is held.
         drag: Option<(f32, f32)>,
     },
     Scroll(f32),
@@ -32,8 +34,16 @@ pub enum Input {
 
 pub trait Panel {
     const TITLE: &'static str;
+    const DRAG_BUTTON: MouseButton = MouseButton::Left;
     fn draw(&self, width: u32, height: u32) -> Vec<u8>;
     fn input(&mut self, event: Input) -> Result<bool, String>;
+    /// Delivered on press at the latest cursor position, excluding camera drags.
+    fn press(&mut self, _button: MouseButton) -> bool {
+        false
+    }
+    fn clear_cursor(&mut self) -> bool {
+        false
+    }
     /// True requests a redraw and another tick; paused panels sleep until input.
     fn tick(&mut self, dt: f32) -> bool;
 }
@@ -358,6 +368,12 @@ struct PanelApp<P> {
 }
 
 impl<P: Panel> PanelApp<P> {
+    fn clear_cursor(&mut self) {
+        self.dragging = false;
+        self.cursor = None;
+        self.dirty |= self.panel.clear_cursor();
+    }
+
     fn handle(&mut self, input: Input, event_loop: &ActiveEventLoop) {
         match self.panel.input(input) {
             Ok(changed) => self.dirty |= changed,
@@ -390,21 +406,22 @@ impl<P: Panel> ApplicationHandler for PanelApp<P> {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
             WindowEvent::Resized(size) => {
+                self.clear_cursor();
                 if let Some(gpu) = &mut self.gpu {
                     gpu.resize(size.width, size.height);
                     self.dirty = true;
                 }
             }
-            WindowEvent::MouseInput {
-                button: MouseButton::Left,
-                state,
-                ..
-            } => {
-                self.dragging = state == ElementState::Pressed;
+            WindowEvent::MouseInput { button, state, .. } => {
+                if button == P::DRAG_BUTTON {
+                    self.dragging = state == ElementState::Pressed;
+                } else if state == ElementState::Pressed && !self.dragging && self.cursor.is_some()
+                {
+                    self.dirty |= self.panel.press(button);
+                }
             }
             WindowEvent::Focused(false) | WindowEvent::CursorLeft { .. } => {
-                self.dragging = false;
-                self.cursor = None;
+                self.clear_cursor();
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let (x, y) = (position.x as f32, position.y as f32);

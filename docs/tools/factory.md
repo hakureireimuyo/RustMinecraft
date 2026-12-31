@@ -11,6 +11,7 @@
 | [固定场景](#固定场景工位) | 用手工输入验证植被、选档、可见性、运动或交互 |
 | [自然与环境](../../factory/nature/README.md) | 怎样对照[火山省、主导群系和山锥](../../factory/nature/README.md#怎样区分火山区和单座火山) |
 | [世界活动范围](../../factory/activity/README.md) | 有完整页请求的区块何时推进熔炉 |
+| [独立体素空间](../../factory/voxel-spaces/README.md) | 怎样框选组装平台，在持续平移和旋转中开门、拆放、投料，再解组回原址 |
 | [近景建网](../../factory/meshing/README.md) | 单格编辑、逐帧发布与整理分别改写了哪些段 |
 | [体素光照](../../factory/lighting/README.md) | 如何固定机位比较[光影表现](../../factory/lighting/README.md#光影表现对照)、投影与局部遮挡 |
 | [连续碰撞](../../factory/collision/README.md) | 如何检查[局部体素](../../factory/collision/README.md#体素世界对照)、[刚体回放](../../factory/collision/README.md#三维刚体回放)与[单箱扫掠](../../factory/collision/README.md#单箱几何扫掠) |

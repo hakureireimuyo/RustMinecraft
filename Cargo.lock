@@ -6667,6 +6667,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 name = "view"
 version = "0.1.0"
 dependencies = [
+ "glam 0.34.3",
  "image",
  "pollster",
  "wgpu",
@@ -6693,6 +6694,29 @@ name = "voxel"
 version = "0.1.0"
 dependencies = [
  "content",
+]
+
+[[package]]
+name = "voxel-spaces"
+version = "0.1.0"
+dependencies = [
+ "content",
+ "glam 0.34.3",
+ "simulation",
+ "view",
+ "voxel-spaces-core",
+]
+
+[[package]]
+name = "voxel-spaces-core"
+version = "0.1.0"
+dependencies = [
+ "content",
+ "glam 0.34.3",
+ "grid",
+ "interaction-core",
+ "simulation",
+ "voxel",
 ]
 
 [[package]]

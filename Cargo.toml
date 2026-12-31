@@ -19,6 +19,7 @@ members = [
     "crates/vegetation-core",
     "crates/visibility-core",
     "crates/voxel",
+    "crates/voxel-spaces-core",
     "factory/*",
     "labs/space-lab",
 ]
@@ -37,6 +38,7 @@ movement-core = { path = "crates/movement-core" }
 vegetation-core = { path = "crates/vegetation-core" }
 visibility-core = { path = "crates/visibility-core" }
 voxel = { path = "crates/voxel" }
+voxel-spaces-core = { path = "crates/voxel-spaces-core" }
 bytemuck = { version = "1.25.2", features = ["derive"] }
 env_logger = "0.11.12"
 glam = "0.34.3"

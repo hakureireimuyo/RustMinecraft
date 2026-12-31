@@ -30,6 +30,7 @@
 | 建网与投影几何 | [mesh](../crates/mesh/README.md) | [局部更新回放](../factory/meshing/README.md) · [独立投影](../factory/lighting/README.md#独立投影对照) | [远景 LOD](design/lod.md) |
 | 光照与后处理 | [lighting-core](../crates/lighting-core/README.md) | [固定场景](../factory/lighting/README.md) · [局部光](../factory/lighting/docs/local-lights.md) | [游戏光影](design/lighting.md) |
 | 区块更新资格 | [activity-core](../crates/activity-core/README.md) | [三台熔炉](../factory/activity/README.md) | [活动区](design/persistence.md#活动区只有一个调度入口) |
+| 独立体素空间 | [voxel-spaces-core](../crates/voxel-spaces-core/README.md) | [选区组装与运动中建造](../factory/voxel-spaces/README.md#实时组装与建造) | [接入边界](design/voxel-spaces.md#当前实现与接入边界) |
 | 三维碰撞 | [固定步与扫掠判据](../factory/collision/docs/validation.md) | [碰撞回放](../factory/collision/README.md) | [接入方向](design/collision.md) |
 
 [植被](../factory/vegetation/README.md)、[选档](../factory/lod/README.md)、[可见性](../factory/visibility/README.md)、[玩家运动](../factory/movement/README.md)和[方块交互](../factory/interaction/README.md)各有一个固定场景，工位页给出核心输入和游戏侧的对照点。
@@ -50,13 +51,13 @@
 | [天空与云](design/sky.md) | 昼夜、天气、远景云 |
 | [光影](design/lighting.md) | 经典、增强与 Mellow Display，阴影、大气和后处理 |
 | [组装工厂](design/factory.md) | 共享核心、宿主接入和固定场景的独立判据 |
+| [运动中的可建造世界](design/voxel-spaces.md) | 工位中的局部格网、位姿变换、选取与迁移，游戏接入和实体约束待验证 |
 | [三维刚体模拟与碰撞查询](design/collision.md) | [体素世界对照](../factory/collision/README.md#体素世界对照)、落地与摩擦、复合拱架、高速撞墙和三维只读回放；尚未接入游戏 |
 
 ## 远期设计（未实现）
 
 - [按需模拟与 16³ 活动段](design/simulation-scheduling.md)：让远方设备按需运行，区分更新、只读和休眠。
 - [红石激活信号与动态连接](design/redstone.md)：信号传播、设备响应、活塞改线和机载反馈。
-- [运动中的可建造世界](design/voxel-spaces.md)：实例域内的建造、交互与更新，实体化与解组，平级实体之间的约束。
 - [物品、容器与资源守恒](design/item-transfer.md)：物品状态、共享库存、端口权限和原子交接。
 - [物流、生产与自动合成](design/logistics.md)：订单预留、配方依赖、独立货箱运输与箱内物品交接。
 

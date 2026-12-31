@@ -9,7 +9,7 @@
 | 刚体初态、部件与逐步记录 | [场景](../src/rigid/scene.rs)、[状态、接触与动量](../src/rigid.rs) |
 | 局部体素与缺段对照 | [段列与路径就绪](../src/rigid/voxel.rs)、[命中与畅通判据](../src/rigid/check/voxel.rs)、[轨迹、命中格与侧剖面](../src/rigid/view/voxel.rs) |
 | 动力学独立判据 | [撞击与自由旋转](../src/rigid/check.rs)、[地面](../src/rigid/check/ground.rs)、[拱架与高速球](../src/rigid/check/obstacles.rs) |
-| 刚体回放与三维观察 | [步号、机位与报告](../src/rigid/session.rs)、[绘制](../src/rigid/view.rs)、[正交投影与深度测试](../src/rigid/view/raster.rs)、[回放测试](../src/rigid/tests.rs) |
+| 刚体回放与三维观察 | [步号、机位与报告](../src/rigid/session.rs)、[绘制](../src/rigid/view.rs)、[正交投影与深度测试](../../view/src/raster.rs)、[回放测试](../src/rigid/tests.rs) |
 | 给定轨迹的几何查询 | [单次扫掠与参照](../src/sweep.rs)、[重放与检查](../src/sweep/session.rs)、[正视和俯视投影](../src/sweep/panel.rs) |
 | 反例、回放与离屏一致性 | [tests.rs](../src/sweep/tests.rs) |
 

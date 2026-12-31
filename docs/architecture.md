@@ -25,6 +25,7 @@
 | `visibility-core` | `crates/visibility-core` | 相机、视锥和 Hi-Z 深度判定 | `glam` |
 | `movement-core` | `crates/movement-core` | 玩家运动、占格、碰撞和模式转换 | `visibility-core` 的相机、`content`、`simulation`、`glam` |
 | `interaction-core` | `crates/interaction-core` | 方块射线命中、节点姿态和光源覆盖 | `content`、`simulation`、`glam` |
+| `voxel-spaces-core` | [`crates/voxel-spaces-core`](../crates/voxel-spaces-core/README.md) | 工位使用的独立格网、刚性变换、跨格网选取、组装与解组 | `grid`、`voxel`、`content`、`simulation`、`interaction-core`、`glam` |
 | `mesh` | [`crates/mesh`](../crates/mesh/README.md) | 贪心建网、远景侧壁与独立太阳投影几何、段范围、通道打包、分配和发布表 | `grid`、`content`、`terrain`、`voxel`、`bytemuck` |
 | `lighting-core` | [`crates/lighting-core`](../crates/lighting-core/README.md) | 日照、级联阴影、局部光与透射、光照图受光、后处理参数和 WGSL 源码 | `grid`、`nature-core`、`glam`、`bytemuck` |
 | `activity` | [`factory/activity`](../factory/activity/README.md) | 构造范围与缺页输入，用三台熔炉对照实际推进步数 | `activity-core`、`simulation`、`view` 等 |
@@ -36,6 +37,7 @@
 | `meshing` | [`factory/meshing`](../factory/meshing/README.md) | 固定地形、局部编辑、逐帧对照、故障注入与 CSV | `mesh`、`grid`、`voxel`、`content`、`terrain` |
 | `lighting` | [`factory/lighting`](../factory/lighting/README.md) | 固定场景受光与显示对照、远山投影、射线诊断与性能对照 | `lighting-core`、`lod-core`、`mesh`、`visibility-core`、`voxel`、`content`、`nature-core`、`terrain`、`view`、GPU 等通用库 |
 | `collision` | [`factory/collision`](../factory/collision/README.md) | 连续碰撞查询、局部体素场景、刚体固定步对照与三维回放 | `grid`、`voxel`、`content`、`view`、Parry、Rapier 等通用库 |
+| `voxel-spaces` | [`factory/voxel-spaces`](../factory/voxel-spaces/README.md) | 选区组装、给定轨迹上的实时建造、迁移和三维回放 | `voxel-spaces-core`、`content`、`simulation`、`glam`、`view` |
 | `nature` | [`factory/nature`](../factory/nature/README.md) | 自然场观测、试调与地表响应 | `nature-core`、`terrain`、`view` 等 |
 | `view` | `factory/view` | 工厂共用的窗口、RGBA 绘图和 PNG 输出 | 通用库，不依赖任何业务包 |
 | `space-lab` | [`labs/space-lab`](../labs/space-lab/README.md) | 独立的画面试验，不依赖任何业务库 | 通用库 |
@@ -110,6 +112,7 @@ flowchart LR
 | 独立太阳投影几何 / 游戏适配与驻留 / 工位对照 | [shadow.rs](../crates/mesh/src/shadow.rs) / [实体列](../src/world/terrain/tile/mesh/shadow.rs)、[上传](../src/render/tile.rs) / [proxy.rs](../factory/lighting/src/frame/mountain/proxy.rs) |
 | 世界建网适配 / 地表列遮挡查询 | [world/mesher.rs](../src/world/mesher.rs) / [world/occlusion.rs](../src/world/occlusion.rs) |
 | 射线选取 / 模型控制 / 游戏接入 | [selection.rs](../crates/interaction-core/src/selection.rs) / [controls.rs](../crates/interaction-core/src/controls.rs) / [拾取](../src/world/selection.rs)、[实例](../src/world/model_controls.rs) |
+| 局部与世界坐标 / 实例迁移 / 运动中编辑 | [位姿](../crates/voxel-spaces-core/src/pose.rs) / [预览、组装与解组](../crates/voxel-spaces-core/src/migration.rs) / [实时工位](../factory/voxel-spaces/src/live.rs) / [固定回放](../factory/voxel-spaces/src/platform.rs) |
 | 植被生成 / 调度 / 绘制 | [vegetation-core](../crates/vegetation-core/src/lib.rs) / [scheduler.rs](../src/world/vegetation/scheduler.rs) / [render/vegetation.rs](../src/render/vegetation.rs) |
 | 固定场景 / 预生成 / Rerun 导出 | [world/scene.rs](../src/world/scene.rs) / [world/bake.rs](../src/world/bake.rs) / [world/viz.rs](../src/world/viz.rs) |
 | GPU 上下文 | [gpu/](../src/gpu/) |
@@ -127,7 +130,7 @@ flowchart LR
 ## 跨模块约定
 
 - **体素是空间基础，不是全部玩法状态。** 普通地形以体素为准；设备的独立状态与工作不必编码进格子，也不能只靠坐标判断是不是原件。见[体素、对象与模拟的职责边界](design/world-state.md)。
-- **实体化后仍可编辑、交互和更新（远期）。** 方块操作及其后续更新在[目标实例的域](design/voxel-spaces.md#操作属于哪个域)内执行。实例彼此平级，域内建造不创建新实体。
+- **实体化后仍可编辑、交互和更新（工位）。** 方块操作及其后续更新在[目标实例的域](design/voxel-spaces.md#操作属于哪个域)内执行。实例彼此平级，位姿变化只作用于局部和世界之间的变换。游戏侧还需接入精确页、物理和存档。
 - **物流计划不持有物品（远期）。** [端口](design/item-transfer.md#端口不是库存)只提供访问，实际库存由容器或运输对象持有；[自动合成](design/logistics.md)安排生产，不代替设备结算消耗和产出。
 - **世界生成是纯函数。** 参数和坐标固定时，移动相机只改变请求的范围和精度，不改变结果。生成器决定东西放在哪里，游戏决定什么时候生成。
 - **精度有方向。** 同一份缓存身份下，精细页可以满足粗页请求，反过来不行。瓦片摘要另有采样位置和层数限制，不能只看步长就认为两种表示等价。

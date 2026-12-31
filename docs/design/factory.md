@@ -15,13 +15,14 @@
 | 区块请求、更新资格与模拟推进 | [活动范围工位](../../factory/activity/README.md#代码入口)、[更新资格](../../crates/activity-core/README.md) |
 | 光照、投影与后处理 | [光照工位](../../factory/lighting/docs/validation.md#代码入口)、[共享核心与独立验收](../../crates/lighting-core/README.md#共享核心与独立验收) |
 | 刚体回放与几何扫掠 | [碰撞工位](../../factory/collision/docs/validation.md#代码入口)、[游戏接入方向](collision.md) |
-| 可选的窗口、输入转发、基础绘图和 PNG 输出 | `view` 的 [Panel 与 GpuPresenter](../../factory/view/src/lib.rs)、[画布](../../factory/view/src/canvas.rs)、[截图](../../factory/view/src/capture.rs) |
+| 固定格网与可编辑实例之间的变换 | [平台工位](../../factory/voxel-spaces/README.md)、[空间核心](../../crates/voxel-spaces-core/README.md)、[游戏接入方向](voxel-spaces.md) |
+| 可选的窗口、输入转发、基础绘图和 PNG 输出 | `view` 的 [Panel 与 GpuPresenter](../../factory/view/src/lib.rs)、[画布](../../factory/view/src/canvas.rs)、[碰撞和平台共用的正交投影与深度测试](../../factory/view/src/raster.rs)、[截图](../../factory/view/src/capture.rs) |
 
 ## 一次实验，几种读法
 
 工位准备固定输入和预期值，核心求出实际结果。`check` 用独立的判据核对结果，`inspect`、`view` 和 `capture` 读取同一组观测量。修改输入时重新计算，切换观察位置或翻看已记录的步号时只读。具体的数据流见[碰撞扫掠与刚体回放](../../factory/collision/docs/validation.md#一次实验几种读法)。
 
-**显示是末端。** `Panel::input` 解释键鼠，`tick` 决定是否继续刷新，`draw(&self)` 只读绘制。活动范围、自然场和碰撞的窗口与 PNG 共用 `draw`，文本报告与固定对照不初始化 GPU。光照的三维场景窗口与 PNG 共用 `picture` 离屏渲染，远山对照图与文本共用 GPU 回读的地面可见度。暂停时窗口等待输入，不空转。
+**显示是末端。** [Panel](../../factory/view/src/lib.rs) 用 `input` 处理键盘、移动和滚轮，工位可指定拖动键，用 `press` 处理其他鼠标按键，用 `clear_cursor` 清除失效坐标。`tick` 决定是否继续刷新，`draw(&self)` 只读绘制。活动范围、自然场、碰撞和[实时组装](../../factory/voxel-spaces/README.md#实时组装与建造)的窗口与 PNG 共用 `draw`，文本报告与固定对照不初始化 GPU。光照的三维场景窗口与 PNG 共用 `picture` 离屏渲染，远山对照图与文本共用 GPU 回读的地面可见度。暂停时窗口等待输入，不空转。
 
 ## 固定场景工位
 

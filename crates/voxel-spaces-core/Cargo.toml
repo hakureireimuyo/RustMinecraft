@@ -1,0 +1,14 @@
+[package]
+name = "voxel-spaces-core"
+version = "0.1.0"
+edition = "2024"
+description = "Rigid poses, local voxel grids and transfers between grids"
+publish = false
+
+[dependencies]
+content = { path = "../content" }
+glam = { workspace = true }
+grid = { workspace = true }
+interaction-core = { workspace = true }
+simulation = { path = "../simulation" }
+voxel = { workspace = true }

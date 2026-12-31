@@ -1,10 +1,18 @@
 //! Orthographic projection: depth is affine in screen space, including across a triangle.
 
-use super::{Color, Vector};
-use crate::rigid::session::Camera;
-use view::canvas::put_pixel;
+use crate::canvas::put_pixel;
+use glam::Vec3 as Vector;
 
-pub(super) struct Viewport<'a> {
+type Color = [u8; 4];
+
+/// Camera basis in right, up, eye order. Accept the host's vector type at the boundary.
+pub struct Projection<V> {
+    pub target: V,
+    pub basis: (V, V, V),
+    pub span: f32,
+}
+
+pub struct Viewport<'a> {
     pixels: &'a mut [u8],
     stride: usize,
     top: usize,
@@ -17,14 +25,16 @@ pub(super) struct Viewport<'a> {
 }
 
 impl<'a> Viewport<'a> {
-    pub fn new(
+    pub fn new<V: Into<[f32; 3]>>(
         pixels: &'a mut [u8],
         stride: usize,
         top: usize,
         width: usize,
         height: usize,
-        camera: Camera,
+        camera: Projection<V>,
     ) -> Self {
+        let (right, up, eye) = camera.basis;
+        let vector = |v: V| Vector::from_array(v.into());
         Self {
             pixels,
             stride,
@@ -32,14 +42,14 @@ impl<'a> Viewport<'a> {
             width,
             height,
             depth: vec![f32::NEG_INFINITY; width * height],
-            target: camera.target,
-            basis: camera.basis(),
+            target: vector(camera.target),
+            basis: (vector(right), vector(up), vector(eye)),
             scale: width.min(height) as f32 / camera.span,
         }
     }
 
-    pub fn project(&self, p: Vector) -> Vector {
-        let d = p - self.target;
+    pub fn project(&self, p: impl Into<[f32; 3]>) -> Vector {
+        let d = Vector::from_array(p.into()) - self.target;
         let (right, up, eye) = self.basis;
         Vector::new(
             self.width as f32 * 0.5 + d.dot(right) * self.scale,
@@ -120,7 +130,7 @@ impl<'a> Viewport<'a> {
         }
     }
 
-    pub fn marker(&mut self, point: Vector, radius: i32, color: Color) {
+    pub fn marker(&mut self, point: impl Into<[f32; 3]>, radius: i32, color: Color) {
         let p = self.project(point);
         for dy in -radius..=radius {
             for dx in -radius..=radius {
@@ -136,7 +146,9 @@ impl<'a> Viewport<'a> {
         }
     }
 
-    pub fn arrow(&mut self, origin: Vector, vector: Vector, color: Color) {
+    pub fn arrow<V: Into<[f32; 3]>>(&mut self, origin: V, vector: V, color: Color) {
+        let origin = Vector::from_array(origin.into());
+        let vector = Vector::from_array(vector.into());
         let a = self.project(origin);
         let b = self.project(origin + vector);
         let d = (b - a).with_z(0.0);

@@ -6,6 +6,7 @@ description = "Optional window, canvas and PNG utilities for factory experiments
 publish = false
 
 [dependencies]
+glam = { workspace = true }
 image = { workspace = true }
 pollster = { workspace = true }
 wgpu = { workspace = true }

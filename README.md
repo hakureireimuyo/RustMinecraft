@@ -10,7 +10,7 @@
 - **玩法**：创造背包、方块放置规则、多格对象（门、长凳）、熔炉和有限背包、游戏内指令。
 - **画面**：在[光影页](docs/guide/play.md#光照模式)选择经典、增强或 Mellow Display。两种增强方案共用昼夜与天气、远景云、级联阴影、PBR、视差和点光源。
 - **资产**：标准 glTF 模型和 PNG 贴图，打包在 SQLite 资源包中，可以用独立的 Blender 插件发布。
-- **开发工具**：无窗口截图、运行日志、性能曲线、Rerun 地形导出、[组装工厂](docs/tools/factory.md)（[植被、选档、可见性、运动和交互](docs/tools/factory.md#固定场景工位)、[世界活动范围对照](factory/activity/README.md)、[局部建网回放](factory/meshing/README.md)、[固定场景光影对照](factory/lighting/README.md#光影表现对照)、[自然场观测](factory/nature/README.md)、[体素碰撞对照](factory/collision/README.md#体素世界对照)与[三维刚体回放](factory/collision/README.md#三维刚体回放)）、[独立画面试验台](labs/space-lab/README.md)。
+- **开发工具**：无窗口截图、运行日志、性能曲线、Rerun 地形导出、[组装工厂](docs/tools/factory.md)（[植被、选档、可见性、运动和交互](docs/tools/factory.md#固定场景工位)、[世界活动范围对照](factory/activity/README.md)、[局部建网回放](factory/meshing/README.md)、[固定场景光影对照](factory/lighting/README.md#光影表现对照)、[自然场观测](factory/nature/README.md)、[独立体素空间与运动中建造](factory/voxel-spaces/README.md)、[体素碰撞对照](factory/collision/README.md#体素世界对照)与[三维刚体回放](factory/collision/README.md#三维刚体回放)）、[独立画面试验台](labs/space-lab/README.md)。
 
 项目处于活跃开发阶段，存档格式不向后兼容。当前进度见 [status/progress.md](docs/status/progress.md)。
 
@@ -43,6 +43,7 @@ cargo test --locked                 # 运行测试
 | `crates/simulation` | 玩法规则：放置、拆除、熔炉（纯计算） |
 | `crates/movement-core` | 玩家行走、游泳、飞行、滑翔和体素接触 |
 | `crates/interaction-core` | 方块射线选取、实例姿态与绑定光源控制 |
+| [`crates/voxel-spaces-core`](crates/voxel-spaces-core/README.md) | 独立体素格网、局部与世界变换、跨格网选取与迁移（工位） |
 | [`crates/activity-core`](crates/activity-core/README.md) | 工位与游戏共用的早期区块更新范围模型（纯计算） |
 | [`crates/mesh`](crates/mesh/README.md) | 建网工位与游戏共用的贪心建网、压缩顶点、分通道打包与范围管理 |
 | [`crates/lighting-core`](crates/lighting-core/README.md) | 光照工位与游戏共用的光影算法、参数与 WGSL（不创建设备） |

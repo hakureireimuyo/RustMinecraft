@@ -1,0 +1,13 @@
+[package]
+name = "voxel-spaces"
+version = "0.1.0"
+edition = "2024"
+description = "Static and moving voxel space workstation"
+publish = false
+
+[dependencies]
+content = { path = "../../crates/content" }
+glam = { workspace = true }
+simulation = { path = "../../crates/simulation" }
+view = { path = "../view" }
+voxel-spaces-core = { workspace = true }

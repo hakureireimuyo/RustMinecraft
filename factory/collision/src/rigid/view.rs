@@ -1,11 +1,13 @@
-mod raster;
 mod voxel;
 
-use super::{HZ, Part, Pose, Vector, session::Session};
-use raster::Viewport;
+use super::{
+    HZ, Part, Pose, Vector,
+    session::{Camera, Session},
+};
 use view::canvas::{
     BG, BORDER, PANEL_BG, TEXT_ACCENT, TEXT_DIM, TEXT_MAIN, TEXT_OK, draw_text, fill_rect,
 };
+use view::raster::{Projection, Viewport};
 
 type Color = [u8; 4];
 const AXES: [Color; 3] = [
@@ -16,6 +18,14 @@ const AXES: [Color; 3] = [
 const VELOCITY: Color = [92, 248, 226, 255];
 const SPIN: Color = [255, 142, 210, 255];
 const IMPULSE: Color = [255, 182, 65, 255];
+
+fn projection(camera: Camera) -> Projection<Vector> {
+    Projection {
+        target: camera.target,
+        basis: camera.basis(),
+        span: camera.span,
+    }
+}
 
 fn geometry(view: &mut Viewport, part: &Part, pose: Pose, tint: Option<[u8; 3]>) {
     let (vertices, indices, color) = if let Some(ball) = part.shape.as_ball() {
@@ -124,7 +134,14 @@ pub(super) fn draw(session: &Session, w: usize, h: usize) -> Vec<u8> {
     fill_rect(&mut buf, w, h, 0, 0, w, h, BG);
     fill_rect(&mut buf, w, h, left, top, w - left, bottom - top, PANEL_BG);
     scene(
-        &mut Viewport::new(&mut buf, w, top, left, bottom - top, session.camera),
+        &mut Viewport::new(
+            &mut buf,
+            w,
+            top,
+            left,
+            bottom - top,
+            projection(session.camera),
+        ),
         session,
     );
 
@@ -334,7 +351,7 @@ pub(super) fn draw(session: &Session, w: usize, h: usize) -> Vec<u8> {
             top,
             width,
             height,
-            voxel::profile_camera(width, height),
+            projection(voxel::profile_camera(width, height)),
         );
         voxel::draw(&mut profile, session, true);
     }
