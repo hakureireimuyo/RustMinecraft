@@ -1,4 +1,4 @@
-//! 进入世界时的加载界面：展示出生点地形、网格与存档缓存的准备进度。
+//! 进入世界前独立绘制，进度由实际调度结果驱动，动画只使用界面时间。
 
 use crate::render::hud::Hud;
 
@@ -24,7 +24,7 @@ pub fn draw(hud: &mut Hud, screen: (u32, u32), view: LoadingView<'_>) {
         hud.text(px(x), py(y), size * scale, color, value);
     };
 
-    hud.rect(0.0, 0.0, width, height, [0.008, 0.014, 0.024, 0.72]);
+    hud.rect(0.0, 0.0, width, height, [0.008, 0.014, 0.024, 1.0]);
     let panel = (120.0, 116.0, 400.0, 128.0);
     rect(
         hud,
@@ -106,14 +106,19 @@ pub fn draw(hud: &mut Hud, screen: (u32, u32), view: LoadingView<'_>) {
         [0.55, 0.66, 0.68, 1.0],
         &elapsed,
     );
-    text(
-        hud,
-        140.0,
-        219.0,
-        0.62,
-        [0.46, 0.56, 0.59, 1.0],
-        "SPAWN REGION FIRST  /  OUTER LAND CONTINUES AFTER ENTRY",
-    );
+    // 即使某一批数据正在等待磁盘或 GPU，也能看出窗口在继续刷新。
+    for i in 0..5 {
+        let phase = view.elapsed * 5.0 - i as f32 * 0.8;
+        let lift = phase.sin().max(0.0);
+        rect(
+            hud,
+            299.0 + i as f32 * 9.0,
+            225.0 - 5.0 * lift,
+            6.0,
+            6.0,
+            [0.92, 0.7, 0.27, 0.35 + lift * 0.65],
+        );
+    }
 }
 
 fn ascii(text: &str) -> String {

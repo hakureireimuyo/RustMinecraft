@@ -195,6 +195,7 @@ fn convergence_status_reports_pending_coverage_and_unfinished_keys() {
     });
     scheduler.advance_view(config([32.0, 24.0, 32.0], 257.0), deadline());
     let status = scheduler.convergence_status(4);
+    assert!(!status.settled);
     assert!(!status.converged);
     assert!(status.pending > 0);
     assert_eq!(status.ready, 0);
@@ -212,6 +213,7 @@ fn convergence_status_reports_pending_coverage_and_unfinished_keys() {
     assert!(status.ready >= 1);
     assert!(status.coarse_coverage > 0.0);
     assert!(status.target_coverage > 0.0);
+    assert!(!status.settled);
     assert!(!status.converged);
 }
 
@@ -448,6 +450,12 @@ fn section_motion_matches_full_quadtree_after_every_split_and_merge() {
         assert_eq!(cache.keys(), expected.leaves, "committed selection at step {i}");
     }
     assert!(local_changes > 0 && reused > 0 && patches > 30);
+    // 所有请求已经完成，即使预算只允许保留整圈父级，进图也能检查最终覆盖。
+    let roots = incremental.view_roots().len();
+    incremental.config.as_mut().unwrap().max_tiles = roots;
+    let status = incremental.convergence_status(0);
+    assert!(status.settled && !status.converged && status.rejected_budget > 0);
+    assert_eq!(incremental.visible_selection().leaves.len(), roots);
     eprintln!("72 samples, {local_changes} local updates, {reused} samples with cached subtrees");
 }
 

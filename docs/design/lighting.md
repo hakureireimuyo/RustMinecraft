@@ -10,7 +10,7 @@
 | --- | --- |
 | 太阳级联阴影、时刻与 GPU 接入 | [投影与时间换算](../../crates/lighting-core/src/shadow.rs)、[游戏帧](../../src/render/frame.rs)、[矩阵绑定](../../src/render/shadow.rs) |
 | 远山投影与加载顺序 | [工位](../../factory/lighting/src/frame/mountain.rs)、[侧壁判定](../../crates/mesh/src/side.rs)、[游戏瓦片提交](../../src/render/tile.rs)、[视觉时钟](../../src/render/clock.rs) |
-| 独立太阳投影网格 | [按列生成几何](../../crates/mesh/src/shadow.rs)、[工位驻留和换档](../../factory/lighting/src/frame/mountain/proxy.rs)、[自然地形对照](../../factory/lighting/src/frame/mountain/proxy/natural.rs) |
+| 独立太阳投影网格 | [按列生成几何](../../crates/mesh/src/shadow.rs)、[游戏适配](../../src/world/terrain/tile/mesh/shadow.rs)、[工位驻留和换档](../../factory/lighting/src/frame/mountain/proxy.rs)、[自然地形对照](../../factory/lighting/src/frame/mountain/proxy/natural.rs) |
 | 环境光、直射、镜面、日照色板 | [light.wgsl](../../crates/lighting-core/src/light.wgsl)、[daylight.rs](../../crates/lighting-core/src/daylight.rs) |
 | 全局参数、大气透视与天气 | [shaders/lighting.wgsl](../../shaders/lighting.wgsl)、[src/render/sky.rs](../../src/render/sky.rs) |
 | 材质、法线、视差、AO | [shaders/material.wgsl](../../shaders/material.wgsl) |
@@ -63,7 +63,7 @@
 
 ### 超远距离山体投影异常
 
-- **加载初期的碎影。** 开发者观察到低太阳下远山的长影出现断裂和缺块。缺邻居时，与地底相连的山体可能缺少朝向太阳的[外露侧壁](lod.md#核心机制)。旧网格保留期间，重绘阴影仍会漏光。工位已复现这一机制。游戏中需固定世界、机位和时刻，逐帧对齐瓦片到达、接缝重建与阴影恢复。
+- **加载初期的碎影。** 开发者观察到低太阳下远山的长影出现断裂和缺块。工位复现了缺邻居时山体丢失朝阳侧壁的情况。游戏用独立投影保留侧壁，并在[进图](lod.md#进图和首帧)时等待画外山体就绪。移动时仍可能遇到山体数据尚未到达或粗级漏采的情况。
 - **背对山体时的错影。** 开发者观察到远山移出画面后投影可能改变。[游戏阴影绘制](../../src/render/frame.rs)按太阳视锥筛选已提交几何，工位固定几何与时刻后转身未出现差异。实时天空按整分钟更新，低太阳附近单次更新就能显著移动影边。游戏中需对照冻结时刻和实时时钟，按面向山体、背对、转回的顺序同时记录视觉时刻、几何代次、级联重绘和同一处地面的可见度。
 
 ### 远山投影工位
@@ -74,13 +74,14 @@
 
 ### 独立太阳投影网格
 
-游戏的[太阳深度绘制](../../src/render/frame.rs)复用已提交的远景网格。光照工位的 [`--compare proxy`](../tools/factory.md#独立投影对照)给每块瓦片额外生成一份只含位置的投影几何，解决山体已经驻留、相邻瓦片尚未就绪时的侧壁缺口。
+开启增强光照和阴影后，游戏的[太阳深度绘制](../../src/render/frame.rs)使用近景聚簇和每块远景瓦片独立持有的投影网格。两者都按太阳级联视锥筛选。光照工位的 [`--compare proxy`](../tools/factory.md#独立投影对照)与游戏共用实体段建网算法。
 
 - **按实体段建网。** `mesh::shadow::sun_quads` 接收按 Z 行、X 列排列的方格，每列由升序、不重叠的不透明高度区间 `[lo, hi)` 构成。内部扣除邻列遮挡，外缘逐段保留本列截面。两片相接处重合的实体截面位于实体内部，段间的空气仍可透光。太阳在上半球，背面剔除允许省去底面。核心沿行合并连续同高面，输出瓦片局部四角。
-- **按瓦片持有缓冲。** 工位用固定地形剖面标识内容版本。相邻瓦片到达或离开仅影响自己的缓冲，挖洞和恢复仅替换山体。父级保持覆盖直到四个子级就绪，再整组接管。转身和太阳移动复用顶点，每次观测都重绘深度。
+- **游戏的实体来源。** [瓦片适配器](../../src/world/terrain/tile/mesh/shadow.rs)用存档面片和算法摘要层还原本档列，排除近景已接管的单元，保留近景侧补面。实体按段顶材质筛选。树干、树冠和需要透明度裁剪的方块沿用材质顶点，水面排除，玻璃交给透射路径。
+- **按瓦片持有缓冲。** 游戏沿用压缩顶点和共享显存池，两份网格共用整数原点，各自保存包围盒。内容、近景遮罩或近远接缝变化时，投影与显示网格整批提交，上传失败整批回滚。相邻远景换档只更新显示接缝。关闭阴影会退休投影分配，重新开启时补齐驻留瓦片。工位使用位置缓冲，每次观测强制重绘深度。
 - **分开验证采样和分块。** 山脊和山洞与同档、跨瓦片查邻的逐列网格对照。只取最高面的反例会封死山洞。自然地形用同一批简化列分别构造整片和四块，原高度和统一平移后的掠射条件都逐格核对。平移量由中线的太阳射线算出。[方法来源](../research/shadow-proxy.md) · [实测](../history/lighting/shadow-proxy.md)
 
-该路径依赖山体本身的数据。生成器样本按段顶材质筛选不透明段，直接保留所有入选段。游戏的[水平漏采和垂直截断](lod.md#已知限制)、真实存档的混合来源、近景接管、植被与透光材质、异步代次和级联失效仍需分别验收。
+该路径依赖山体本身的数据。游戏的[水平漏采和垂直截断](lod.md#已知限制)也会影响投影。存档面片将相接的实体合并后，段顶材质只能近似代表整段的透光性。
 
 ## 验证
 
@@ -96,9 +97,9 @@ MC_VIEW_RADIUS=2 MC_LOAD_RADIUS=16 MC_FAR_RADIUS=1024 MC_LIGHTING=enhanced \
   cargo run --release --locked -p minecraft -- capture --map door-study --seed 42 \
   --camera 8.5,16.62,12.5,0,-7.5 --time night --resolution 640x360 \
   --wait 3 --no-post --output captures/local-visibility/door.png
-MC_LIGHTING=enhanced cargo run --release -- capture --seed 42 \
-  --camera -318,225,-90,-32,-12 --resolution 960x540 --time noon \
-  --converge-frame --wait 45 --output captures/lit-noon.png
+MC_VIEW_RADIUS=2 MC_LOAD_RADIUS=16 MC_FAR_RADIUS=4096 MC_LIGHTING=enhanced MC_ATMOSPHERE=clear \
+  cargo run --release --locked -p minecraft -- capture --seed 42 --resolution 960x540 \
+  --time 42600 --converge-frame --wait 45 --output captures/loading/after.png
 ```
 
 `dense_torch_frames` 在超平坦空地和墙阵各测远近两个机位。从首帧开始逐帧核对预热期间的完整 RGBA，再在同一管线中清零或恢复缓存引用，与首帧对照，打印包含回读的稳定帧中位耗时。它不测冷启动和持续编辑的耗时，不能代替[独立显卡的无探针计时](../tools/factory.md#静态遮挡缓存对照)。`door-study` 的固定等待截图只核对近景，不保证远景收敛。

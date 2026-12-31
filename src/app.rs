@@ -20,6 +20,8 @@
 //! - Esc → 打开设置并释放鼠标；再次按 Esc 或点击返回按钮继续游戏
 
 mod building;
+mod loading;
+use loading::LoadingState;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -76,127 +78,15 @@ impl FrameBudget {
     pub fn for_loading() -> Self {
         Self {
             full: 128,
-            surface: 0,
+            surface: 256,
             mesh: 16,
         }
     }
 }
 pub(crate) const STREAM_TIME_BUDGET: Duration = Duration::from_millis(3);
-const LOADING_STREAM_TIME_BUDGET: Duration = Duration::from_millis(12);
-const MIN_LOADING_DURATION: f32 = 0.35;
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct LoadingProgress {
-    fraction: f32,
-    ready: bool,
-    status: &'static str,
-}
-
-fn evaluate_loading(
-    terrain_ready: usize,
-    terrain_total: usize,
-    mesh_ready: usize,
-    mesh_total: usize,
-    io_in_flight: usize,
-    cache_hits: u64,
-    cache_misses: u64,
-    elapsed: f32,
-) -> LoadingProgress {
-    let terrain = if terrain_total > 0 {
-        terrain_ready as f32 / terrain_total as f32
-    } else {
-        0.0
-    };
-    let meshes = if mesh_total > 0 {
-        mesh_ready as f32 / mesh_total as f32
-    } else {
-        0.0
-    };
-    let fraction = (terrain * 0.65 + meshes * 0.35).clamp(0.0, 1.0);
-    let status = if terrain_ready < terrain_total {
-        if cache_hits > 0 && cache_hits >= cache_misses {
-            "READING SAVED TERRAIN"
-        } else {
-            "GENERATING SPAWN TERRAIN"
-        }
-    } else if mesh_ready < mesh_total {
-        "BUILDING SPAWN MESHES"
-    } else if io_in_flight > 0 {
-        "SAVING TERRAIN"
-    } else {
-        "FINALIZING"
-    };
-    LoadingProgress {
-        fraction,
-        ready: terrain_total > 0
-            && mesh_total > 0
-            && terrain_ready == terrain_total
-            && mesh_ready == mesh_total
-            && io_in_flight == 0
-            && elapsed >= MIN_LOADING_DURATION,
-        status,
-    }
-}
 
 #[cfg(test)]
 mod playback;
-
-fn spawn_progress(
-    world: &World,
-    renderer: Option<&Renderer>,
-    center: ChunkPos,
-    detail: i32,
-    elapsed: f32,
-) -> (LoadingProgress, (usize, usize), (usize, usize)) {
-    // Only wait for clusters whose neighbours fit inside the full-resolution area.
-    let radius = (detail - crate::units::RENDER_CLUSTER_BLOCKS as i32).max(0);
-    let terrain = world.full_region_progress(center, detail);
-    let mesh = renderer.map_or((0, 1), |r| r.cluster_region_progress(center, radius));
-    let stream = world.stream_stats();
-    let progress = evaluate_loading(
-        terrain.0,
-        terrain.1,
-        mesh.0,
-        mesh.1,
-        stream.io_in_flight,
-        stream.cache_hits,
-        stream.cache_misses,
-        elapsed,
-    );
-    (progress, terrain, mesh)
-}
-
-struct LoadingState {
-    title: String,
-    started: Instant,
-    last_report: Instant,
-    progress: LoadingProgress,
-}
-
-impl LoadingState {
-    fn new(title: impl Into<String>) -> Self {
-        Self {
-            title: title.into(),
-            started: Instant::now(),
-            last_report: Instant::now(),
-            progress: LoadingProgress {
-                fraction: 0.0,
-                ready: false,
-                status: "PREPARING SPAWN REGION",
-            },
-        }
-    }
-
-    fn elapsed(&self) -> f32 {
-        self.started.elapsed().as_secs_f32()
-    }
-
-    fn restart_timer(&mut self) {
-        let now = Instant::now();
-        self.started = now;
-        self.last_report = now;
-    }
-}
 
 /// 窗口 + GPU 上下文 + 渲染器。三者同时创建、同时销毁，所以绑成一个状态，
 /// 避免两个 `Option` 永远一起从 `None` 变成 `Some` 却无法在类型上表达。
@@ -332,7 +222,7 @@ pub struct App {
     materials: crate::texture::MaterialLibrary,
     /// `Some` 时停在标题主界面，世界字段只是不会渲染的占位会话。
     frontend: Option<Frontend>,
-    /// 进入可操作世界前，预生成并上传出生点附近的完整地形与网格。
+    /// 进入可操作世界前，等待整圈远近景、投影与首帧绘制。
     loading: Option<LoadingState>,
     world: World,
     camera: Camera,
@@ -381,7 +271,11 @@ pub struct App {
 impl App {
     #[cfg(test)]
     fn new(launch: Launch) -> Self {
-        Self::with_materials(launch, crate::texture::MaterialLibrary::builtins())
+        let mut app = Self::with_materials(launch, crate::texture::MaterialLibrary::builtins());
+        if app.loading.is_some() {
+            app.open_pending_world().unwrap();
+        }
+        app
     }
 
     pub fn with_materials(launch: Launch, materials: crate::texture::MaterialLibrary) -> Self {
@@ -398,20 +292,10 @@ impl App {
                 "UNKNOWN"
             })
             .to_ascii_uppercase();
-        let mut frontend = (launch.entry == Entry::Frontend).then(Frontend::new);
-        let session = prepare_session(&launch, &settings).unwrap_or_else(|error| {
-            log::error!("{error}");
-            frontend.get_or_insert_with(Frontend::new).set_error(error);
-            prepare_session(&Launch::default(), &settings).expect("标题页无需存档")
-        });
-        let loading = frontend.is_none().then(|| {
-            LoadingState::new(
-                launch
-                    .world
-                    .clone()
-                    .unwrap_or_else(|| "TEMPORARY WORLD".into()),
-            )
-        });
+        let frontend = (launch.entry == Entry::Frontend).then(Frontend::new);
+        let metrics_enabled = launch.metrics;
+        let loading = frontend.is_none().then(|| LoadingState::new(launch));
+        let session = prepare_session(&Launch::default(), &settings).expect("标题页无需存档");
         Self {
             graphics: None,
             materials,
@@ -433,9 +317,9 @@ impl App {
             cpu,
             gpu_name: String::new(),
             metrics: None,
-            metrics_enabled: launch.metrics,
+            metrics_enabled,
             trends: Default::default(),
-            show_trends: launch.metrics,
+            show_trends: metrics_enabled,
             inventory: Default::default(),
             wheel: 0.,
             menu_open: false,
@@ -469,33 +353,28 @@ impl App {
                 show_clouds: crate::config::show_clouds(),
             },
         );
-        if let Some(elapsed) = self.resume_elapsed.take() {
-            renderer.restore_elapsed_time(elapsed);
-            log::info!("恢复游戏时间: {:.1}s", elapsed);
-        }
+        renderer.set_clock_running(false);
+        renderer.restore_elapsed_time(self.resume_elapsed.take().unwrap_or(0.0));
         graphics.renderer = Some(renderer);
-        if let Some(loading) = &mut self.loading {
-            loading.restart_timer();
-        }
-        self.last_frame = Instant::now();
     }
 
-    /// 用一份完整的启动意图替换当前世界会话，并立即进入游戏。
     fn enter_world(&mut self, launch: Launch) {
         if !self.persist_time() {
             return;
         }
-        let session = match prepare_session(&launch, &self.settings) {
-            Ok(session) => session,
-            Err(error) => {
-                log::error!("{error}");
-                if let Some(frontend) = &mut self.frontend {
-                    frontend.set_error(error);
-                }
-                return;
-            }
-        };
-        let loading = LoadingState::new(launch.world.unwrap_or_else(|| "TEMPORARY WORLD".into()));
+        self.set_grab(false);
+        self.frontend = None;
+        self.loading = Some(LoadingState::new(launch));
+        if let Some(graphics) = &self.graphics {
+            graphics.window.set_title(&self.window_title());
+        }
+    }
+
+    /// 首张遮罩已经呈现后才打开数据库和生成器。
+    fn open_pending_world(&mut self) -> Result<(), String> {
+        let loading = self.loading.as_mut().expect("打开世界需要加载页");
+        let launch = loading.take_launch();
+        let session = prepare_session(&launch, &self.settings)?;
         self.world = session.world;
         self.camera = session.camera;
         self.movement = session.movement;
@@ -519,21 +398,12 @@ impl App {
         self.overlay.clear();
         self.frame_counter = 0;
         self.fps = 0.0;
-        self.frontend = None;
-        self.loading = Some(loading);
-        self.create_renderer();
-        if let Some(loading) = &mut self.loading {
-            loading.restart_timer();
-        }
-        self.set_grab(self.loading.is_none());
-        if let Some(graphics) = &self.graphics {
-            graphics.window.set_title(&self.window_title());
-        }
         log::info!(
             "进入世界：{} | 存档：{}",
             self.map_kind.name(),
             self.save_name.as_deref().unwrap_or("temporary")
         );
+        Ok(())
     }
 
     /// 把当前累计游戏时间写入当前存档。临时世界和标题界面不产生状态文件。
@@ -674,48 +544,12 @@ impl App {
         );
     }
 
-    fn update_loading(&mut self) {
-        let Some(elapsed) = self.loading.as_ref().map(LoadingState::elapsed) else {
-            return;
-        };
-        let center = chunk_of(&self.camera);
-        let detail = self.settings.detail_blocks();
-        let (progress, (terrain_ready, terrain_total), (mesh_ready, mesh_total)) = spawn_progress(
-            &self.world,
-            self.graphics.as_ref().and_then(|g| g.renderer.as_ref()),
-            center,
-            detail,
-            elapsed,
-        );
-        let stream = self.world.stream_stats();
-        if let Some(loading) = &mut self.loading
-            && loading.last_report.elapsed() >= Duration::from_secs(1)
-        {
-            log::info!(
-                "加载进度 {:.0}% | 地形 {terrain_ready}/{terrain_total} | 网格 {mesh_ready}/{mesh_total} | IO {} | {}",
-                progress.fraction * 100.0,
-                stream.io_in_flight,
-                progress.status
-            );
-            loading.last_report = Instant::now();
-        }
-        if let Some(loading) = &mut self.loading {
-            loading.progress = progress;
-        }
-        if progress.ready
-            && let Some(loading) = self.loading.take()
-        {
-            self.set_grab(true);
-            if let Some(graphics) = &self.graphics {
-                graphics.window.set_title(&self.window_title());
-            }
-            log::info!(
-                "世界加载完成：{} | {:.2}s | 读取地形 {} / 新建地形 {}",
-                loading.title,
-                elapsed,
-                stream.cache_hits,
-                stream.cache_misses
-            );
+    fn session_error(&mut self, error: String) {
+        log::error!("{error}");
+        self.save_name = None;
+        self.return_to_title();
+        if let Some(frontend) = &mut self.frontend {
+            frontend.set_error(error);
         }
     }
 
@@ -1022,6 +856,10 @@ impl Default for App {
 
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        // 重复的恢复事件不能丢掉已创建的世界渲染器或正在准备的首帧。
+        if self.graphics.is_some() {
+            return;
+        }
         let material_summary = {
             let r = self.materials.report();
             format!(
@@ -1124,9 +962,6 @@ impl ApplicationHandler for App {
             menu_hud,
             renderer: None,
         });
-        if self.frontend.is_none() {
-            self.create_renderer();
-        }
         self.last_frame = Instant::now();
     }
 
@@ -1352,25 +1187,31 @@ impl ApplicationHandler for App {
                     self.input.end_frame();
                     return;
                 }
-                let loading_active = self.loading.is_some();
+                if self.loading.is_some() {
+                    if let Err(error) = self.redraw_loading() {
+                        self.session_error(error);
+                    }
+                    self.input.end_frame();
+                    return;
+                }
 
                 // ---- 2. F3 开关 / 视距调整 ----
-                if !loading_active && self.input.just_pressed(KeyCode::F3) {
+                if self.input.just_pressed(KeyCode::F3) {
                     self.show_debug = !self.show_debug;
                 }
-                if !loading_active && self.input.just_pressed(KeyCode::F7) {
+                if self.input.just_pressed(KeyCode::F7) {
                     self.activate(Action::Lighting, 1);
                 }
-                if !loading_active && self.input.just_pressed(KeyCode::KeyP) {
+                if self.input.just_pressed(KeyCode::KeyP) {
                     self.activate(Action::Parallax, 1);
                 }
-                if !loading_active && self.input.just_pressed(KeyCode::KeyO) {
+                if self.input.just_pressed(KeyCode::KeyO) {
                     self.activate(Action::Surface, 1);
                 }
-                if !loading_active && self.input.just_pressed(KeyCode::F6) {
+                if self.input.just_pressed(KeyCode::F6) {
                     self.show_trends = !self.show_trends;
                 }
-                if !loading_active && self.input.just_pressed(KeyCode::F4) {
+                if self.input.just_pressed(KeyCode::F4) {
                     self.movement.clear_taps();
                     let frozen = self.free.toggle(&self.camera);
                     if let Some(graphics) = &mut self.graphics
@@ -1391,7 +1232,7 @@ impl ApplicationHandler for App {
                         }
                     );
                 }
-                if !loading_active && !self.free.active() {
+                if !self.free.active() {
                     for (key, action, dir) in [
                         (KeyCode::Minus, Action::Detail, -1),
                         (KeyCode::Equal, Action::Detail, 1),
@@ -1407,7 +1248,7 @@ impl ApplicationHandler for App {
                         self.activate(Action::Mode, if back { -1 } else { 1 });
                     }
                 }
-                if !loading_active && self.input.just_pressed(KeyCode::KeyV) {
+                if self.input.just_pressed(KeyCode::KeyV) {
                     self.activate(Action::Vsync, 1);
                 }
 
@@ -1421,8 +1262,7 @@ impl ApplicationHandler for App {
                     FLY_SPEED
                 };
                 let axes = self.input.movement_axes();
-                if !loading_active
-                    && !self.advance_free_camera(axes, (dx, dy), speed, dt)
+                if !self.advance_free_camera(axes, (dx, dy), speed, dt)
                     && !self.menu_open
                     && !self.inventory.open()
                     && self.console.is_none()
@@ -1445,20 +1285,11 @@ impl ApplicationHandler for App {
                 // 相机移动超过 QUEUE_SLACK 个区块才会重建。
                 // 远裁剪面由同一份 LOD 分层推导：渲染距离拉远时，地形不会先被裁掉。
                 let layout = self.settings.layout();
-                let far_radius = crate::config::far_radius_blocks().unwrap_or_else(|| {
-                    crate::world::terrain::tile::far_view_radius_blocks(layout.distance_blocks())
-                });
-                let zfar = layout.zfar_blocks(self.world.height()).max(
-                    crate::world::terrain::tile::far_zfar_blocks(far_radius, self.world.height()),
-                );
-                self.camera.zfar = zfar;
+                let far_radius =
+                    update_view_distance(&mut self.camera, &layout, self.world.height());
                 if let Some(free) = self.free.camera_mut() {
-                    free.zfar = zfar;
+                    free.zfar = self.camera.zfar;
                 }
-                if loading_active {
-                    self.update_loading();
-                }
-                let loading_active = self.loading.is_some();
                 let camera = self.free.render_camera(&self.camera);
                 if !self.free.active()
                     && let Some(graphics) = &mut self.graphics
@@ -1471,17 +1302,8 @@ impl ApplicationHandler for App {
                 let cam_chunk = chunk_of(camera);
                 let stream_chunk = chunk_of(&self.camera);
                 let stream_start = Instant::now();
-                let budget = if loading_active {
-                    FrameBudget::for_loading()
-                } else {
-                    FrameBudget::for_elapsed(frame_time)
-                };
-                let stream_deadline = stream_start
-                    + if loading_active {
-                        LOADING_STREAM_TIME_BUDGET
-                    } else {
-                        STREAM_TIME_BUDGET
-                    };
+                let budget = FrameBudget::for_elapsed(frame_time);
+                let stream_deadline = stream_start + STREAM_TIME_BUDGET;
                 // 自由视角检查激活时的世界与 LOD 快照，不再加载或重建几何。
                 let refined = if !self.free.active() {
                     self.world.advance_stream(
@@ -1489,7 +1311,7 @@ impl ApplicationHandler for App {
                         layout.detail_blocks(),
                         layout.distance_blocks(),
                         budget.full,
-                        if loading_active { 0 } else { budget.surface },
+                        budget.surface,
                         stream_deadline,
                     )
                 } else {
@@ -1506,40 +1328,17 @@ impl ApplicationHandler for App {
                     .take()
                     .or_else(|| self.world.tile_scheduler_mut().storage_error.take())
                 {
-                    log::error!("{error}");
-                    self.save_name = None; // Avoid autosaving into a failed session.
-                    self.return_to_title();
-                    if let Some(frontend) = &mut self.frontend {
-                        frontend.set_error(error);
-                    }
+                    self.session_error(error);
                     return;
                 }
                 let stream_elapsed = stream_start.elapsed();
                 diag::STREAM.record(stream_elapsed);
                 let stream_ms = stream_elapsed.as_secs_f32() * 1000.0;
-                if !self.free.active() && !loading_active {
-                    let visibility = self.graphics.as_ref().map_or(f32::INFINITY, |g| {
-                        g.renderer.as_ref().map_or(f32::INFINITY, |renderer| {
-                            renderer
-                                .aerial_perspective()
-                                .map_or(f32::INFINITY, |value| value.visibility)
-                        })
-                    });
-                    let (detail, summary) = crate::render::vegetation::view_radii(
-                        layout.distance_blocks(),
-                        far_radius,
-                        visibility,
-                    );
+                if !self.free.active()
+                    && let Some(renderer) = self.graphics.as_ref().and_then(|g| g.renderer.as_ref())
+                {
                     let _timer = diag::VEGETATION.start();
-                    self.world.vegetation_mut().advance_view(
-                        crate::world::vegetation::WorldXZ::new(
-                            camera.position.x,
-                            camera.position.z,
-                        ),
-                        detail,
-                        summary,
-                        Instant::now() + Duration::from_millis(6),
-                    );
+                    renderer.advance_vegetation(&mut self.world, camera.position, far_radius);
                 }
                 // ---- 6. 渲染 ----
                 let ui_timer = diag::UI.start();
@@ -1553,7 +1352,7 @@ impl ApplicationHandler for App {
                     .as_ref()
                     .map(|g| g.gpu.vsync_enabled())
                     .unwrap_or(true);
-                if self.show_debug && !loading_active && !self.show_trends && !self.menu_open {
+                if self.show_debug && !self.show_trends && !self.menu_open {
                     let mode_text = self
                         .graphics
                         .as_ref()
@@ -1587,12 +1386,11 @@ impl ApplicationHandler for App {
                             gpu: &self.gpu_name,
                         });
                 }
-                let overlay =
-                    if self.show_debug && !loading_active && !self.show_trends && !self.menu_open {
-                        Some(self.overlay.as_str())
-                    } else {
-                        None
-                    };
+                let overlay = if self.show_debug && !self.show_trends && !self.menu_open {
+                    Some(self.overlay.as_str())
+                } else {
+                    None
+                };
 
                 let world = &self.world;
                 let hover = self.hovered().map(|(action, _)| action);
@@ -1608,37 +1406,24 @@ impl ApplicationHandler for App {
                         message: console_message,
                     },
                 );
-                let loading = self
-                    .loading
-                    .as_ref()
-                    .map(|state| crate::ui::loading::LoadingView {
-                        title: &state.title,
-                        status: state.progress.status,
-                        progress: state.progress.fraction,
-                        elapsed: state.elapsed(),
-                    });
                 let ui = crate::ui::UiFrame {
-                    inventory: (!self.free.active()
-                        && !loading_active
-                        && !self.menu_open
-                        && self.console.is_none())
-                    .then_some(crate::ui::inventory::View {
-                        inventory: &self.inventory,
-                        cursor: self.cursor,
-                        furnace: match self.inventory.panel {
-                            crate::creative::Panel::Furnace(cell) => {
-                                world.furnace(cell).ok().map(|f| (world.bag(), f))
-                            }
-                            _ => None,
-                        },
-                    }),
+                    inventory: (!self.free.active() && !self.menu_open && self.console.is_none())
+                        .then_some(crate::ui::inventory::View {
+                            inventory: &self.inventory,
+                            cursor: self.cursor,
+                            furnace: match self.inventory.panel {
+                                crate::creative::Panel::Furnace(cell) => {
+                                    world.furnace(cell).ok().map(|f| (world.bag(), f))
+                                }
+                                _ => None,
+                            },
+                        }),
                     overlay,
                     trends: self.show_trends.then_some(&self.trends),
                     menu: self.menu_open.then_some(crate::ui::menu::MenuView {
                         settings: &self.settings,
                         hover,
                     }),
-                    loading,
                     console,
                 };
                 drop(ui_timer);
@@ -1648,7 +1433,7 @@ impl ApplicationHandler for App {
                     let gpu = &mut graphics.gpu;
                     if let Some(renderer) = graphics.renderer.as_mut() {
                         // Free camera replays the frozen GPU buffers.
-                        let vegetation_plan = if !self.free.active() && !loading_active {
+                        let vegetation_plan = if !self.free.active() {
                             let _timer = diag::PLAN.start();
                             renderer.prepare_vegetation(world, camera.position)
                         } else {
@@ -1667,10 +1452,8 @@ impl ApplicationHandler for App {
                                 layout.distance_blocks(),
                             );
                             drop(mesh_timer);
-                            if !loading_active {
-                                let _timer = diag::TILES.start();
-                                renderer.update_tiles(gpu, &mut self.world, camera, far_radius);
-                            }
+                            let _timer = diag::TILES.start();
+                            renderer.update_tiles(gpu, &mut self.world, camera, far_radius);
                         }
                         if let Some(plan) = vegetation_plan {
                             let _timer = diag::VEG_UPLOAD.start();
@@ -1727,8 +1510,8 @@ impl ApplicationHandler for App {
                     diag::FRAME.record(Duration::from_secs_f32(frame_time));
                     if let Some(acc) = &window {
                         acc.log_runtime();
-                        log::info!(target: "runtime", "view frame={} loading={} free={} menu={} player_chunk={},{} far={} vsync={}",
-                            self.frame_counter, loading_active, self.free.active(), self.menu_open,
+                        log::info!(target: "runtime", "view frame={} loading=false free={} menu={} player_chunk={},{} far={} vsync={}",
+                            self.frame_counter, self.free.active(), self.menu_open,
                             stream_chunk.x, stream_chunk.z, far_radius, vsync);
                         if let Some(renderer) =
                             self.graphics.as_ref().and_then(|g| g.renderer.as_ref())
@@ -1862,6 +1645,18 @@ impl Drop for App {
     }
 }
 
+fn update_view_distance(camera: &mut Camera, layout: &crate::lod::LodLayout, height: usize) -> f32 {
+    let far_radius = crate::config::far_radius_blocks().unwrap_or_else(|| {
+        crate::world::terrain::tile::far_view_radius_blocks(layout.distance_blocks())
+    });
+    camera.zfar = layout
+        .zfar_blocks(height)
+        .max(crate::world::terrain::tile::far_zfar_blocks(
+            far_radius, height,
+        ));
+    far_radius
+}
+
 /// 相机所在的世界坐标 → 区块坐标
 fn chunk_of(camera: &Camera) -> ChunkPos {
     ChunkPos::from_block(
@@ -1888,31 +1683,10 @@ mod tests {
             assert_eq!((budget.full, budget.surface, budget.mesh), expected);
         }
         let loading = FrameBudget::for_loading();
-        assert_eq!((loading.full, loading.surface, loading.mesh), (128, 0, 16));
-    }
-
-    #[test]
-    fn loading_waits_for_spawn_terrain_meshes_cache_saves_and_minimum_time() {
-        let terrain = evaluate_loading(50, 100, 49, 49, 0, 0, 50, 0.5);
-        assert!(!terrain.ready);
-        assert_eq!(terrain.status, "GENERATING SPAWN TERRAIN");
-        assert!((terrain.fraction - 0.675).abs() < 1e-5);
-
-        let cached = evaluate_loading(50, 100, 49, 49, 0, 50, 0, 0.5);
-        assert_eq!(cached.status, "READING SAVED TERRAIN");
-
-        let meshing = evaluate_loading(100, 100, 25, 49, 0, 0, 0, 0.5);
-        assert_eq!(meshing.status, "BUILDING SPAWN MESHES");
-        assert!(!meshing.ready);
-
-        let saving = evaluate_loading(100, 100, 49, 49, 2, 100, 0, 0.5);
-        assert_eq!(saving.status, "SAVING TERRAIN");
-        assert!(!saving.ready);
-
-        let early = evaluate_loading(100, 100, 49, 49, 0, 100, 0, 0.1);
-        assert!(!early.ready);
-        let ready = evaluate_loading(100, 100, 49, 49, 0, 100, 0, 0.5);
-        assert!(ready.ready && ready.fraction == 1.0);
+        assert_eq!(
+            (loading.full, loading.surface, loading.mesh),
+            (128, 256, 16)
+        );
     }
 
     #[test]
@@ -1982,6 +1756,9 @@ mod tests {
             ..Default::default()
         };
         app.create_world_from_frontend(name.clone(), spec.clone());
+        assert_eq!(app.loading.as_ref().unwrap().view().status, "OPENING WORLD");
+        assert!(app.save_name.is_none());
+        app.open_pending_world().unwrap();
         assert!(app.frontend.is_none(), "创建后直接进入世界");
         assert_eq!(app.world.height(), 512);
         assert_eq!(app.terrain_config.seed, 4242);
@@ -2001,6 +1778,7 @@ mod tests {
         assert!(app.graphics.is_none());
 
         app.load_world_from_frontend(name.clone());
+        app.open_pending_world().unwrap();
         assert!(app.frontend.is_none(), "从标题页加载存档后进入世界");
         assert_eq!(app.world.height(), 512);
         assert_eq!(app.terrain_config.seed, 4242);
@@ -2015,11 +1793,13 @@ mod tests {
             ..Default::default()
         };
         app.create_world_from_frontend(auto_name.clone(), auto_spec);
+        app.open_pending_world().unwrap();
         let pinned = WorldSpec::load(&auto_name).unwrap().seed;
         assert!(pinned.is_some(), "空白种子应在创建时随机并固定");
         assert_eq!(app.terrain_config.seed, pinned.unwrap());
         app.return_to_title();
         app.load_world_from_frontend(auto_name.clone());
+        app.open_pending_world().unwrap();
         assert_eq!(app.map_kind, MapKind::Superflat);
         assert_eq!(
             app.camera.position.y,

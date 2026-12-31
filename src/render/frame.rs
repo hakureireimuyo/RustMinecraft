@@ -7,7 +7,7 @@ use crate::gpu::GpuContext;
 use crate::render::frustum::Frustum;
 use crate::render::uniforms::Globals;
 use crate::render_mode::RenderMode;
-use crate::ui::{loading, menu};
+use crate::ui::menu;
 
 use super::mesh::SharedMesh;
 use super::{RenderStats, Renderer, VegetationDraw, hiz, shadow, sky, timing};
@@ -170,16 +170,20 @@ impl Renderer {
                 });
             }
         }
-        for tile in self.tile_meshes.values() {
+        for (key, shadow) in &self.tile_shadows {
+            let tile = &self.tile_meshes[key];
             let offset = tile.relative_offset([anchor.x, anchor.y, anchor.z]);
-            if light_frustum.intersects_aabb(offset + tile.min_local, offset + tile.max_local) {
+            if shadow.mesh.index_count > 0
+                && light_frustum
+                    .intersects_aabb(offset + shadow.min_local, offset + shadow.max_local)
+            {
                 runs.push(DrawRun {
                     pool: 1,
                     pipeline: 1,
                     material: 0,
-                    mesh: tile.mesh,
+                    mesh: shadow.mesh,
                     start: 0,
-                    count: tile.mesh.opaque_count + tile.mesh.translucent_count,
+                    count: shadow.mesh.index_count,
                     instance: tile.origin_slot,
                 });
             }
@@ -188,7 +192,13 @@ impl Renderer {
         self.draw_runs(&mut pass, &runs);
     }
 
-    pub fn render(&mut self, gpu: &mut GpuContext, camera: &Camera, ui: crate::ui::UiFrame<'_>) {
+    /// 只有本帧确实提交到离屏目标或交换链时才返回 true。
+    pub fn render(
+        &mut self,
+        gpu: &mut GpuContext,
+        camera: &Camera,
+        ui: crate::ui::UiFrame<'_>,
+    ) -> bool {
         let snapshot = self.snapshot.clone();
         let frozen = snapshot.is_some();
         let pending_snapshot = self.snapshot_pending && !frozen;
@@ -347,24 +357,24 @@ impl Renderer {
                 wgpu::CurrentSurfaceTexture::Outdated => {
                     crate::runtime_log::OUTDATED.hit();
                     gpu.reconfigure();
-                    return;
+                    return false;
                 }
                 wgpu::CurrentSurfaceTexture::Lost => {
                     log::warn!("surface lost");
                     gpu.reconfigure();
-                    return;
+                    return false;
                 }
                 wgpu::CurrentSurfaceTexture::Timeout => {
                     crate::runtime_log::TIMEOUT.hit();
-                    return;
+                    return false;
                 }
                 wgpu::CurrentSurfaceTexture::Occluded => {
                     crate::runtime_log::OCCLUDED.hit();
-                    return;
+                    return false;
                 }
                 wgpu::CurrentSurfaceTexture::Validation => {
                     log::error!("surface validation error");
-                    return;
+                    return false;
                 }
             };
             let view = frame
@@ -926,8 +936,6 @@ impl Renderer {
             self.hud.begin((w as f32, h as f32));
             if let Some(view) = ui.menu {
                 menu::draw(&mut self.hud, (w, h), view);
-            } else if let Some(view) = ui.loading {
-                loading::draw(&mut self.hud, (w, h), view);
             } else if let Some(trends) = ui.trends {
                 self.hud.trends(trends, w, h);
             } else if let Some(text) = ui.overlay {
@@ -1011,6 +1019,7 @@ impl Renderer {
                 self.snapshot_pending = false;
             }
         }
+        true
     }
 }
 

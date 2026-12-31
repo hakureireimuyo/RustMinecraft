@@ -25,6 +25,29 @@ impl FrameCoverage {
 }
 
 impl Renderer {
+    /// 排队、建网和上传都已结束。圆形边缘可能还有永远缺邻页的半个聚簇，
+    /// 它们交给远景覆盖，最后由 frame_coverage 验证整个目标区域。
+    pub(crate) fn near_meshes_settled(&self) -> bool {
+        self.mesh_candidates.queue.is_empty()
+            && self.mesh_in_flight == 0
+            && self.pending_uploads.is_empty()
+    }
+
+    pub(crate) fn frame_resources_ready(&self, world: &World) -> bool {
+        let scheduler = world.tile_scheduler();
+        world.pending_count() == 0
+            && world.vegetation().pending_count() == 0
+            && world.vegetation().active_count() == 0
+            && scheduler.pending_count() == 0
+            && scheduler.active_count() == 0
+            && self.tile_source == Some(scheduler.source_version())
+            && self.tile_selection_revision == scheduler.selection_revision()
+            && self.tile_retry_at.is_none()
+            && !self.near_changed
+            && self.tile_neighbors_settled()
+            && (!self.settings.shadows || self.tile_shadows.len() == self.tile_meshes.len())
+    }
+
     /// 出生点附近近景聚簇的建网与上传进度；存在有效网格或明确为空的聚簇都算就绪。
     pub(crate) fn cluster_region_progress(
         &self,
@@ -53,12 +76,8 @@ impl Renderer {
         (ready, total)
     }
 
-    /// 只供离屏验收调用。按世界水平投影面积统计，包含视锥外的目标根瓦片。
-    pub(crate) fn frame_coverage(
-        &self,
-        world: &World,
-        center: ChunkPos,
-    ) -> FrameCoverage {
+    /// 进图和离屏验收共用。按世界水平投影面积统计，包含视锥外的目标根瓦片。
+    pub(crate) fn frame_coverage(&self, world: &World, center: ChunkPos) -> FrameCoverage {
         let mut report = FrameCoverage {
             generation: self.geometry_generation,
             pending_upload: self.pending_uploads.len() + usize::from(self.tile_retry_at.is_some()),
@@ -119,7 +138,7 @@ impl Renderer {
                     report.drawable += area;
                 } else if scheduler
                     .published(key)
-                    .is_some_and(|summary| summary.max_solid == 0)
+                    .is_some_and(|summary| tile.mask.empty_at_level(summary))
                 {
                     report.empty += area;
                 } else {

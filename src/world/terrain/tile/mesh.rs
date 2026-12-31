@@ -10,9 +10,11 @@ use crate::world::block::{self, BlockId};
 use super::{TileKey, TileSelection, TileSummary};
 
 mod joins;
+mod shadow;
 mod topology;
-pub(crate) use topology::{Topology, adjacent};
 pub use joins::{TerrainJoin, terrain_joins};
+pub(crate) use shadow::build_shadow_mesh;
+pub(crate) use topology::{Topology, adjacent};
 
 const GRID: usize = TILE_SAMPLE_CELLS + 1;
 const TOP_FACE: u32 = 2;
@@ -83,6 +85,22 @@ impl NearMask {
     fn covered(&self, x: usize, z: usize) -> bool {
         self.0[z] & (1 << x) != 0
     }
+
+    /// max_solid 还统计边界顶点与细分探针。它们可能落在实体上，而本档的所有
+    /// 实际采样单元都为空或已被近景接管。
+    pub(crate) fn empty_at_level(&self, summary: &TileSummary) -> bool {
+        let step = summary.key.sample_step() as usize;
+        let has_tree = summary
+            .forest
+            .trees
+            .iter()
+            .any(|tree| !self.covered(tree.x as usize / step, tree.z as usize / step));
+        !has_tree
+            && (0..TILE_SAMPLE_CELLS).all(|z| {
+                (0..TILE_SAMPLE_CELLS)
+                    .all(|x| self.covered(x, z) || summary.height_grid[z * GRID + x] == 0)
+            })
+    }
 }
 
 pub fn build_visible_tile_mesh(summary: &TileSummary, mask: &NearMask) -> TileMesh {
@@ -95,21 +113,26 @@ pub(crate) fn build_leaf_mesh(
     edges: &[EdgeNeighbor],
     summaries: &HashMap<TileKey, TileSummary>,
 ) -> TileMesh {
-    let key = summary.key;
-    let [ox, oz] = key.origin();
-    let cells = TILE_SAMPLE_CELLS * TILE_SAMPLE_CELLS;
-    let mut mesh = TileMesh {
-        key,
-        origin: [ox, 0, oz],
-        vertices: Vec::with_capacity(cells * 4),
-        indices: Vec::with_capacity(cells * 6),
-        min_local: [0; 3],
-        max_local: [key.width_blocks(), 0, key.width_blocks()],
-        quads: 0,
-    };
+    let mut mesh = TileMesh::empty(summary.key);
     mesh.append_columns(summary, mask, edges, summaries);
     mesh.append_forest(summary, mask);
     mesh
+}
+
+impl TileMesh {
+    fn empty(key: TileKey) -> Self {
+        let [ox, oz] = key.origin();
+        let cells = TILE_SAMPLE_CELLS * TILE_SAMPLE_CELLS;
+        Self {
+            key,
+            origin: [ox, 0, oz],
+            vertices: Vec::with_capacity(cells * 4),
+            indices: Vec::with_capacity(cells * 6),
+            min_local: [0; 3],
+            max_local: [key.width_blocks(), 0, key.width_blocks()],
+            quads: 0,
+        }
+    }
 }
 
 pub struct TileFrame {

@@ -143,6 +143,8 @@ impl TileJob {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TileConvergence {
+    /// 当前预算下所有请求和子级均已到齐。预算限制可以让完整父级成为最终选档。
+    pub settled: bool,
     pub converged: bool,
     pub pending: usize,
     pub active: usize,
@@ -360,16 +362,16 @@ impl TileScheduler {
             .collect();
         unfinished.sort_unstable();
         unfinished.truncate(unfinished_limit);
-        let converged = self.config.is_some()
+        let settled = self.config.is_some()
             && desired > 0
             && pending == 0
             && active == 0
             && self.published_len() > 0
             && selection.missing_summary == 0
-            && selection.missing_children == 0
-            && selection.rejected_budget == 0;
+            && selection.missing_children == 0;
         TileConvergence {
-            converged,
+            settled,
+            converged: settled && selection.rejected_budget == 0,
             pending,
             active,
             desired,

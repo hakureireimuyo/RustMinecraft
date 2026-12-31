@@ -425,7 +425,24 @@ fn update_coverage<'a>(
 }
 
 impl Renderer {
-    pub fn prepare_vegetation(&mut self, world: &crate::world::World, eye: Vec3) -> Option<VegetationPlan> {
+    pub(crate) fn advance_vegetation(&self, world: &mut crate::world::World, eye: Vec3, far: f32) {
+        let visibility = self
+            .aerial_perspective()
+            .map_or(f32::INFINITY, |v| v.visibility);
+        let (detail, summary) = view_radii(self.layout().distance_blocks(), far, visibility);
+        world.vegetation_mut().advance_view(
+            crate::world::vegetation::WorldXZ::new(eye.x, eye.z),
+            detail,
+            summary,
+            std::time::Instant::now() + std::time::Duration::from_millis(6),
+        );
+    }
+
+    pub fn prepare_vegetation(
+        &mut self,
+        world: &crate::world::World,
+        eye: Vec3,
+    ) -> Option<VegetationPlan> {
         let planner = &mut self.vegetation_planner;
         self.vegetation_upload_bytes = 0;
         let changed = planner.update(world, eye)?;

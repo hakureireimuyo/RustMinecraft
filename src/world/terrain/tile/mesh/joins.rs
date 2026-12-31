@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TerrainJoin {
     material: block::BlockId,
+    near_material: Option<block::BlockId>,
     corners: [[u16; 3]; 4],
     face: u32,
 }
@@ -88,10 +89,12 @@ fn append_column(
     [x1, z1]: [i32; 2],
     far: impl Iterator<Item = (u16, u16, bool)> + Clone,
 ) {
-    let mut wall = |lo, hi, reverse: bool, water: bool| {
+    let mut wall = |lo, hi, near_material: Option<block::BlockId>, water: bool| {
+        let reverse = near_material.is_some();
         let (a, b) = if reverse { (hi, lo) } else { (lo, hi) };
         joins.push(TerrainJoin {
             material: if water { block::WATER } else { block::STONE },
+            near_material,
             face: face ^ u32::from(reverse),
             corners: [
                 [x0 as u16, a, z0 as u16],
@@ -108,7 +111,7 @@ fn append_column(
                 .clone()
                 .filter_map(|(lo, hi, wet)| (water || !wet).then_some((lo, hi)));
             exposed_side(span.start, span.end, Some(neighbors), |a, b| {
-                wall(a, b, true, water)
+                wall(a, b, Some(span.base), water)
             });
         }
     }
@@ -116,7 +119,7 @@ fn append_column(
         let neighbors = column
             .iter()
             .filter_map(|s| (water || s.base != block::WATER).then_some((s.start, s.end)));
-        exposed_side(lo, hi, Some(neighbors), |a, b| wall(a, b, false, water));
+        exposed_side(lo, hi, Some(neighbors), |a, b| wall(a, b, None, water));
     }
 }
 
@@ -146,13 +149,13 @@ impl TileMesh {
                 continue;
             }
             let bottom = tree.top - 3;
-            self.tree_box([x, tree.base, z], [x + 1, bottom, z + 1], block::JUNGLE_LOG);
+            self.material_box([x, tree.base, z], [x + 1, bottom, z + 1], block::JUNGLE_LOG);
             let (x0, x1) = (x.saturating_sub(2), (x + 3).min(width));
             let (z0, z1) = (z.saturating_sub(2), (z + 3).min(width));
             // 树冠最多跨 2×2 个聚簇。仅实际碰到近景时才按边界切开。
             let covered = |x: u16, z: u16| mask.covered(x as usize / step, z as usize / step);
             let mut crown = |a, b, c, d| {
-                self.tree_box([a, bottom, c], [b, tree.top, d], block::OAK_LEAVES);
+                self.material_box([a, bottom, c], [b, tree.top, d], block::OAK_LEAVES);
             };
             if ![x0, x1 - 1]
                 .iter()
@@ -175,7 +178,7 @@ impl TileMesh {
         }
     }
 
-    fn tree_box(&mut self, lo: [u16; 3], hi: [u16; 3], material: block::BlockId) {
+    pub(super) fn material_box(&mut self, lo: [u16; 3], hi: [u16; 3], material: block::BlockId) {
         for (face, corners) in crate::world::mesher::face_corners().enumerate() {
             if material == block::JUNGLE_LOG && matches!(face, 2 | 3) {
                 continue;
@@ -218,7 +221,7 @@ impl TileMesh {
         self.quad(corners, face, material);
     }
 
-    fn quad(&mut self, corners: [[u16; 3]; 4], face: u32, material: block::BlockId) {
+    pub(super) fn quad(&mut self, corners: [[u16; 3]; 4], face: u32, material: block::BlockId) {
         let base = self.vertices.len() as u32;
         if base == 0 {
             self.min_local[1] = i32::from(corners[0][1]);
@@ -237,6 +240,20 @@ impl TileMesh {
     pub fn append_joins(&mut self, joins: &[TerrainJoin]) {
         for join in joins {
             self.quad(join.corners, join.face, join.material);
+        }
+    }
+
+    pub(super) fn append_near_shadow_joins(&mut self, joins: &[TerrainJoin]) {
+        // 远景一侧已由投影列自行封口。近景使用真实材质，避免把玻璃补成石墙。
+        for join in joins {
+            if let Some(material) = join
+                .near_material
+                .and_then(|id| block::info(id).distant_material)
+                && material != block::WATER
+                && !block::is_glass(material)
+            {
+                self.quad(join.corners, join.face, material);
+            }
         }
     }
 
@@ -454,6 +471,35 @@ impl TileMesh {
 mod tests {
     use super::*;
     use crate::world::surface::{SolidSpan, Surface};
+
+    #[test]
+    fn sun_joins_only_add_the_casting_near_side() {
+        let mut joins = Vec::new();
+        for (i, base) in [block::STONE, block::GLASS, block::WATER]
+            .into_iter()
+            .enumerate()
+        {
+            let near = [SolidSpan {
+                start: 0,
+                end: 4,
+                base,
+                surface: Surface::Bare,
+            }];
+            let x = i as i32;
+            append_column(
+                &mut joins,
+                &near,
+                4,
+                [x, 32],
+                [x + 1, 32],
+                [(8, 10, false)].into_iter(),
+            );
+        }
+        let mut shadow = TileMesh::empty(TileKey::new(0, 0, 0));
+        shadow.append_near_shadow_joins(&joins);
+        assert_eq!(shadow.quads, 1);
+        assert_eq!(shadow.max_local[1], 4);
+    }
 
     #[test]
     fn island_joins_only_cover_exposed_parts_of_each_column() {

@@ -381,6 +381,7 @@ pub struct Renderer {
     cluster_pool: SharedMeshPool,
     cluster_frame: u64,
     tile_meshes: HashMap<crate::world::terrain::tile::TileKey, TileRenderMesh>,
+    tile_shadows: HashMap<crate::world::terrain::tile::TileKey, tile::TileShadow>,
     tile_pool: SharedMeshPool,
     tile_selection: crate::world::terrain::tile::scheduler::SelectionCache,
     tile_topology: crate::world::terrain::tile::mesh::Topology,
@@ -545,6 +546,7 @@ impl Renderer {
             cluster_pool: SharedMeshPool::new(),
             cluster_frame: 0,
             tile_meshes: HashMap::new(),
+            tile_shadows: HashMap::new(),
             tile_pool: SharedMeshPool::new(),
             tile_selection: Default::default(),
             tile_topology: Default::default(),
@@ -820,7 +822,14 @@ impl Renderer {
             self.invalidate_shadows();
             self.weather = sky::Weather::default();
         }
-        self.settings = RenderSettings::from(settings);
+        let next = RenderSettings::from(settings);
+        if self.settings.shadows && !next.shadows {
+            for (_, shadow) in self.tile_shadows.drain() {
+                self.tile_pool.retire_mesh(shadow.mesh, self.tile_frame);
+            }
+            self.invalidate_shadows();
+        }
+        self.settings = next;
     }
 
     /// 当前生效的 LOD 分层（调试面板与相机远裁剪面共用）。
@@ -831,7 +840,7 @@ impl Renderer {
     /// CPU 侧未完成聚簇与 GPU 资源的当前占用。
     ///
     /// wgpu 不提供全局显存分配统计，因此 `gpu_bytes_estimate` 是按本渲染器
-    /// 创建的主纹理、阴影图、后处理目标和聚簇缓冲大小累计的估算值。
+    /// 创建的主纹理、阴影图、后处理目标、聚簇和远景缓冲大小累计的估算值。
     pub fn memory_usage(&self) -> MemoryUsage {
         let partial_clusters = self.partial.len();
         let retired_clusters = self.retired.len();
@@ -855,6 +864,11 @@ impl Renderer {
             .tile_meshes
             .values()
             .map(|tile| tile.mesh.byte_size + 16)
+            .chain(
+                self.tile_shadows
+                    .values()
+                    .map(|shadow| shadow.mesh.byte_size),
+            )
             .sum();
         let (width, height) = (u64::from(self.size.0.max(1)), u64::from(self.size.1.max(1)));
         let shadow_bytes =
@@ -888,7 +902,10 @@ impl Renderer {
             cluster_count,
             cpu_partial_bytes,
             gpu_cluster_bytes,
-            gpu_bytes_estimate: self.material_gpu_bytes + gpu_cluster_bytes + fixed_bytes,
+            gpu_bytes_estimate: self.material_gpu_bytes
+                + gpu_cluster_bytes
+                + gpu_tile_bytes
+                + fixed_bytes,
             pending_uploads: self.pending_uploads.len(),
             pending_upload_bytes,
             mesh_in_flight: self.mesh_in_flight,
@@ -944,6 +961,10 @@ impl Renderer {
 
     pub fn restore_elapsed_time(&mut self, seconds: f32) {
         self.clock.restore_elapsed(seconds);
+    }
+
+    pub(crate) fn set_clock_running(&mut self, running: bool) {
+        self.clock.set_running(running);
     }
 
     pub(crate) fn update_environment(&mut self, world: &crate::world::World, eye: glam::Vec3) {

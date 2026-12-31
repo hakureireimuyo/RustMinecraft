@@ -11,6 +11,18 @@ fn frontend_visual_smoke_capture() {
     std::fs::create_dir_all("captures").unwrap();
     let settings = crate::config::load_settings(crate::config::SETTINGS_FILE.as_ref());
     let mut frontend = Frontend::new();
+    capture_hud("loading", |hud, size| {
+        crate::ui::loading::draw(
+            hud,
+            size,
+            crate::ui::loading::LoadingView {
+                title: "MOUNTAINS",
+                status: "LOADING DISTANT TERRAIN",
+                progress: 0.78,
+                elapsed: 6.4,
+            },
+        );
+    });
     capture("title", &mut frontend, &settings);
 
     // 640×360 虚拟画布在 1280×720 下放大 2 倍，菜单栏中心依次是 (292,17)、(371,17)、(450,17)。
@@ -25,6 +37,20 @@ fn frontend_visual_smoke_capture() {
 }
 
 fn capture(name: &str, frontend: &mut Frontend, settings: &crate::settings::Settings) {
+    capture_hud(name, |hud, size| {
+        frontend::draw(
+            hud,
+            size,
+            FrontendView {
+                state: frontend,
+                settings,
+                cursor: None,
+            },
+        );
+    });
+}
+
+fn capture_hud(name: &str, draw: impl FnOnce(&mut Hud, (u32, u32))) {
     let gpu = GpuContext::headless(WIDTH, HEIGHT);
     let mut hud = Hud::new(&gpu.device, &gpu.queue, gpu.config.format);
     let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
@@ -43,15 +69,7 @@ fn capture(name: &str, frontend: &mut Frontend, settings: &crate::settings::Sett
     });
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
     hud.begin((WIDTH as f32, HEIGHT as f32));
-    frontend::draw(
-        &mut hud,
-        (WIDTH, HEIGHT),
-        FrontendView {
-            state: frontend,
-            settings,
-            cursor: None,
-        },
-    );
+    draw(&mut hud, (WIDTH, HEIGHT));
     hud.finish(&gpu.device, &gpu.queue);
     let mut encoder = gpu
         .device

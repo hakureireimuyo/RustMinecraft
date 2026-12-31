@@ -143,13 +143,30 @@ fn saved_play_spawn_edit_move_reopen() -> Result<(), Box<dyn std::error::Error>>
     let point = [0, i32::from(spec.height) - 8, 206];
     let mut expected_pixel = None;
     for reopen in [false, true] {
-        let settings = Settings::default();
+        let settings = Settings {
+            enhanced_lighting: reopen,
+            ..Settings::default()
+        };
         let launch = launch_for_world(name.clone(), WorldSpec::load(&name)?)?;
-        let session = prepare_session(&launch, &settings)?;
+        let mut loading = LoadingState::new(launch);
+        let session = prepare_session(&loading.take_launch(), &settings)?;
         assert_eq!(session.save_name.as_ref(), Some(&name));
         assert_eq!(session.resume_elapsed, Some(if reopen { 123. } else { 0. }));
         let mut world = session.world;
         let mut camera = session.camera;
+        let start = Instant::now();
+        while !loading.advance_terrain(&mut world, &camera, &settings)? {
+            assert_eq!(world.tile_scheduler().published_len(), 0);
+            assert!(
+                start.elapsed() < Duration::from_secs(90),
+                "{:?}",
+                world.stream_stats()
+            );
+            std::thread::yield_now();
+        }
+        let terrain_time = start.elapsed();
+        assert_eq!(world.pending_count(), 0);
+        assert_eq!(world.stream_stats().io_in_flight, 0);
         let mut renderer = Renderer::new(
             &gpu,
             materials.clone(),
@@ -162,65 +179,80 @@ fn saved_play_spawn_edit_move_reopen() -> Result<(), Box<dyn std::error::Error>>
             },
         );
         renderer.enable_capture(&gpu, 256, 144);
-        renderer.freeze_time(true);
-        let start = Instant::now();
-        let center = chunk_of(&camera);
-        let budget = FrameBudget::for_loading();
-        loop {
-            let refined = world.advance_stream(
-                center,
-                settings.detail_blocks(),
-                settings.distance_blocks(),
-                budget.full,
-                budget.surface,
-                Instant::now() + LOADING_STREAM_TIME_BUDGET,
-            );
-            assert_eq!(world.storage_error, None);
-            renderer.update(
-                &gpu,
-                &world,
-                &refined,
-                center,
-                budget.mesh,
-                settings.detail_blocks(),
-                settings.distance_blocks(),
-            );
-            let elapsed = start.elapsed().as_secs_f32();
-            let (progress, terrain, mesh) = spawn_progress(
-                &world,
-                Some(&renderer),
-                center,
-                settings.detail_blocks(),
-                elapsed,
-            );
+        renderer.set_clock_running(false);
+        let elapsed = session.resume_elapsed.unwrap();
+        renderer.restore_elapsed_time(elapsed);
+        let mut waited_for_lod = false;
+        while !loading.advance_scene(&mut world, &mut camera, &mut renderer, &mut gpu)? {
+            let tiles = world.tile_scheduler();
+            waited_for_lod |= renderer.near_meshes_settled() && tiles.pending_count() > 0;
+            assert_eq!(renderer.elapsed_time(), elapsed);
             assert!(
-                elapsed < 90.,
-                "{progress:?} {terrain:?} {mesh:?} {:?}",
-                world.stream_stats()
+                start.elapsed() < Duration::from_secs(90),
+                "{} {:?} {:?}",
+                loading.view().status,
+                tiles.convergence_status(4),
+                renderer.frame_coverage(&world, chunk_of(&camera))
             );
-            if progress.ready {
-                break;
-            }
-            renderer.render(
-                &mut gpu,
-                &camera,
-                crate::ui::UiFrame {
-                    loading: Some(crate::ui::loading::LoadingView {
-                        title: &name,
-                        status: progress.status,
-                        progress: progress.fraction,
-                        elapsed,
-                    }),
-                    ..Default::default()
-                },
-            );
+            std::thread::yield_now();
         }
+        assert!(waited_for_lod);
+        assert!(renderer.frame_resources_ready(&world));
+        let lod = world.tile_scheduler().convergence_status(0);
+        let coverage = renderer.frame_coverage(&world, chunk_of(&camera));
+        assert!(lod.settled && coverage.complete());
+        // 第一帧切回普通流式预算时，静止相机应沿用刚才的完整几何。
+        let center = chunk_of(&camera);
+        let budget = FrameBudget::for_elapsed(1.0 / 60.0);
+        let detail = settings.detail_blocks();
+        let distance = settings.distance_blocks();
+        let refined = world.advance_stream(
+            center,
+            detail,
+            distance,
+            budget.full,
+            budget.surface,
+            Instant::now() + STREAM_TIME_BUDGET,
+        );
+        assert!(refined.is_empty());
+        let far = update_view_distance(&mut camera, renderer.layout(), world.height());
+        renderer.advance_vegetation(&mut world, camera.position, far);
+        renderer.update(
+            &gpu,
+            &world,
+            &refined,
+            center,
+            budget.mesh,
+            detail,
+            distance,
+        );
+        renderer.update_tiles(&gpu, &mut world, &camera, far);
+        assert!(renderer.near_meshes_settled() && renderer.frame_resources_ready(&world));
+        assert_eq!(
+            renderer.frame_coverage(&world, center).generation,
+            coverage.generation
+        );
+        assert!(
+            renderer
+                .prepare_vegetation(&world, camera.position)
+                .is_none()
+        );
+        let memory = renderer.memory_usage();
         eprintln!(
-            "reopen={reopen} spawn={:?} full={} clusters={}",
+            "reopen={reopen} terrain={terrain_time:?} first_frame={:?} full={} clusters={} lod={}/{} tiles={} tile_bytes={} {coverage:?}",
             start.elapsed(),
             world.full_count(),
-            renderer.geometry_totals().clusters
+            renderer.geometry_totals().clusters,
+            lod.ready,
+            lod.desired,
+            memory.far_tiles,
+            memory.gpu_tile_bytes
         );
+        // 读档验证使用真实时刻。编辑前后比较切回同一光照、同一太阳高度。
+        renderer.apply_settings(&gpu, &Settings::default());
+        renderer.freeze_time(true);
+        renderer.set_time(crate::render::clock::CAPTURE_TIME_SECONDS);
+        renderer.update_environment(&world, camera.position);
         diag::snapshot(&world, &renderer, &camera);
         diag::report();
         assert!(renderer.geometry_totals().vertices > 0);

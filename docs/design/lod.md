@@ -16,6 +16,7 @@
 | 跨区块表面网格与无损叶节点 | [src/world/database/runtime/patches.rs](../../src/world/database/runtime/patches.rs)、[leaf.rs](../../src/world/database/runtime/patches/leaf.rs) |
 | 算法瓦片缓存读写 | [src/world/database/runtime/generated.rs](../../src/world/database/runtime/generated.rs) |
 | 远景瓦片 GPU 提交 | [src/render/tile.rs](../../src/render/tile.rs) |
+| 进图顺序、首帧覆盖和离屏回放 | [加载阶段](../../src/app/loading.rs)、[覆盖统计](../../src/render/cluster/coverage.rs)、[存档回放](../../src/app/playback.rs) |
 | 森林代理摘要 | [src/world/terrain/tile/forest.rs](../../src/world/terrain/tile/forest.rs) |
 | 离线追踪脚本 | [tools/lod_trace.py](../../tools/lod_trace.py) |
 | 无窗口路线实测 | [src/world/database/runtime/scale.rs](../../src/world/database/runtime/scale.rs) |
@@ -26,7 +27,7 @@
 
 **可见性。** 游戏将深度归约成分块的最近和最远值。`Capture` 使用同一帧的视图投影和包围盒构造可复用的遮挡快照。绘制时先核对视口、投影参数与几何代次，再按相机位移和各包围盒允许的半径判定。
 
-**远景侧壁。** `mesh::exposed_side` 从本列实体段扣除邻列的有序遮挡段。已知空列露出整面，缺邻列时只封悬空层。近景接管的边界另由近远接缝处理。若只有相邻瓦片发生替换，[提交器](../../src/render/tile.rs)可在调度繁忙或达到帧预算时推迟重建，旧网格会继续参与[山体投影](lighting.md#超远距离山体投影异常)。
+**远景侧壁。** `mesh::exposed_side` 从本列实体段扣除邻列的有序遮挡段。已知空列露出整面，缺邻列时只封悬空层。近景接管的边界另由近远接缝处理。若只有相邻瓦片发生替换，[提交器](../../src/render/tile.rs)可在调度繁忙或达到帧预算时推迟显示接缝重建。[独立太阳投影网格](lighting.md#独立太阳投影网格)自行保留本瓦片的外缘截面。
 
 **LOD 1 是完整体素。** LOD 2 从叶节点提取上下外露面（忽略连续实心内部界面）；更粗一级覆盖四个直接子节点，沿用全局对齐的偶数采样点，把高度和上下材质一致的相邻区域合并成矩形。
 
@@ -38,6 +39,14 @@
 - **发现未更新的修改**：检查覆盖范围内最新的**源数据**修订号（`spatial_revisions`），不能只看子缓存的写入时间。否则 LOD 1 已改而 LOD 2 未重建时，LOD 3 会误命中旧的 LOD 2。
 - **版本与缓存复用**：`lod_patches` 按世界身份、恢复代次、空间修订号和节点坐标复用。算法瓦片按世界身份、生成语义版本、层级和坐标复用，有条数和单条体积上限，按写入顺序淘汰。缓存损坏或写失败时回退重新采样，不影响世界提交。
 - **调度预算**：命名世界的瓦片任务用显式栈深度优先推进，每批限步数与时间目标，支持暂停恢复；同时在飞的批次数和预留内存有上限。只有完整且令牌有效的瓦片才能替换画面。
+
+### 进图和首帧
+
+1. 标题页和直接启动共用[加载流程](../../src/app/loading.rs)。先用独立 HUD 呈现全屏动画，再打开世界。窗口继续处理事件，动画按时间刷新，两次刷新之间也可收取任务结果。
+2. 先调度完整区块和外圈地表页。全部页面和存储事务完成后才创建世界渲染器，恢复存档累计时间并暂停计时。天空沿用实时游戏的分钟采样。
+3. 生成近景聚簇并推进植被调度。近景接管范围稳定后，按当前视口、视距和大气可见度展开整圈远景树。等待全部请求、投影、接缝、上传重试和植被任务结束，检查当前代次的水平覆盖，再上传植被绘制计划。
+4. 覆盖检查包含相机背后的目标根瓦片，每处都要有可绘制网格或该档明确的空列。边界顶点和细分探针不占本档面积。缺子级的临时父瓦片仍要等待。全部请求完成后，预算限制下保留的父瓦片可作为最终覆盖。离屏 `--converge-frame` 另要求未拒绝细分且几何连续稳定。
+5. 首帧实际绘制天空、地形及当前开启的光照效果。交换链暂时不可用时重试，GPU 完成后恢复输入、计时和流式预算。发生存储错误，或全部队列清空后仍有覆盖缺口，会记录诊断并返回标题页。
 
 ## 必须保持的约定
 
@@ -58,6 +67,9 @@
 [固定场景工位](../tools/factory.md#固定场景工位)中的 `lod` 与 `visibility` 可独立核对选档和遮挡。真实存档路线使用下列命令。
 
 ```bash
+cargo test --release -p minecraft --offline --locked saved_play_spawn_edit_move_reopen -- --ignored --nocapture
+cargo test --release -p minecraft --offline --locked frontend_visual_smoke_capture -- --ignored
+cargo test --release -p minecraft --offline --locked tile_upload_rollback_and_recovery_across_camera_jumps -- --ignored
 cargo test -p minecraft --offline --locked saved_world_scale_route -- --ignored --nocapture --test-threads=1
 cargo test -p minecraft --offline --locked saved_world_short_route -- --ignored --nocapture --test-threads=1
 ```

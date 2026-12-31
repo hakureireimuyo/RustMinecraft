@@ -259,6 +259,57 @@ fn flat_summary(key: TileKey, height: u16) -> TileSummary {
 }
 
 #[test]
+fn empty_tile_ignores_far_edge_probes_but_not_owned_columns() {
+    let key = TileKey::new(2, -1, -1);
+    let mut summary = flat_summary(key, 0);
+    summary.height_grid[TILE_SAMPLE_CELLS] = 20;
+    summary.max_solid = 20;
+    assert!(NearMask::default().empty_at_level(&summary));
+    summary.height_grid[20 * GRID + 20] = 12;
+    assert!(!NearMask::default().empty_at_level(&summary));
+    let mask = NearMask::new(key, &HashSet::from([(-1, -1)]));
+    assert!(mask.empty_at_level(&summary));
+}
+
+#[test]
+fn sun_mesh_seals_exterior_keeps_voids_and_skips_near_water_and_glass() {
+    use crate::world::terrain::tile::TileLayerGrid;
+    let key = TileKey::new(2, -1, -1);
+    let mut summary = flat_summary(key, 20);
+    let layer = |lo, hi, material| TileLayerGrid {
+        bottom: vec![lo; GRID * GRID],
+        top: vec![hi; GRID * GRID],
+        materials: vec![material],
+    };
+    summary.layers = vec![
+        layer(0, 4, block::STONE),
+        layer(4, 6, block::WATER),
+        layer(7, 8, block::GLASS),
+        layer(12, 20, block::GRASS),
+    ];
+    let mask = NearMask::new(key, &HashSet::from([(-1, -1)]));
+    let mesh = build_shadow_mesh(&summary, &mask, &[]);
+    assert_eq!(top_area(&mesh), 2 * 3 * 64 * 64);
+    assert!(
+        mesh.vertices
+            .iter()
+            .all(|v| v.pos[0] <= 64 || v.pos[2] <= 64)
+    );
+    let exterior: Vec<_> = mesh
+        .vertices
+        .chunks_exact(4)
+        .filter(|q| q.iter().all(|v| v.pos[0] == 0))
+        .map(|q| (q[0].pos[1], q[2].pos[1]))
+        .collect();
+    assert_eq!(exterior.len(), 2 * TILE_SAMPLE_CELLS);
+    assert!(
+        exterior
+            .iter()
+            .all(|&span| matches!(span, (0, 4) | (12, 20)))
+    );
+}
+
+#[test]
 fn fallback_parent_leaves_committed_blocks_uncovered_and_seals_internal_edges() {
     let key = TileKey::new(2, -1, -1);
     let summary = flat_summary(key, 1);

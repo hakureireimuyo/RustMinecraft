@@ -23,6 +23,8 @@ cargo run --release -- play --algorithm superflat --height 512   # 临时超平�
 
 界面字体只包含 ASCII，世界名请用英文。游戏中按 Esc 打开暂停菜单，选择 **SAVE & QUIT TO TITLE** 可返回标题页。
 
+新建、读档和命令行直接进图都会先显示加载动画。出现 **LOADING DISTANT TERRAIN** 时，游戏正在准备当前视距内的远景，包括身后可能向画面内投影的山体。第一帧绘制完成后才接管鼠标，开始计时。视距越大，需要等待的区域通常越多。进入后随移动继续流式加载。
+
 ## 按键
 
 | 按键 | 作用 |

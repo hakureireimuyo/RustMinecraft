@@ -54,6 +54,12 @@ impl DayClock {
         self.frozen.is_some()
     }
 
+    /// 加载期间暂停累计时间，仍沿用实时画面的整分钟天空采样。
+    pub(super) fn set_running(&mut self, running: bool) {
+        self.offset = self.elapsed();
+        self.start = running.then(Instant::now);
+    }
+
     pub fn set(&mut self, seconds: f32) {
         let day = self.elapsed().div_euclid(DAY_CYCLE_SECONDS);
         self.set_elapsed(day * DAY_CYCLE_SECONDS + seconds);
@@ -118,6 +124,17 @@ mod tests {
         assert_eq!(clock.elapsed(), 86_500.0);
         clock.add(5.0);
         assert_eq!(clock.now(), 105.0);
+    }
+
+    #[test]
+    fn paused_loading_preserves_saved_time_and_live_sky_sampling() {
+        let mut clock = DayClock::new(Some(Instant::now()));
+        clock.set_running(false);
+        clock.restore_elapsed(DAY_CYCLE_SECONDS + 123.5);
+        assert_eq!(clock.elapsed(), DAY_CYCLE_SECONDS + 123.5);
+        assert_eq!(clock.visual_elapsed(), DAY_CYCLE_SECONDS + 120.0);
+        clock.set_running(true);
+        assert_eq!(clock.visual_elapsed(), DAY_CYCLE_SECONDS + 120.0);
     }
 
     #[test]

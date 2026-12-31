@@ -5,6 +5,24 @@ use crate::render::hud::Hud;
 use crate::ui::frontend::{self, FrontendView};
 
 pub fn render(gpu: &mut GpuContext, hud: &mut Hud, view: FrontendView<'_>) {
+    render_hud(gpu, hud, |hud, size| frontend::draw(hud, size, view));
+}
+
+pub(crate) fn render_loading(
+    gpu: &mut GpuContext,
+    hud: &mut Hud,
+    view: crate::ui::loading::LoadingView<'_>,
+) -> bool {
+    render_hud(gpu, hud, |hud, size| {
+        crate::ui::loading::draw(hud, size, view)
+    })
+}
+
+fn render_hud(
+    gpu: &mut GpuContext,
+    hud: &mut Hud,
+    draw: impl FnOnce(&mut Hud, (u32, u32)),
+) -> bool {
     let (width, height) = gpu.size();
     let surface = gpu.surface.as_ref().expect("主界面渲染需要窗口 surface");
     let frame = match surface.get_current_texture() {
@@ -12,17 +30,19 @@ pub fn render(gpu: &mut GpuContext, hud: &mut Hud, view: FrontendView<'_>) {
         | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
         wgpu::CurrentSurfaceTexture::Outdated => {
             gpu.reconfigure();
-            return;
+            return false;
         }
         wgpu::CurrentSurfaceTexture::Lost => {
             log::warn!("surface lost");
             gpu.reconfigure();
-            return;
+            return false;
         }
-        wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => return,
+        wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+            return false;
+        }
         wgpu::CurrentSurfaceTexture::Validation => {
             log::error!("surface validation error");
-            return;
+            return false;
         }
     };
     let target = frame
@@ -35,7 +55,7 @@ pub fn render(gpu: &mut GpuContext, hud: &mut Hud, view: FrontendView<'_>) {
         });
 
     hud.begin((width as f32, height as f32));
-    frontend::draw(hud, (width, height), view);
+    draw(hud, (width, height));
     hud.finish(&gpu.device, &gpu.queue);
 
     {
@@ -60,6 +80,7 @@ pub fn render(gpu: &mut GpuContext, hud: &mut Hud, view: FrontendView<'_>) {
 
     gpu.queue.submit(std::iter::once(encoder.finish()));
     gpu.queue.present(frame);
+    true
 }
 
 #[cfg(test)]

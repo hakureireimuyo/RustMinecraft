@@ -175,19 +175,7 @@ pub fn render(
                 layout.distance_blocks(),
             );
             renderer.update_tiles(&gpu, &mut world, &camera, far_radius);
-            let (detail, summary) = crate::render::vegetation::view_radii(
-                layout.distance_blocks(),
-                far_radius,
-                renderer
-                    .aerial_perspective()
-                    .map_or(f32::INFINITY, |value| value.visibility),
-            );
-            world.vegetation_mut().advance_view(
-                crate::world::vegetation::WorldXZ::new(camera.position.x, camera.position.z),
-                detail,
-                summary,
-                Instant::now() + Duration::from_millis(6),
-            );
+            renderer.advance_vegetation(&mut world, camera.position, far_radius);
         }
         if let Some(plan) = renderer.prepare_vegetation(&world, camera.position) {
             renderer.update_vegetation(&gpu, &plan);
@@ -209,11 +197,8 @@ pub fn render(
         }
         frames += 1;
         if flight_frame == 0 && capture.converge_frame {
-            let ready = world.pending_count() == 0
-                && world.vegetation().pending_count() == 0
-                && world.vegetation().active_count() == 0
-                && world.tile_scheduler().convergence_status(0).converged
-                && renderer.tile_neighbors_settled();
+            let ready = renderer.frame_resources_ready(&world)
+                && world.tile_scheduler().convergence_status(0).converged;
             let expired = Instant::now() >= deadline;
             if ready || expired {
                 let coverage = renderer.frame_coverage(&world, chunk_at(&camera));

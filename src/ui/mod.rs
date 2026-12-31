@@ -19,7 +19,6 @@ pub struct UiFrame<'a> {
     pub overlay: Option<&'a str>,
     pub trends: Option<&'a Trends>,
     pub menu: Option<menu::MenuView<'a>>,
-    pub loading: Option<loading::LoadingView<'a>>,
     pub console: Option<console::ConsoleView<'a>>,
 }
 
@@ -29,7 +28,6 @@ impl UiFrame<'_> {
             && self.overlay.is_none()
             && self.trends.is_none()
             && self.menu.is_none()
-            && self.loading.is_none()
             && self.console.is_none()
     }
 }

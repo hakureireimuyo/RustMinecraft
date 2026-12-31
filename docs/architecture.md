@@ -87,6 +87,7 @@ flowchart LR
 | 程序入口、命令行解析 | [main.rs](../src/main.rs) → [cli.rs](../src/cli.rs) → [launch.rs](../src/launch.rs) |
 | 环境变量、启动配置 / 用户设置 | [config.rs](../src/config.rs) / [settings.rs](../src/settings.rs) |
 | 窗口事件循环、游戏会话 | [app.rs](../src/app.rs)、[app/](../src/app/) |
+| 进入地图、加载动画与首帧检查 | [app/loading.rs](../src/app/loading.rs)、[ui/loading.rs](../src/ui/loading.rs)、[整圈覆盖](../src/render/cluster/coverage.rs) |
 | 玩家运动 / 世界查询 / 输入 | [movement-core](../crates/movement-core/src/lib.rs) / [player.rs](../src/player.rs) / [input.rs](../src/input.rs) |
 | 相机 / 视锥 / Hi-Z 判定 | [camera.rs](../crates/visibility-core/src/camera.rs) / [frustum.rs](../crates/visibility-core/src/frustum.rs) / [hiz.rs](../crates/visibility-core/src/hiz.rs) |
 | 游戏内指令 / 创造背包 | [command.rs](../src/command.rs) / [creative.rs](../src/creative.rs) |
@@ -105,7 +106,7 @@ flowchart LR
 | LOD 分层 / 加载页差分 / 四叉树选档 / 游戏摘要 | [lod-core](../crates/lod-core/src/lib.rs) / [demand.rs](../crates/lod-core/src/demand.rs) / [tile.rs](../crates/lod-core/src/tile.rs) / [world/terrain/tile.rs](../src/world/terrain/tile.rs) |
 | 近景建网、模型与压缩顶点 / 局部编辑对照 | [mesher.rs](../crates/mesh/src/mesher.rs)、[models.rs](../crates/mesh/src/mesher/models.rs)、[vertex.rs](../crates/mesh/src/vertex.rs) / [meshing 工位](design/factory.md#近景建网工位) |
 | 远景侧壁判定 / 游戏接缝 / 工位远山投影 | [side.rs](../crates/mesh/src/side.rs) / [joins.rs](../src/world/terrain/tile/mesh/joins.rs) / [mountain.rs](../factory/lighting/src/frame/mountain.rs) |
-| 独立太阳投影几何 / 工位驻留与更新 | [shadow.rs](../crates/mesh/src/shadow.rs) / [proxy.rs](../factory/lighting/src/frame/mountain/proxy.rs) |
+| 独立太阳投影几何 / 游戏适配与驻留 / 工位对照 | [shadow.rs](../crates/mesh/src/shadow.rs) / [实体列](../src/world/terrain/tile/mesh/shadow.rs)、[上传](../src/render/tile.rs) / [proxy.rs](../factory/lighting/src/frame/mountain/proxy.rs) |
 | 世界建网适配 / 地表列遮挡查询 | [world/mesher.rs](../src/world/mesher.rs) / [world/occlusion.rs](../src/world/occlusion.rs) |
 | 射线选取 / 模型控制 / 游戏接入 | [selection.rs](../crates/interaction-core/src/selection.rs) / [controls.rs](../crates/interaction-core/src/controls.rs) / [拾取](../src/world/selection.rs)、[实例](../src/world/model_controls.rs) |
 | 植被生成 / 调度 / 绘制 | [vegetation-core](../crates/vegetation-core/src/lib.rs) / [scheduler.rs](../src/world/vegetation/scheduler.rs) / [render/vegetation.rs](../src/render/vegetation.rs) |
@@ -130,6 +131,7 @@ flowchart LR
 - **精度有方向。** 同一份缓存身份下，精细页可以满足粗页请求，反过来不行。瓦片摘要另有采样位置和层数限制，不能只看步长就认为两种表示等价。
 - **持久数据与派生数据分开存放。** `.world` 和 `world.sqlite` 是正式数据，`cache.sqlite` 可以随时重建。改变生成语义时要更新缓存身份或版本号。显示设置不影响生成。
 - **LOD 优先使用完整体素。** 已生成的部分由精细级逐级聚合，未生成的部分直接按目标精度采样。读取远景不会激活区块。
+- **进图按完整首帧放行。** 应用先显示加载页，基础地形就绪后再准备渲染数据。当前视距的整圈 [LOD 和接缝](design/lod.md#进图和首帧)就绪并完成首次绘制后，才启动玩法时钟、输入和常规流式调度。
 - **更新资格不等于推进。** 现有模型只在完整页请求中选出玩家附近或额外指定的区块。游戏只推进其中已就绪、有工作的根；离开冻结，返回不补算。按工作原因登记、唤醒与休眠见[按需模拟与活动段（远期，未实现）](design/simulation-scheduling.md)。
 - **玩法修改整批提交。** 模拟层计算出全部修改，宿主校验后一次写入，失败就整体取消，然后才发布给渲染层。
 - **自然场在被量化成方块或像素之前就可以单独测试。** 天气和气候问题先在 [nature](tools/factory.md#自然与环境工位) 里检查，再查地形或着色器。

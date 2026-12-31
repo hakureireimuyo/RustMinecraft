@@ -19,6 +19,12 @@ use crate::world::terrain::tile::{TileKey, TileSelectionConfig};
 /// 摘要流收敛后，用固定每帧上限补齐延迟的邻居接缝，避免一次重建整圈瓦片。
 const TILE_NEIGHBOR_REBUILDS_PER_FRAME: usize = 8;
 
+pub(super) struct TileShadow {
+    pub(super) mesh: SharedMesh,
+    pub(super) min_local: Vec3,
+    pub(super) max_local: Vec3,
+}
+
 pub(super) struct TileRenderMesh {
     pub(super) mesh: SharedMesh,
     pub(super) origin_slot: u32,
@@ -27,7 +33,7 @@ pub(super) struct TileRenderMesh {
     pub(super) max_local: Vec3,
     pub(super) hiz_id: hiz::Id,
     neighbors: Vec<mesh::EdgeNeighbor>,
-    mask: mesh::NearMask,
+    pub(super) mask: mesh::NearMask,
     joins: Vec<mesh::TerrainJoin>,
 }
 
@@ -187,8 +193,13 @@ impl super::Renderer {
         let selection_revision = scheduler.selection_revision();
         let source = scheduler.source_version();
         let same_source = self.tile_source == Some(source);
-        let selection_unchanged =
-            same_source && !view_changed && selection_revision == self.tile_selection_revision;
+        // 运行中开启增强阴影时，静止相机也要补齐所有驻留瓦片的投影。
+        let populate_shadows =
+            self.settings.shadows && self.tile_shadows.len() != self.tile_meshes.len();
+        let selection_unchanged = same_source
+            && !populate_shadows
+            && !view_changed
+            && selection_revision == self.tile_selection_revision;
         if selection_unchanged && !self.near_changed && self.tile_deferred_neighbors.is_empty() {
             self.tile_revision = revision;
             return;
@@ -255,6 +266,9 @@ impl super::Renderer {
         let leaf_set = staged
             .as_ref()
             .map_or(&self.tile_topology.leaves, |(_, t)| &t.leaves);
+        if populate_shadows {
+            checks.extend(leaf_set);
+        }
         for &key in &refreshed {
             mesh::adjacent(key, leaf_set, &mut seam_changes);
         }
@@ -278,9 +292,16 @@ impl super::Renderer {
         // Stage only replacements. Until the entire upload succeeds the old
         // meshes, origin slots and topology remain the committed snapshot.
         let mut uploads = Vec::new();
+        let mut shadow_uploads = Vec::new();
         let mut neighbor_rebuilds = 0usize;
         let mut failed = false;
         let mut upload_encoder = None;
+        let new_encoder = || {
+            gpu.device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("tile-upload-encoder"),
+                })
+        };
         for key in checks {
             if deferred_only && neighbor_rebuilds >= TILE_NEIGHBOR_REBUILDS_PER_FRAME {
                 break;
@@ -293,6 +314,7 @@ impl super::Renderer {
                 .then(|| self.tile_meshes.get(&key))
                 .flatten();
             if let Some(existing) = existing
+                && !populate_shadows
                 && !near_dirty
                 && !seam_dirty
                 && existing.neighbors == neighbors
@@ -308,12 +330,37 @@ impl super::Renderer {
             let mask = stored_mask.unwrap_or_else(|| mesh::NearMask::new(key, &self.near_clusters));
             let joins = stored_joins
                 .unwrap_or_else(|| mesh::terrain_joins(summary, &self.near_clusters, &mask, world));
+            // 投影与显示网格共享原点和提交边界。邻居换档只重建显示接缝。
+            let same_input = existing.is_some_and(|old| old.mask == mask && old.joins == joins);
+            if self.settings.shadows && (!same_input || !self.tile_shadows.contains_key(&key)) {
+                let shadow = mesh::build_shadow_mesh(summary, &mask, &joins);
+                let encoder = upload_encoder.get_or_insert_with(new_encoder);
+                let count = shadow.indices.len() as u32;
+                let Some(mesh) = self.tile_pool.allocate_mesh_staged(
+                    &gpu.device,
+                    &mut self.mesh_upload_belt,
+                    encoder,
+                    &shadow.vertices,
+                    &shadow.indices,
+                    count,
+                    0,
+                ) else {
+                    log::warn!("远景投影上传失败，暂停精化: {key:?}");
+                    failed = true;
+                    break;
+                };
+                self.upload_bytes += mesh.byte_size as usize;
+                shadow_uploads.push((
+                    key,
+                    TileShadow {
+                        mesh,
+                        min_local: Vec3::from_array(shadow.min_local.map(|v| v as f32)),
+                        max_local: Vec3::from_array(shadow.max_local.map(|v| v as f32)),
+                    },
+                ));
+            }
             if let Some(existing) = existing {
-                if !seam_dirty
-                    && existing.mask == mask
-                    && existing.neighbors == neighbors
-                    && existing.joins == joins
-                {
+                if !seam_dirty && same_input && existing.neighbors == neighbors {
                     deferred.remove(&key);
                     continue;
                 }
@@ -332,12 +379,7 @@ impl super::Renderer {
             }
             let mut tile = mesh::build_leaf_mesh(summary, &mask, &neighbors, summaries);
             tile.append_joins(&joins);
-            let encoder = upload_encoder.get_or_insert_with(|| {
-                gpu.device
-                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                        label: Some("tile-upload-encoder"),
-                    })
-            });
+            let encoder = upload_encoder.get_or_insert_with(new_encoder);
             let existing_slot = self.tile_meshes.get(&key).map(|mesh| mesh.origin_slot);
             let Some((uploaded, bytes)) = TileRenderMesh::upload_staged(
                 gpu,
@@ -373,14 +415,26 @@ impl super::Renderer {
                     self.origin_slots.free(tile.origin_slot);
                 }
             }
+            for (_, shadow) in shadow_uploads {
+                self.tile_pool.retire_mesh(shadow.mesh, self.tile_frame);
+            }
             self.tile_retry_at = Some(Instant::now() + Duration::from_millis(250));
         } else {
             let built = uploads.len();
             let changed = built > 0 || !removed.is_empty();
+            let shadows_changed = !shadow_uploads.is_empty() || !removed.is_empty();
             for key in removed {
                 let tile = self.tile_meshes.remove(&key).unwrap();
                 self.tile_pool.retire_mesh(tile.mesh, self.tile_frame);
+                if let Some(shadow) = self.tile_shadows.remove(&key) {
+                    self.tile_pool.retire_mesh(shadow.mesh, self.tile_frame);
+                }
                 self.origin_slots.free(tile.origin_slot);
+            }
+            for (key, shadow) in shadow_uploads {
+                if let Some(old) = self.tile_shadows.insert(key, shadow) {
+                    self.tile_pool.retire_mesh(old.mesh, self.tile_frame);
+                }
             }
             for (key, tile) in uploads {
                 if let Some(old) = self.tile_meshes.insert(key, tile) {
@@ -402,6 +456,8 @@ impl super::Renderer {
             self.tile_deferred_neighbors = deferred;
             if changed {
                 self.mark_geometry_changed();
+            }
+            if shadows_changed {
                 self.invalidate_shadows();
             }
             if built > 0 {
@@ -471,7 +527,7 @@ mod tests {
     #[test]
     #[ignore = "需要可用的 wgpu 离屏设备"]
     fn tile_upload_rollback_and_recovery_across_camera_jumps() {
-        let gpu = GpuContext::headless(320, 180);
+        let mut gpu = GpuContext::headless(320, 180);
         let materials = MaterialLibrary::builtins();
         let mut renderer = Renderer::new(
             &gpu,
@@ -510,17 +566,54 @@ mod tests {
         settle(&mut renderer, &mut world, &camera);
         camera.position.x = 1.0;
         settle(&mut renderer, &mut world, &camera);
+        assert!(renderer.tile_shadows.is_empty());
+        let enhanced = Settings {
+            enhanced_lighting: true,
+            atmosphere: crate::settings::Air::Clear,
+            ..Settings::default()
+        };
+        let classic = renderer.memory_usage().gpu_tile_bytes;
+        renderer.apply_settings(&gpu, &enhanced);
+        settle(&mut renderer, &mut world, &camera);
+        assert_eq!(renderer.tile_meshes.len(), renderer.tile_shadows.len());
+        assert!(renderer.memory_usage().gpu_tile_bytes > classic);
         let snapshot = |renderer: &Renderer| {
             renderer
                 .tile_meshes
                 .iter()
-                .map(|(&key, tile)| (key, (tile.mesh.vertex, tile.mesh.index, tile.origin_slot)))
+                .map(|(&key, tile)| {
+                    let shadow = renderer.tile_shadows[&key].mesh;
+                    (
+                        key,
+                        (
+                            tile.mesh.vertex,
+                            tile.mesh.index,
+                            tile.origin_slot,
+                            shadow.vertex,
+                            shadow.index,
+                        ),
+                    )
+                })
                 .collect::<HashMap<_, _>>()
         };
+        // 模拟延迟接缝需要更新，显示网格换新，投影保留原有分配。
+        let key = renderer.tile_keys()[0];
+        let display = renderer.tile_meshes[&key].mesh.vertex;
+        let shadow = renderer.tile_shadows[&key].mesh.vertex;
+        renderer
+            .tile_meshes
+            .get_mut(&key)
+            .unwrap()
+            .neighbors
+            .clear();
+        renderer.tile_deferred_neighbors.insert(key);
+        settle(&mut renderer, &mut world, &camera);
+        assert_ne!(renderer.tile_meshes[&key].mesh.vertex, display);
+        assert_eq!(renderer.tile_shadows[&key].mesh.vertex, shadow);
         let before = snapshot(&renderer);
         let committed = renderer.tile_keys();
         camera.position.x = 4096.0;
-        // 预先交付整批摘要，确保失败发生在同一批的第二次上传。
+        // 预先交付整批摘要，确保多个瓦片同时进入提交。
         let scheduler = world.tile_scheduler_mut();
         let config = TileSelectionConfig::for_view(
             camera.position.to_array(),
@@ -540,9 +633,11 @@ mod tests {
             assert!(Instant::now() < deadline);
             std::thread::yield_now();
         }
-        renderer.tile_pool.fail_at_write = Some(renderer.tile_pool.stats().writes + 1);
+        // 第一块的两份几何已上传，第二块的投影上传失败，整批必须回滚。
+        renderer.tile_pool.fail_at_write = Some(renderer.tile_pool.stats().writes + 2);
         renderer.update_tiles(&gpu, &mut world, &camera, 96.0);
         assert!(renderer.tile_retry_at.is_some());
+        assert!(!renderer.frame_resources_ready(&world));
         assert_eq!(renderer.tile_keys(), committed);
         assert_eq!(
             renderer.tile_topology.leaves,
@@ -562,5 +657,26 @@ mod tests {
         let mut other_world = World::new(43);
         settle(&mut renderer, &mut other_world, &camera);
         assert_ne!(snapshot(&renderer), stable);
+        renderer.apply_settings(&gpu, &Settings::default());
+        assert!(renderer.tile_shadows.is_empty());
+        renderer.apply_settings(&gpu, &enhanced);
+        settle(&mut renderer, &mut other_world, &camera);
+        assert_eq!(renderer.tile_meshes.len(), renderer.tile_shadows.len());
+        renderer.enable_capture(&gpu, 320, 180);
+        renderer.set_time(42_600.0);
+        renderer.freeze_time(true);
+        renderer.update_environment(&other_world, camera.position);
+        let stable = snapshot(&renderer);
+        assert!(renderer.render(&mut gpu, &camera, Default::default()));
+        let cascades = renderer.shadow_cache;
+        assert!(cascades.iter().all(Option::is_some));
+        for yaw in [std::f32::consts::PI, 0.0] {
+            camera.yaw = yaw;
+            renderer.update_tiles(&gpu, &mut other_world, &camera, 96.0);
+            renderer.invalidate_shadows();
+            assert!(renderer.render(&mut gpu, &camera, Default::default()));
+            assert_eq!(renderer.shadow_cache, cascades);
+            assert_eq!(snapshot(&renderer), stable);
+        }
     }
 }
