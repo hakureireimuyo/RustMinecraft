@@ -8,6 +8,7 @@ use super::mesh::Vertex;
 pub(super) const HDR: Format = Format::Rgba16Float;
 pub(super) const DEPTH: Format = Format::Depth32Float;
 pub(super) const OUTPUT: Format = Format::Rgba8UnormSrgb;
+pub(super) const VISIBILITY: Format = Format::R32Float;
 pub(super) const METRICS: Format = Format::Rgba16Uint;
 pub(super) const COUNTER_TARGETS: usize = 3;
 pub(super) const AUDIT_TARGETS: usize = COUNTER_TARGETS + 1;
@@ -33,7 +34,7 @@ pub(super) fn target(
     format: Format,
 ) -> wgpu::TextureView {
     let usage = wgpu::TextureUsages::RENDER_ATTACHMENT
-        | if matches!(format, OUTPUT | METRICS) {
+        | if matches!(format, OUTPUT | METRICS | VISIBILITY) {
             wgpu::TextureUsages::COPY_SRC
         } else {
             wgpu::TextureUsages::TEXTURE_BINDING
@@ -112,6 +113,8 @@ pub(super) fn shader(gpu: &Gpu, source: &str) -> Result<wgpu::ShaderModule, Stri
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Stage {
     Shadow,
+    TerrainShadow,
+    Receiver,
     Opaque,
     Glass,
     Sky,
@@ -149,7 +152,8 @@ impl Draw {
     ) -> Result<Self, String> {
         use Stage::*;
         let (vs, fs, formats): (_, _, &[Format]) = match stage {
-            Shadow => ("vs_shadow", None, &[]),
+            Shadow | TerrainShadow => ("vs_shadow", None, &[]),
+            Receiver => ("vs_receiver", Some("fs_receiver"), &[VISIBILITY]),
             Sky => ("vs_sky", Some("fs_sky"), &[HDR]),
             Opaque | Glass => ("vs_surface", Some("fs_surface"), &[HDR]),
             Work => ("vs_surface", Some("fs_work"), &[METRICS; COUNTER_TARGETS]),
@@ -161,7 +165,15 @@ impl Draw {
             Up => ("vs_post", Some("fs_up"), &[HDR]),
             Composite => ("vs_post", Some("fs_composite"), &[OUTPUT]),
         };
-        let mesh = matches!(stage, Shadow | Opaque | Glass | Work | Audit | Path);
+        let mesh = matches!(
+            stage,
+            Shadow | TerrainShadow | Opaque | Glass | Work | Audit | Path
+        );
+        let positions = [Some(wgpu::VertexBufferLayout {
+            array_stride: size_of::<[f32; 3]>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+        })];
         let buffers = [Some(wgpu::VertexBufferLayout {
             array_stride: size_of::<Vertex>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
@@ -188,7 +200,11 @@ impl Draw {
                     module,
                     entry_point: Some(vs),
                     compilation_options: Default::default(),
-                    buffers: if mesh { &buffers } else { &[] },
+                    buffers: match stage {
+                        TerrainShadow => &positions,
+                        _ if mesh => &buffers,
+                        _ => &[],
+                    },
                 },
                 fragment: fs.map(|name| wgpu::FragmentState {
                     module,
@@ -212,7 +228,16 @@ impl Draw {
                         wgpu::CompareFunction::Less
                     }),
                     stencil: Default::default(),
-                    bias: Default::default(),
+                    // Match the game's sun-shadow-pipeline on the mountain probe.
+                    bias: if stage == TerrainShadow {
+                        wgpu::DepthBiasState {
+                            constant: 2,
+                            slope_scale: 1.5,
+                            clamp: 0.0,
+                        }
+                    } else {
+                        Default::default()
+                    },
                 }),
                 multisample: Default::default(),
                 multiview_mask: None,

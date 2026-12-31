@@ -1,6 +1,3 @@
-@group(0) @binding(1) var shadow_map: texture_depth_2d_array;
-@group(0) @binding(2) var shadow_sampler: sampler_comparison;
-
 struct Surface {
     @builtin(position) clip: vec4<f32>,
     @location(0) world: vec3<f32>,
@@ -8,12 +5,6 @@ struct Surface {
     @location(2) color: vec4<f32>,
     @location(3) emission_roughness: vec4<f32>,
 };
-
-@vertex
-fn vs_shadow(@location(0) p: vec3<f32>, @builtin(instance_index) layer: u32)
-    -> @builtin(position) vec4<f32> {
-    return globals.light_view_proj[layer] * vec4<f32>(p, 1.0);
-}
 
 @vertex
 fn vs_surface(@location(0) p: vec3<f32>, @location(1) n: vec3<f32>,
@@ -67,5 +58,3 @@ fn fs_surface(s: Surface) -> @location(0) vec4<f32> {
 fn fs_sky(s: Sky) -> @location(0) vec4<f32> {
     return vec4<f32>(air_color(normalize(s.direction)), 1.0);
 }
-
-fn shadow_distance(world: vec3<f32>, dist: f32) -> f32 { return dist; }

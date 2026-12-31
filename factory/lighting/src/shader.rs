@@ -32,8 +32,19 @@ pub(super) fn frame(
     let mut source = common(local, sun, cache, probe, visibility);
     source.push_str(lighting_core::LIGHT);
     source.push_str(include_str!("shaders/sky.wgsl"));
+    source.push_str(include_str!("shaders/shadow.wgsl"));
     source.push_str(include_str!("shaders/frame.wgsl"));
     source
+}
+
+pub(super) fn mountain() -> String {
+    [
+        include_str!("shaders/globals.wgsl"),
+        lighting_core::LIGHT,
+        include_str!("shaders/shadow.wgsl"),
+        include_str!("shaders/receiver.wgsl"),
+    ]
+    .concat()
 }
 
 pub(super) fn common(

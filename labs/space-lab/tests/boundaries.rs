@@ -227,7 +227,16 @@ fn hosts_and_components_use_the_same_workspace_sources() {
             "interaction",
             &["content", "interaction-core", "simulation"],
         ),
-        ("lighting", &["lighting-core", "voxel"]),
+        (
+            "lighting",
+            &[
+                "lighting-core",
+                "lod-core",
+                "mesh",
+                "visibility-core",
+                "voxel",
+            ],
+        ),
         ("lod", &["grid", "lod-core"]),
         ("meshing", &["content", "grid", "mesh", "terrain", "voxel"]),
         (

@@ -2664,10 +2664,13 @@ dependencies = [
  "glam 0.34.3",
  "image",
  "lighting-core",
+ "lod-core",
+ "mesh",
  "nature-core",
  "pollster",
  "terrain",
  "view",
+ "visibility-core",
  "voxel",
  "wgpu",
 ]

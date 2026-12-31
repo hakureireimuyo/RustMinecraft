@@ -5,6 +5,7 @@ mod fixtures;
 mod lightmap;
 mod mesh;
 mod metrics;
+pub(crate) mod mountain;
 mod options;
 mod path;
 mod post;
@@ -228,6 +229,7 @@ pub(super) fn check() -> Result<(), String> {
     use super::layout::{Layout, LocalLayout};
     let gpu = Gpu::new(false)?;
     reference::check(&gpu)?;
+    mountain::check(&gpu)?;
     for scene in SCENES {
         let mut opts = Options::preset(scene);
         // Odd width exercises padded readback for both color and counter textures.

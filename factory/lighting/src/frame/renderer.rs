@@ -1,4 +1,4 @@
-use glam::{Vec3, camera::rh};
+use glam::{Mat4, Vec3, camera::rh};
 use lighting_core::{daylight, shadow};
 use terrain::units::MAX_WORLD_HEIGHT;
 use wgpu::{BindingResource, BufferUsages as Usage, TextureView};
@@ -15,7 +15,7 @@ use super::{Fixture, Inputs, Mesh, post};
 pub(super) struct Globals {
     view_proj: [[f32; 4]; 4],
     pub inv_view_proj: [[f32; 4]; 4],
-    light_view_proj: [[[f32; 4]; 4]; shadow::CASCADES],
+    pub light_view_proj: [[[f32; 4]; 4]; shadow::CASCADES],
     camera_anchor: [i32; 4],
     eye: [f32; 4],
     sun: [f32; 4],
@@ -39,7 +39,20 @@ impl Globals {
         let aspect = opts.size[0] as f32 / opts.size[1] as f32;
         let view_proj = rh::proj::directx::perspective(70f32.to_radians(), aspect, 0.05, 256.)
             * rh::view::look_to_mat4(eye, dir, Vec3::Y);
-        let sun = shadow::sun_direction(opts.time);
+        let mut globals = Self::for_camera(f.eye, view_proj, opts.time, opts.shadows);
+        globals.material_flags = [
+            opts.channel as u32,
+            u32::from(opts.local != LocalMode::Off),
+            u32::from(opts.shadows),
+            u32::from(globals.sun_light[3] > 0. && opts.sun_filter && has_glass),
+        ];
+        globals
+    }
+
+    pub(super) fn for_camera(position: Vec3, view_proj: Mat4, time: f32, shadows: bool) -> Self {
+        let anchor = position.floor();
+        let eye = position - anchor;
+        let sun = shadow::sun_direction(time);
         let projection = shadow::Projection::new(sun, MAX_WORLD_HEIGHT);
         let sky = daylight::sample(sun.y.clamp(-1., 1.).asin().to_degrees());
         let lit = sun.y > 0. && sky.sun_intensity > 0.;
@@ -49,19 +62,18 @@ impl Globals {
             inv_view_proj: view_proj.inverse().to_cols_array_2d(),
             light_view_proj: shadow::RADII.map(|r| {
                 projection
-                    .cascade(f.eye, r)
+                    .cascade(position, r)
                     .matrix(anchor)
                     .to_cols_array_2d()
             }),
             camera_anchor: anchor.as_ivec3().extend(0).to_array(),
             eye: eye.extend(0.).to_array(),
-            sun: sun.extend(u32::from(lit && opts.shadows) as f32).to_array(),
+            sun: sun.extend(u32::from(lit && shadows) as f32).to_array(),
             sun_light: rgba(sky.sun, if lit { sky.sun_intensity } else { 0. }),
             sky_light: rgba(sky.ambient, sky.ambient_scale),
             sky_phase: [sky.night, sky.twilight, 0., 0.],
             sky_params: [
-                opts.time.rem_euclid(nature_core::DAY_CYCLE_SECONDS)
-                    / nature_core::DAY_CYCLE_SECONDS,
+                time.rem_euclid(nature_core::DAY_CYCLE_SECONDS) / nature_core::DAY_CYCLE_SECONDS,
                 0.,
                 0.,
                 sky.daylight,
@@ -71,14 +83,37 @@ impl Globals {
             shadow_splits: shadow::RADII,
             shadow_depth: projection.depth_ranges(),
             shadow_texel: shadow::world_texels(),
-            material_flags: [
-                opts.channel as u32,
-                u32::from(opts.local != LocalMode::Off),
-                u32::from(opts.shadows),
-                u32::from(lit && opts.sun_filter && has_glass),
-            ],
+            material_flags: [0; 4],
         }
     }
+}
+
+pub(super) fn shadow_map(
+    gpu: &Gpu,
+    enabled: bool,
+) -> (TextureView, wgpu::Sampler, Vec<TextureView>) {
+    let size = if enabled { shadow::SIZE } else { 1 };
+    let map = render::target(gpu, [size; 2], shadow::CASCADES as u32, render::DEPTH);
+    let sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+        compare: Some(wgpu::CompareFunction::LessEqual),
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        ..Default::default()
+    });
+    if !enabled {
+        return (map, sampler, Vec::new());
+    }
+    let layers = (0..shadow::CASCADES as u32)
+        .map(|layer| {
+            map.texture().create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2),
+                base_array_layer: layer,
+                array_layer_count: Some(1),
+                ..Default::default()
+            })
+        })
+        .collect();
+    (map, sampler, layers)
 }
 
 pub(super) struct Renderer {
@@ -160,31 +195,9 @@ impl Renderer {
         let vertices = render::buffer(gpu, &inputs.mesh.vertices, Usage::VERTEX);
         let local = render::buffer(gpu, &inputs.volumes.local, Usage::STORAGE);
         let sun = render::buffer(gpu, &inputs.volumes.sun, Usage::STORAGE);
-        let shadow_size = if globals.sun[3] > 0. { shadow::SIZE } else { 1 };
-        let map = render::target(
-            gpu,
-            [shadow_size; 2],
-            shadow::CASCADES as u32,
-            render::DEPTH,
-        );
-        let sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
-            compare: Some(wgpu::CompareFunction::LessEqual),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
-        let shadows = if globals.sun[3] > 0. {
+        let (map, sampler, layers) = shadow_map(gpu, globals.sun[3] > 0.);
+        let shadows = if !layers.is_empty() {
             let draw = Draw::new(gpu, &module, Stage::Shadow, &[params.as_entire_binding()])?;
-            let layers = (0..shadow::CASCADES as u32)
-                .map(|layer| {
-                    map.texture().create_view(&wgpu::TextureViewDescriptor {
-                        dimension: Some(wgpu::TextureViewDimension::D2),
-                        base_array_layer: layer,
-                        array_layer_count: Some(1),
-                        ..Default::default()
-                    })
-                })
-                .collect();
             Some((draw, layers))
         } else {
             None

@@ -105,6 +105,23 @@ cargo run --release --locked -p lighting -- bench --scene atrium --width 1920 --
 - `bench`：要求 `TIMESTAMP_QUERY`。`--refresh cached`（默认）预热后复用静态阴影，`every` 每帧重绘，夜间或关闭时标 `off`。使用无探针的正常绘制，分别报告阴影、场景、后处理和首尾总跨度（毫秒，含阶段间间隔）；不含上传、回读和 CPU 构建。`--samples 1..100` 为每轮采样数，默认 15，取各轮对应分位数的中位数。单组跑三轮，`--compare words` 跑四轮。短跑只验证计时链路，软件 Vulkan 不用于判断显卡收益。
 - `lighting check` 核对[原包数值样本与四档切换](../design/factory.md#光影包的固定场景移植)、手算与逐射线结果、四场景的掩码字对照、预判及沿路径统计与原始 DDA、[静态遮挡缓存的遍历计数与像素](#静态遮挡缓存对照)、中庭和带墙灯阵的四组局部光计数、中庭三组局部光／日光布局组合的最终像素。无适配器时 `cargo test --locked -p lighting` 只验证 CPU 部分。
 
+### 远山投影对照
+
+[固定山脊和地面](../design/lighting.md#远山投影工位)使用独立的 `mountain` 命令。两条命令都打印数据，`capture` 还会写出九宫格 PNG，支持 `--output 路径`。用 `lighting check` 自动核对接缝、父子换档、转身、故障注入与整分钟对照。
+
+```bash
+cargo run --locked -p lighting -- inspect mountain
+cargo run --locked -p lighting -- capture mountain
+```
+
+默认文件为 `captures/factory/lighting-mountain.png`。各格均为同一地面的俯视图，向右为 +X，向下为 +Z，每像素一格。深蓝表示阴影，浅黄表示日照。
+
+- **上排**从左到右依次是缺邻居、邻居已到但尚未重建接缝、接缝已补齐。观察中央影带和上下两翼。
+- **中排**为四个子瓦片接管、使用补齐的父级原地转身、转身时故意让相机视锥剔除投影物。转回和仅三个子瓦片就绪的结果看文本。
+- **下排**前两幅只推进一个视觉时钟步长。右图在第二个时刻撤去邻居，红色标出相对中图丢失的阴影。
+
+`camera` 是相机视锥内的瓦片数，`draws` 是各级太阳深度绘制次数之和，`wall` 是山脊东侧接缝处朝 +X 的侧壁面积。`shadow` 统计可见度小于 0.5 的格数，`lost` 和 `gained` 分别统计跨过阈值的丢影和增影，`changed` 和 `max_delta` 比较原始浮点值。前两排以补齐的父级为基线，下排分别对照前一分钟和同一时刻的完整接缝。[实测数据](../history/lighting/mountain.md)
+
 ### 光影表现对照
 
 用 `cargo run --release --locked -p lighting -- view --scene atrium --time 14400 --width 960 --height 540` 打开固定机位。窗口数字键对应下表，终端显示档名和重放参数。移植自 [Mellow 3.5.1](../research/mellow.md) 的算法随工位编译，运行只需本项目和可用的图形适配器。

@@ -8,9 +8,12 @@ publish = false
 [dependencies]
 content = { path = "../../crates/content" }
 lighting-core = { workspace = true }
+lod-core = { workspace = true }
+mesh = { workspace = true }
 nature-core = { path = "../../crates/nature-core" }
 terrain = { path = "../../crates/terrain" }
 view = { path = "../view" }
+visibility-core = { workspace = true }
 voxel = { workspace = true }
 bytemuck = { workspace = true }
 env_logger = { workspace = true }

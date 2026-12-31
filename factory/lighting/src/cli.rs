@@ -15,6 +15,8 @@ lighting: 三维光照渲染与独立射线诊断
   lighting capture --scene walls --look display
   lighting capture --scene cave --channel local
   lighting capture --scene atrium --channel voxel-reads
+  lighting inspect mountain    固定远山、低太阳，核对接缝、换档和转身的地面阴影
+  lighting capture mountain [--output 路径]
   lighting inspect --scene walls --width 1920 --height 1080
   lighting inspect --scene walls --without local-filter
   lighting inspect --scene atrium --precheck audit
@@ -61,6 +63,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let opts = args.as_slice();
     if opts.first().is_some_and(|s| s == "lighting") {
         return Err(format!("请去掉工位名，使用 `lighting {cmd}` 后直接跟选项"));
+    }
+    if let [name, rest @ ..] = opts
+        && name == "mountain"
+        && matches!(cmd, "inspect" | "capture")
+    {
+        return frame::mountain::command(cmd, rest);
     }
     let ray_case = opts.iter().step_by(2).any(|s| s == "--case");
     match cmd {

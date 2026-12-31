@@ -12,6 +12,7 @@
 | 视锥与分层深度剔除 | [视锥](../../crates/visibility-core/src/frustum.rs)、[CPU 判定](../../crates/visibility-core/src/hiz.rs)、[GPU 回读](../../src/render/hiz.rs)、[固定墙面](../../factory/visibility/src/main.rs) |
 | 近景网格生成、聚簇更新和绘制 | [建网器](../../crates/mesh/src/mesher.rs)、[世界适配器](../../src/world/mesher.rs)、[聚簇](../../src/render/cluster.rs)、[帧提交](../../src/render/frame.rs) |
 | 远景瓦片调度、缓存与网格 | [src/world/terrain/tile.rs](../../src/world/terrain/tile.rs)、[scheduler.rs](../../src/world/terrain/tile/scheduler.rs)、[cache.rs](../../src/world/terrain/tile/cache.rs)、[mesh/joins.rs](../../src/world/terrain/tile/mesh/joins.rs) |
+| 邻接关系与外露侧壁 | [边缘槽](../../src/world/terrain/tile/mesh.rs)、[共享区间差](../../crates/mesh/src/side.rs)、[远山投影对照](lighting.md#远山投影工位) |
 | 跨区块表面网格与无损叶节点 | [src/world/database/runtime/patches.rs](../../src/world/database/runtime/patches.rs)、[leaf.rs](../../src/world/database/runtime/patches/leaf.rs) |
 | 算法瓦片缓存读写 | [src/world/database/runtime/generated.rs](../../src/world/database/runtime/generated.rs) |
 | 远景瓦片 GPU 提交 | [src/render/tile.rs](../../src/render/tile.rs) |
@@ -24,6 +25,8 @@
 **加载范围和选档。** `PageDisk` 按整数行区间枚举全量页或相对旧中心新增的页，交换中心可得到移出页。预生成使用同一个圆盘，按由近至远的方环顺序取页。`LodLayout` 负责距离带与滞回。游戏从瓦片摘要投影出实体高度范围、最大高度差和入口误差，核心直接借用摘要表选叶。近景只有在相交聚簇都可绘制时才完全接管一块瓦片。缺子或预算不足时优先保留可用父级覆盖。
 
 **可见性。** 游戏将深度归约成分块的最近和最远值。`Capture` 使用同一帧的视图投影和包围盒构造可复用的遮挡快照。绘制时先核对视口、投影参数与几何代次，再按相机位移和各包围盒允许的半径判定。
+
+**远景侧壁。** `mesh::exposed_side` 从本列实体段扣除邻列的有序遮挡段。已知空列露出整面，缺邻列时只封悬空层。近景接管的边界另由近远接缝处理。若只有相邻瓦片发生替换，[提交器](../../src/render/tile.rs)可在调度繁忙或达到帧预算时推迟重建，旧网格会继续参与[山体投影](lighting.md#超远距离山体投影异常)。
 
 **LOD 1 是完整体素。** LOD 2 从叶节点提取上下外露面（忽略连续实心内部界面）；更粗一级覆盖四个直接子节点，沿用全局对齐的偶数采样点，把高度和上下材质一致的相邻区域合并成矩形。
 
@@ -46,7 +49,7 @@
 ## 已知限制
 
 - **水平漏采**：瓦片按固定顶点和探针采样，在大步长（层级 6/7）下可能跳过未落在采样点上的小型区块。
-- **垂直截断**：`height_grid` 记录最高顶面，但分层网格 `layers` 每个采样点只保留最上方四段，第五段及以上的屋顶或悬挑会丢失几何。
+- **垂直截断。** [摘要生成](../../src/world/terrain/tile.rs)用 `height_grid` 记录最高顶面，`layers` 按每列从下往上的顺序取前 `MAX_GRID_LAYERS` 段。超出上限的屋顶或悬挑会丢失几何。
 - 混合瓦片仍需对未知位置重新采样。
 - 实验性的三角形简化（`meshoptimizer`）和材质附图未接入游戏。
 

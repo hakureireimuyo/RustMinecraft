@@ -25,7 +25,7 @@
 | `visibility-core` | `crates/visibility-core` | 相机、视锥和 Hi-Z 深度判定 | `glam` |
 | `movement-core` | `crates/movement-core` | 玩家运动、占格、碰撞和模式转换 | `visibility-core` 的相机、`content`、`simulation`、`glam` |
 | `interaction-core` | `crates/interaction-core` | 方块射线命中、节点姿态和光源覆盖 | `content`、`simulation`、`glam` |
-| `mesh` | `crates/mesh` | 贪心建网、段范围、通道打包、分配和发布表 | `grid`、`content`、`terrain`、`voxel`、`bytemuck` |
+| `mesh` | `crates/mesh` | 贪心建网、远景侧壁判定、段范围、通道打包、分配和发布表 | `grid`、`content`、`terrain`、`voxel`、`bytemuck` |
 | `lighting-core` | `crates/lighting-core` | 日照、级联阴影、局部光与透射、光照图受光、后处理参数和 WGSL 源码 | `grid`、`nature-core`、`glam`、`bytemuck` |
 | `activity` | `factory/activity` | 构造范围与缺页输入，用三台熔炉对照实际推进步数 | `activity-core`、`simulation`、`view` 等 |
 | `vegetation` | `factory/vegetation` | 四页花田落点与遮罩对照 | `vegetation-core`、`grid`、`content`、`terrain` |
@@ -34,7 +34,7 @@
 | `movement` | `factory/movement` | 体素赛道、滑翔帧率与运动模式回放 | `movement-core`、`visibility-core`、`content`、`simulation`、`glam` |
 | `interaction` | `factory/interaction` | 拾取边界、跨格归属、实例动作与灯位 | `interaction-core`、`content`、`simulation`、`glam` |
 | `meshing` | `factory/meshing` | 固定地形、局部编辑、逐帧对照、故障注入与 CSV | `mesh`、`grid`、`voxel`、`content`、`terrain` |
-| `lighting` | `factory/lighting` | 固定场景受光与显示对照、射线诊断与性能对照 | `lighting-core`、`voxel`、`content`、`nature-core`、`terrain`、`view`、GPU 等通用库 |
+| `lighting` | `factory/lighting` | 固定场景受光与显示对照、远山投影、射线诊断与性能对照 | `lighting-core`、`lod-core`、`mesh`、`visibility-core`、`voxel`、`content`、`nature-core`、`terrain`、`view`、GPU 等通用库 |
 | `collision` | `factory/collision` | 连续碰撞查询、局部体素场景、刚体固定步对照与三维回放 | `grid`、`voxel`、`content`、`view`、Parry、Rapier 等通用库 |
 | `nature` | `factory/nature` | 自然场观测、试调与地表响应 | `nature-core`、`terrain`、`view` 等 |
 | `view` | `factory/view` | 工厂共用的窗口、RGBA 绘图和 PNG 输出 | 通用库，不依赖任何业务包 |
@@ -104,6 +104,7 @@ flowchart LR
 | 流式加载与调度 | [world/streaming.rs](../src/world/streaming.rs)、[world/source.rs](../src/world/source.rs) |
 | LOD 分层 / 加载页差分 / 四叉树选档 / 游戏摘要 | [lod-core](../crates/lod-core/src/lib.rs) / [demand.rs](../crates/lod-core/src/demand.rs) / [tile.rs](../crates/lod-core/src/tile.rs) / [world/terrain/tile.rs](../src/world/terrain/tile.rs) |
 | 近景建网、模型与压缩顶点 / 局部编辑对照 | [mesher.rs](../crates/mesh/src/mesher.rs)、[models.rs](../crates/mesh/src/mesher/models.rs)、[vertex.rs](../crates/mesh/src/vertex.rs) / [meshing 工位](design/factory.md#近景建网工位) |
+| 远景侧壁判定 / 游戏接缝 / 工位远山投影 | [side.rs](../crates/mesh/src/side.rs) / [joins.rs](../src/world/terrain/tile/mesh/joins.rs) / [mountain.rs](../factory/lighting/src/frame/mountain.rs) |
 | 世界建网适配 / 地表列遮挡查询 | [world/mesher.rs](../src/world/mesher.rs) / [world/occlusion.rs](../src/world/occlusion.rs) |
 | 射线选取 / 模型控制 / 游戏接入 | [selection.rs](../crates/interaction-core/src/selection.rs) / [controls.rs](../crates/interaction-core/src/controls.rs) / [拾取](../src/world/selection.rs)、[实例](../src/world/model_controls.rs) |
 | 植被生成 / 调度 / 绘制 | [vegetation-core](../crates/vegetation-core/src/lib.rs) / [scheduler.rs](../src/world/vegetation/scheduler.rs) / [render/vegetation.rs](../src/render/vegetation.rs) |

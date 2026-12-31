@@ -4,6 +4,7 @@ pub mod layout;
 mod mesher;
 pub mod pack;
 pub mod pool;
+mod side;
 pub mod update;
 mod vertex;
 
@@ -12,6 +13,7 @@ pub use mesher::{
     MeshData, MeshInput, MeshSnapshot, YRange, build_mesh_input, build_snapshot, face_corners,
     snapshot, snapshot_bytes,
 };
+pub use side::exposed_side;
 pub use vertex::Vertex;
 
 #[cfg(feature = "reference")]

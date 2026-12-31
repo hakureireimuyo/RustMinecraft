@@ -27,6 +27,7 @@
 | 光影包的光级、受光和显示 | [光场](../../crates/voxel/src/light.rs)、[角点采样](../../factory/lighting/src/frame/lightmap.rs)、[受光](../../crates/lighting-core/src/reference/surface.wgsl)、[显示](../../crates/lighting-core/src/reference/display.wgsl) |
 | 参考管线入口与原包样本核对 | [地表](../../factory/lighting/src/shaders/lightmap.wgsl)、[后处理](../../factory/lighting/src/shaders/reference_post.wgsl)、[固定输入](../../factory/lighting/src/shaders/reference_probe.wgsl)、[数值与像素核对](../../factory/lighting/src/frame/reference.rs) |
 | 工厂帧、计时和交互 | [frame.rs](../../factory/lighting/src/frame.rs)、[renderer.rs](../../factory/lighting/src/frame/renderer.rs)、[timing.rs](../../factory/lighting/src/frame/timing.rs)、[view.rs](../../factory/lighting/src/frame/view.rs) |
+| 远山投影、换档、转身与整分钟对照 | [实验与判据](../../factory/lighting/src/frame/mountain.rs)、[山体](../../factory/lighting/src/frame/mountain/ridge.rs)、[GPU 探针](../../factory/lighting/src/frame/mountain/probe.rs)、[固定受影面](../../factory/lighting/src/shaders/receiver.wgsl) |
 | 局部光对照、逐像素计数、射线分布和热力图 | [options.rs](../../factory/lighting/src/frame/options.rs)、[local_lights.wgsl](../../crates/lighting-core/src/local_lights.wgsl)、[metrics.wgsl](../../factory/lighting/src/shaders/metrics.wgsl)、[metrics.rs](../../factory/lighting/src/frame/metrics.rs) |
 | 局部掩码字打包、复用和逐像素核对 | [核心寻址](../../crates/lighting-core/src/layout.rs)、[工厂打包与组别](../../factory/lighting/src/layout.rs)、[words.rs](../../factory/lighting/src/frame/words.rs) |
 | 三维占用摘要、预判、DDA 核对和报告 | [occupancy.rs](../../crates/lighting-core/src/occupancy.rs)、[occupancy.wgsl](../../crates/lighting-core/src/occupancy.wgsl)、[audit.wgsl](../../factory/lighting/src/shaders/audit.wgsl)、[audit.rs](../../factory/lighting/src/frame/audit.rs) |
@@ -48,7 +49,7 @@ Record + 探针位置 → inspect / view / capture
 1. **条件由工位提供。** 场景给出初值，再应用命令行覆盖。轨迹高度等实验条件改变时重新查询；记录保留实际使用的输入。重放命令包括覆盖值，不只记场景名。
 2. **计算不依赖窗口。** `Record::run` 用同一份几何分别求实测和参照。保留二者，不用参照修补实测。`check` 还要和独立手算的预期核对，首次偏差即停止。空形状是合法的无障碍输入，查询不支持或形状超出工位能力则报错。
 3. **探针不是操作。** 播放、暂停、跳转只改变观测位置，不重跑扫掠或重复响应。扫掠探针展示请求轨迹，能越过首次接触；刚体时间游标展示求解后的实际运动。自然场则按自己的时间和采样范围查询。
-4. **显示是末端。** `Panel::input` 解释键鼠，`tick` 决定是否继续刷新，`draw(&self)` 只读绘制。活动范围、自然场和碰撞的窗口与 PNG 共用 `draw`，文本报告与固定对照不初始化 GPU。光照的窗口与 PNG 共用 `picture` 离屏渲染，窗口只展示最近一次结果。暂停时窗口等待输入，不空转。
+4. **显示是末端。** `Panel::input` 解释键鼠，`tick` 决定是否继续刷新，`draw(&self)` 只读绘制。活动范围、自然场和碰撞的窗口与 PNG 共用 `draw`，文本报告与固定对照不初始化 GPU。光照的三维场景窗口与 PNG 共用 `picture` 离屏渲染，远山对照图与文本共用 GPU 回读的地面可见度。暂停时窗口等待输入，不空转。
 
 ## 固定场景工位
 
@@ -102,6 +103,7 @@ Record + 探针位置 → inspect / view / capture
 | 边界 | 包含 | 不包含 |
 | --- | --- | --- |
 | 复用输入 | `terrain` 的地形页和经它重导出的 `grid` 坐标、`content` 的模型几何、灯参数和介质属性、`voxel` 的有界光场、昼夜周期 | 游戏世界实例、渲染器、游戏目录中的 WGSL |
+| [远山投影](lighting.md#远山投影工位) | `lod-core` 选档、`mesh` 侧壁判定、`visibility-core` 视锥与相机 | 游戏的瓦片调度、存档摘要、共享显存页和级联缓存 |
 | `lighting-core` | 太阳与级联矩阵、日照色板、[分段选灯](../../crates/lighting-core/src/bins.rs)、[CPU 与 GPU 寻址](../../crates/lighting-core/src/layout.rs)、局部遮挡与透射、环境光、直射、高光、[后处理参数](../../crates/lighting-core/src/post.rs)与配套 WGSL | 窗口、世界发布、GPU 资源分配、命令行、探针缓冲与报告 |
 | 工厂宿主 | 构造快照和接收面、完整打包、独立资源绑定、分量显示、计数和计时 | 游戏的增量调度、材质包、存档与玩家交互 |
 | 游戏宿主 | 读取已发布页、脏页更新、实际材质与天气、绑定和提交、游戏回归测试 | 工厂预设、替身、调参面板、实验记录 |

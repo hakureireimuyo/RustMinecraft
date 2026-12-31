@@ -7,6 +7,7 @@ use crate::units::RENDER_CLUSTER_BLOCKS;
 use crate::vertex::Vertex;
 use crate::world::World;
 use crate::world::block;
+use mesh::exposed_side;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,7 +107,7 @@ fn append_column(
             let neighbors = far
                 .clone()
                 .filter_map(|(lo, hi, wet)| (water || !wet).then_some((lo, hi)));
-            exposed(span.start, span.end, neighbors, |a, b| {
+            exposed_side(span.start, span.end, Some(neighbors), |a, b| {
                 wall(a, b, true, water)
             });
         }
@@ -115,30 +116,7 @@ fn append_column(
         let neighbors = column
             .iter()
             .filter_map(|s| (water || s.base != block::WATER).then_some((s.start, s.end)));
-        exposed(lo, hi, neighbors, |a, b| wall(a, b, false, water));
-    }
-}
-
-fn exposed(
-    mut lo: u16,
-    hi: u16,
-    neighbors: impl Iterator<Item = (u16, u16)>,
-    mut emit: impl FnMut(u16, u16),
-) {
-    for (start, end) in neighbors {
-        if start >= hi {
-            break;
-        }
-        if lo < start {
-            emit(lo, start);
-        }
-        lo = lo.max(end);
-        if lo >= hi {
-            return;
-        }
-    }
-    if lo < hi {
-        emit(lo, hi);
+        exposed_side(lo, hi, Some(neighbors), |a, b| wall(a, b, false, water));
     }
 }
 
@@ -414,10 +392,10 @@ impl TileMesh {
                         if (0..width).contains(&nx) && (0..width).contains(&nz) {
                             let (cx, cz) = ((nx / step) as usize, (nz / step) as usize);
                             if !mask.covered(cx, cz) {
-                                exposed(
+                                exposed_side(
                                     lo,
                                     hi,
-                                    spans(summary, cz * GRID + cx).filter_map(occluder),
+                                    Some(spans(summary, cz * GRID + cx).filter_map(occluder)),
                                     |a, b| wall(0, step, a, b),
                                 );
                             }
@@ -446,12 +424,8 @@ impl TileMesh {
                                 .map_or(TILE_BASE_BLOCKS, |s| s.key.sample_step())
                                 .min(step)
                                 .min(RENDER_CLUSTER_BLOCKS as i32);
-                            if neighbor.is_none() && lo == 0 {
-                                t += stride;
-                                continue;
-                            }
                             let end = t + stride;
-                            let adjacent = neighbor.into_iter().flat_map(|s| {
+                            let adjacent = neighbor.map(|s| {
                                 let [ax, az] = s.key.origin();
                                 let scale = s.key.sample_step();
                                 spans(
@@ -459,15 +433,14 @@ impl TileMesh {
                                     ((wz - az) / scale) as usize * GRID
                                         + ((wx - ax) / scale) as usize,
                                 )
+                                .filter_map(occluder)
                             });
                             let (from, to) = if reverse {
                                 (step - end, step - t)
                             } else {
                                 (t, end)
                             };
-                            exposed(lo, hi, adjacent.filter_map(occluder), |a, b| {
-                                wall(from, to, a, b)
-                            });
+                            exposed_side(lo, hi, adjacent, |a, b| wall(from, to, a, b));
                             t = end;
                         }
                     }
