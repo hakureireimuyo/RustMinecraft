@@ -4,12 +4,15 @@
 //! 渲染器只管几何与管线，菜单由本模块组合两者（读取 `Settings`，写入 `Hud`）。
 
 use crate::render::hud::Hud;
-use crate::settings::Settings;
+use crate::settings::{Lighting, Settings};
 
 /// 菜单里的一行。左半边 `-`、右半边 `+`（`direction` 的正负）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action {
-    Lighting,
+    LightingPage,
+    Back,
+    Preset(Lighting),
+    ToggleLighting,
     Atmosphere,
     Aerial,
     Hiz,
@@ -25,14 +28,9 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ROWS: [Self; 13] = [
-        Self::Lighting,
-        Self::Atmosphere,
-        Self::Aerial,
+    pub const ROWS: [Self; 8] = [
+        Self::LightingPage,
         Self::Hiz,
-        Self::Shadows,
-        Self::Parallax,
-        Self::Surface,
         Self::Vsync,
         Self::Detail,
         Self::Distance,
@@ -53,14 +51,10 @@ impl Action {
         match self {
             Self::Atmosphere => format!("< ATMOSPHERE: {:?} >", s.atmosphere).to_uppercase(),
             Self::Aerial => format!("AERIAL PERSPECTIVE: {}", on(s.aerial_perspective)),
-            Self::Lighting => format!(
-                "LIGHTING: {} (F7)",
-                if s.enhanced_lighting {
-                    "ENHANCED"
-                } else {
-                    "CLASSIC"
-                }
-            ),
+            Self::LightingPage => format!("LIGHTING: {}  >", s.lighting().name()),
+            Self::Back => "BACK (ESC)".into(),
+            Self::Preset(lighting) => lighting.name().into(),
+            Self::ToggleLighting => "TOGGLE LIGHTING (F7)".into(),
             Self::Parallax => format!("HEIGHT PARALLAX: {}", on(s.parallax)),
             Self::Surface => format!("PBR SURFACE: {}", on(s.surface_shading)),
             Self::Hiz => format!("HI-Z OCCLUSION: {}", on(s.hiz)),
@@ -118,18 +112,23 @@ impl MenuLayout {
 pub struct MenuView<'a> {
     pub settings: &'a Settings,
     pub hover: Option<Action>,
+    pub lighting_open: bool,
 }
 
 pub fn draw(hud: &mut Hud, screen: (u32, u32), view: MenuView<'_>) {
-    let MenuLayout { x, y, scale: s } = MenuLayout::new(screen);
-    let width = MenuLayout::WIDTH;
     hud.rect(
         0.0,
         0.0,
         screen.0 as f32,
         screen.1 as f32,
-        [0.0, 0.0, 0.0, 0.5],
+        [0.0, 0.0, 0.0, if view.lighting_open { 0.12 } else { 0.5 }],
     );
+    if view.lighting_open {
+        super::frontend::lighting::draw(hud, screen, view.settings, view.hover);
+        return;
+    }
+    let MenuLayout { x, y, scale: s } = MenuLayout::new(screen);
+    let width = MenuLayout::WIDTH;
     hud.rect(
         x,
         y,
@@ -147,8 +146,7 @@ pub fn draw(hud: &mut Hud, screen: (u32, u32), view: MenuView<'_>) {
     );
     for (i, action) in Action::ROWS.into_iter().enumerate() {
         let top = y + (MenuLayout::HEADER + i as f32 * MenuLayout::ROW) * s;
-        let disabled = action.needs_enhanced_lighting() && !view.settings.enhanced_lighting;
-        let color = if !disabled && Some(action) == view.hover {
+        let color = if Some(action) == view.hover {
             [0.23, 0.36, 0.46, 1.0]
         } else {
             [0.16, 0.18, 0.2, 1.0]
@@ -161,17 +159,12 @@ pub fn draw(hud: &mut Hud, screen: (u32, u32), view: MenuView<'_>) {
             color,
         );
         let label = action.label(view.settings);
-        let ink = if disabled {
-            [0.6, 0.6, 0.6, 1.0]
-        } else {
-            [1.0; 4]
-        };
         let label_w = hud.text_width(s, &label);
         hud.text(
             x + (width * s - label_w) * 0.5,
             top + 4.0 * s,
             s,
-            ink,
+            [1.0; 4],
             &label,
         );
     }

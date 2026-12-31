@@ -32,10 +32,9 @@ fn apply_environment(settings: &mut Settings) {
         }
     }
     if let Ok(mode) = std::env::var("MC_LIGHTING") {
-        match mode.as_str() {
-            "classic" => settings.enhanced_lighting = false,
-            "enhanced" => settings.enhanced_lighting = true,
-            _ => log::warn!("MC_LIGHTING 可选 classic 或 enhanced"),
+        match serde_json::from_value(mode.to_ascii_lowercase().into()) {
+            Ok(lighting) => settings.select_lighting(lighting),
+            Err(_) => log::warn!("MC_LIGHTING 可选 classic / enhanced / mellow"),
         }
     }
     if let Ok(value) = std::env::var("MC_AERIAL_PERSPECTIVE") {

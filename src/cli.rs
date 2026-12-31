@@ -76,12 +76,13 @@ const COMMON: &str = "\
         鞘翅由鼠标控制航向和俯仰，俯冲加速、抬头减速换高度，落地或撞墙收翼；
         游泳时按住 Space 上浮，左 Shift 下潜；
         F4 以当前第一人称视角进入/退出游离观察；Esc 打开暂停菜单（设置、保存并返回标题）。
-  显示：F7 切换经典/增强光影，增强时 P 切换视差、O 切换 PBR，F3 调试面板，F6 性能曲线。
+  显示：在 Settings 或 Esc 菜单打开 Lighting，按 1/2/3 选经典、增强或 Mellow Display；
+        F7 切换经典与上次的增强方案，增强时 P 切换视差、O 切换 PBR，F3 调试面板，F6 性能曲线。
 
 环境变量：
   MC_STAGE / MC_METRICS_DIR / MC_ANISOTROPY / MC_VIEW_RADIUS / MC_LOAD_RADIUS / MC_FAR_RADIUS / MC_PERSISTENCE /
   MC_WOBBLE / MC_BIOME / MC_NO_GREEDY / MC_OCCLUSION / MC_NO_SHADOWS / MC_NO_VSYNC / MC_MODE /
-  MC_RESOURCE_PACK / MC_LIGHTING (classic 或 enhanced)
+  MC_RESOURCE_PACK / MC_LIGHTING (classic / enhanced / mellow)
   MC_AERIAL_PERSPECTIVE (on / off；关闭所有距离雾与地平线大气透视)
   MC_ATMOSPHERE (auto / clear / overcast / mist / ground / fog / storm / off)
   MC_CLOUD_DEBUG (off 默认显示 / none 仅隐藏天空盒云层，保留天气)

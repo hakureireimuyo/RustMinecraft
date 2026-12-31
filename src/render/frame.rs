@@ -1134,6 +1134,63 @@ fn lighting_toggle_restores_classic_sky_and_releases_shadow_maps() {
 #[cfg(test)]
 #[test]
 #[ignore = "需要可用的 wgpu 离屏设备"]
+fn mellow_display_switches_and_resizes_without_replacing_sun_shadows() {
+    use crate::settings::{Air, Lighting, Settings};
+    use crate::texture::MaterialLibrary;
+
+    let mut gpu = GpuContext::headless(320, 180);
+    let mut settings = Settings {
+        atmosphere: Air::Clear,
+        hiz: false,
+        ..Settings::default()
+    };
+    settings.select_lighting(Lighting::Mellow);
+    let options = super::RendererOptions {
+        greedy: true,
+        post: true,
+        terrain_seed: 42,
+        show_clouds: true,
+    };
+    let mut renderer = Renderer::new(&gpu, MaterialLibrary::builtins(), &settings, options);
+    let camera = Camera::default();
+    let shadow = renderer.enhanced.as_ref().unwrap().shadow_views[0].clone();
+    for (width, height) in [(320, 180), (241, 377)] {
+        gpu.resize(width, height);
+        renderer.resize(&gpu);
+        renderer.enable_capture(&gpu, width, height);
+        let sample = |renderer: &mut Renderer, gpu: &mut GpuContext| {
+            assert!(renderer.render(gpu, &camera, crate::ui::UiFrame::default()));
+            let (w, h, pixels) = renderer.read_capture(gpu).unwrap();
+            assert_eq!((w, h), (width, height));
+            pixels
+        };
+        let mellow = sample(&mut renderer, &mut gpu);
+        let bytes = renderer.post.byte_size();
+        settings.select_lighting(Lighting::Enhanced);
+        renderer.apply_settings(&gpu, &settings);
+        assert!(renderer.post.byte_size() < bytes);
+        assert!(mellow != sample(&mut renderer, &mut gpu));
+        settings.mode = RenderMode::Normal;
+        renderer.apply_settings(&gpu, &settings);
+        let direct = sample(&mut renderer, &mut gpu);
+        settings.select_lighting(Lighting::Mellow);
+        renderer.apply_settings(&gpu, &settings);
+        assert!(direct == sample(&mut renderer, &mut gpu));
+        settings.mode = RenderMode::Textured;
+        renderer.apply_settings(&gpu, &settings);
+        assert!(mellow == sample(&mut renderer, &mut gpu));
+        assert_eq!(renderer.post.byte_size(), bytes);
+        assert_eq!(renderer.enhanced.as_ref().unwrap().shadow_views[0], shadow);
+    }
+    let bytes = renderer.post.byte_size();
+    settings.select_lighting(Lighting::Classic);
+    renderer.apply_settings(&gpu, &settings);
+    assert!(renderer.post.byte_size() < bytes && renderer.enhanced.is_none());
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "需要可用的 wgpu 离屏设备"]
 fn snapshot_replays_frozen_submission_from_the_observer_camera() {
     use crate::settings::Settings;
     use crate::texture::MaterialLibrary;

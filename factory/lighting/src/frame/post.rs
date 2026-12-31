@@ -91,39 +91,31 @@ fn reference_stages(
     hdr: &wgpu::TextureView,
     sampler: &wgpu::Sampler,
 ) -> Result<Vec<(Draw, wgpu::TextureView)>, String> {
-    let source = [
-        lighting_core::reference::DISPLAY,
-        include_str!("../shaders/reference_post.wgsl"),
-    ]
-    .concat();
+    let source = lighting_core::reference::display_shader(OUTPUT.is_srgb());
     let module = render::shader(gpu, &source)?;
-    let mut passes = Vec::new();
-    let sizes = lighting_core::reference::bloom_sizes(size);
+    let mut passes: Vec<(Draw, wgpu::TextureView)> = Vec::new();
     let mut previous = hdr.clone();
-    for level in sizes {
-        let draw = Draw::new(
-            gpu,
-            &module,
-            Stage::Down,
-            &[TextureView(&previous), Sampler(sampler)],
-        )?;
-        previous = render::target(gpu, level, 1, HDR);
-        passes.push((draw, previous.clone()));
-    }
-    // Accumulate each coarser result into its matching finer level, using a
-    // distinct target because wgpu cannot sample an attachment while writing it.
-    for level in [1, 0] {
-        let draw = Draw::new(
-            gpu,
-            &module,
-            Stage::Up,
-            &[
-                TextureView(&previous),
-                Sampler(sampler),
-                TextureView(&passes[level].1),
-            ],
-        )?;
-        previous = render::target(gpu, sizes[level], 1, HDR);
+    for step in lighting_core::reference::bloom_steps(size) {
+        let draw = if let Some(level) = step.detail {
+            Draw::new(
+                gpu,
+                &module,
+                Stage::Up,
+                &[
+                    TextureView(&previous),
+                    Sampler(sampler),
+                    TextureView(&passes[level].1),
+                ],
+            )?
+        } else {
+            Draw::new(
+                gpu,
+                &module,
+                Stage::Down,
+                &[TextureView(&previous), Sampler(sampler)],
+            )?
+        };
+        previous = render::target(gpu, step.size, 1, HDR);
         passes.push((draw, previous.clone()));
     }
     let composite = Draw::new(

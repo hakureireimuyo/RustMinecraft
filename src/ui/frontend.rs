@@ -3,6 +3,8 @@
 //! 这里只维护界面状态并返回 [`FrontendAction`]。磁盘写入、随机种子固定和
 //! 进入世界都由 [`crate::app::App`] 执行，这样界面布局可以在无 GPU 环境测试。
 
+pub(crate) mod lighting;
+
 use winit::keyboard::KeyCode;
 
 use crate::render::hud::Hud;
@@ -16,14 +18,9 @@ const VW: f32 = 640.0;
 const VH: f32 = 360.0;
 const LOAD_ROWS: usize = 6;
 const HEIGHTS: [u16; 3] = [2048, 1024, 512];
-const SETTINGS_ROWS: [Action; 11] = [
-    Action::Lighting,
-    Action::Atmosphere,
-    Action::Aerial,
+const SETTINGS_ROWS: [Action; 6] = [
+    Action::LightingPage,
     Action::Hiz,
-    Action::Shadows,
-    Action::Parallax,
-    Action::Surface,
     Action::Vsync,
     Action::Detail,
     Action::Distance,
@@ -545,11 +542,15 @@ impl Frontend {
             }
             Tab::Settings => {
                 for (index, action) in SETTINGS_ROWS.into_iter().enumerate() {
-                    let y = 82.0 + index as f32 * 21.0;
-                    let half = 166.0;
-                    widgets.push((Rect::new(154.0, y, half, 19.0), Widget::Setting(action, -1)));
+                    let rect = setting_rect(index);
+                    let half = rect.w / 2.0;
+                    widgets.push((Rect { w: half, ..rect }, Widget::Setting(action, -1)));
                     widgets.push((
-                        Rect::new(154.0 + half, y, half, 19.0),
+                        Rect {
+                            x: rect.x + half,
+                            w: half,
+                            ..rect
+                        },
                         Widget::Setting(action, 1),
                     ));
                 }
@@ -642,14 +643,20 @@ pub struct FrontendView<'a> {
     pub state: &'a mut Frontend,
     pub settings: &'a Settings,
     pub cursor: Option<(f64, f64)>,
+    pub lighting_open: bool,
 }
 
 pub fn draw(hud: &mut Hud, screen: (u32, u32), view: FrontendView<'_>) {
     let canvas = Canvas::new(screen);
+    draw_backdrop(hud, canvas);
+    if view.lighting_open {
+        let hover = view.cursor.and_then(|cursor| lighting::hit(screen, cursor));
+        lighting::draw(hud, screen, view.settings, hover.map(|(action, _)| action));
+        return;
+    }
     let state = view.state;
     let hovered = view.cursor.and_then(|cursor| state.hit(screen, cursor));
 
-    draw_backdrop(hud, canvas);
     draw_nav(hud, canvas, state, hovered);
     match state.tab {
         Tab::Play => draw_play(hud, canvas, state, hovered),
@@ -1340,13 +1347,17 @@ fn draw_load(hud: &mut Hud, c: Canvas, state: &Frontend, hovered: Option<Widget>
     );
 }
 
+fn setting_rect(index: usize) -> Rect {
+    Rect::new(154.0, 103.0 + index as f32 * 30.0, 332.0, 25.0)
+}
+
 fn draw_settings(hud: &mut Hud, c: Canvas, settings: &Settings, hovered: Option<Widget>) {
-    panel(hud, c, Rect::new(112.0, 42.0, 416.0, 292.0));
+    panel(hud, c, Rect::new(112.0, 61.0, 416.0, 246.0));
     vtext_shadow(
         hud,
         c,
         154.0,
-        51.0,
+        76.0,
         1.38,
         [1.0, 0.92, 0.74, 1.0],
         "GAME SETTINGS",
@@ -1355,53 +1366,29 @@ fn draw_settings(hud: &mut Hud, c: Canvas, settings: &Settings, hovered: Option<
         hud,
         c,
         380.0,
-        55.0,
+        80.0,
         0.64,
         [0.61, 0.75, 0.79, 1.0],
         "SAVED AUTOMATICALLY",
     );
     for (index, action) in SETTINGS_ROWS.into_iter().enumerate() {
-        let y = 82.0 + index as f32 * 21.0;
-        let disabled = action.needs_enhanced_lighting() && !settings.enhanced_lighting;
+        let rect = setting_rect(index);
         let hover = hovered == Some(Widget::Setting(action, -1))
             || hovered == Some(Widget::Setting(action, 1));
         vrect(
             hud,
             c,
-            Rect::new(154.0, y, 332.0, 19.0),
-            if hover && !disabled {
+            rect,
+            if hover {
                 [0.16, 0.31, 0.38, 0.96]
             } else {
                 [0.055, 0.085, 0.105, 0.94]
             },
         );
-        vrect(
-            hud,
-            c,
-            Rect::new(154.0, y, 3.0, 19.0),
-            [0.85, 0.63, 0.25, if disabled { 0.25 } else { 0.9 }],
-        );
+        vrect(hud, c, Rect { w: 3.0, ..rect }, [0.85, 0.63, 0.25, 0.9]);
         let label = action.label(settings);
-        let ink = if disabled {
-            [0.46, 0.49, 0.5, 1.0]
-        } else {
-            [0.92, 0.94, 0.9, 1.0]
-        };
-        centered(hud, c, Rect::new(154.0, y, 332.0, 19.0), &label, 0.74, ink);
-        if !disabled && !label.starts_with('<') {
-            vtext(hud, c, 164.0, y + 6.0, 0.68, [0.94, 0.72, 0.31, 0.8], "<");
-            vtext(hud, c, 470.0, y + 6.0, 0.68, [0.94, 0.72, 0.31, 0.8], ">");
-        }
+        centered(hud, c, rect, &label, 0.86, [0.92, 0.94, 0.9, 1.0]);
     }
-    vtext(
-        hud,
-        c,
-        154.0,
-        316.0,
-        0.62,
-        [0.5, 0.6, 0.62, 1.0],
-        "ENHANCED LIGHTING ENABLES ATMOSPHERE, SHADOWS, PARALLAX AND SURFACE",
-    );
 }
 
 fn draw_footer(hud: &mut Hud, c: Canvas, state: &Frontend) {

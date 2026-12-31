@@ -6,6 +6,7 @@
 use crate::camera::Camera;
 use crate::lod::LodLayout;
 use crate::render::RenderStats;
+use crate::settings::Lighting;
 use crate::world::World;
 use crate::world::coords::ChunkPos;
 
@@ -18,7 +19,7 @@ pub struct DebugInfo<'a> {
     pub stats: RenderStats,
     pub layout: &'a LodLayout,
     pub vsync: bool,
-    pub enhanced_lighting: bool,
+    pub lighting: Lighting,
     pub mode: &'a str,
     pub sky: &'a str,
     pub free_view: bool,
@@ -37,7 +38,7 @@ pub fn build(info: DebugInfo<'_>) -> String {
         stats,
         layout,
         vsync,
-        enhanced_lighting,
+        lighting,
         mode,
         sky,
         free_view,
@@ -46,7 +47,7 @@ pub fn build(info: DebugInfo<'_>) -> String {
         cpu,
         gpu,
     } = info;
-    let fog = if enhanced_lighting {
+    let fog = if lighting != Lighting::Classic {
         let (start, end) = layout.fog_blocks();
         format!("{start:.0}-{end:.0} M")
     } else {
@@ -72,7 +73,7 @@ pub fn build(info: DebugInfo<'_>) -> String {
          CPU {cpu}\n\
          GPU {gpu}\n\
          GPU SHADOW {} SKY {} MAIN {} POST {} HIZ {} HUD {} MS\n\
-         MODE {}\n\
+         MODE {}   LIGHTING {} (F7)\n\
          {}\n\
          VIEW {}   {controls}\n\
          XYZ {:.1} / {:.1} / {:.1}\n\
@@ -96,6 +97,7 @@ pub fn build(info: DebugInfo<'_>) -> String {
         gpu_ms(4),
         gpu_ms(5),
         mode,
+        lighting.name(),
         sky,
         if free_view { "FREE / SNAPSHOT" } else { movement },
         p.x,

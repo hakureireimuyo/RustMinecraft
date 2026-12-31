@@ -1,6 +1,6 @@
 # Mellow 3.5.1 的光照图与显示流程
 
-**已采纳（光照工位）** · [外部资料](README.md) · [固定场景移植](../design/factory.md#光影包的固定场景移植) · [四档重放](../tools/factory.md#光影表现对照)
+**已采纳（工位受光与显示、游戏显示）** · [外部资料](README.md) · [固定场景移植](../design/factory.md#光影包的固定场景移植) · [四档重放](../tools/factory.md#光影表现对照)
 
 ## 光影包从哪里取得光
 
@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | 世界和建网 | 几何、法线、底色、遮蔽系数、方块光和天空光 | [固定场景](../../factory/lighting/src/frame/fixtures.rs)、[有界光场](../../crates/voxel/src/light.rs)、[顶点采样](../../factory/lighting/src/frame/lightmap.rs) |
 | Iris 等光影加载器 | 着色器入口、各阶段的输入输出、纹理、相机、时间和天气参数 | [工位着色器装配](../../factory/lighting/src/shader.rs)、[渲染器](../../factory/lighting/src/frame/renderer.rs)、[后处理](../../factory/lighting/src/frame/post.rs)按需提供对应输入 |
-| Mellow 光影包 | 顶点与片元受光、天空配色、全屏泛光与显示转换 | 编译进现有 `lighting-core` 库的 [reference 模块](../../crates/lighting-core/src/reference.rs)，由 `lighting` 工位选择和执行 |
+| Mellow 光影包 | 顶点与片元受光、天空配色、全屏泛光与显示转换 | 编译进 `lighting-core` 的 [reference 模块](../../crates/lighting-core/src/reference.rs)。工位可组合受光与显示，[游戏光影页](../guide/play.md#光照模式)可选择显示部分 |
 
 Iris 是 Minecraft Java 版的开源光影加载器。它规定了光影程序能读取什么、在什么时候执行。`gbuffers_terrain` 绘制地形，`composite` 系列对已有缓冲做全屏处理，`final` 负责送到屏幕。原包面向 Iris 和 OptiFine。工位使用 Rust、wgpu 和 WGSL，直接执行选定的移植逻辑。若要直接读取任意光影包 ZIP，还要实现文件约定、宏和配置、着色器兼容、资源绑定与各阶段执行顺序。
 

@@ -34,6 +34,20 @@ fn frontend_visual_smoke_capture() {
             capture("superflat", &mut frontend, &settings);
         }
     }
+    let mut mellow = settings;
+    mellow.select_lighting(crate::settings::Lighting::Mellow);
+    capture_hud("lighting", |hud, size| {
+        frontend::draw(
+            hud,
+            size,
+            FrontendView {
+                state: &mut frontend,
+                settings: &mellow,
+                cursor: None,
+                lighting_open: true,
+            },
+        );
+    });
 }
 
 fn capture(name: &str, frontend: &mut Frontend, settings: &crate::settings::Settings) {
@@ -45,6 +59,7 @@ fn capture(name: &str, frontend: &mut Frontend, settings: &crate::settings::Sett
                 state: frontend,
                 settings,
                 cursor: None,
+                lighting_open: false,
             },
         );
     });

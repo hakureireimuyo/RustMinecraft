@@ -1,8 +1,28 @@
-//! Fixed-scene reference from TheCMK's Mellow 3.5.1, default Overworld path.
-//! The host supplies vertex light levels, AO, sky direction and HDR render targets.
+//! TheCMK's Mellow 3.5.1, default Overworld path. Surface lighting needs
+//! vertex light levels and AO. The display pass accepts any linear HDR scene.
 
 pub const SURFACE: &str = include_str!("reference/surface.wgsl");
 pub const DISPLAY: &str = include_str!("reference/display.wgsl");
+
+pub fn display_shader(srgb_target: bool) -> String {
+    let entry_points = include_str!("reference/post.wgsl");
+    format!("const SRGB_TARGET: bool = {srgb_target};\n{DISPLAY}\n{entry_points}")
+}
+
+/// Each step samples the previous output (initially the scene). Upsampling
+/// adds the matching finer level and must write to a separate texture.
+pub struct BloomStep {
+    pub size: [u32; 2],
+    pub detail: Option<usize>,
+}
+
+pub fn bloom_steps(size: [u32; 2]) -> [BloomStep; 5] {
+    let sizes = bloom_sizes(size);
+    [(0, None), (1, None), (2, None), (1, Some(1)), (0, Some(0))].map(|(level, detail)| BloomStep {
+        size: sizes[level],
+        detail,
+    })
+}
 
 /// The source uses a 128-pixel high base tile, capped at half resolution,
 /// followed by two halvings. Separate textures avoid bleeding across tiles.

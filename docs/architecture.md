@@ -86,6 +86,7 @@ flowchart LR
 | --- | --- |
 | 程序入口、命令行解析 | [main.rs](../src/main.rs) → [cli.rs](../src/cli.rs) → [launch.rs](../src/launch.rs) |
 | 环境变量、启动配置 / 用户设置 | [config.rs](../src/config.rs) / [settings.rs](../src/settings.rs) |
+| 标题和暂停共用的光影页 / 方案切换 | [ui/frontend/lighting.rs](../src/ui/frontend/lighting.rs) / [app.rs](../src/app.rs) |
 | 窗口事件循环、游戏会话 | [app.rs](../src/app.rs)、[app/](../src/app/) |
 | 进入地图、加载动画与首帧检查 | [app/loading.rs](../src/app/loading.rs)、[ui/loading.rs](../src/ui/loading.rs)、[整圈覆盖](../src/render/cluster/coverage.rs) |
 | 玩家运动 / 世界查询 / 输入 | [movement-core](../crates/movement-core/src/lib.rs) / [player.rs](../src/player.rs) / [input.rs](../src/input.rs) |
@@ -114,6 +115,7 @@ flowchart LR
 | GPU 上下文 | [gpu/](../src/gpu/) |
 | 渲染总入口、聚簇绘制、Hi-Z | [render/mod.rs](../src/render/mod.rs)、[render/cluster.rs](../src/render/cluster.rs)、[render/hiz.rs](../src/render/hiz.rs) |
 | 天空与昼夜 / 阴影 / 后处理 | [render/sky.rs](../src/render/sky.rs)、[render/clock.rs](../src/render/clock.rs) / [render/shadow.rs](../src/render/shadow.rs) / [render/post.rs](../src/render/post.rs) |
+| Mellow 显示步骤与入口 / 游戏资源 / 工位资源 | [reference.rs](../crates/lighting-core/src/reference.rs)、[post.wgsl](../crates/lighting-core/src/reference/post.wgsl) / [mellow.rs](../src/render/post/mellow.rs) / [post.rs](../factory/lighting/src/frame/post.rs) |
 | 点光源 / 玻璃透射 | [render/local_lights.rs](../src/render/local_lights.rs) / [render/transmission.rs](../src/render/transmission.rs) |
 | 通道打包 / CPU 范围池 / GPU 绑定 | [pack.rs](../crates/mesh/src/pack.rs) / [pool.rs](../crates/mesh/src/pool.rs) / [render/mesh.rs](../src/render/mesh.rs) |
 | 光照算法与配套着色器 / 游戏绑定及其他着色器 | [lighting-core](../crates/lighting-core/src/lib.rs) / [render/pipeline.rs](../src/render/pipeline.rs)、[shaders/](../shaders/) |

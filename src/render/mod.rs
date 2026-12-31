@@ -514,13 +514,14 @@ impl Renderer {
             .then(|| hiz::HiZ::new(&gpu.device, &depth_view, (width, height)));
         let enhanced = EnhancedLighting::new(gpu, &pipelines, settings);
 
-        let post = post::Post::new(
+        let mut post = post::Post::new(
             &gpu.device,
             &gpu.queue,
             gpu.config.format,
             (width, height),
             &depth_view,
         );
+        post.select(gpu, settings.lighting(), options.post);
         let hud = Hud::new(&gpu.device, &gpu.queue, gpu.config.format);
         let (mesh_tx, mesh_rx) = std::sync::mpsc::channel();
         let mesh_upload_belt = wgpu::util::StagingBelt::new(gpu.device.clone(), 4 * 1024 * 1024);
@@ -667,6 +668,9 @@ impl Renderer {
 
     pub fn resize(&mut self, gpu: &GpuContext) {
         let (width, height) = gpu.size();
+        if self.size == (width, height) {
+            return;
+        }
         self.size = (width, height);
         self.scene_msaa = create_msaa_color(&gpu.device, width, height);
         self.depth_view = create_depth_view(&gpu.device, width, height);
@@ -822,6 +826,8 @@ impl Renderer {
             self.invalidate_shadows();
             self.weather = sky::Weather::default();
         }
+        self.post
+            .select(gpu, settings.lighting(), self.post_enabled);
         let next = RenderSettings::from(settings);
         if self.settings.shadows && !next.shadows {
             for (_, shadow) in self.tile_shadows.drain() {

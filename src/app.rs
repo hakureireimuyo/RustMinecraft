@@ -41,7 +41,7 @@ use crate::render::Renderer;
 use crate::render::hud::Hud;
 use crate::runtime_log as diag;
 use crate::settings::Settings;
-use crate::ui::frontend::{Frontend, FrontendAction};
+use crate::ui::frontend::{Frontend, FrontendAction, lighting};
 use crate::ui::menu::{Action, MenuLayout};
 use crate::world::World;
 use crate::world::coords::ChunkPos;
@@ -243,6 +243,7 @@ pub struct App {
     inventory: crate::creative::Inventory,
     wheel: f64,
     menu_open: bool,
+    lighting_open: bool,
     cursor: Option<(f64, f64)>,
     cpu: String,
     gpu_name: String,
@@ -322,6 +323,7 @@ impl App {
             inventory: Default::default(),
             wheel: 0.,
             menu_open: false,
+            lighting_open: false,
             cursor: None,
             show_debug: true,
             console: None,
@@ -363,6 +365,7 @@ impl App {
         }
         self.set_grab(false);
         self.frontend = None;
+        self.lighting_open = false;
         self.loading = Some(LoadingState::new(launch));
         if let Some(graphics) = &self.graphics {
             graphics.window.set_title(&self.window_title());
@@ -467,6 +470,7 @@ impl App {
         self.inventory = Default::default();
         self.wheel = 0.;
         self.menu_open = false;
+        self.lighting_open = false;
         self.console = None;
         self.console_message = None;
         self.console_regrab = false;
@@ -539,6 +543,7 @@ impl App {
                 state: frontend,
                 settings,
                 cursor,
+                lighting_open: self.lighting_open,
             },
         );
     }
@@ -570,7 +575,8 @@ impl App {
             "OFF"
         };
         format!(
-            "{title} | Enhanced lighting (F7) | Parallax {effect} (P) | PBR surface {surface} (O)"
+            "{title} | {} (F7) | Parallax {effect} (P) | PBR surface {surface} (O)",
+            self.settings.lighting().name()
         )
     }
 
@@ -763,7 +769,12 @@ impl App {
     }
 
     fn hovered(&self) -> Option<(Action, i32)> {
-        MenuLayout::new(self.graphics.as_ref()?.gpu.size()).hit(self.cursor?)
+        let screen = self.graphics.as_ref()?.gpu.size();
+        if self.lighting_open {
+            lighting::hit(screen, self.cursor?)
+        } else {
+            MenuLayout::new(screen).hit(self.cursor?)
+        }
     }
 
     fn activate(&mut self, action: Action, direction: i32) {
@@ -777,7 +788,12 @@ impl App {
         }
         let old = *s;
         match action {
-            Action::Lighting => s.enhanced_lighting = !s.enhanced_lighting,
+            Action::LightingPage | Action::Back => {
+                self.lighting_open = action == Action::LightingPage;
+                return;
+            }
+            Action::Preset(lighting) => s.select_lighting(lighting),
+            Action::ToggleLighting => s.enhanced_lighting = !s.enhanced_lighting,
             Action::Atmosphere => s.atmosphere = s.atmosphere.cycle(direction),
             Action::Aerial => s.aerial_perspective = !s.aerial_perspective,
             Action::Parallax => s.parallax = !s.parallax,
@@ -820,9 +836,9 @@ impl App {
         }
         // 与 CSV 里的开关列对应，便于在控制台日志里对齐「什么时候换了配置」。
         log::info!(
-            "设置变更: hi-z={} enhanced={} shadows={} vsync={} detail={} distance={} mode={}",
+            "设置变更: hi-z={} lighting={} shadows={} vsync={} detail={} distance={} mode={}",
             s.hiz,
-            s.enhanced_lighting,
+            s.lighting().name(),
             s.enhanced_lighting && s.shadows,
             s.vsync,
             s.detail,
@@ -936,6 +952,7 @@ impl ApplicationHandler for App {
                 ),
                 ("vsync", self.settings.vsync.to_string()),
                 ("hiz", self.settings.hiz.to_string()),
+                ("lighting", self.settings.lighting().name().to_owned()),
                 (
                     "enhanced_lighting",
                     self.settings.enhanced_lighting.to_string(),
@@ -1029,6 +1046,16 @@ impl ApplicationHandler for App {
             }
 
             WindowEvent::KeyboardInput { event, .. } => {
+                if self.lighting_open {
+                    if event.state.is_pressed()
+                        && !event.repeat
+                        && let PhysicalKey::Code(code) = event.physical_key
+                        && let Some(action) = lighting::key(code)
+                    {
+                        self.activate(action, 1);
+                    }
+                    return;
+                }
                 if self.frontend.is_some() {
                     if event.state.is_pressed() {
                         let mut action = FrontendAction::None;
@@ -1145,6 +1172,12 @@ impl ApplicationHandler for App {
                 button: MouseButton::Left,
                 ..
             } => {
+                if self.lighting_open || self.menu_open {
+                    if let Some((action, dir)) = self.hovered() {
+                        self.activate(action, dir);
+                    }
+                    return;
+                }
                 if self.frontend.is_some() {
                     let screen = self.graphics.as_ref().map(|g| g.gpu.size());
                     let action = match (screen, self.cursor, self.frontend.as_mut()) {
@@ -1162,13 +1195,7 @@ impl ApplicationHandler for App {
                 if self.console.is_some() {
                     return;
                 }
-                if self.menu_open {
-                    if let Some((action, dir)) = self.hovered() {
-                        self.activate(action, dir);
-                    }
-                } else {
-                    self.set_grab(true);
-                }
+                self.set_grab(true);
             }
 
             WindowEvent::CursorMoved { position, .. } => {
@@ -1223,7 +1250,7 @@ impl ApplicationHandler for App {
                     self.show_debug = !self.show_debug;
                 }
                 if self.input.just_pressed(KeyCode::F7) {
-                    self.activate(Action::Lighting, 1);
+                    self.activate(Action::ToggleLighting, 1);
                 }
                 if self.input.just_pressed(KeyCode::KeyP) {
                     self.activate(Action::Parallax, 1);
@@ -1376,7 +1403,7 @@ impl ApplicationHandler for App {
                             stats,
                             layout: &layout,
                             vsync,
-                            enhanced_lighting: self.settings.enhanced_lighting,
+                            lighting: self.settings.lighting(),
                             mode: &mode_text,
                             sky: &self.sky_text(),
                             free_view: self.free.active(),
@@ -1425,6 +1452,7 @@ impl ApplicationHandler for App {
                     menu: self.menu_open.then_some(crate::ui::menu::MenuView {
                         settings: &self.settings,
                         hover,
+                        lighting_open: self.lighting_open,
                     }),
                     console,
                 };
@@ -1717,6 +1745,31 @@ mod tests {
         let observer = free.render_camera(&moved);
         assert_eq!(observer.position, moved.position);
         assert_eq!((observer.yaw, observer.pitch), (moved.yaw, moved.pitch));
+    }
+
+    #[test]
+    fn lighting_page_returns_to_the_original_menu_without_changing_preferences() {
+        let mut app = App::new(Launch::default());
+        let saved = app.settings;
+        let screen = (1280, 720);
+        let frontend = app.frontend.as_mut().unwrap();
+        frontend.on_click(screen, (900., 34.));
+        let click = (460., 225.);
+        let open = FrontendAction::Setting(Action::LightingPage, -1);
+        assert_eq!(frontend.on_click(screen, click), open);
+        app.activate(Action::LightingPage, -1);
+        assert!(app.lighting_open);
+        app.activate(lighting::key(KeyCode::Escape).unwrap(), 1);
+        assert!(!app.lighting_open);
+        assert_eq!(app.frontend.as_mut().unwrap().on_click(screen, click), open);
+
+        app.frontend = None;
+        app.toggle_menu();
+        app.activate(Action::LightingPage, 1);
+        assert!(app.lighting_open && app.menu_open);
+        app.activate(Action::Back, 1);
+        assert!(!app.lighting_open && app.menu_open);
+        assert_eq!(app.settings, saved);
     }
 
     #[test]

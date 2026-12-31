@@ -30,8 +30,11 @@ fn fs_composite(s: Screen) -> @location(0) vec4<f32> {
     let bloom = textureSampleLevel(detail, bilinear, s.uv, 0.0).rgb;
     let gl_pixel = vec2<f32>(s.pixel.x, f32(textureDimensions(source).y) - s.pixel.y);
     let encoded = reference_display(scene, bloom) + reference_noise(gl_pixel);
-    // The workstation's RGBA8 target performs an sRGB encode on store.
     let c = clamp(encoded, vec3<f32>(0.0), vec3<f32>(1.0));
+    // Only sRGB targets encode on store. Other targets take the display values directly.
+    if !SRGB_TARGET {
+        return vec4<f32>(c, 1.0);
+    }
     let linear = select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
     return vec4<f32>(linear, 1.0);
 }

@@ -11,6 +11,24 @@ use crate::units::{
     DEFAULT_DETAIL_CHUNKS, DEFAULT_DISTANCE_CHUNKS, GENERATION_PAGE_X, GENERATION_PAGE_Z,
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Lighting {
+    Classic,
+    Enhanced,
+    Mellow,
+}
+
+impl Lighting {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Classic => "CLASSIC",
+            Self::Enhanced => "ENHANCED",
+            Self::Mellow => "MELLOW DISPLAY",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Air {
@@ -61,6 +79,8 @@ pub struct Settings {
     pub atmosphere: Air,
     pub hiz: bool,
     pub enhanced_lighting: bool,
+    /// 经典模式下也记住上次选择的增强显示效果，供 F7 恢复。
+    pub mellow_display: bool,
     pub parallax: bool,
     pub surface_shading: bool,
     pub aerial_perspective: bool,
@@ -77,6 +97,7 @@ impl Default for Settings {
             atmosphere: Air::Auto,
             hiz: true,
             enhanced_lighting: false,
+            mellow_display: false,
             parallax: true,
             surface_shading: true,
             aerial_perspective: true,
@@ -90,6 +111,23 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn lighting(&self) -> Lighting {
+        if !self.enhanced_lighting {
+            Lighting::Classic
+        } else if self.mellow_display {
+            Lighting::Mellow
+        } else {
+            Lighting::Enhanced
+        }
+    }
+
+    pub fn select_lighting(&mut self, lighting: Lighting) {
+        self.enhanced_lighting = lighting != Lighting::Classic;
+        if self.enhanced_lighting {
+            self.mellow_display = lighting == Lighting::Mellow;
+        }
+    }
+
     pub fn normalize(&mut self) {
         self.detail = self.detail.clamp(2, 32);
         self.distance = self.distance.clamp(16.max(self.detail + 8), 192);
@@ -138,6 +176,25 @@ mod tests {
         assert!(legacy.shadows);
         assert!(!legacy.parallax);
         assert!(legacy.aerial_perspective);
+    }
+
+    #[test]
+    fn lighting_presets_keep_legacy_settings_and_remember_the_enhanced_display() {
+        let mut settings: Settings =
+            serde_json::from_str(r#"{"enhanced_lighting":true,"shadows":false}"#).unwrap();
+        assert_eq!(settings.lighting(), Lighting::Enhanced);
+        settings.select_lighting(Lighting::Mellow);
+        assert!(settings.enhanced_lighting);
+        assert_eq!(settings.lighting(), Lighting::Mellow);
+        settings.select_lighting(Lighting::Classic);
+        let json = serde_json::to_vec(&settings).unwrap();
+        let mut loaded: Settings = serde_json::from_slice(&json).unwrap();
+        assert_eq!(loaded.lighting(), Lighting::Classic);
+        loaded.enhanced_lighting = true;
+        assert_eq!(loaded.lighting(), Lighting::Mellow);
+        loaded.select_lighting(Lighting::Enhanced);
+        assert_eq!(loaded.lighting(), Lighting::Enhanced);
+        assert!(!loaded.shadows);
     }
 
     #[test]

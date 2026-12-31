@@ -2,12 +2,14 @@
 
 **现行设计** · [文档导航](../README.md) · 相关：[天空与云](sky.md) · [方块与模型](blocks.md) · [资产协议](assets.md)
 
-游戏提供两种光照模式（F7 切换，或 `MC_LIGHTING=classic|enhanced`）：经典模式按方块朝向和昼夜显示固定亮度与材质原色；增强模式叠加太阳级联阴影、大气透视、PBR、高度视差、点光源、玻璃透射、屏幕空间接触遮蔽和 HDR 后处理。
+游戏的[光影页](../guide/play.md#光照模式)提供三个方案。经典按方块朝向和昼夜调整材质亮度。增强与 Mellow Display 共用太阳级联阴影、大气透视、PBR、高度视差、点光源和玻璃透射，在 HDR 场景绘制完成后选择各自的显示流程。
 
 ## 代码入口
 
 | 要做的事 | 从这里开始 |
 | --- | --- |
+| 选择和保存方案 | [光影页](../../src/ui/frontend/lighting.rs)、[偏好](../../src/settings.rs)、[应用设置](../../src/render/mod.rs) |
+| Mellow 显示 | [泛光步骤](../../crates/lighting-core/src/reference.rs)、[显示入口](../../crates/lighting-core/src/reference/post.wgsl)、[游戏资源](../../src/render/post/mellow.rs) |
 | 太阳级联阴影、时刻与 GPU 接入 | [投影与时间换算](../../crates/lighting-core/src/shadow.rs)、[游戏帧](../../src/render/frame.rs)、[矩阵绑定](../../src/render/shadow.rs) |
 | 远山投影与加载顺序 | [工位](../../factory/lighting/src/frame/mountain.rs)、[侧壁判定](../../crates/mesh/src/side.rs)、[游戏瓦片提交](../../src/render/tile.rs)、[视觉时钟](../../src/render/clock.rs) |
 | 独立太阳投影网格 | [按列生成几何](../../crates/mesh/src/shadow.rs)、[游戏适配](../../src/world/terrain/tile/mesh/shadow.rs)、[工位驻留和换档](../../factory/lighting/src/frame/mountain/proxy.rs)、[自然地形对照](../../factory/lighting/src/frame/mountain/proxy/natural.rs) |
@@ -28,7 +30,9 @@
 - **太阳镜面反射**：几何面和材质法线都要朝向太阳，材质法线还要朝向观察者。视线与光线相抵、无法确定半程向量时不产生高光。只在写入半精度 HDR 目标时限制可表示的最大值，不把高光截到显示白色。
 - **太阳级联阴影**：宿主把太阳方向和世界高度上限交给 [Projection](../../crates/lighting-core/src/shadow.rs)，由同一投影生成四级矩阵与着色器深度跨度。光线接近竖直时改用 Z 轴作为上方向，避免视图基退化。各级按纹素对齐减少移动抖动，游戏只在跨过对齐边界或太阳、几何变化时更新。
 - **大气透视**：由天气与观察距离决定（不读取相机或地形高度），可见边缘再叠加裁剪淡出。方块、远景瓦片与植被共用同一公式。`MC_AERIAL_PERSPECTIVE=off` 可关闭。
-- **后处理与接触遮蔽**：场景先画入 HDR 缓冲，按太阳高度调整曝光并做 AgX 风格色调映射与泛光。泛光降采样先用双线性采样覆盖源区域的四个象限，再提取亮度并模糊，避免细小高光在采样点之间漏掉。非调试路径的增强后处理读取深度重建位置，压暗凹角和物体根部（`--no-post` 可跳过）。
+- **增强显示**按太阳高度调整曝光并做 AgX 风格色调映射与泛光。降采样先用双线性采样覆盖源区域的四个象限，再提取亮度并模糊，避免细小高光漏采。合成时使用 FXAA，并读取深度重建位置，压暗凹角和物体根部。
+- **Mellow Display** 对线性 HDR 全图做三级降采样、两级回加，然后执行[曝光、Uchimura 色调映射、自然饱和度和抖动](../../crates/lighting-core/src/reference/display.wgsl)。它直接接收场景颜色，跳过前一档的接触遮蔽与 FXAA。写入 sRGB 目标前先还原线性值，由硬件编码一次。窗口变更尺寸时重建中间纹理与绑定，退出该档时释放。两种增强方案间切换时复用日照、远山投影和局部灯资源。
+- **直通和界面**。经典、调试模式以及关闭后处理时直通场景颜色。HUD 在最终显示之后叠加。标题页选择会写入偏好，进图时才创建世界渲染器。暂停菜单使用同一页并立即应用设置。F7 切换增强总开关，经典期间记住显示偏好。
 - **局部光与透射**：见[方块与模型](blocks.md)。
 
 ## 静态遮挡与动态受光
@@ -41,11 +45,10 @@
 
 ## 从工位接入游戏的前提
 
-[四档对照](../tools/factory.md#光影表现对照)允许单独选受光或显示。当前游戏使用上面的增强管线，[移植路径](factory.md#光影包的固定场景移植)由工位装配。各效果依赖不同的输入。
+[四档对照](../tools/factory.md#光影表现对照)允许单独选受光或显示。游戏的 Mellow Display 对应工位的 `--look display`。带有光照图受光的 `lightmap` 和 `reference` 仍在[固定场景工位](factory.md#光影包的固定场景移植)验证。接入流式世界前需要解决下列输入问题。
 
 | 目标 | 现成输入 | 接入时要验证的边界 |
 | --- | --- | --- |
-| 曝光、色调映射与多级泛光 | [场景 HDR、深度与合成入口](../../src/render/post.rs) | 新建各级中间纹理，随窗口尺寸重建。检查线性值与显示编码只转换一次，复核现有抗锯齿、接触遮蔽、调试直通和 HUD 的合成顺序 |
 | 天空光、方块光和角点 AO | [有界求解器](../../crates/voxel/src/light.rs)、[页发布游标](../../src/world/streaming.rs)、[灯和动态控制](../../src/render/local_lights.rs) | 全量求解可作小场景真值。流式世界要处理未知邻页、上方遮挡、光源撤销、跨页传播和过期结果。卸载要检查驻留页，模型开关可能独立于页发布变化 |
 | 光级送到地表 | [压缩顶点](../../crates/mesh/src/vertex.rs)、[贪心合面](../../crates/mesh/src/mesher.rs)、[受光入口](../../shaders/material.wgsl) | 合并只看方块、角点 AO 和熄灭状态。大面四角可能全暗而中心有光，见同一平地的[游戏建网测试](../../src/world/light.rs)和[工位角点测试](../../factory/lighting/src/frame/lightmap.rs)。可按表面位置采样独立光场，或按光级拆面再插值。前者需核对采样与遮挡边界，后者会增加几何量和改灯时的重建范围 |
 | 跨帧抗锯齿、时域降噪 | [当前帧矩阵和整数锚点](../../src/render/uniforms.rs)、[场景颜色和深度](../../src/render/frame.rs) | 需要上一帧视图、锚点换算、历史缓冲及失效判据。移动模型要处理姿态变化，换世界、镜头跳转、分辨率变化和页面替换时需验证历史拒绝 |
@@ -90,6 +93,7 @@
 有可用 GPU 或软件 Vulkan 时，`cargo test --locked render::pipeline::tests -- --ignored` 直接调用生产着色器，检查反射方向和泛光降采样的像素权重，不依赖世界或本地材质包。
 
 ```bash
+cargo test --release --locked -p minecraft -- --ignored --test-threads=1 mellow_display_switches frontend_visual_smoke_capture
 cargo test --locked -p minecraft render::transmission::tests -- --ignored --test-threads=1
 cargo test --locked -p minecraft torches_add_warm_light -- --ignored --test-threads=1
 cargo test --locked -p minecraft dense_torch_frames -- --ignored --test-threads=1 --nocapture
@@ -97,9 +101,11 @@ MC_VIEW_RADIUS=2 MC_LOAD_RADIUS=16 MC_FAR_RADIUS=1024 MC_LIGHTING=enhanced \
   cargo run --release --locked -p minecraft -- capture --map door-study --seed 42 \
   --camera 8.5,16.62,12.5,0,-7.5 --time night --resolution 640x360 \
   --wait 3 --no-post --output captures/local-visibility/door.png
-MC_VIEW_RADIUS=2 MC_LOAD_RADIUS=16 MC_FAR_RADIUS=4096 MC_LIGHTING=enhanced MC_ATMOSPHERE=clear \
-  cargo run --release --locked -p minecraft -- capture --seed 42 --resolution 960x540 \
-  --time 42600 --converge-frame --wait 45 --output captures/loading/after.png
+for preset in classic enhanced mellow; do
+  MC_VIEW_RADIUS=2 MC_LOAD_RADIUS=16 MC_FAR_RADIUS=4096 MC_LIGHTING="$preset" MC_ATMOSPHERE=clear \
+    cargo run --release --locked -p minecraft -- capture --seed 42 --resolution 960x540 \
+    --time 42600 --converge-frame --wait 45 --output "captures/lighting-game/$preset.png"
+done
 ```
 
 `dense_torch_frames` 在超平坦空地和墙阵各测远近两个机位。从首帧开始逐帧核对预热期间的完整 RGBA，再在同一管线中清零或恢复缓存引用，与首帧对照，打印包含回读的稳定帧中位耗时。它不测冷启动和持续编辑的耗时，不能代替[独立显卡的无探针计时](../tools/factory.md#静态遮挡缓存对照)。`door-study` 的固定等待截图只核对近景，不保证远景收敛。

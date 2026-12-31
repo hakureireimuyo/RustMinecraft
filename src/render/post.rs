@@ -5,7 +5,11 @@
 //!
 //! 椤哄簭锛氫寒搴︽彁鍙栧埌 1/4 鍒嗚鲸鐜?鈫?鍒嗙楂樻柉妯＄硦 鈫?鍚堟垚鏃?FXAA + 璋冭壊 + 鏆楄銆?
 
+mod mellow;
+
+use crate::gpu::GpuContext;
 use crate::render::pipeline::SCENE_FORMAT;
+use crate::settings::Lighting;
 use lighting_core::post::{self, PostParams};
 
 struct Pipelines {
@@ -19,6 +23,7 @@ struct Pipelines {
 
 pub(crate) struct Post {
     pipelines: Pipelines,
+    mellow: Option<mellow::Display>,
     sampler: wgpu::Sampler,
     params: wgpu::Buffer,
     blur_h: wgpu::Buffer,
@@ -156,6 +161,7 @@ impl Post {
 
         let mut post = Self {
             pipelines,
+            mellow: None,
             sampler,
             params,
             blur_h,
@@ -180,6 +186,17 @@ impl Post {
     pub(super) fn byte_size(&self) -> u64 {
         let pixels = |[w, h]: [u32; 2]| u64::from(w) * u64::from(h);
         (pixels(self.size) + 2 * pixels(post::bloom_size(self.size))) * 8
+            + self.mellow.as_ref().map_or(0, mellow::Display::byte_size)
+    }
+
+    pub(super) fn select(&mut self, gpu: &GpuContext, lighting: Lighting, post_enabled: bool) {
+        if post_enabled && lighting == Lighting::Mellow {
+            self.mellow.get_or_insert_with(|| {
+                mellow::Display::new(gpu, &self.scene_view, &self.sampler, self.size)
+            });
+        } else {
+            self.mellow = None;
+        }
     }
 
     pub(crate) fn rebuild(
@@ -276,10 +293,12 @@ impl Post {
         self.blur_h_group = blur_h_group;
         self.blur_v_group = blur_v_group;
         self.size = [width, height];
+        if let Some(display) = &mut self.mellow {
+            display.rebuild(device, &self.scene_view, &self.sampler, self.size);
+        }
     }
 
     /// 娉涘厜 鈫?鍚堟垚鍒颁氦鎹㈤摼銆俙debug` 涓虹湡鏃跺彧鍋氱洿閫氭嫹璐濓紝淇濇寔璋冭瘯瑙嗗浘鍘熷€笺€?
-    #[allow(clippy::too_many_arguments)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn encode(
         &self,
@@ -292,6 +311,10 @@ impl Post {
         begin_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
         end_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
     ) {
+        if !debug && let Some(display) = &self.mellow {
+            display.encode(encoder, target, begin_writes, end_writes);
+            return;
+        }
         let params = PostParams::new(self.size, daylight, debug, inv_view_proj);
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
 
@@ -455,64 +478,70 @@ fn create_pipelines(device: &wgpu::Device, surface_format: wgpu::TextureFormat) 
             immediate_size: 0,
         });
 
-    let pipeline = |label: &str,
-                    module: &wgpu::ShaderModule,
-                    entry: &str,
-                    layout: &wgpu::PipelineLayout,
-                    format: wgpu::TextureFormat| {
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(label),
-            layout: Some(layout),
-            vertex: wgpu::VertexState {
-                module,
-                entry_point: Some("vs_post"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module,
-                entry_point: Some(entry),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState::REPLACE),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        })
-    };
-
     Pipelines {
         bright_layout,
         blur_layout,
         composite_layout,
         bright: pipeline(
+            device,
             "post-bright-pipeline",
             &post_shader,
             "fs_bright",
-            &bright_pipeline_layout,
+            Some(&bright_pipeline_layout),
             SCENE_FORMAT,
         ),
         blur: pipeline(
+            device,
             "post-blur-pipeline",
             &blur_shader,
             "fs_blur",
-            &blur_pipeline_layout,
+            Some(&blur_pipeline_layout),
             SCENE_FORMAT,
         ),
         composite: pipeline(
+            device,
             "post-composite-pipeline",
             &post_shader,
             "fs_composite",
-            &composite_pipeline_layout,
+            Some(&composite_pipeline_layout),
             surface_format,
         ),
     }
+}
+
+fn pipeline(
+    device: &wgpu::Device,
+    label: &str,
+    module: &wgpu::ShaderModule,
+    entry: &str,
+    layout: Option<&wgpu::PipelineLayout>,
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout,
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some("vs_post"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::REPLACE),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 pub(super) fn post_shader_source() -> String {

@@ -52,7 +52,7 @@ cargo run --release -- play hills --runtime-log --metrics
 
 | 环境变量 | 作用 |
 | --- | --- |
-| `MC_LIGHTING=classic\|enhanced` | 固定光照模式 |
+| `MC_LIGHTING=classic\|enhanced\|mellow` | 固定[光影方案](play.md#光照模式)。后两档在贴图模式开启后处理时可对照显示效果 |
 | `MC_ATMOSPHERE=overcast` 等 | 固定天气 |
 | `MC_CLOUD_DEBUG=none\|off` | 隐藏云层 / 关闭调试过滤 |
 | `MC_AERIAL_PERSPECTIVE=off` | 关闭距离雾和地平线着色 |

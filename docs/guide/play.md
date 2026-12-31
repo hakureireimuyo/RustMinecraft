@@ -19,7 +19,7 @@ cargo run --release -- play --algorithm superflat --height 512   # 临时超平�
 - **PLAY**：新建世界、加载存档，或打开最近玩过的世界。
 - **CREATE**：填写世界名和种子，选择 `NATURAL` 或 `SUPERFLAT` 和世界高度；自然地形还可以只生成指定群系。种子留空时随机生成。
 - **LOAD**：列出 `worlds/*.world`。存档损坏时，在对应行显示原因。
-- **SETTINGS**：光照、天气、大气透视、阴影、视差、PBR、垂直同步、视距等，修改后自动写入 `settings.json`。
+- **SETTINGS**：从 **LIGHTING** 进入[光影页](#光照模式)，也可在设置主页调整垂直同步和视距。修改后自动写入 `settings.json`。
 
 界面字体只包含 ASCII，世界名请用英文。游戏中按 Esc 打开暂停菜单，选择 **SAVE & QUIT TO TITLE** 可返回标题页。
 
@@ -41,7 +41,7 @@ cargo run --release -- play --algorithm superflat --height 512   # 临时超平�
 | F3 | 调试面板 |
 | F4 | 游离视角：冻结当前帧提交的几何，用于检查剔除结果。此模式下不能建造 |
 | F6 | 性能曲线 |
-| F7 | 切换经典 / 增强光照（选择会保存） |
+| F7 | 在经典与上次选用的增强方案间切换 |
 | P / O | 增强模式下切换视差 / 表面光照（法线、AO、反射、发光） |
 
 探索大地图时，在自由飞行中按住 **W + R**，用鼠标指向目的地。F3 显示当前飞行档速。F4 观察相机也能加速，但地形加载中心固定在玩家位置。
@@ -88,10 +88,15 @@ cargo run --release -- play --algorithm superflat --height 512   # 临时超平�
 
 ## 光照模式
 
-- **经典**（默认）：按方块朝向和昼夜调整亮度，显示材质原色。
-- **增强**：增加云层、雾、大气透视、太阳阴影、视差、PBR、泛光和接触遮蔽。
+在标题页点 **SETTINGS → LIGHTING**，或在游戏中按 **Esc → LIGHTING**。点击方案或按数字键直接选择。**BACK** 或 **Esc** 回到上一级菜单。
 
-截图对照时可以用环境变量 `MC_LIGHTING=classic|enhanced` 固定模式。原理见[光影](../design/lighting.md)和[天空](../design/sky.md)。
+- **1 · CLASSIC**（默认）按方块朝向和昼夜调整亮度，显示材质原色。
+- **2 · ENHANCED** 使用动态光照、太阳阴影、玻璃透射和项目的 HDR 后处理，包含接触遮蔽和 FXAA。
+- **3 · MELLOW DISPLAY** 使用与增强相同的动态光照，改用 Mellow 的三级泛光、曝光和调色。此档跳过增强后处理中的接触遮蔽和 FXAA。
+
+两种增强方案共用右侧的天气、大气透视、太阳阴影、视差和 PBR 选项。切回经典时保留这些偏好。调试渲染模式和 `--no-post` 会绕过显示效果，观察显示差异时使用 `TEXTURED`。
+
+截图对照时可以用环境变量 `MC_LIGHTING=classic|enhanced|mellow` 固定方案。原理见[光影](../design/lighting.md)和[天空](../design/sky.md)。
 
 ## 视距
 
