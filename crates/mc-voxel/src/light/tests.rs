@@ -1,5 +1,5 @@
 use super::*;
-use crate::world::block;
+use mc_content::block;
 
 fn all_levels(field: &LightField) -> Vec<LightLevels> {
     let [w, h, d] = field.size();
@@ -22,7 +22,10 @@ fn thirty_two_cube_uses_32k_dense_and_compresses_constant_layers() {
     assert_eq!(field.get([0, 0, 0]), LightLevels { sky: 15, block: 0 });
     assert_eq!(field.get([31, 31, 31]).sky, 15);
     assert_eq!(field.uniform_layer_count(), 32);
-    assert!(field.packed_byte_size() <= 32, "uniform layers should each cost one byte");
+    assert!(
+        field.packed_byte_size() <= 32,
+        "uniform layers should each cost one byte"
+    );
     assert_eq!(stats.sky_cells, 32 * 32 * 32);
 
     field.set_sky([3, 4, 5], 7);
@@ -118,12 +121,35 @@ fn switching_model_lights_clears_propagation_without_changing_geometry() {
     assert_eq!(lit.alpha, dark.alpha);
     assert_eq!(lit.medium, dark.medium);
     assert_eq!(lit.lights.len(), 1);
-    assert_eq!(lit.lights[0].position, glam::Vec3::splat(0.5));
+    assert_eq!(lit.lights[0].position.to_array(), [0.5; 3]);
     assert!(dark.active_lights().is_empty());
     let mut field = LightField::new([3, 1, 1]);
     for (state, expected) in [(on, 14), (off, 0), (on, 14)] {
         field.solve_states([0; 3], |p| if p[0] == 1 { state } else { StateId::AIR });
         assert_eq!(field.get([2, 0, 0]).block, expected);
         assert_eq!(field.get([1, 0, 0]).sky, 0);
+    }
+}
+
+#[test]
+fn torch_crosses_a_section_edge_but_not_a_sealed_wall_or_removal() {
+    let mut field = LightField::new([32, 3, 3]);
+    for (torch, wall) in [(true, false), (true, true), (false, false)] {
+        field.solve([0; 3], |p| {
+            if p == [15, 1, 1] && torch {
+                block::TORCH
+            } else if p[0] == 16 && wall {
+                block::STONE
+            } else {
+                block::AIR
+            }
+        });
+        let source = field.get([15, 1, 1]).block;
+        assert_eq!(source > 2, torch);
+        let expected = if torch && !wall { source - 2 } else { 0 };
+        assert_eq!(field.get([17, 1, 1]).block, expected);
+        if !torch {
+            assert_eq!(field.stats().block_cells, 0);
+        }
     }
 }

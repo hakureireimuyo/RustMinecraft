@@ -22,7 +22,7 @@
 | 近景点光源索引、局部遮挡缓存 | [灯页管理](../../src/render/local_lights.rs)、[分段选灯](../../crates/mc-lighting/src/bins.rs)、[局部遮挡缓存](../../src/render/local_lights/occlusion.rs)、[local_lights.wgsl](../../crates/mc-lighting/src/local_lights.wgsl) |
 | 近景玻璃透射 | [src/render/transmission.rs](../../src/render/transmission.rs)、[transmission.wgsl](../../crates/mc-lighting/src/transmission.wgsl) |
 | 地形顶点格式 | [shaders/chunk.wgsl](../../shaders/chunk.wgsl) |
-| 体素光场原型（未接入渲染） | [src/world/light.rs](../../src/world/light.rs) |
+| 有界体素光场与工位角点光级 | [光场求解](../../crates/mc-voxel/src/light.rs)、[工位采样](../../factory/lighting/src/frame/lightmap.rs) |
 
 ## 方块状态
 
@@ -131,7 +131,7 @@ world.clear_model_controls(cell);
 - 范围外的玻璃只显示表面颜色，不投有色影。
 - 交互框跟随放置和门的开关，不跟随逐帧程序动画。没有 glTF 动画播放和骨骼蒙皮。
 - 支撑未细分为逐面或土壤规则。面覆盖不支持细分掩码。
-- [体素光场](../../src/world/light.rs)只是原型，未接入渲染；没有间接光。
+- [工位光照图](factory.md#光影包的固定场景移植)按介质和模型灯强度求出标量光级。游戏使用逐灯受光，跨页光场和间接光仍待研究。
 
 ## 验证
 

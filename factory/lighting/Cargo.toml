@@ -11,6 +11,7 @@ mc-lighting = { workspace = true }
 mc-nature = { path = "../../crates/mc-nature" }
 mc-terrain = { path = "../../crates/mc-terrain" }
 mc-view = { path = "../mc-view" }
+mc-voxel = { workspace = true }
 bytemuck = { workspace = true }
 env_logger = { workspace = true }
 glam = { workspace = true }

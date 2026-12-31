@@ -2628,6 +2628,7 @@ dependencies = [
  "mc-nature",
  "mc-terrain",
  "mc-view",
+ "mc-voxel",
  "pollster",
  "wgpu",
 ]

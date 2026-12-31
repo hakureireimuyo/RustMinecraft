@@ -2,11 +2,13 @@
 
 mod audit;
 mod fixtures;
+mod lightmap;
 mod mesh;
 mod metrics;
 mod options;
 mod path;
 mod post;
+mod reference;
 mod render;
 mod renderer;
 mod timing;
@@ -22,8 +24,8 @@ pub(crate) use fixtures::SCENES;
 use mc_view::{FrameOpts, save_pixels};
 use mesh::Mesh;
 use metrics::{Heatmap, Stats};
-pub(crate) use options::CHANNELS;
 use options::{Analysis, Command, LocalMode, Options};
+pub(crate) use options::{CHANNELS, LIGHTMAP_CHANNELS};
 use renderer::{Output, Renderer};
 pub(crate) use timing::bench;
 pub(crate) use view::view;
@@ -41,7 +43,7 @@ impl Inputs {
         let start = Instant::now();
         let fixture = Fixture::new(opts.scene);
         let built = Instant::now();
-        let mesh = Mesh::build(&fixture);
+        let mesh = Mesh::build(&fixture, None);
         let meshed = Instant::now();
         let volumes = Volumes::build(&fixture, opts);
         let mut volume_time = meshed.elapsed();
@@ -117,6 +119,14 @@ pub(super) fn inspect(args: &[String]) -> Result<String, String> {
 }
 
 fn picture(gpu: &Gpu, opts: &Options) -> Result<Vec<u8>, String> {
+    if opts.look.lightmap() {
+        let fixture = Fixture::new(opts.scene);
+        let lightmap = lightmap::Lightmap::new(&fixture);
+        let mesh = Mesh::build(&fixture, Some(&lightmap));
+        let renderer = Renderer::lightmap(gpu, &fixture, &mesh, opts)?;
+        renderer.submit(gpu);
+        return renderer.pixels(gpu);
+    }
     picture_from(gpu, &Inputs::build(opts), opts)
 }
 
@@ -136,7 +146,7 @@ fn picture_from(gpu: &Gpu, inputs: &Inputs, opts: &Options) -> Result<Vec<u8>, S
 }
 
 fn replay(opts: &Options) {
-    let channel = CHANNELS[opts.channel];
+    let channel = opts.look.channels()[opts.channel];
     println!("lighting capture {} --channel {channel}", opts.replay());
     if let Some(map) = Heatmap::for_channel(channel) {
         println!(
@@ -153,6 +163,11 @@ pub(crate) fn capture(args: &[String]) -> Result<(), String> {
     println!("lighting | {}", gpu.description);
     replay(&opts);
     let [width, height] = opts.size;
+    let suffix = if opts.look == options::Look::Native {
+        String::new()
+    } else {
+        format!("-{}", opts.look.name())
+    };
     save_pixels(
         pixels,
         FrameOpts {
@@ -161,8 +176,9 @@ pub(crate) fn capture(args: &[String]) -> Result<(), String> {
             output: opts.output,
         },
         format!(
-            "captures/factory/lighting-{}-{}.png",
-            opts.scene, CHANNELS[opts.channel]
+            "captures/factory/lighting-{}{suffix}-{}.png",
+            opts.scene,
+            opts.look.channels()[opts.channel]
         ),
     )
 }
@@ -211,6 +227,7 @@ fn check_local_modes(
 pub(super) fn check() -> Result<(), String> {
     use super::layout::{Layout, LocalLayout};
     let gpu = Gpu::new(false)?;
+    reference::check(&gpu)?;
     for scene in SCENES {
         let mut opts = Options::preset(scene);
         // Odd width exercises padded readback for both color and counter textures.

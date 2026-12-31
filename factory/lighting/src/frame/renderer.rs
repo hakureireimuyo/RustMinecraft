@@ -8,7 +8,7 @@ use super::metrics::Counters;
 use super::options::{LocalMode, Options};
 use super::path::{PathCounters, TileMap};
 use super::render::{self, Draw, Stage, Timer};
-use super::{Inputs, post};
+use super::{Fixture, Inputs, Mesh, post};
 
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
@@ -32,8 +32,7 @@ pub(super) struct Globals {
 }
 
 impl Globals {
-    fn new(opts: &Options, inputs: &Inputs) -> Self {
-        let f = &inputs.fixture;
+    fn new(opts: &Options, f: &Fixture, has_glass: bool) -> Self {
         let anchor = f.eye.floor();
         let eye = f.eye - anchor;
         let dir = (f.target - f.eye).normalize();
@@ -60,7 +59,12 @@ impl Globals {
             sun_light: rgba(sky.sun, if lit { sky.sun_intensity } else { 0. }),
             sky_light: rgba(sky.ambient, sky.ambient_scale),
             sky_phase: [sky.night, sky.twilight, 0., 0.],
-            sky_params: [0., 0., 0., sky.daylight],
+            sky_params: [
+                opts.time.rem_euclid(mc_nature::DAY_CYCLE_SECONDS) / mc_nature::DAY_CYCLE_SECONDS,
+                0.,
+                0.,
+                sky.daylight,
+            ],
             horizon_color: rgba(sky.horizon, 0.),
             zenith_color: rgba(sky.zenith, 0.),
             shadow_splits: shadow::RADII,
@@ -69,8 +73,8 @@ impl Globals {
             material_flags: [
                 opts.channel as u32,
                 u32::from(opts.local != LocalMode::Off),
-                0,
-                u32::from(lit && opts.sun_filter && inputs.volumes.glass > 0),
+                u32::from(opts.shadows),
+                u32::from(lit && opts.sun_filter && has_glass),
             ],
         }
     }
@@ -97,6 +101,38 @@ pub(super) enum Output<'a> {
 }
 
 impl Renderer {
+    // The pack's static-shadow path only binds vertex light levels and the
+    // frame uniform. There are no per-lamp buffers or solar depth passes.
+    pub fn lightmap(
+        gpu: &Gpu,
+        fixture: &Fixture,
+        mesh: &Mesh,
+        opts: &Options,
+    ) -> Result<Self, String> {
+        let module = render::shader(gpu, &shader::lightmap())?;
+        let globals = Globals::new(opts, fixture, false);
+        let params = render::buffer(gpu, &[globals], Usage::UNIFORM);
+        let draw = |stage| Draw::new(gpu, &module, stage, &[params.as_entire_binding()]);
+        let end = mesh.vertices.len() as u32;
+        let depth = render::target(gpu, opts.size, 1, render::DEPTH);
+        let hdr = render::target(gpu, opts.size, 1, render::HDR);
+        let post = post::stages(gpu, opts, &globals, &hdr, &depth)?;
+        Ok(Self {
+            vertices: render::buffer(gpu, &mesh.vertices, Usage::VERTEX),
+            opaque_end: mesh.opaque,
+            end,
+            shadows: None,
+            depth,
+            colors: vec![hdr],
+            opaque: draw(Stage::Opaque)?,
+            sky: (opts.channel == 0).then(|| draw(Stage::Sky)).transpose()?,
+            glass: (end > mesh.opaque)
+                .then(|| draw(Stage::Glass))
+                .transpose()?,
+            post,
+        })
+    }
+
     pub fn new(
         gpu: &Gpu,
         inputs: &Inputs,
@@ -110,17 +146,15 @@ impl Renderer {
             (Output::Path(_), None) => (shader::Probe::Path, Stage::Path, render::PATH_TARGETS),
             (_, Some(_)) => return Err("预判摘要只能用于独立核对帧".into()),
         };
-        let mut wgsl = shader::common(
+        let wgsl = shader::frame(
             opts.local_layout,
             opts.sun_layout,
             opts.word_cache,
             probe,
             opts.visibility_cache,
         );
-        wgsl.push_str(mc_lighting::LIGHT);
-        wgsl.push_str(include_str!("../shaders/frame.wgsl"));
         let module = render::shader(gpu, &wgsl)?;
-        let globals = Globals::new(opts, inputs);
+        let globals = Globals::new(opts, &inputs.fixture, inputs.volumes.glass > 0);
         let params = render::buffer(gpu, &[globals], Usage::UNIFORM);
         let vertices = render::buffer(gpu, &inputs.mesh.vertices, Usage::VERTEX);
         let local = render::buffer(gpu, &inputs.volumes.local, Usage::STORAGE);

@@ -148,15 +148,13 @@ fn hand_counted_paths_stop_at_walls_and_exclude_the_source_cell() {
             along(8.5, 8.5, 16.5),
         ],
     };
-    let mut source = shader::common(
+    let mut source = shader::frame(
         mc_lighting::layout::LOCAL_LAYOUT,
         Layout::Linear,
         false,
         shader::Probe::Path,
         false,
     );
-    source.push_str(mc_lighting::LIGHT);
-    source.push_str(include_str!("../../shaders/frame.wgsl"));
     source.push_str(
         r#"
 struct Ray { start: vec4<f32>, lamp: vec4<f32> };

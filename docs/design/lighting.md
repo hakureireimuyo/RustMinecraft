@@ -16,7 +16,7 @@
 | 局部点光源与玻璃透射 | [分灯](../../crates/mc-lighting/src/bins.rs)、[local_lights.wgsl](../../crates/mc-lighting/src/local_lights.wgsl)、[transmission.wgsl](../../crates/mc-lighting/src/transmission.wgsl) |
 | 静态遮挡缓存与动态受光 | [页更新](../../src/render/local_lights/occlusion.rs)、[按灯生成](../../crates/mc-lighting/src/visibility.rs)、[片元查询](../../crates/mc-lighting/src/visibility.wgsl) |
 | HDR 曝光、泛光与接触遮蔽 | [公共参数](../../crates/mc-lighting/src/post.rs)、[post.wgsl](../../crates/mc-lighting/src/post.wgsl)、[blur.wgsl](../../crates/mc-lighting/src/blur.wgsl)、[游戏管线](../../src/render/post.rs) |
-| 体素光场原型（未接入） | [src/world/light.rs](../../src/world/light.rs) |
+| 工位光照图、参考受光和显示 | [有界体素光场](../../crates/mc-voxel/src/light.rs)、[角点采样](../../factory/lighting/src/frame/lightmap.rs)、[移植核心](../../crates/mc-lighting/src/reference.rs) |
 
 ## 当前机制
 
@@ -37,12 +37,26 @@
 - **按源格共享，按页失效。** 一个灯心格可能出现在多个接收段，所有引用共享同一槽。复用遮挡页发布和卸载时提取的「非空、整格实体」两组列位图。只有位图改变才使本页和邻页的相关槽失效。跨段移动重新核对局部坐标和灯表，不读未加载区块。
 - **每帧有上限。** [宿主](../../src/render/local_lights.rs)分帧生成并上传，先写位图再发布引用。还未更新的槽当帧即撤销；超出缓存容量、坐标范围或还未就绪的灯继续走原路径，不压低强度、不减少分段选灯上限。无灯时释放 CPU 缓存，切回经典模式时释放增强模式的 GPU 缓冲。
 
+## 从工位接入游戏的前提
+
+[四档对照](../tools/factory.md#光影表现对照)允许单独选受光或显示。当前游戏使用上面的增强管线，[移植路径](factory.md#光影包的固定场景移植)由工位装配。各效果依赖不同的输入。
+
+| 目标 | 现成输入 | 接入时要验证的边界 |
+| --- | --- | --- |
+| 曝光、色调映射与多级泛光 | [场景 HDR、深度与合成入口](../../src/render/post.rs) | 新建各级中间纹理，随窗口尺寸重建。检查线性值与显示编码只转换一次，复核现有抗锯齿、接触遮蔽、调试直通和 HUD 的合成顺序 |
+| 天空光、方块光和角点 AO | [有界求解器](../../crates/mc-voxel/src/light.rs)、[页发布游标](../../src/world/streaming.rs)、[灯和动态控制](../../src/render/local_lights.rs) | 全量求解可作小场景真值。流式世界要处理未知邻页、上方遮挡、光源撤销、跨页传播和过期结果。卸载要检查驻留页，模型开关可能独立于页发布变化 |
+| 光级送到地表 | [压缩顶点](../../src/vertex.rs)、[贪心合面](../../src/world/mesher.rs)、[受光入口](../../shaders/material.wgsl) | 合并只看方块、角点 AO 和熄灭状态。大面四角可能全暗而中心有光，见同一平地的[游戏建网测试](../../src/world/light.rs)和[工位角点测试](../../factory/lighting/src/frame/lightmap.rs)。可按表面位置采样独立光场，或按光级拆面再插值。前者需核对采样与遮挡边界，后者会增加几何量和改灯时的重建范围 |
+| 跨帧抗锯齿、时域降噪 | [当前帧矩阵和整数锚点](../../src/render/uniforms.rs)、[场景颜色和深度](../../src/render/frame.rs) | 需要上一帧视图、锚点换算、历史缓冲及失效判据。移动模型要处理姿态变化，换世界、镜头跳转、分辨率变化和页面替换时需验证历史拒绝 |
+| 远处遮挡和灯光 | [远景分层摘要](lod.md#核心机制)、[级联阴影](../../src/render/shadow.rs) | 粗级会丢细小遮挡和火把。先明确需保留的遮挡物、光源及近远交接范围，再验证切级连续性 |
+
+光级和遮挡缓存都属于可重建的派生数据。检查动态光场时，对同一小场景依次执行加灯、隔墙、拆墙、灭灯和卸载重载。每次稳定后逐格对照已知完整邻域的全量解，再核对合并前后同一地面的内部采样。检查天窗还要覆盖开顶和封顶，竖直天空光的影响可沿整列传递。
+
 ## 已知限制
 
 - 平坦无遮挡区域原本就能跳过遍历；密集玻璃和不规则洞穴常需精算。缓存不消除逐灯筛选，也不引入动态实体投影。
 - 几何变化时四级阴影仍然整体失效重绘。
 - 远景超出阴影范围后没有地形自遮挡近似。
-- 没有环境反射探针和间接光；[体素光场](../../src/world/light.rs)仍为原型。
+- 游戏尚缺环境反射探针和间接光。工位的光级传播只记录两个标量，表面反射的能量和颜色需要其他数据。
 - 动态云影已移除。
 
 ## 验证

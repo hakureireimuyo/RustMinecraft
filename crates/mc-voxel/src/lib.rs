@@ -3,6 +3,8 @@
 
 use mc_content::block::{BlockId, StateId};
 
+pub mod light;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChunkError {
     InvalidSide(usize),

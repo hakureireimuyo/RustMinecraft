@@ -120,6 +120,8 @@ pub(super) enum Stage {
     Path,
     Bright,
     Blur,
+    Down,
+    Up,
     Composite,
 }
 
@@ -155,6 +157,8 @@ impl Draw {
             Path => ("vs_surface", Some("fs_path"), &[METRICS; PATH_TARGETS]),
             Bright => ("vs_post", Some("fs_bright"), &[HDR]),
             Blur => ("vs_post", Some("fs_blur"), &[HDR]),
+            Down => ("vs_post", Some("fs_down"), &[HDR]),
+            Up => ("vs_post", Some("fs_up"), &[HDR]),
             Composite => ("vs_post", Some("fs_composite"), &[OUTPUT]),
         };
         let mesh = matches!(stage, Shadow | Opaque | Glass | Work | Audit | Path);

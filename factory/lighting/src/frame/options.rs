@@ -17,6 +17,52 @@ pub(crate) const CHANNELS: [&str; 10] = [
     "voxel-reads",
 ];
 
+pub(crate) const LIGHTMAP_CHANNELS: [&str; 8] = [
+    "final",
+    "ambient",
+    "direct",
+    "local",
+    "shadow",
+    "sky-level",
+    "block-level",
+    "ao",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Look {
+    Native,
+    Lightmap,
+    Display,
+    Reference,
+}
+
+impl Look {
+    pub fn lightmap(self) -> bool {
+        matches!(self, Self::Lightmap | Self::Reference)
+    }
+
+    pub fn display(self) -> bool {
+        matches!(self, Self::Display | Self::Reference)
+    }
+
+    pub fn channels(self) -> &'static [&'static str] {
+        if self.lightmap() {
+            &LIGHTMAP_CHANNELS
+        } else {
+            &CHANNELS
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Native => "native",
+            Self::Lightmap => "lightmap",
+            Self::Display => "display",
+            Self::Reference => "reference",
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Command {
     Capture,
@@ -78,6 +124,7 @@ impl LocalMode {
 #[derive(Clone, Debug)]
 pub(super) struct Options {
     pub scene: &'static str,
+    pub look: Look,
     pub size: [u32; 2],
     pub time: f32,
     pub channel: usize,
@@ -100,6 +147,7 @@ impl Options {
     pub fn preset(scene: &'static str) -> Self {
         Self {
             scene,
+            look: Look::Native,
             size: [640, 360],
             time: if matches!(scene, "courtyard" | "walls") {
                 64800.
@@ -126,12 +174,31 @@ impl Options {
     pub fn parse(cmd: Command, args: &[String]) -> Result<Self, String> {
         let mut opts = Self::preset("atrium");
         let mut time = None;
+        let mut channel = "final";
         let mut explicit_words = false;
+        let mut volume_flag = None;
         for pair in args.chunks(2) {
             let [flag, value] = pair else {
                 return Err(format!("{} 缺少参数", pair[0]));
             };
+            if matches!(
+                flag.as_str(),
+                "--local-layout" | "--sun-layout" | "--word-cache" | "--visibility-cache"
+            ) {
+                volume_flag = Some(flag);
+            }
             match flag.as_str() {
+                "--look" if matches!(cmd, Command::Capture | Command::View) => {
+                    opts.look = match value.as_str() {
+                        "native" => Look::Native,
+                        "lightmap" => Look::Lightmap,
+                        "display" => Look::Display,
+                        "reference" => Look::Reference,
+                        _ => {
+                            return Err("--look 需要 native、lightmap、display 或 reference".into());
+                        }
+                    };
+                }
                 "--scene" => {
                     opts.scene = SCENES.into_iter().find(|&s| s == value).ok_or_else(|| {
                         format!("未知三维场景 {value}，可选：{}", SCENES.join(", "))
@@ -154,9 +221,7 @@ impl Options {
                     );
                 }
                 "--channel" if matches!(cmd, Command::Capture | Command::View) => {
-                    opts.channel = CHANNELS.iter().position(|s| s == value).ok_or_else(|| {
-                        format!("未知光照通道 {value}，可选：{}", CHANNELS.join(", "))
-                    })?;
+                    channel = value;
                 }
                 "--local-layout" => {
                     explicit_words = true;
@@ -241,6 +306,29 @@ impl Options {
                 _ => return Err(format!("三维光照命令不接受 `{flag}`，射线诊断请用 --case")),
             }
         }
+        let channels = opts.look.channels();
+        opts.channel = channels
+            .iter()
+            .position(|&name| name == channel)
+            .ok_or_else(|| {
+                format!(
+                    "{} 未知通道 {channel}，可选：{}",
+                    opts.look.name(),
+                    channels.join(", ")
+                )
+            })?;
+        if opts.look.lightmap() {
+            if let Some(flag) = volume_flag {
+                return Err(format!(
+                    "光照图使用顶点光级，请移除 {flag} 或改用 --look native"
+                ));
+            }
+            if !opts.sun_filter
+                || matches!(opts.local, LocalMode::OpaqueOnly | LocalMode::Unoccluded)
+            {
+                return Err("光照图使用静态阴影，只可关闭 local、shadow 或 post".into());
+            }
+        }
         if opts.analysis != Analysis::Standard && opts.local != LocalMode::Full {
             return Err("遮挡诊断需要完整局部光作为参照，请移除 --without local、local-filter 或 local-occlusion".into());
         }
@@ -281,24 +369,26 @@ impl Options {
 
     pub fn replay(&self) -> String {
         let mut args = format!(
-            "--scene {} --time {} --width {} --height {} --sun-layout {}",
-            self.scene,
-            self.time,
-            self.size[0],
-            self.size[1],
-            layout_name(self.sun_layout)
+            "--scene {} --time {} --width {} --height {}",
+            self.scene, self.time, self.size[0], self.size[1]
         );
-        if self.compare_words {
-            args.push_str(" --compare words");
-        } else {
-            args.push(' ');
-            args.push_str(&self.word_args());
+        if self.look != Look::Native {
+            args.push_str(&format!(" --look {}", self.look.name()));
+        }
+        if !self.look.lightmap() {
+            args.push_str(&format!(" --sun-layout {}", layout_name(self.sun_layout)));
+            if self.compare_words {
+                args.push_str(" --compare words");
+            } else {
+                args.push(' ');
+                args.push_str(&self.word_args());
+            }
+            if self.visibility_cache {
+                args.push_str(" --visibility-cache on");
+            }
         }
         if let Some(name) = self.local.without() {
             args.push_str(&format!(" --without {name}"));
-        }
-        if self.visibility_cache {
-            args.push_str(" --visibility-cache on");
         }
         args.push_str(self.analysis.args());
         for (on, name) in [

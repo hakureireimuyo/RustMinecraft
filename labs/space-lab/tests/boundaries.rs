@@ -197,7 +197,7 @@ fn hosts_and_components_use_the_same_workspace_sources() {
                 "minecraft",
             ][..],
         ),
-        ("mc-voxel", &["collision", "minecraft"][..]),
+        ("mc-voxel", &["collision", "lighting", "minecraft"][..]),
         ("mc-content", &["collision", "mc-voxel", "minecraft"][..]),
     ] {
         for &consumer in consumers {

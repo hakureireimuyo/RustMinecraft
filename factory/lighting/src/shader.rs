@@ -12,6 +12,30 @@ pub(super) enum Probe {
     Trace,
 }
 
+pub(super) fn lightmap() -> String {
+    [
+        include_str!("shaders/globals.wgsl"),
+        include_str!("shaders/sky.wgsl"),
+        mc_lighting::reference::SURFACE,
+        include_str!("shaders/lightmap.wgsl"),
+    ]
+    .concat()
+}
+
+pub(super) fn frame(
+    local: LocalLayout,
+    sun: Layout,
+    cache: bool,
+    probe: Probe,
+    visibility: bool,
+) -> String {
+    let mut source = common(local, sun, cache, probe, visibility);
+    source.push_str(mc_lighting::LIGHT);
+    source.push_str(include_str!("shaders/sky.wgsl"));
+    source.push_str(include_str!("shaders/frame.wgsl"));
+    source
+}
+
 pub(super) fn common(
     local: LocalLayout,
     sun: Layout,
@@ -21,6 +45,10 @@ pub(super) fn common(
 ) -> String {
     let mut source = layout::addressing(local, sun, cache);
     source.push_str(include_str!("shaders/globals.wgsl"));
+    source.push_str(
+        "@group(0) @binding(3) var<storage, read> glass: GlassVolume;\n\
+         @group(0) @binding(4) var<storage, read> local_grid: LocalGrid;\n",
+    );
     if visibility {
         source.push_str(
             "@group(0) @binding(5) var<storage, read> local_visibility: LocalVisibility;\n",

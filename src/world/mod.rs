@@ -33,8 +33,9 @@ mod simulation;
 pub(crate) use database::maintenance;
 pub use mc_content::block;
 pub mod chunk;
-pub mod light;
 pub mod coords;
+#[cfg(test)]
+mod light;
 pub mod mesher;
 pub(crate) mod model_controls;
 mod occlusion;

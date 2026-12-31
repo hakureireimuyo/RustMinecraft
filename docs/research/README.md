@@ -61,6 +61,7 @@
 | 光照工位 | [Amanatides 与 Woo，1987 · 体素遍历](https://www.eecs.yorku.ca/~amana/research/grid.pdf) · [OpenVDB · 分级网格 DDA](https://www.openvdb.org/documentation/doxygen/DDA_8h_source.html) | 保留逐格 DDA 作参照，按二次幂对齐区域[统计实际路径上的空区](../design/factory.md#沿路径统计空区)，没有引入 VDB 树或跳步。[整盒判空与实心截面](../design/factory.md#三维遮挡预判)是另一组项目自定义判据 |
 | 光照工位 | [NVIDIA · Coalesced Access](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#coalesced-access-to-global-memory) · [wgpu 时间戳示例](https://wgpu.rs/doc/wgpu_examples/timestamp_queries/index.html) | 分组按 32 字节区段计数只是一种合并访存模型，不是所有 GPU 的硬件契约。计时使用 pass 首尾时间戳差乘队列时间戳周期，独立于探针 |
 | 光照 | [Filament · PBR](https://google.github.io/filament/main/filament.html) | 粗糙度参数化、能量守恒、直接光和 IBL |
+| 光照工位 | [TheCMK · Mellow 3.5.1](mellow.md) · [Iris 光照坐标](https://shaders.properties/current/reference/attributes/gl_multitexcoord1/) | [固定场景移植](../design/factory.md#光影包的固定场景移植)的双通道光级、静态阴影、昼夜配色、三级泛光与显示转换 |
 | 局部光 | [Woo 与 Amanatides，1990 · Voxel Occlusion Testing](https://graphicsinterface.org/wp-content/uploads/gi1990-26.pdf) | [按光源和接收格缓存三态可见性](../design/lighting.md#静态遮挡与动态受光)，不确定时继续追踪。只借用视点无关的分类机制；整盒判空、实心截面、列位图和增量失效是项目自己的实现 |
 | 光照 | [Cascaded Shadow Maps](https://learn.microsoft.com/en-us/windows/win32/dxtecharts/cascaded-shadow-maps) | 级联划分、投影拟合、PCF 和级联混合 |
 | 光照 | [Hillaire · Sky Atmosphere](https://github.com/sebh/UnrealEngineSkyAtmosphere) | 天空与大气透视统一计算的参考 |
@@ -115,6 +116,7 @@
 | 专题页 | 问题边界（回答什么 / 排除什么） | 已收集内容 | 状态 |
 | --- | --- | --- | --- |
 | [automation-control](automation-control.md) | 移动或休眠的装置怎样接收命令、反馈和唤醒；不选动力公式或物理库 | Create、Create Aeronautics、Sable、SimPy、Rapier 的公开文档与对照场景 | 备选收集 |
+| [mellow](mellow.md) | 晴天固定场景下，光影包依赖哪些宿主输入，怎样区分受光与显示 | Mellow 3.5.1、Iris 输入与执行顺序、角点采样、原包算子核对方法 | 已采纳（光照工位） |
 | [rigid-body-dynamics](rigid-body-dynamics.md) | 偏心碰撞如何改变平移和自转；不决定游戏集成 | Rapier、四元数与惯量、球撞箱和非主轴旋转对照 | 已采纳（工厂） |
 | [sky-dome-volumetric-clouds](sky-dome-volumetric-clouds.md) | 天空域低空体积云的密度、步进、受光与缓存；不选型，不含地形云影与天气模拟 | Horizon、Nubis、Frostbite、Ghost of Tsushima、FFXV、Godot、bevy_elements 等；Quilez 二维层试验失败记录 | 备选收集；Quilez 用法已排除 |
 | [voxel-cloud-morphology](voxel-cloud-morphology.md) | 有限体素网格内积云/层积云/浓积云的非对称骨架、热泡层级、Worley 侵蚀与悬挑整块化；不含远景排布与着色 | Bouthors & Neyret 2004 热泡簇、Webanck 2018 / Nubis Worley 侵蚀、Dobashi 2000 元胞整块化 | 试验台验证中 |

@@ -20,6 +20,8 @@
 | 反例、回放与离屏一致性 | [tests.rs](../../factory/collision/src/sweep/tests.rs) |
 | 光照共享核心 / 两端的着色器装配 | [mc-lighting](../../crates/mc-lighting/src/lib.rs) / [光照工位](../../factory/lighting/src/shader.rs)、[游戏](../../src/render/pipeline.rs) |
 | 三维输入、网格、体素缓存与光源 | [fixtures.rs](../../factory/lighting/src/frame/fixtures.rs)、[mesh.rs](../../factory/lighting/src/frame/mesh.rs)、[volumes.rs](../../factory/lighting/src/frame/volumes.rs) |
+| 光影包的光级、受光和显示 | [光场](../../crates/mc-voxel/src/light.rs)、[角点采样](../../factory/lighting/src/frame/lightmap.rs)、[受光](../../crates/mc-lighting/src/reference/surface.wgsl)、[显示](../../crates/mc-lighting/src/reference/display.wgsl) |
+| 参考管线入口与原包样本核对 | [地表](../../factory/lighting/src/shaders/lightmap.wgsl)、[后处理](../../factory/lighting/src/shaders/reference_post.wgsl)、[固定输入](../../factory/lighting/src/shaders/reference_probe.wgsl)、[数值与像素核对](../../factory/lighting/src/frame/reference.rs) |
 | 工厂帧、计时和交互 | [frame.rs](../../factory/lighting/src/frame.rs)、[renderer.rs](../../factory/lighting/src/frame/renderer.rs)、[timing.rs](../../factory/lighting/src/frame/timing.rs)、[view.rs](../../factory/lighting/src/frame/view.rs) |
 | 局部光对照、逐像素计数、射线分布和热力图 | [options.rs](../../factory/lighting/src/frame/options.rs)、[local_lights.wgsl](../../crates/mc-lighting/src/local_lights.wgsl)、[metrics.wgsl](../../factory/lighting/src/shaders/metrics.wgsl)、[metrics.rs](../../factory/lighting/src/frame/metrics.rs) |
 | 局部掩码字打包、复用和逐像素核对 | [核心寻址](../../crates/mc-lighting/src/layout.rs)、[工厂打包与组别](../../factory/lighting/src/layout.rs)、[words.rs](../../factory/lighting/src/frame/words.rs) |
@@ -72,7 +74,7 @@ Record + 探针位置 → inspect / view / capture
 
 | 边界 | 包含 | 不包含 |
 | --- | --- | --- |
-| 复用输入 | `mc-terrain` 的地形页和经它重导出的 `mc-grid` 坐标、`mc-content` 的模型几何、灯参数和介质属性、昼夜周期 | 游戏世界实例、渲染器、游戏目录中的 WGSL |
+| 复用输入 | `mc-terrain` 的地形页和经它重导出的 `mc-grid` 坐标、`mc-content` 的模型几何、灯参数和介质属性、`mc-voxel` 的有界光场、昼夜周期 | 游戏世界实例、渲染器、游戏目录中的 WGSL |
 | `mc-lighting` | 太阳与级联矩阵、日照色板、[分段选灯](../../crates/mc-lighting/src/bins.rs)、[CPU 与 GPU 寻址](../../crates/mc-lighting/src/layout.rs)、局部遮挡与透射、环境光、直射、高光、[后处理参数](../../crates/mc-lighting/src/post.rs)与配套 WGSL | 窗口、世界发布、GPU 资源分配、命令行、探针缓冲与报告 |
 | 工厂宿主 | 构造快照和接收面、完整打包、独立资源绑定、分量显示、计数和计时 | 游戏的增量调度、材质包、存档与玩家交互 |
 | 游戏宿主 | 读取已发布页、脏页更新、实际材质与天气、绑定和提交、游戏回归测试 | 工厂预设、替身、调参面板、实验记录 |
@@ -80,6 +82,17 @@ Record + 探针位置 → inspect / view / capture
 `lighting` 与 `minecraft` 都从[工作区](../../Cargo.toml)引用同一份 `mc-lighting`。核心从 `mc-grid` 取段尺寸、从 `mc-nature` 取昼夜周期；宿主传入世界高度上限、时刻、相机和局部光源等数据。核心不依赖地形生成器，也不需要编译任何宿主就能跑单测。
 
 在核心修改规则和着色器，在工位构造输入和判据。核心变化随两端重新构建生效，接口变化要同时适配两个宿主。工位的观察点、布局选择和测试开关不会自动开启游戏功能。固定输入通过后，还要单独做[游戏光影验收](lighting.md#验证)，尤其是实际资源布局、跨页编辑和帧时间。
+
+### 光影包的固定场景移植
+
+[Mellow 3.5.1 的晴天主世界算法](../research/mellow.md)分为受光和显示两部分，`capture` 和 `view` 可以[交叉组合四档](../tools/factory.md#光影表现对照)。四档共享方块、底色、相机、太阳方向、玻璃排序、深度测试与 HDR 场景目标。工位原版的点光源、日光透射和阴影深度只在选择原有受光时构建。
+
+1. **宿主提供光级。** 对固定快照的包围盒外扩一格空气，`LightField` 从顶部逐列求天空光，从模型灯求方块光，再分别向六邻格传播。每格每路四位，保留最强到达值。场景外侧与顶部按开放空间处理，洞穴只代表切片内的遮挡。
+2. **网格提供角点。** 在面外的中心、两侧和对角格取样，两侧封闭时排除对角。每路用最小非零值填补零邻点后求均值，全零保持黑。角点 AO 由邻格不透明性近似。灯体用自身光级。非立方模型按主法线选邻格，半砖的光场衰减仍按整格实体计算。
+3. **受光输出线性 HDR。** 顶点阶段转换光级并计算方向相关的环境光。片元先把 AO 乘进 sRGB 底色，再线性化。天空光控制环境补光和静态直射可见度，方块光使用统一暖色。标量场缺少逐灯颜色、玻璃吸收与入射方向，移植受光看不到原版彩色天窗投影。玻璃表面仍按工位的透明度混合。
+4. **显示消费同一类 HDR 输入。** 参考路径使用三级全图泛光、曝光、Uchimura、自然饱和度与抖动。分级纹理替代原包的图集，边缘采样和尺寸取整有差异。原有后处理还包括接触遮蔽和抗锯齿，因此切换显示会同时改变这些环节。分量图和关闭后处理都走共同直通。
+
+`lighting check` 以原 GLSL 的固定输出核对移植算子，验证四档可区分、关闭后处理后同受光两档逐字节相同、重复渲染结果相同。工位使用逐格几何、简化底色与晴天输入，游戏还需验证[合面、动态光场与流式边界](lighting.md#从工位接入游戏的前提)。
 
 ### 帧级观测
 
@@ -157,6 +170,6 @@ Record + 探针位置 → inspect / view / capture
 
 ## 验证与限制
 
-用 `cargo test --locked -p activity -p mc-activity`、`cargo test --locked -p lighting -p mc-lighting`、`cargo test --locked -p collision` 或 `cargo test --locked -p nature` 单独验收。`cargo test --locked -p space-lab --test boundaries` 检查包边界和两个宿主的核心依赖路径。共享工作区和锁文件意味着清单必须有效，但单独编译一个程序不检查另一个程序的 Rust 源码。
+用 `cargo test --locked -p activity -p mc-activity`、`cargo test --locked -p lighting -p mc-lighting -p mc-voxel`、`cargo test --locked -p collision` 或 `cargo test --locked -p nature` 单独验收。`cargo test --locked -p space-lab --test boundaries` 检查包边界和两个宿主的核心依赖路径。共享工作区和锁文件意味着清单必须有效，但单独编译一个程序不检查另一个程序的 Rust 源码。
 
 有计算适配器时用 `cargo test --locked -p lighting -- --ignored` 检查光照结果和地址探针。[碰撞固定对照](../tools/factory.md#连续碰撞工位)将单箱几何扫掠和[刚体模拟](collision.md)分开验收。前者有可调轨迹与投影，后者可按步检查三维姿态和接触响应，并在[手工格网](collision.md#局部体素场景)区分空气和缺段。两者都不读游戏存档。正式世界和实体调度的验收另见[当前进度](../status/progress.md)。

@@ -54,37 +54,62 @@ cargo run --release --locked -p lighting -- bench --scene atrium --width 1920 --
 
 - `--width`、`--height`：默认 640×360，单边 16..4096 像素。`--time`：当天秒数 0..86400，默认按场景设置。`--local-layout` 和 `--sun-layout` 分别选 `linear`、`brick`、`morton`，默认均为 `linear`。仅局部光还可选 `cube`，或用 `--word-cache on` [复用同一条射线内的掩码字](#局部掩码字四组对照)。改变参数只影响本次实验。
 - `--without` 可重复。可在下表的局部光模式之外关闭 `shadow`（太阳深度）、`sun-filter`（日光玻璃过滤）或 `post`（保留 HDR 到显示图的直通输出，`inspect` 不执行后处理）。
-- `capture` / `view` 的 `--channel` 可选 `final`、`ambient`、`direct`（含夜间月光）、`local`、`shadow`（太阳可见度）、`transmission`（太阳透射率）、`emission`。分量图不做最终调色。默认写 `captures/factory/lighting-场景-通道.png`；用 `--output` 区分不同参数的截图。
-- `view`：`Tab` / `Shift+Tab` 换场景并采用其默认时刻，`[` / `]` 换通道，左右键进退一小时（按住 `Shift` 为一分钟），`V` 按下表轮换局部光模式，`L` 关闭局部光或恢复完整模式，`S` / `G` / `O` 切换太阳阴影、太阳透射和后处理，`P` 打印当前截图命令，`Esc` 退出。只在参数改变时重新渲染，窗口缩放只影响显示。
+- `capture` / `view` 可用 `--look` 选择下方四档。共同通道为 `final`、`ambient`、`direct`（含夜间月光）、`local`、`shadow`（可见度）。分量图直通输出。默认写 `captures/factory/lighting-场景-通道.png`，非默认档位在场景后附加档名。用 `--output` 区分时刻和其他参数。
+- `view` 的 `1`–`4` 切换档位，`Tab` / `Shift+Tab` 换场景并采用其默认时刻，`[` / `]` 换通道，左右键进退一小时（按住 `Shift` 为一分钟），`L` / `S` / `O` 切换局部光、阴影和后处理，`P` 打印截图命令，`Esc` 退出。项目原有受光还支持 `V` 轮换局部光模式、`G` 切换日光玻璃过滤。只在参数改变时重新渲染，窗口缩放只影响显示。
 - `bench`：要求 `TIMESTAMP_QUERY`。`--refresh cached`（默认）预热后复用静态阴影，`every` 每帧重绘，夜间或关闭时标 `off`。使用无探针的正常绘制，分别报告阴影、场景、后处理和首尾总跨度（毫秒，含阶段间间隔）；不含上传、回读和 CPU 构建。`--samples 1..100` 为每轮采样数，默认 15，取各轮对应分位数的中位数。单组跑三轮，`--compare words` 跑四轮。短跑只验证计时链路，软件 Vulkan 不用于判断显卡收益。
-- `lighting check` 不接受覆盖参数。核对手算与逐射线结果、四场景的掩码字对照、预判及沿路径统计与原始 DDA、[静态遮挡缓存的遍历计数与像素](#静态遮挡缓存对照)、中庭和带墙灯阵的四组局部光计数、中庭三组局部光／日光布局组合的最终像素。无适配器时 `cargo test --locked -p lighting` 只验证 CPU 部分。
+- `lighting check` 核对[原包数值样本与四档切换](../design/factory.md#光影包的固定场景移植)、手算与逐射线结果、四场景的掩码字对照、预判及沿路径统计与原始 DDA、[静态遮挡缓存的遍历计数与像素](#静态遮挡缓存对照)、中庭和带墙灯阵的四组局部光计数、中庭三组局部光／日光布局组合的最终像素。无适配器时 `cargo test --locked -p lighting` 只验证 CPU 部分。
 
 ### 光影表现对照
 
-按[先确定表现，再优化性能](../design/factory.md#先确定表现再优化性能)的顺序，先看中庭同机位的三张最终图：白天看天窗投影与楼梯，日落前看侧墙和楼廊，午夜看灯附近与灯之间的明暗。洞穴和墙阵用于复核不规则地形与彩色玻璃。这里用方块底色和简化材质，不代表游戏完整材质包的效果。
+用 `cargo run --release --locked -p lighting -- view --scene atrium --time 14400 --width 960 --height 540` 打开固定机位。窗口数字键对应下表，终端显示档名和重放参数。移植自 [Mellow 3.5.1](../research/mellow.md) 的算法随工位编译，运行只需本项目和可用的图形适配器。
+
+| 按键 | `--look` | 表面受光与天空 | HDR 画面如何显示 |
+| --- | --- | --- | --- |
+| `1` | `native`（默认） | 项目点光、级联阴影、玻璃透射 | 项目后处理 |
+| `2` | `lightmap` | 移植光照图、静态阴影、角点 AO | 项目后处理 |
+| `3` | `display` | 项目点光、级联阴影、玻璃透射 | 移植泛光、曝光和调色 |
+| `4` | `reference` | 移植光照图、静态阴影、角点 AO | 移植泛光、曝光和调色 |
+
+先看 `1 ↔ 3` 的显示差异，再看 `1 ↔ 2` 的受光差异，最后看 `4` 的组合。白天看天窗和楼梯，日落前看侧墙和楼廊，午夜看灯下和灯间。反馈只需给出时刻、档位和位置，例如「午夜保留 1 的火把，墙角喜欢 4」。洞穴和墙阵用来复核。场景采用方块底色，游戏真实材质要单独验收。
+
+- `1`、`3` 另有 `transmission`（太阳透射率）、`emission`（自发光）与射线热力图。`inspect` 和 `bench` 只测项目原有路径。
+- `2`、`4` 另有 `sky-level`（天空光级）、`block-level`（方块光级）、`ao`（角点遮蔽系数）。仅可关闭 `local`、`shadow`（静态直射遮挡）和 `post`。这两档按顶点光级取光，布局、射线缓存和玻璃过滤选项会报错。切换到另一档时按名称保留共同通道，缺少该通道时回到 `final`。进入光照图档会复位原有受光专用的过滤开关。
+
+一次导出五组同机位对照。可更换 `$out` 保留不同版本。
 
 ```powershell
 cargo build --release --locked -p lighting
 if ($LASTEXITCODE) { throw 'build failed' }
 $exe = '.\target\release\lighting.exe'
 $size = @('--width', '960', '--height', '540')
-$out = "captures/factory/lighting-$(git rev-parse --short HEAD)"
-if (Test-Path $out) { throw 'Choose another output directory to keep the previous captures.' }
-foreach ($t in 14400, 41400, 64800) {
-    & $exe capture @size --scene atrium --time $t --output "$out/atrium-$t-final.png"
-    if ($LASTEXITCODE) { throw "atrium $t failed" }
+$out = "captures/factory/lighting-$(git rev-parse --short HEAD)/comparison"
+foreach ($name in 'atrium', 'cave', 'walls') {
+    $times = switch ($name) {
+        'atrium' { 14400, 41400, 64800 }
+        'cave'   { 14400 }
+        'walls'  { 64800 }
+    }
+    foreach ($t in $times) {
+        foreach ($look in 'native', 'lightmap', 'display', 'reference') {
+            & $exe capture @size --scene $name --time $t --look $look --output "$out/$name-$t-$look.png"
+            if ($LASTEXITCODE) { throw "$name $t $look failed" }
+        }
+    }
 }
-& $exe capture @size --scene cave --time 14400 --output "$out/cave-14400-final.png"
-& $exe capture @size --scene walls --time 64800 --output "$out/walls-64800-final.png"
 ```
 
 找出想改变的区域后，固定同一场景和时刻，按需导出分量。以下接着使用上面的变量，以白天中庭为例。比较未提交的不同版本时手动区分 `$out`，不要覆盖原图。
 
 ```powershell
 $scene = @('--scene', 'atrium', '--time', '14400')
-foreach ($channel in 'ambient', 'direct', 'local', 'shadow', 'transmission', 'emission') {
-    & $exe capture @size @scene --channel $channel --output "$out/atrium-14400-$channel.png"
-    if ($LASTEXITCODE) { throw "$channel failed" }
+foreach ($look in 'native', 'reference') {
+    $channels = @('ambient', 'direct', 'local', 'shadow')
+    if ($look -eq 'native') { $channels += 'transmission', 'emission' }
+    else { $channels += 'sky-level', 'block-level', 'ao' }
+    foreach ($channel in $channels) {
+        & $exe capture @size @scene --look $look --channel $channel --output "$out/atrium-14400-$look-$channel.png"
+        if ($LASTEXITCODE) { throw "$look $channel failed" }
+    }
 }
 & $exe capture @size @scene --without post --output "$out/atrium-14400-no-post.png"
 ```
@@ -236,7 +261,7 @@ cargo run --release --locked -p lighting -- bench --case all --samples 15
 
 ```bash
 cargo tree --locked --workspace -i mc-lighting
-cargo test --locked -p mc-lighting -p lighting
+cargo test --locked -p mc-lighting -p mc-voxel -p lighting
 cargo run --locked -p lighting -- check
 ```
 

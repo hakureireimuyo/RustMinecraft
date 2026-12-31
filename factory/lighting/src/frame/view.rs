@@ -1,8 +1,8 @@
 //! Window events change the experiment; redraws only present the last completed image.
 use image::{RgbaImage, imageops};
 
-use super::options::LocalMode;
-use super::{CHANNELS, Command, Gpu, Options, SCENES, picture, replay};
+use super::options::{LocalMode, Look};
+use super::{Command, Gpu, Options, SCENES, picture, replay};
 use mc_view::{Input, KeyCode, Panel};
 
 struct Viewer {
@@ -26,8 +26,7 @@ pub(crate) fn view(args: &[String]) -> Result<(), String> {
 }
 
 impl Panel for Viewer {
-    const TITLE: &'static str =
-        "Lighting | Tab scene | [ ] channel | V local mode | arrows time | P replay";
+    const TITLE: &'static str = "Lighting | 1 native  2 lightmap  3 display  4 reference | Tab scene | [ ] channel | arrows time | P replay";
 
     fn tick(&mut self, _: f32) -> bool {
         false
@@ -58,7 +57,28 @@ impl Panel for Viewer {
             return Ok(false);
         };
         let opts = &mut self.opts;
+        let channels = opts.look.channels();
         match key {
+            KeyCode::Digit1 | KeyCode::Digit2 | KeyCode::Digit3 | KeyCode::Digit4 => {
+                opts.look = match key {
+                    KeyCode::Digit1 => Look::Native,
+                    KeyCode::Digit2 => Look::Lightmap,
+                    KeyCode::Digit3 => Look::Display,
+                    _ => Look::Reference,
+                };
+                opts.channel = opts
+                    .look
+                    .channels()
+                    .iter()
+                    .position(|&name| name == channels[opts.channel])
+                    .unwrap_or(0);
+                if opts.look.lightmap() {
+                    opts.sun_filter = true;
+                    if opts.local != LocalMode::Off {
+                        opts.local = LocalMode::Full;
+                    }
+                }
+            }
             KeyCode::Tab => {
                 let i = SCENES.iter().position(|&s| s == opts.scene).unwrap();
                 let step = if shift { SCENES.len() - 1 } else { 1 };
@@ -66,9 +86,9 @@ impl Panel for Viewer {
                 opts.time = Options::preset(opts.scene).time;
             }
             KeyCode::BracketLeft => {
-                opts.channel = (opts.channel + CHANNELS.len() - 1) % CHANNELS.len()
+                opts.channel = (opts.channel + channels.len() - 1) % channels.len()
             }
-            KeyCode::BracketRight => opts.channel = (opts.channel + 1) % CHANNELS.len(),
+            KeyCode::BracketRight => opts.channel = (opts.channel + 1) % channels.len(),
             KeyCode::ArrowLeft | KeyCode::ArrowRight => {
                 let step = if shift { 60. } else { 3600. };
                 let delta = if key == KeyCode::ArrowLeft {
@@ -85,9 +105,9 @@ impl Panel for Viewer {
                     LocalMode::Off
                 };
             }
-            KeyCode::KeyV => opts.local = opts.local.next(),
+            KeyCode::KeyV if !opts.look.lightmap() => opts.local = opts.local.next(),
             KeyCode::KeyS => opts.shadows = !opts.shadows,
-            KeyCode::KeyG => opts.sun_filter = !opts.sun_filter,
+            KeyCode::KeyG if !opts.look.lightmap() => opts.sun_filter = !opts.sun_filter,
             KeyCode::KeyO => opts.post = !opts.post,
             KeyCode::KeyP => {
                 replay(opts);
@@ -125,11 +145,25 @@ fn panel_preserves_the_experiment_on_redraw_and_replays_key_changes() {
     }
     assert_eq!(panel.opts.scene, "atrium");
     assert_eq!(panel.opts.time, Options::preset("atrium").time - 60.);
-    assert_eq!(CHANNELS[panel.opts.channel], "ambient");
+    assert_eq!(panel.opts.look.channels()[panel.opts.channel], "ambient");
     assert_eq!(panel.opts.local, LocalMode::OpaqueOnly);
     assert!(panel.opts.replay().contains("--without local-filter"));
     assert_eq!(
         panel.draw(96, 54),
         picture(&panel.gpu, &panel.opts).unwrap()
     );
+    for (key, look, channel) in [
+        (KeyCode::Digit2, Look::Lightmap, "ambient"),
+        (KeyCode::Digit4, Look::Reference, "ambient"),
+        (KeyCode::BracketLeft, Look::Reference, "final"),
+        (KeyCode::BracketLeft, Look::Reference, "ao"),
+        (KeyCode::Digit3, Look::Display, "final"),
+        (KeyCode::Digit1, Look::Native, "final"),
+    ] {
+        assert!(panel.input(Input::Key(key, false)).unwrap());
+        assert_eq!(panel.opts.look, look);
+        assert_eq!(look.channels()[panel.opts.channel], channel);
+        assert_eq!(panel.opts.time, Options::preset("atrium").time - 60.);
+        assert_eq!(panel.opts.local, LocalMode::Full);
+    }
 }

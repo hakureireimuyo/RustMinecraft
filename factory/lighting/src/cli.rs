@@ -10,6 +10,9 @@ lighting: 三维光照渲染与独立射线诊断
 用法:
   lighting check              核对工厂光照核心的三维帧和逐射线结果
   lighting view --scene atrium
+  lighting view --scene atrium --look reference
+  lighting capture --scene atrium --look lightmap --channel sky-level
+  lighting capture --scene walls --look display
   lighting capture --scene cave --channel local
   lighting capture --scene atrium --channel voxel-reads
   lighting inspect --scene walls --width 1920 --height 1080
@@ -29,6 +32,9 @@ lighting: 三维光照渲染与独立射线诊断
   --scene <名称>          三维场景（默认 atrium）
   --width / --height      单边 16..4096 像素，默认 640x360
   --time <秒>             当天时刻 0..86400，默认按场景设置
+  --look <名称>           view / capture 对照 Mellow 3.5.1 的固定场景移植
+                          1 native 原版（默认），2 lightmap 只换受光，3 display 只换显示，4 reference 两者合用
+                          光照图只接受 --without local、shadow、post，使用顶点光级和静态阴影
   --channel <名称>        view / capture 的分量或热力图（热力图仅统计最近不透明面）
   --output <路径>         capture 的输出 PNG 路径
   --local-layout <布局>   linear、brick、morton（竖列八格）或 cube（2×2×2），默认 linear
@@ -42,7 +48,8 @@ lighting: 三维光照渲染与独立射线诊断
   --without <环节>        局部光三选一: local-filter（去玻璃过滤）、local-occlusion（去全部遮挡）、local（去局部受光）
                           可另加 --without shadow、sun-filter 或 post（inspect 无 post）
   --refresh cached|every  bench 静态阴影预热后复用（默认）或每帧重绘
-  窗口: Tab 换场景，方括号换通道，左右改时刻，V 轮换四种局部光模式，L/S/G/O 切换各环节，P 打印重放命令
+  窗口: 1–4 切换对照，Tab 换场景，方括号换通道，左右改时刻，L/S/O 切换局部光、阴影和后处理，P 打印重放命令
+        原版受光可用 V 轮换四种局部光模式，G 切换日光玻璃过滤
   --case <名称|all>       inspect / bench 改跑独立射线诊断，不与三维参数混用
   --ray <编号>            inspect 指定单个 --case 中的一条射线，输出逐格地址
   --samples <次数>        bench 每轮计时次数，1..100（默认 15，三轮，--compare words 四轮；需要时间戳）
@@ -60,7 +67,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
         "help" | "--help" | "-h" => {
             print!("{HELP}");
             println!("  --scene: {}", frame::SCENES.join(", "));
-            println!("  --channel: {}", frame::CHANNELS.join(", "));
+            println!(
+                "  native / display --channel: {}",
+                frame::CHANNELS.join(", ")
+            );
+            println!(
+                "  lightmap / reference --channel: {}",
+                frame::LIGHTMAP_CHANNELS.join(", ")
+            );
             println!("  --case: {}", CASES.join(", "));
         }
         "check" if opts.is_empty() => {

@@ -7,6 +7,50 @@ fn args(text: &str) -> Vec<String> {
 }
 
 #[test]
+fn looks_replay_with_their_own_channels_and_validate_in_either_order() {
+    use options::Look;
+    for look in [Look::Native, Look::Lightmap, Look::Display, Look::Reference] {
+        for &channel in look.channels() {
+            let params = format!(
+                "--channel {channel} --look {} --time 41400 --without local --without shadow --without post",
+                look.name()
+            );
+            let opts = Options::parse(Command::View, &args(&params)).unwrap();
+            assert_eq!(opts.look, look);
+            assert_eq!(look.channels()[opts.channel], channel);
+            let replay = format!("{} --channel {channel}", opts.replay());
+            let saved = Options::parse(Command::Capture, &args(&replay)).unwrap();
+            assert_eq!((saved.look, saved.channel), (look, opts.channel));
+            assert_eq!(saved.local, LocalMode::Off);
+            assert!(!saved.shadows && !saved.post);
+            assert_eq!(saved.time, 41400.);
+        }
+    }
+    for text in [
+        "--look unknown",
+        "--look native --channel ao",
+        "--channel sky-level --look display",
+        "--look reference --channel dda",
+        "--look lightmap --channel transmission",
+        "--local-layout linear --look reference",
+        "--look lightmap --sun-layout brick",
+        "--word-cache off --look lightmap",
+        "--look reference --visibility-cache on",
+        "--without sun-filter --look reference",
+        "--look lightmap --without local-occlusion",
+        "--look reference --without local-filter",
+    ] {
+        assert!(
+            Options::parse(Command::Capture, &args(text)).is_err(),
+            "{text}"
+        );
+    }
+    for cmd in [Command::Inspect, Command::Bench] {
+        assert!(Options::parse(cmd, &args("--look reference")).is_err());
+    }
+}
+
+#[test]
 fn overrides_replay_in_any_order_and_modes_do_not_silently_ignore_flags() {
     let opts = Options::parse(Command::Capture, &args(
         "--time 200 --scene walls --local-layout brick --sun-layout morton --without shadow --without post",
@@ -272,6 +316,31 @@ fn only_diagnostics_export_counters() {
 #[ignore = "requires a headless render adapter"]
 fn complex_frames_and_mixed_layouts() {
     check().unwrap();
+}
+
+#[test]
+#[ignore = "requires a headless render adapter"]
+fn reference_inputs_are_static_while_time_and_light_switches_change_shading() {
+    let gpu = Gpu::new(false).unwrap();
+    let render = |flags: &str| {
+        let args = args(&format!(
+            "--look reference --scene atrium --width 127 --height 72 {flags}"
+        ));
+        let opts = Options::parse(Command::Capture, &args).unwrap();
+        picture(&gpu, &opts).unwrap()
+    };
+    for channel in ["sky-level", "block-level", "ao"] {
+        let day = render(&format!("--channel {channel} --time 14400"));
+        let night = render(&format!("--channel {channel} --time 64800"));
+        assert!(day == night, "{channel}");
+        assert!(day.chunks_exact(4).any(|p| p[0] != 0 && p[0] != 255));
+    }
+    let local = render("--channel local");
+    let off = render("--channel local --without local");
+    assert!(local != off && off.chunks_exact(4).all(|p| p[..3] == [0; 3]));
+    assert!(render("--channel direct") != render("--channel direct --without shadow"));
+    assert!(render("--time 14400") != render("--time 64800"));
+    assert!(render("--time 0") == render("--time 86400"));
 }
 
 #[test]

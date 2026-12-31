@@ -15,12 +15,12 @@
 | `mc-nature` | `crates/mc-nature` | 自然基底：气候、构造、动态天气 | 纯计算库 |
 | `mc-terrain` | `crates/mc-terrain` | 确定性地形生成 | `mc-grid`、`mc-content`、`mc-nature` |
 | `mc-content` | `crates/mc-content` | 方块、物品、模型等只读内容 | 纯计算库 |
-| `mc-voxel` | `crates/mc-voxel` | 稀疏体素段、已知与占用状态、精确格读写 | `mc-content` |
+| `mc-voxel` | `crates/mc-voxel` | 稀疏体素段、已知与占用状态、精确格读写、有界天空光与方块光 | `mc-content` |
 | `mc-simulation` | `crates/mc-simulation` | 玩法规则（放置、拆除、熔炉） | `mc-content` |
 | `mc-activity` | `crates/mc-activity` | 早期调度模型：从完整页请求中选择可更新区块 | `mc-grid` |
-| `mc-lighting` | `crates/mc-lighting` | 日照、级联阴影、局部光与透射、后处理参数和 WGSL 源码 | `mc-grid`、`mc-nature`、`glam`、`bytemuck` |
+| `mc-lighting` | `crates/mc-lighting` | 日照、级联阴影、局部光与透射、光照图受光、后处理参数和 WGSL 源码 | `mc-grid`、`mc-nature`、`glam`、`bytemuck` |
 | `activity` | `factory/activity` | 构造范围与缺页输入，用三台熔炉对照实际推进步数 | `mc-activity`、`mc-simulation`、`mc-view` 等 |
-| `lighting` | `factory/lighting` | 三维光照渲染、射线诊断与性能对照 | `mc-lighting`、`mc-content`、`mc-nature`、`mc-terrain`、`mc-view`、GPU 等通用库 |
+| `lighting` | `factory/lighting` | 固定场景受光与显示对照、射线诊断与性能对照 | `mc-lighting`、`mc-voxel`、`mc-content`、`mc-nature`、`mc-terrain`、`mc-view`、GPU 等通用库 |
 | `collision` | `factory/collision` | 连续碰撞查询、局部体素场景、刚体固定步对照与三维回放 | `mc-grid`、`mc-voxel`、`mc-content`、`mc-view`、Parry、Rapier 等通用库 |
 | `nature` | `factory/nature` | 自然场观测、试调与地表响应 | `mc-nature`、`mc-terrain`、`mc-view` 等 |
 | `mc-view` | `factory/mc-view` | 工厂共用的窗口、RGBA 绘图和 PNG 输出 | 通用库，不依赖任何业务包 |
@@ -73,6 +73,7 @@ flowchart LR
 | 地形算法（气候、群系、洞穴、空岛、水） | [crates/mc-terrain/src/terrain/](../crates/mc-terrain/src/terrain/) |
 | 方块状态、模型、物品 | [crates/mc-content/src/](../crates/mc-content/src/) |
 | 稀疏体素段与层状态 / 游戏区块装配 | [mc-voxel](../crates/mc-voxel/src/lib.rs) / [world/chunk.rs](../src/world/chunk.rs) |
+| 有界光场求解 / 工位角点采样 / 光影包算法 | [light.rs](../crates/mc-voxel/src/light.rs) / [lightmap.rs](../factory/lighting/src/frame/lightmap.rs) / [reference.rs](../crates/mc-lighting/src/reference.rs) |
 | 放置、拆除、熔炉规则 | [crates/mc-simulation/src/](../crates/mc-simulation/src/) |
 | 区块更新资格 / 独立对照 | [mc-activity](../crates/mc-activity/src/lib.rs) / [activity 工位](design/factory.md#世界活动范围工位) |
 | 把玩法结果提交到世界 | [world/edit.rs](../src/world/edit.rs)、[world/simulation.rs](../src/world/simulation.rs) |
