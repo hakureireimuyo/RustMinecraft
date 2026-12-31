@@ -1,11 +1,5 @@
-//! GPU 侧网格：一对 vertex/index buffer + 绘制。
-//!
-//! 现在是「一个区块 = 一个 GpuMesh = 一次 draw」。
-//! 25 个区块就是 25 次 draw call —— 完全可以接受，因为每次画的三角形很多，
-//! 瓶颈已经从「draw call 数量」转移到了「顶点/三角形数量」，这正是面剔除想要的结果。
-//!
-//! 进阶优化（暂时不做）：把所有区块的顶点合并进一个大 buffer，
-//! 用 `draw_indexed(index_range, base_vertex)` 只改便宜的状态，减少绑定次数。
+//! 聚簇与远景瓦片分别使用共享顶点池和索引池。整页绑定后，绘制命令通过
+//! 索引范围和 base_vertex 定位网格。替换时先申请新范围，旧范围延迟回收。
 
 use wgpu::util::DeviceExt;
 

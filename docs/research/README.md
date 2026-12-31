@@ -116,6 +116,7 @@
 | 专题页 | 问题边界（回答什么 / 排除什么） | 已收集内容 | 状态 |
 | --- | --- | --- | --- |
 | [automation-control](automation-control.md) | 移动或休眠的装置怎样接收命令、反馈和唤醒；不选动力公式或物理库 | Create、Create Aeronautics、Sable、SimPy、Rapier 的公开文档与对照场景 | 备选收集 |
+| [local-mesh-updates](local-mesh-updates.md) | 步长 1 下编辑一格需要重建哪些体素段，怎样局部上传和回收 | block-mesh 邻域、Sodium 区域上传、连续高度建网与共享页替换 | 试验台验证中 |
 | [mellow](mellow.md) | 晴天固定场景下，光影包依赖哪些宿主输入，怎样区分受光与显示 | Mellow 3.5.1、Iris 输入与执行顺序、角点采样、原包算子核对方法 | 已采纳（光照工位） |
 | [rigid-body-dynamics](rigid-body-dynamics.md) | 偏心碰撞如何改变平移和自转；不决定游戏集成 | Rapier、四元数与惯量、球撞箱和非主轴旋转对照 | 已采纳（工厂） |
 | [sky-dome-volumetric-clouds](sky-dome-volumetric-clouds.md) | 天空域低空体积云的密度、步进、受光与缓存；不选型，不含地形云影与天气模拟 | Horizon、Nubis、Frostbite、Ghost of Tsushima、FFXV、Godot、bevy_elements 等；Quilez 二维层试验失败记录 | 备选收集；Quilez 用法已排除 |
