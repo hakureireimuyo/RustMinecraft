@@ -22,6 +22,7 @@ pub struct DebugInfo<'a> {
     pub mode: &'a str,
     pub sky: &'a str,
     pub free_view: bool,
+    pub flight_speed: Option<f32>,
     pub movement: &'a str,
     pub cpu: &'a str,
     pub gpu: &'a str,
@@ -40,6 +41,7 @@ pub fn build(info: DebugInfo<'_>) -> String {
         mode,
         sky,
         free_view,
+        flight_speed,
         movement,
         cpu,
         gpu,
@@ -51,6 +53,10 @@ pub fn build(info: DebugInfo<'_>) -> String {
         "OFF".to_owned()
     };
     let p = camera.position;
+    let controls = match flight_speed {
+        Some(speed) => format!("FLY {speed:.0} B/S   CTRL FAST   R TRAVEL"),
+        None => "SPACE JUMP / DEPLOY   DOUBLE SPACE FLY".into(),
+    };
     let frame_ms = if fps > 0.0 { 1000.0 / fps } else { 0.0 };
 
     // 驱动不支持时间戳时显示 N/A，而不是误导性的 0。
@@ -68,7 +74,7 @@ pub fn build(info: DebugInfo<'_>) -> String {
          GPU SHADOW {} SKY {} MAIN {} POST {} HIZ {} HUD {} MS\n\
          MODE {}\n\
          {}\n\
-         VIEW {}   SPACE JUMP / DEPLOY   DOUBLE SPACE FLY   A/D ROLL   RMB BOOST\n\
+         VIEW {}   {controls}\n\
          XYZ {:.1} / {:.1} / {:.1}\n\
          CHUNK {} / {}\n\
          YAW {:.0} PITCH {:.0}\n\

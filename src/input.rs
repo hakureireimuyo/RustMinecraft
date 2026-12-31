@@ -67,6 +67,17 @@ impl InputState {
         self.keys.contains(&code)
     }
 
+    /// 自由飞行和 F4 观察共用的速度（格/秒）。长途档优先，松键立即回落。
+    pub fn flight_speed(&self) -> f32 {
+        if self.is_held(KeyCode::KeyR) {
+            128.0
+        } else if self.is_held(KeyCode::ControlLeft) {
+            24.0
+        } else {
+            8.0
+        }
+    }
+
     /// 把 WASD/空格/Shift 翻译成「移动意图」，各轴取值 -1 / 0 / 1。
     /// 返回 (右, 上, 前) —— 与相机局部坐标轴对应。
     pub fn movement_axes(&self) -> Vec3 {

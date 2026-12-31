@@ -14,7 +14,7 @@
 //!
 //! 操作方式：
 //! - 点击窗口 → 抓住鼠标（视角控制开启）
-//! - 自由飞行：WASD 移动，Ctrl 加速；按 Space 展开鞘翅进入滑翔
+//! - 自由飞行：WASD 移动，左 Ctrl 加速，按住 R 长途飞行；按 Space 展开鞘翅进入滑翔
 //! - 鞘翅使用原版式 20 TPS 滑翔：鼠标朝向决定航向，俯冲加速、抬头把速度换成高度，A/D 不滚转
 //! - 鞘翅触地或撞墙时收翼，恢复直立行走；落地后 Space 跳跃，下落时单击 Space 展翼
 //! - Esc → 打开设置并释放鼠标；再次按 Esc 或点击返回按钮继续游戏
@@ -53,8 +53,7 @@ use crate::world::{
 
 /// 鼠标灵敏度：弧度 / 像素。0.0022 接近 MC 默认手感。
 const MOUSE_SENSITIVITY: f32 = 0.0022;
-/// 飞行速度：单位 / 秒
-const FLY_SPEED: f32 = 8.0;
+
 pub(crate) struct FrameBudget {
     pub full: usize,
     pub surface: usize,
@@ -618,6 +617,30 @@ impl App {
         self.input = InputState::default();
         self.movement.clear_taps();
         self.set_grab(!self.menu_open);
+    }
+
+    fn advance_motion(&mut self, dt: f32) {
+        let (dx, dy) = self.input.mouse_delta;
+        let axes = self.input.movement_axes();
+        let speed = self.input.flight_speed();
+        if self.advance_free_camera(axes, (dx, dy), speed, dt)
+            || self.menu_open
+            || self.inventory.open()
+            || self.console.is_some()
+        {
+            return;
+        }
+        if self.grabbed && (dx != 0.0 || dy != 0.0) {
+            self.camera.apply_look_delta(dx, dy, MOUSE_SENSITIVITY);
+        }
+        self.movement.advance(
+            &mut self.camera,
+            axes,
+            speed,
+            self.input.just_pressed(KeyCode::Space),
+            dt,
+            &self.world,
+        );
     }
 
     /// 只推进当前游离相机；第一人称相机在这个分支中保持完全只读。
@@ -1252,33 +1275,9 @@ impl ApplicationHandler for App {
                     self.activate(Action::Vsync, 1);
                 }
 
-                // ---- 3. 视角 ----
+                // ---- 3/4. 视角与移动 ----
                 self.update_machines(elapsed);
-                let (dx, dy) = self.input.mouse_delta;
-                // ---- 4. 移动 ----
-                let speed = if self.input.is_held(KeyCode::ControlLeft) {
-                    FLY_SPEED * 3.0
-                } else {
-                    FLY_SPEED
-                };
-                let axes = self.input.movement_axes();
-                if !self.advance_free_camera(axes, (dx, dy), speed, dt)
-                    && !self.menu_open
-                    && !self.inventory.open()
-                    && self.console.is_none()
-                {
-                    if self.grabbed && (dx != 0.0 || dy != 0.0) {
-                        self.camera.apply_look_delta(dx, dy, MOUSE_SENSITIVITY);
-                    }
-                    self.movement.advance(
-                        &mut self.camera,
-                        axes,
-                        speed,
-                        self.input.just_pressed(KeyCode::Space),
-                        dt,
-                        &self.world,
-                    );
-                }
+                self.advance_motion(dt);
 
                 // ---- 5. 流式加载 ----
                 // 每帧只花固定预算，所以移动时不会卡；队列由 `World` 内部维护，
@@ -1381,6 +1380,9 @@ impl ApplicationHandler for App {
                             mode: &mode_text,
                             sky: &self.sky_text(),
                             free_view: self.free.active(),
+                            flight_speed: (self.free.active()
+                                || matches!(self.movement, Movement::Free))
+                            .then(|| self.input.flight_speed()),
                             movement: self.movement.label(),
                             cpu: &self.cpu,
                             gpu: &self.gpu_name,
@@ -1715,6 +1717,33 @@ mod tests {
         let observer = free.render_camera(&moved);
         assert_eq!(observer.position, moved.position);
         assert_eq!((observer.yaw, observer.pitch), (moved.yaw, moved.pitch));
+    }
+
+    #[test]
+    fn long_distance_flight_moves_the_stream_camera_and_releases_to_held_speed() {
+        let mut app = App::new(Launch::default());
+        app.camera = Camera::new(glam::Vec3::ZERO, 0.0, 0.0);
+        app.input.on_key(PhysicalKey::Code(KeyCode::KeyW), true);
+        for (key, pressed, distance) in [
+            (KeyCode::ControlLeft, true, 24.0),
+            (KeyCode::KeyR, true, 128.0),
+            (KeyCode::KeyR, false, 24.0),
+            (KeyCode::ControlLeft, false, 8.0),
+            (KeyCode::KeyR, true, 128.0),
+        ] {
+            app.input.on_key(PhysicalKey::Code(key), pressed);
+            let start = app.camera.position;
+            for _ in 0..16 {
+                app.advance_motion(1.0 / 16.0);
+                app.input.end_frame();
+            }
+            assert_eq!(app.camera.position.distance(start), distance);
+        }
+        assert!(!app.free.active());
+        app.input.clear_keys();
+        let stopped = app.camera.position;
+        app.advance_motion(0.1);
+        assert_eq!(app.camera.position, stopped);
     }
 
     #[test]
