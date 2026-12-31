@@ -1,5 +1,6 @@
 //! A small, stationary snapshot. Reading a cell never generates or loads a section.
 
+use super::course::Course;
 use mc_content::block::{GRASS, STONE, StateId};
 use mc_grid::coords::{ChunkPos, SectionPos, VOXEL_SECTION_SIZE as SIDE};
 use mc_voxel::{ChunkError, CubeBlocks, SectionColumn};
@@ -25,9 +26,18 @@ pub(super) struct VoxelPart {
     pub index: usize,
 }
 
-pub(super) struct Trace {
-    pub target: Option<StateId>,
-    pub missing: Option<Cell>,
+pub(super) enum Fixture {
+    Gate(Grid),
+    Course(Course),
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Trace {
+    Gate {
+        target: Option<StateId>,
+        missing: Option<Cell>,
+    },
+    Course(Course),
 }
 
 pub(super) struct Grid {

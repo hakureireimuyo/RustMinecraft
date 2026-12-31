@@ -1,6 +1,7 @@
 //! Only initial conditions go into Rapier. Checks and observers consume the same short recording.
 
 mod check;
+mod course;
 mod scene;
 mod session;
 #[cfg(test)]
@@ -12,6 +13,7 @@ pub(crate) use check::check;
 use rapier3d::prelude::{Pose, RigidBody, Rotation, SharedShape, Vector};
 use scene::{CASES, Experiment, Scene};
 pub(crate) use session::parse;
+use voxel::{Fixture, Trace};
 
 const HZ: usize = 60;
 const UNIT_TOLERANCE: f32 = 1e-5;
@@ -176,7 +178,7 @@ struct Record {
     linear_slop: f32,
     parts: Vec<Part>,
     frames: Vec<Frame>,
-    voxel: Option<voxel::Trace>,
+    voxel: Option<Trace>,
 }
 
 impl Record {
@@ -188,19 +190,28 @@ impl Record {
         let mut frames = Vec::with_capacity(steps + 1);
         let mut missing = None;
         for step in 0..=steps {
-            if step > 0 {
-                if let Some(grid) = &scene.grid {
-                    let ball = &scene.world.bodies[scene.bodies[0].1];
-                    let start = ball.center_of_mass();
-                    let end = start + ball.linvel() * scene.world.integration_parameters.dt;
-                    missing = grid.missing_on_path(start.to_array(), end.to_array());
-                    if missing.is_some() {
-                        break;
+            let frame = Frame::read(&scene).map_err(|e| format!("step={step} {e}"))?;
+            if let Some(fixture) = &scene.voxel {
+                let [body] = frame.states.as_slice() else {
+                    return Err("局部体素实验需要一个动态刚体".into());
+                };
+                let dt = scene.world.integration_parameters.dt;
+                match fixture {
+                    Fixture::Gate(grid) if step < steps => {
+                        let end = body.com + body.v * dt;
+                        missing = grid.missing_on_path(body.com.to_array(), end.to_array());
                     }
+                    Fixture::Gate(_) => {}
+                    Fixture::Course(course) => course
+                        .check_bounds(body, scene.world.gravity, if step < steps { dt } else { 0.0 })
+                        .map_err(|e| format!("step={step} {e}"))?,
                 }
-                scene.world.step();
             }
-            frames.push(Frame::read(&scene).map_err(|e| format!("step={step} {e}"))?);
+            frames.push(frame);
+            if missing.is_some() || step == steps {
+                break;
+            }
+            scene.world.step();
         }
         Ok(Self {
             gravity: scene.world.gravity,
@@ -208,9 +219,12 @@ impl Record {
             linear_slop: scene.world.integration_parameters.allowed_linear_error(),
             parts: scene.parts,
             frames,
-            voxel: scene.grid.map(|grid| voxel::Trace {
-                target: grid.state(voxel::TARGET),
-                missing,
+            voxel: scene.voxel.map(|fixture| match fixture {
+                Fixture::Gate(grid) => Trace::Gate {
+                    target: grid.state(voxel::TARGET),
+                    missing,
+                },
+                Fixture::Course(course) => Trace::Course(course),
             }),
         })
     }
@@ -237,7 +251,9 @@ impl Record {
     }
 
     fn voxel_peak(&self) -> Option<(usize, f32)> {
-        self.voxel.as_ref()?;
+        if !matches!(self.voxel, Some(Trace::Gate { .. })) {
+            return None;
+        }
         self.first_impulse()?;
         Some(self.x_plane_peak(voxel::RADIUS))
     }
