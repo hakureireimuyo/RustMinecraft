@@ -1,7 +1,7 @@
 //! Check the shader port independently of rasterization, then check its two switches.
 use super::options::Look;
 use super::{Gpu, Options, picture, render, words};
-use lighting_core::reference::{DISPLAY, SURFACE};
+use mellow_core::{DISPLAY, SURFACE};
 
 // Captured from the Mellow 3.5.1 GLSL functions with the inputs in reference_probe.wgsl.
 // Per pair: linear RGB after terrain lighting, static visibility, then display RGB
@@ -99,6 +99,60 @@ pub(super) fn check(gpu: &Gpu) -> Result<(), String> {
     }
     println!(
         "frame atrium | 4 looks distinct, post bypass identical by lighting, reference repeat identical (RGBA8)"
+    );
+    check_low_sun_ridge(gpu)?;
+    Ok(())
+}
+
+fn check_low_sun_ridge(gpu: &Gpu) -> Result<(), String> {
+    let mut opts = Options::preset("ridge");
+    opts.size = [160, 90];
+    opts.look = Look::Mellow;
+    let mellow = picture(gpu, &opts)?;
+    if mellow != picture(gpu, &opts)? {
+        return Err("mellow 低太阳山脊重复出图不一致".into());
+    }
+    opts.look = Look::Display;
+    let legacy_display = picture(gpu, &opts)?;
+    if mellow == legacy_display {
+        return Err("mellow 未在低太阳山脊场景应用独立受光与山脊光束".into());
+    }
+
+    // Measure average red/blue ratio on the lower mountain silhouette rows vs upper sky rows.
+    let [w, h] = [opts.size[0] as usize, opts.size[1] as usize];
+    let mut sky_luma = 0.0_f64;
+    let mut sky_count = 0usize;
+    let mut ridge_red = 0.0_f64;
+    let mut ridge_blue = 0.0_f64;
+    let mut ridge_luma = 0.0_f64;
+    let mut ridge_count = 0usize;
+    for y in 8..24 {
+        for x in w / 4..w * 3 / 4 {
+            let p = &mellow[(y * w + x) * 4..(y * w + x) * 4 + 3];
+            sky_luma += 0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 * p[2] as f64;
+            sky_count += 1;
+        }
+    }
+    for y in h * 68 / 100..h * 86 / 100 {
+        for x in w / 5..w * 4 / 5 {
+            let p = &mellow[(y * w + x) * 4..(y * w + x) * 4 + 3];
+            ridge_red += p[0] as f64;
+            ridge_blue += p[2] as f64;
+            ridge_luma += 0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 * p[2] as f64;
+            ridge_count += 1;
+        }
+    }
+    let sky_mean = sky_luma / sky_count as f64;
+    let ridge_mean = ridge_luma / ridge_count as f64;
+    if !(sky_mean > ridge_mean * 2.2 && ridge_blue > ridge_red) {
+        return Err(format!(
+            "mellow 低太阳挡日山体未保持冷暗剪影：sky_luma={sky_mean:.1} ridge_luma={ridge_mean:.1} ridge_r={:.1} ridge_b={:.1}",
+            ridge_red / ridge_count as f64,
+            ridge_blue / ridge_count as f64
+        ));
+    }
+    println!(
+        "frame ridge | mellow low-sun silhouette cool & dark (sky={sky_mean:.1}, ridge={ridge_mean:.1}, B>R) OK"
     );
     Ok(())
 }

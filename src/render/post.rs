@@ -189,10 +189,16 @@ impl Post {
             + self.mellow.as_ref().map_or(0, mellow::Display::byte_size)
     }
 
-    pub(super) fn select(&mut self, gpu: &GpuContext, lighting: Lighting, post_enabled: bool) {
+    pub(super) fn select(
+        &mut self,
+        gpu: &GpuContext,
+        lighting: Lighting,
+        post_enabled: bool,
+        depth_view: &wgpu::TextureView,
+    ) {
         if post_enabled && lighting == Lighting::Mellow {
             self.mellow.get_or_insert_with(|| {
-                mellow::Display::new(gpu, &self.scene_view, &self.sampler, self.size)
+                mellow::Display::new(gpu, &self.scene_view, depth_view, &self.sampler, self.size)
             });
         } else {
             self.mellow = None;
@@ -294,7 +300,13 @@ impl Post {
         self.blur_v_group = blur_v_group;
         self.size = [width, height];
         if let Some(display) = &mut self.mellow {
-            display.rebuild(device, &self.scene_view, &self.sampler, self.size);
+            display.rebuild(
+                device,
+                &self.scene_view,
+                depth_view,
+                &self.sampler,
+                self.size,
+            );
         }
     }
 
@@ -308,11 +320,19 @@ impl Post {
         debug: bool,
         daylight: f32,
         inv_view_proj: [[f32; 4]; 4],
+        mellow_params: &mellow_core::DisplayParams,
         begin_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
         end_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
     ) {
         if !debug && let Some(display) = &self.mellow {
-            display.encode(encoder, target, begin_writes, end_writes);
+            display.encode(
+                queue,
+                encoder,
+                target,
+                mellow_params,
+                begin_writes,
+                end_writes,
+            );
             return;
         }
         let params = PostParams::new(self.size, daylight, debug, inv_view_proj);

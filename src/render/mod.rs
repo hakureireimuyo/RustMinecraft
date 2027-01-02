@@ -169,6 +169,7 @@ struct CaptureTarget {
 struct RenderSettings {
     atmosphere: crate::settings::Air,
     enhanced_lighting: bool,
+    mellow_display: bool,
     parallax: bool,
     surface_shading: bool,
     aerial_perspective: bool,
@@ -181,6 +182,7 @@ impl RenderSettings {
         Self {
             atmosphere: settings.atmosphere,
             enhanced_lighting: settings.enhanced_lighting,
+            mellow_display: settings.enhanced_lighting && settings.mellow_display,
             parallax: settings.enhanced_lighting && settings.parallax,
             surface_shading: settings.enhanced_lighting && settings.surface_shading,
             aerial_perspective: settings.enhanced_lighting && settings.aerial_perspective,
@@ -521,7 +523,7 @@ impl Renderer {
             (width, height),
             &depth_view,
         );
-        post.select(gpu, settings.lighting(), options.post);
+        post.select(gpu, settings.lighting(), options.post, &depth_view);
         let hud = Hud::new(&gpu.device, &gpu.queue, gpu.config.format);
         let (mesh_tx, mesh_rx) = std::sync::mpsc::channel();
         let mesh_upload_belt = wgpu::util::StagingBelt::new(gpu.device.clone(), 4 * 1024 * 1024);
@@ -826,8 +828,12 @@ impl Renderer {
             self.invalidate_shadows();
             self.weather = sky::Weather::default();
         }
-        self.post
-            .select(gpu, settings.lighting(), self.post_enabled);
+        self.post.select(
+            gpu,
+            settings.lighting(),
+            self.post_enabled,
+            &self.depth_view,
+        );
         let next = RenderSettings::from(settings);
         if self.settings.shadows && !next.shadows {
             for (_, shadow) in self.tile_shadows.drain() {

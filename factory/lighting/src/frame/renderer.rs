@@ -13,12 +13,12 @@ use super::{Fixture, Inputs, Mesh, post};
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
 pub(super) struct Globals {
-    view_proj: [[f32; 4]; 4],
+    pub view_proj: [[f32; 4]; 4],
     pub inv_view_proj: [[f32; 4]; 4],
     pub light_view_proj: [[[f32; 4]; 4]; shadow::CASCADES],
     camera_anchor: [i32; 4],
-    eye: [f32; 4],
-    sun: [f32; 4],
+    pub eye: [f32; 4],
+    pub sun: [f32; 4],
     sun_light: [f32; 4],
     sky_light: [f32; 4],
     sky_phase: [f32; 4],
@@ -37,7 +37,8 @@ impl Globals {
         let eye = f.eye - anchor;
         let dir = (f.target - f.eye).normalize();
         let aspect = opts.size[0] as f32 / opts.size[1] as f32;
-        let view_proj = rh::proj::directx::perspective(70f32.to_radians(), aspect, 0.05, 256.)
+        let zfar = if opts.scene == "ridge" { 512. } else { 256. };
+        let view_proj = rh::proj::directx::perspective(70f32.to_radians(), aspect, 0.05, zfar)
             * rh::view::look_to_mat4(eye, dir, Vec3::Y);
         let mut globals = Self::for_camera(f.eye, view_proj, opts.time, opts.shadows);
         globals.material_flags = [
@@ -182,13 +183,22 @@ impl Renderer {
             (Output::Path(_), None) => (shader::Probe::Path, Stage::Path, render::PATH_TARGETS),
             (_, Some(_)) => return Err("预判摘要只能用于独立核对帧".into()),
         };
-        let wgsl = shader::frame(
-            opts.local_layout,
-            opts.sun_layout,
-            opts.word_cache,
-            probe,
-            opts.visibility_cache,
-        );
+        let wgsl = if matches!(output, Output::Color) && opts.look == super::options::Look::Mellow {
+            shader::mellow_frame(
+                opts.local_layout,
+                opts.sun_layout,
+                opts.word_cache,
+                opts.visibility_cache,
+            )
+        } else {
+            shader::frame(
+                opts.local_layout,
+                opts.sun_layout,
+                opts.word_cache,
+                probe,
+                opts.visibility_cache,
+            )
+        };
         let module = render::shader(gpu, &wgsl)?;
         let globals = Globals::new(opts, &inputs.fixture, inputs.volumes.glass > 0);
         let params = render::buffer(gpu, &[globals], Usage::UNIFORM);

@@ -9,6 +9,7 @@ publish = false
 content = { path = "../../crates/content" }
 lighting-core = { workspace = true }
 lod-core = { workspace = true }
+mellow-core = { workspace = true }
 mesh = { workspace = true }
 nature-core = { path = "../../crates/nature-core" }
 terrain = { path = "../../crates/terrain" }

@@ -34,6 +34,7 @@ pub(super) enum Look {
     Lightmap,
     Display,
     Reference,
+    Mellow,
 }
 
 impl Look {
@@ -42,7 +43,7 @@ impl Look {
     }
 
     pub fn display(self) -> bool {
-        matches!(self, Self::Display | Self::Reference)
+        matches!(self, Self::Display | Self::Reference | Self::Mellow)
     }
 
     pub fn channels(self) -> &'static [&'static str] {
@@ -59,6 +60,7 @@ impl Look {
             Self::Lightmap => "lightmap",
             Self::Display => "display",
             Self::Reference => "reference",
+            Self::Mellow => "mellow",
         }
     }
 }
@@ -151,6 +153,8 @@ impl Options {
             size: [640, 360],
             time: if matches!(scene, "courtyard" | "walls") {
                 64800.
+            } else if scene == "ridge" {
+                458.
             } else {
                 14400.
             },
@@ -194,8 +198,11 @@ impl Options {
                         "lightmap" => Look::Lightmap,
                         "display" => Look::Display,
                         "reference" => Look::Reference,
+                        "mellow" => Look::Mellow,
                         _ => {
-                            return Err("--look 需要 native、lightmap、display 或 reference".into());
+                            return Err(
+                                "--look 需要 native、lightmap、display、reference 或 mellow".into(),
+                            );
                         }
                     };
                 }

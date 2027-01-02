@@ -92,7 +92,7 @@ cargo run --release -- play --algorithm superflat --height 512   # 临时超平�
 
 - **1 · CLASSIC**（默认）按方块朝向和昼夜调整亮度，显示材质原色。
 - **2 · ENHANCED** 使用动态光照、太阳阴影、玻璃透射和项目的 HDR 后处理，包含接触遮蔽和 FXAA。
-- **3 · MELLOW DISPLAY** 使用与增强相同的动态光照，改用 Mellow 的三级泛光、曝光和调色。此档跳过增强后处理中的接触遮蔽和 FXAA。
+- **3 · MELLOW DISPLAY** 使用独立模块包 `mellow-core` 维护的第二套光影：包含动态阴影、低太阳远山冷暗剪影与本影大气透视、沿山脊轮廓散射的丁达尔体积光束，以及 Mellow 的三级泛光、曝光和 Uchimura 调色。此档跳过增强后处理中的接触遮蔽和 FXAA。
 
 两种增强方案共用右侧的天气、大气透视、太阳阴影、视差和 PBR 选项。切回经典时保留这些偏好。调试渲染模式和 `--no-post` 会绕过显示效果，观察显示差异时使用 `TEXTURED`。
 

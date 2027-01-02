@@ -8,8 +8,8 @@
 | --- | --- |
 | 光照共享核心 / 两端的着色器装配 | [lighting-core](../../../crates/lighting-core/src/lib.rs) / [光照工位](../src/shader.rs)、[游戏](../../../src/render/pipeline.rs) |
 | 三维输入、网格、体素缓存与光源 | [fixtures.rs](../src/frame/fixtures.rs)、[mesh.rs](../src/frame/mesh.rs)、[volumes.rs](../src/frame/volumes.rs) |
-| 光影包的光级、受光和显示 | [光场](../../../crates/voxel/src/light.rs)、[角点采样](../src/frame/lightmap.rs)、[受光](../../../crates/lighting-core/src/reference/surface.wgsl)、[显示](../../../crates/lighting-core/src/reference/display.wgsl) |
-| 参考管线入口与原包样本核对 | [地表](../src/shaders/lightmap.wgsl)、[共用后处理](../../../crates/lighting-core/src/reference/post.wgsl)、[固定输入](../src/shaders/reference_probe.wgsl)、[数值与像素核对](../src/frame/reference.rs) |
+| 光影包的光级、受光、丁达尔光束和显示 | [光场](../../../crates/voxel/src/light.rs)、[角点采样](../src/frame/lightmap.rs)、[光照图受光](../../../crates/mellow-core/src/surface.wgsl)、[动态剪影受光](../../../crates/mellow-core/src/light.wgsl)、[山脊光束](../../../crates/mellow-core/src/shafts.wgsl)、[显示](../../../crates/mellow-core/src/display.wgsl) |
+| 参考管线入口与原包样本核对 | [地表](../src/shaders/lightmap.wgsl)、[共用后处理](../../../crates/mellow-core/src/post.wgsl)、[固定输入](../src/shaders/reference_probe.wgsl)、[数值与像素核对](../src/frame/reference.rs) |
 | 工厂帧、计时和交互 | [frame.rs](../src/frame.rs)、[renderer.rs](../src/frame/renderer.rs)、[timing.rs](../src/frame/timing.rs)、[view.rs](../src/frame/view.rs) |
 | 远山投影、换档、转身与整分钟对照 | [实验与判据](../src/frame/mountain.rs)、[山体](../src/frame/mountain/ridge.rs)、[GPU 探针](../src/frame/mountain/probe.rs)、[固定受影面](../src/shaders/receiver.wgsl) |
 | 独立太阳投影、分层山洞与分块开销 | [投影建网](../../../crates/mesh/src/shadow.rs)、[缓冲更新与参照](../src/frame/mountain/proxy.rs)、[自然地形分块](../src/frame/mountain/proxy/natural.rs) |

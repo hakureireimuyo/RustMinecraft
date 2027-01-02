@@ -67,17 +67,24 @@ pub struct ChunkPipelines {
     pub shadow_layout: wgpu::BindGroupLayout,
     pub vegetation_layout: wgpu::BindGroupLayout,
     pub sky_pipeline: wgpu::RenderPipeline,
+    pub mellow_sky_pipeline: wgpu::RenderPipeline,
     pub shadow_pipeline: wgpu::RenderPipeline,
     pub water_depth_layout: wgpu::BindGroupLayout,
     pub water_pipeline: wgpu::RenderPipeline,
+    pub mellow_water_pipeline: wgpu::RenderPipeline,
     pub translucent_pipeline: wgpu::RenderPipeline,
     pub translucent_snapshot_pipeline: wgpu::RenderPipeline,
+    pub mellow_translucent_pipeline: wgpu::RenderPipeline,
+    pub mellow_translucent_snapshot_pipeline: wgpu::RenderPipeline,
     pub classic_translucent: wgpu::RenderPipeline,
     pub classic_translucent_snapshot: wgpu::RenderPipeline,
     pub vegetation_pipeline: wgpu::RenderPipeline,
+    pub mellow_vegetation_pipeline: wgpu::RenderPipeline,
     pub classic_vegetation: wgpu::RenderPipeline,
     pub classic: wgpu::RenderPipeline,
     pub classic_snapshot: wgpu::RenderPipeline,
+    pub mellow_textured_pipeline: wgpu::RenderPipeline,
+    pub mellow_textured_snapshot_pipeline: wgpu::RenderPipeline,
     /// 下标 = `RenderMode as usize`
     pipelines: Vec<wgpu::RenderPipeline>,
     snapshot_pipelines: Vec<wgpu::RenderPipeline>,
@@ -94,20 +101,23 @@ impl ChunkPipelines {
 }
 
 // 天空只共享全局 uniform 和光照函数，独立编译，避免云算法依赖区块材质或实例布局。
-fn create_sky_pipeline(
+fn create_sky_pipeline_with(
     gpu: &GpuContext,
     globals_layout: &wgpu::BindGroupLayout,
+    label: &str,
+    light_wgsl: &str,
+    sky_wgsl: &str,
 ) -> wgpu::RenderPipeline {
     let shader = gpu
         .device
         .create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("sky-shader"),
+            label: Some(label),
             source: scene_shader(
                 &[
                     include_str!("../../shaders/lighting.wgsl"),
-                    lighting_core::LIGHT,
+                    light_wgsl,
                     include_str!("../../shaders/cloud.wgsl"),
-                    include_str!("../../shaders/sky.wgsl"),
+                    sky_wgsl,
                 ]
                 .join("\n"),
             ),
@@ -115,13 +125,13 @@ fn create_sky_pipeline(
     let sky_layout = gpu
         .device
         .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("sky"),
+            label: Some(label),
             bind_group_layouts: &[Some(globals_layout)],
             immediate_size: 0,
         });
     gpu.device
         .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("sky"),
+            label: Some(label),
             layout: Some(&sky_layout),
             vertex: wgpu::VertexState {
                 module: &shader,
@@ -153,10 +163,53 @@ fn create_sky_pipeline(
         })
 }
 
+fn create_sky_pipeline(
+    gpu: &GpuContext,
+    globals_layout: &wgpu::BindGroupLayout,
+) -> wgpu::RenderPipeline {
+    create_sky_pipeline_with(
+        gpu,
+        globals_layout,
+        "sky",
+        lighting_core::LIGHT,
+        include_str!("../../shaders/sky.wgsl"),
+    )
+}
+
+fn create_mellow_sky_pipeline(
+    gpu: &GpuContext,
+    globals_layout: &wgpu::BindGroupLayout,
+) -> wgpu::RenderPipeline {
+    let sky_light = mellow_core::sky_light_shader("globals.camera_pos_far.xyz");
+    create_sky_pipeline_with(
+        gpu,
+        globals_layout,
+        "mellow-sky",
+        &sky_light,
+        mellow_core::SKY,
+    )
+}
+
 pub(super) fn lighting_shader() -> String {
     [
         include_str!("../../shaders/lighting.wgsl"),
         lighting_core::LIGHT,
+        include_str!("../../shaders/transmission.wgsl"),
+        include_str!("../../shaders/local_lights.wgsl"),
+        &layout::addressing(layout::LOCAL_LAYOUT, layout::SUN_LAYOUT, false),
+        lighting_core::visibility::WGSL,
+        lighting_core::NO_TRACE,
+        lighting_core::NO_METRICS,
+        lighting_core::VOLUMES,
+    ]
+    .join("\n")
+}
+
+fn mellow_lighting_shader() -> String {
+    let surface_light = mellow_core::surface_light_shader("globals.camera_pos_far.xyz");
+    [
+        include_str!("../../shaders/lighting.wgsl"),
+        surface_light.as_str(),
         include_str!("../../shaders/transmission.wgsl"),
         include_str!("../../shaders/local_lights.wgsl"),
         &layout::addressing(layout::LOCAL_LAYOUT, layout::SUN_LAYOUT, false),
@@ -177,12 +230,27 @@ fn chunk_shader() -> String {
     .join("\n")
 }
 
+fn mellow_chunk_shader() -> String {
+    [
+        mellow_lighting_shader().as_str(),
+        include_str!("../../shaders/chunk.wgsl"),
+        include_str!("../../shaders/material.wgsl"),
+    ]
+    .join("\n")
+}
+
 pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
     let shader = gpu
         .device
         .create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("chunk-shader"),
             source: scene_shader(&chunk_shader()),
+        });
+    let mellow_shader = gpu
+        .device
+        .create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("mellow-chunk-shader"),
+            source: scene_shader(&mellow_chunk_shader()),
         });
 
     // group 0 / binding 0：uniform buffer
@@ -269,6 +337,19 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
                 .into(),
             ),
         });
+    let mellow_vegetation_shader = gpu
+        .device
+        .create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("mellow-vegetation-shader"),
+            source: wgpu::ShaderSource::Wgsl(
+                [
+                    mellow_lighting_shader().as_str(),
+                    include_str!("../../shaders/vegetation.wgsl"),
+                ]
+                .join("\n")
+                .into(),
+            ),
+        });
     let vegetation_layout = gpu
         .device
         .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -284,7 +365,7 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
                 count: None,
             }],
         });
-    let make_vegetation = |entry, shadow| {
+    let make_vegetation = |module: &wgpu::ShaderModule, entry, shadow| {
         let vegetation_pipeline_layout =
             gpu.device
                 .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -302,7 +383,7 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
                 label: Some("vegetation-pipeline"),
                 layout: Some(&vegetation_pipeline_layout),
                 vertex: wgpu::VertexState {
-                    module: &vegetation_shader,
+                    module,
                     entry_point: Some("vs_main"),
                     compilation_options: Default::default(),
                     buffers: &[],
@@ -325,7 +406,7 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
                 }),
                 multisample: scene_multisample(),
                 fragment: Some(wgpu::FragmentState {
-                    module: &vegetation_shader,
+                    module,
                     entry_point: Some(entry),
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
@@ -338,8 +419,10 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
                 cache: None,
             })
     };
-    let vegetation_pipeline = make_vegetation("fs_main", Some(&shadow_layout));
-    let classic_vegetation = make_vegetation("fs_classic", None);
+    let vegetation_pipeline = make_vegetation(&vegetation_shader, "fs_main", Some(&shadow_layout));
+    let mellow_vegetation_pipeline =
+        make_vegetation(&mellow_vegetation_shader, "fs_main", Some(&shadow_layout));
+    let classic_vegetation = make_vegetation(&vegetation_shader, "fs_classic", None);
 
     let texture_entry = |binding| wgpu::BindGroupLayoutEntry {
         binding,
@@ -504,6 +587,7 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
                 }],
             });
     let sky_pipeline = create_sky_pipeline(gpu, &globals_layout);
+    let mellow_sky_pipeline = create_mellow_sky_pipeline(gpu, &globals_layout);
 
     let layout = gpu
         .device
@@ -560,6 +644,24 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
         false,
         false,
     );
+    let mellow_translucent_pipeline = create_mode_pipeline(
+        &gpu.device,
+        &mellow_shader,
+        &layout,
+        "fs_translucent",
+        None,
+        false,
+        true,
+    );
+    let mellow_translucent_snapshot_pipeline = create_mode_pipeline(
+        &gpu.device,
+        &mellow_shader,
+        &layout,
+        "fs_translucent",
+        None,
+        false,
+        false,
+    );
     let classic_translucent = create_mode_pipeline(
         &gpu.device,
         &shader,
@@ -596,6 +698,33 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
         &water_layout,
         "fs_water",
         None,
+        false,
+        false,
+    );
+    let mellow_water_pipeline = create_mode_pipeline(
+        &gpu.device,
+        &mellow_shader,
+        &water_layout,
+        "fs_water",
+        None,
+        false,
+        false,
+    );
+    let mellow_textured_pipeline = create_mode_pipeline(
+        &gpu.device,
+        &mellow_shader,
+        &layout,
+        RenderMode::Textured.entry_point(),
+        Some(RenderMode::Textured),
+        false,
+        true,
+    );
+    let mellow_textured_snapshot_pipeline = create_mode_pipeline(
+        &gpu.device,
+        &mellow_shader,
+        &layout,
+        RenderMode::Textured.entry_point(),
+        Some(RenderMode::Textured),
         false,
         false,
     );
@@ -642,15 +771,22 @@ pub fn create_chunk_pipelines(gpu: &GpuContext) -> ChunkPipelines {
         shadow_layout,
         vegetation_layout,
         sky_pipeline,
+        mellow_sky_pipeline,
         shadow_pipeline,
         vegetation_pipeline,
+        mellow_vegetation_pipeline,
         classic_vegetation,
         classic,
         classic_snapshot,
+        mellow_textured_pipeline,
+        mellow_textured_snapshot_pipeline,
         water_depth_layout,
         water_pipeline,
+        mellow_water_pipeline,
         translucent_pipeline,
         translucent_snapshot_pipeline,
+        mellow_translucent_pipeline,
+        mellow_translucent_snapshot_pipeline,
         classic_translucent,
         classic_translucent_snapshot,
         pipelines,

@@ -123,6 +123,9 @@ pub(super) enum Stage {
     Path,
     Bright,
     Blur,
+    Shafts,
+    ShaftBlur,
+    DownFirst,
     Down,
     Up,
     Composite,
@@ -150,6 +153,21 @@ impl Draw {
         resources: &[BindingResource<'_>],
         constants: &[(&str, f64)],
     ) -> Result<Self, String> {
+        let bindings: Vec<_> = resources
+            .iter()
+            .enumerate()
+            .map(|(i, resource)| (i as u32, resource.clone()))
+            .collect();
+        Self::with_bindings(gpu, module, stage, &bindings, constants)
+    }
+
+    pub fn with_bindings(
+        gpu: &Gpu,
+        module: &wgpu::ShaderModule,
+        stage: Stage,
+        bindings: &[(u32, BindingResource<'_>)],
+        constants: &[(&str, f64)],
+    ) -> Result<Self, String> {
         use Stage::*;
         let (vs, fs, formats): (_, _, &[Format]) = match stage {
             Shadow | TerrainShadow => ("vs_shadow", None, &[]),
@@ -161,6 +179,9 @@ impl Draw {
             Path => ("vs_surface", Some("fs_path"), &[METRICS; PATH_TARGETS]),
             Bright => ("vs_post", Some("fs_bright"), &[HDR]),
             Blur => ("vs_post", Some("fs_blur"), &[HDR]),
+            Shafts => ("vs_post", Some("fs_shafts"), &[HDR]),
+            ShaftBlur => ("vs_post", Some("fs_shaft_blur"), &[HDR]),
+            DownFirst => ("vs_post", Some("fs_down_first"), &[HDR]),
             Down => ("vs_post", Some("fs_down"), &[HDR]),
             Up => ("vs_post", Some("fs_up"), &[HDR]),
             Composite => ("vs_post", Some("fs_composite"), &[OUTPUT]),
@@ -246,11 +267,10 @@ impl Draw {
         if let Some(error) = pollster::block_on(scope.pop()) {
             return Err(format!("{label} 管线校验失败：{error}"));
         }
-        let entries = resources
+        let entries = bindings
             .iter()
-            .enumerate()
-            .map(|(i, resource)| wgpu::BindGroupEntry {
-                binding: i as u32,
+            .map(|(binding, resource)| wgpu::BindGroupEntry {
+                binding: *binding,
                 resource: resource.clone(),
             })
             .collect::<Vec<_>>();

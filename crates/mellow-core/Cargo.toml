@@ -1,0 +1,10 @@
+[package]
+name = "mellow-core"
+version = "0.1.0"
+edition = "2024"
+description = "Standalone Mellow shader algorithms, low-sun silhouette lighting, crepuscular rays and display passes"
+publish = false
+
+[dependencies]
+bytemuck = { workspace = true }
+glam = { workspace = true }

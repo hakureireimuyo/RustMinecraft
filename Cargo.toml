@@ -11,6 +11,7 @@ members = [
     "crates/interaction-core",
     "crates/lighting-core",
     "crates/lod-core",
+    "crates/mellow-core",
     "crates/mesh",
     "crates/movement-core",
     "crates/nature-core",
@@ -33,6 +34,7 @@ grid = { path = "crates/grid" }
 interaction-core = { path = "crates/interaction-core" }
 lighting-core = { path = "crates/lighting-core" }
 lod-core = { path = "crates/lod-core" }
+mellow-core = { path = "crates/mellow-core" }
 mesh = { path = "crates/mesh" }
 movement-core = { path = "crates/movement-core" }
 vegetation-core = { path = "crates/vegetation-core" }
@@ -85,6 +87,7 @@ grid = { workspace = true }
 interaction-core = { workspace = true }
 lighting-core = { workspace = true }
 lod-core = { workspace = true }
+mellow-core = { workspace = true }
 mesh = { workspace = true }
 movement-core = { workspace = true }
 nature-core = { path = "crates/nature-core" }

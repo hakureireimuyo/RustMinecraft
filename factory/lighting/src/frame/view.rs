@@ -26,7 +26,7 @@ pub(crate) fn view(args: &[String]) -> Result<(), String> {
 }
 
 impl Panel for Viewer {
-    const TITLE: &'static str = "Lighting | 1 native  2 lightmap  3 display  4 reference | Tab scene | [ ] channel | arrows time | P replay";
+    const TITLE: &'static str = "Lighting | 1 native  2 lightmap  3 display  4 reference  5 mellow | Tab scene | [ ] channel | arrows time | P replay";
 
     fn tick(&mut self, _: f32) -> bool {
         false
@@ -59,12 +59,17 @@ impl Panel for Viewer {
         let opts = &mut self.opts;
         let channels = opts.look.channels();
         match key {
-            KeyCode::Digit1 | KeyCode::Digit2 | KeyCode::Digit3 | KeyCode::Digit4 => {
+            KeyCode::Digit1
+            | KeyCode::Digit2
+            | KeyCode::Digit3
+            | KeyCode::Digit4
+            | KeyCode::Digit5 => {
                 opts.look = match key {
                     KeyCode::Digit1 => Look::Native,
                     KeyCode::Digit2 => Look::Lightmap,
                     KeyCode::Digit3 => Look::Display,
-                    _ => Look::Reference,
+                    KeyCode::Digit4 => Look::Reference,
+                    _ => Look::Mellow,
                 };
                 opts.channel = opts
                     .look

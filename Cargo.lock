@@ -2665,6 +2665,7 @@ dependencies = [
  "image",
  "lighting-core",
  "lod-core",
+ "mellow-core",
  "mesh",
  "nature-core",
  "pollster",
@@ -2779,6 +2780,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "mellow-core"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "glam 0.34.3",
+]
+
+[[package]]
 name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2861,6 +2870,7 @@ dependencies = [
  "lighting-core",
  "lod-core",
  "log",
+ "mellow-core",
  "mesh",
  "movement-core",
  "nature-core",

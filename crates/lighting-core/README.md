@@ -23,7 +23,7 @@
 | 昼夜、太阳轨迹与级联 | [日照](src/daylight.rs)、[投影](src/shadow.rs) |
 | 分段选灯、体素寻址与可见性 | [分灯](src/bins.rs)、[布局](src/layout.rs)、[占用](src/occupancy.rs)、[静态遮挡](src/visibility.rs) |
 | 受光与透射 | [日照和材质](src/light.wgsl)、[局部灯](src/local_lights.wgsl)、[介质](src/transmission.wgsl) |
-| 项目显示、Mellow 受光与显示 | [项目后处理](src/post.rs)、[移植入口](src/reference.rs)、[许可](src/reference/LICENSE) |
+| 项目显示、Mellow 独立光影包 | [项目后处理](src/post.rs)、[mellow-core](../mellow-core/README.md)、[许可](../mellow-core/src/LICENSE) |
 
 ## 验证
 

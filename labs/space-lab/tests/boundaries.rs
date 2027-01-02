@@ -11,6 +11,7 @@ const GAME_CORES: &[&str] = &[
     "interaction-core",
     "lighting-core",
     "lod-core",
+    "mellow-core",
     "mesh",
     "movement-core",
     "nature-core",
@@ -118,6 +119,7 @@ fn foundation_crates_have_no_upward_or_platform_dependencies() {
     for (name, expected) in [
         ("interaction-core", &["glam", "content", "simulation"][..]),
         ("lod-core", &["glam", "grid"]),
+        ("mellow-core", &["bytemuck", "glam"]),
         (
             "movement-core",
             &["glam", "content", "simulation", "visibility-core"],
@@ -250,6 +252,7 @@ fn hosts_and_components_use_the_same_workspace_sources() {
             &[
                 "lighting-core",
                 "lod-core",
+                "mellow-core",
                 "mesh",
                 "visibility-core",
                 "voxel",

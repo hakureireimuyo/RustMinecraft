@@ -2,14 +2,14 @@
 
 **现行设计** · [文档导航](../README.md) · 相关：[天空与云](sky.md) · [方块与模型](blocks.md) · [资产协议](assets.md)
 
-游戏的[光影页](../guide/play.md#光照模式)提供三个方案。经典按方块朝向和昼夜调整材质亮度。增强与 Mellow Display 共用太阳级联阴影、大气透视、PBR、高度视差、点光源和玻璃透射，在 HDR 场景绘制完成后选择各自的显示流程。
+游戏的[光影页](../guide/play.md#光照模式)提供三个方案。经典按方块朝向和昼夜调整材质亮度。增强与 Mellow 共用太阳级联阴影贴图、PBR、高度视差、点光源和玻璃透射资源；第二个光影由独立模块包 [mellow-core](../../crates/mellow-core/README.md) 维护地表与本影大气着色、天空日周辐射、沿山脊线的丁达尔体积光束及 Mellow 显示流程，第一个光影（增强）保持不变。
 
 ## 代码入口
 
 | 要做的事 | 从这里开始 |
 | --- | --- |
 | 选择和保存方案 | [光影页](../../src/ui/frontend/lighting.rs)、[偏好](../../src/settings.rs)、[应用设置](../../src/render/mod.rs) |
-| Mellow 显示 | [泛光步骤](../../crates/lighting-core/src/reference.rs)、[显示入口](../../crates/lighting-core/src/reference/post.wgsl)、[游戏资源](../../src/render/post/mellow.rs) |
+| Mellow 独立光影与丁达尔光束 | [独立核心](../../crates/mellow-core/src/lib.rs)、[地表与本影大气](../../crates/mellow-core/src/light.wgsl)、[山脊光束](../../crates/mellow-core/src/shafts.wgsl)、[显示入口](../../crates/mellow-core/src/post.wgsl)、[游戏资源](../../src/render/post/mellow.rs) |
 | 太阳级联阴影、时刻与 GPU 接入 | [投影与时间换算](../../crates/lighting-core/src/shadow.rs)、[游戏帧](../../src/render/frame.rs)、[矩阵绑定](../../src/render/shadow.rs) |
 | 远山投影与加载顺序 | [工位](../../factory/lighting/src/frame/mountain.rs)、[侧壁判定](../../crates/mesh/src/side.rs)、[游戏瓦片提交](../../src/render/tile.rs)、[视觉时钟](../../src/render/clock.rs) |
 | 独立太阳投影网格 | [按列生成几何](../../crates/mesh/src/shadow.rs)、[游戏适配](../../src/world/terrain/tile/mesh/shadow.rs)、[工位驻留和换档](../../factory/lighting/src/frame/mountain/proxy.rs)、[自然地形对照](../../factory/lighting/src/frame/mountain/proxy/natural.rs) |
@@ -20,7 +20,7 @@
 | 局部点光源与玻璃透射 | [分灯](../../crates/lighting-core/src/bins.rs)、[local_lights.wgsl](../../crates/lighting-core/src/local_lights.wgsl)、[transmission.wgsl](../../crates/lighting-core/src/transmission.wgsl) |
 | 静态遮挡缓存与动态受光 | [页更新](../../src/render/local_lights/occlusion.rs)、[按灯生成](../../crates/lighting-core/src/visibility.rs)、[片元查询](../../crates/lighting-core/src/visibility.wgsl) |
 | HDR 曝光、泛光与接触遮蔽 | [公共参数](../../crates/lighting-core/src/post.rs)、[post.wgsl](../../crates/lighting-core/src/post.wgsl)、[blur.wgsl](../../crates/lighting-core/src/blur.wgsl)、[游戏管线](../../src/render/post.rs) |
-| 工位光照图、参考受光和显示 | [有界体素光场](../../crates/voxel/src/light.rs)、[角点采样](../../factory/lighting/src/frame/lightmap.rs)、[移植核心](../../crates/lighting-core/src/reference.rs) |
+| 工位光照图、参考受光和显示 | [有界体素光场](../../crates/voxel/src/light.rs)、[角点采样](../../factory/lighting/src/frame/lightmap.rs)、[mellow-core](../../crates/mellow-core/src/lib.rs) |
 
 ## 当前机制
 
@@ -31,7 +31,7 @@
 - **太阳级联阴影**：宿主把太阳方向和世界高度上限交给 [Projection](../../crates/lighting-core/src/shadow.rs)，由同一投影生成四级矩阵与着色器深度跨度。光线接近竖直时改用 Z 轴作为上方向，避免视图基退化。各级按纹素对齐减少移动抖动，游戏只在跨过对齐边界或太阳、几何变化时更新。
 - **大气透视**：由天气与观察距离决定（不读取相机或地形高度），可见边缘再叠加裁剪淡出。方块、远景瓦片与植被共用同一公式。`MC_AERIAL_PERSPECTIVE=off` 可关闭。
 - **增强显示**按太阳高度调整曝光并做 AgX 风格色调映射与泛光。降采样先用双线性采样覆盖源区域的四个象限，再提取亮度并模糊，避免细小高光漏采。合成时使用 FXAA，并读取深度重建位置，压暗凹角和物体根部。
-- **Mellow Display** 对线性 HDR 全图做三级降采样、两级回加，然后执行[曝光、Uchimura 色调映射、自然饱和度和抖动](../../crates/lighting-core/src/reference/display.wgsl)。它直接接收场景颜色，跳过前一档的接触遮蔽与 FXAA。写入 sRGB 目标前先还原线性值，由硬件编码一次。窗口变更尺寸时重建中间纹理与绑定，退出该档时释放。两种增强方案间切换时复用日照、远山投影和局部灯资源。
+- **Mellow Display（独立包 `mellow-core`）** 使用独立的地表受光与天空管线：背光自遮挡与超出 1024 格级联阴影后的低太阳体素台阶遮挡衔接，阴影内扣除朝太阳方位的低空暖色环境补光；挡住低太阳的山体视线空气柱落入山体本影，大气透视只混入冷色多散射天光基底，不再混入未遮挡日周橘红霞光。后处理在泛光前执行半分辨率屏幕空间深度遮挡径向步进（2×2 深度山脊抗锯齿、齐次裁剪空间向日步进、IGN 抖动与 Henyey-Greenstein Mie 前向相函数），生成沿山脊轮廓与山谷垭口散射的丁达尔体积光束，随后进入三级泛光（含低太阳暗剪影防洗白保护）与[曝光、Uchimura 色调映射、自然饱和度和抖动](../../crates/mellow-core/src/display.wgsl)。窗口变更尺寸时重建中间纹理与绑定，退出该档时释放。两种增强方案间切换时复用日照、远山投影和局部灯资源。
 - **直通和界面**。经典、调试模式以及关闭后处理时直通场景颜色。HUD 在最终显示之后叠加。标题页选择会写入偏好，进图时才创建世界渲染器。暂停菜单使用同一页并立即应用设置。F7 切换增强总开关，经典期间记住显示偏好。
 - **局部光与透射**：见[方块与模型](blocks.md)。
 

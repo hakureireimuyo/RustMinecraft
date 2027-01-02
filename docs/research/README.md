@@ -65,7 +65,8 @@
 | 局部光 | [Woo 与 Amanatides，1990 · Voxel Occlusion Testing](https://graphicsinterface.org/wp-content/uploads/gi1990-26.pdf) | [按光源和接收格缓存三态可见性](../design/lighting.md#静态遮挡与动态受光)，不确定时继续追踪。只借用视点无关的分类机制；整盒判空、实心截面、列位图和增量失效是项目自己的实现 |
 | 光照 | [Cascaded Shadow Maps](https://learn.microsoft.com/en-us/windows/win32/dxtecharts/cascaded-shadow-maps) | 级联划分、投影拟合、PCF 和级联混合 |
 | 光照工位 | [Epic · Proxy Geometry Shadows](shadow-proxy.md) | 让独立几何承担投影，按本项目的不透明列区间生成远山投影面 |
-| 光照 | [Hillaire · Sky Atmosphere](https://github.com/sebh/UnrealEngineSkyAtmosphere) | 天空与大气透视统一计算的参考 |
+| 光照 | [Hillaire · Sky Atmosphere](https://github.com/sebh/UnrealEngineSkyAtmosphere) | 天空与大气透视统一计算的参考；`mellow-core` 区分受光空气单次散射与挡日山体本影的冷色多散射底色 |
+| 体积光与日周辐射 | [Mitchell · GPU Gems 3 Ch. 13](https://developer.nvidia.com/gpugems/gpugems3/part-ii-light-and-shadows/chapter-13-volumetric-light-scattering-post-process) · Henyey-Greenstein (1941) Mie 相函数 · ISO 15469:2004 / CIE S 011 第 12 类晴空指标 | [mellow-core](../../crates/mellow-core/README.md) 的半分辨率屏幕空间深度山脊遮挡、齐次裁剪空间向日径向步进、Mie 前向散射丁达尔光束与日周光晕 |
 | 后处理 | [XeGTAO](https://github.com/GameTechDev/XeGTAO) | 屏幕空间 AO 的深度预处理、估计与降噪参考 |
 | 后处理 | [Jimenez · Dynamic Temporal AA](https://www.activision.com/cdn/research/Dynamic_Temporal_Antialiasing_and_Upsampling_in_Call_of_Duty_v4.pdf) | 历史重投影、邻域截断和残影诊断 |
 

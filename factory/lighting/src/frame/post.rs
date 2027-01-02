@@ -23,7 +23,7 @@ pub(super) fn stages(
     });
     let direct = !opts.post || opts.channel != 0;
     if !direct && opts.look.display() {
-        return reference_stages(gpu, opts.size, hdr, &sampler);
+        return reference_stages(gpu, opts.size, globals, hdr, depth, &sampler);
     }
     let module = render::shader(
         gpu,
@@ -88,14 +88,55 @@ pub(super) fn stages(
 fn reference_stages(
     gpu: &Gpu,
     size: [u32; 2],
+    globals: &Globals,
     hdr: &wgpu::TextureView,
+    depth: &wgpu::TextureView,
     sampler: &wgpu::Sampler,
 ) -> Result<Vec<(Draw, wgpu::TextureView)>, String> {
-    let source = lighting_core::reference::display_shader(OUTPUT.is_srgb());
+    use glam::{Mat4, Vec3};
+    let source = mellow_core::display_shader(OUTPUT.is_srgb(), 1);
     let module = render::shader(gpu, &source)?;
+    let params = mellow_core::DisplayParams::new(
+        size,
+        Mat4::from_cols_array_2d(&globals.view_proj),
+        Vec3::from_slice(&globals.eye[..3]),
+        Vec3::from_slice(&globals.sun[..3]),
+        0.0,
+        0.0,
+    );
+    let uniform = render::buffer(gpu, &[params], BufferUsages::UNIFORM);
+    let shaft_extent = mellow_core::shaft_size(size);
+    let shaft_raw = render::target(gpu, shaft_extent, 1, HDR);
+    let shaft_smooth = render::target(gpu, shaft_extent, 1, HDR);
     let mut passes: Vec<(Draw, wgpu::TextureView)> = Vec::new();
+    passes.push((
+        Draw::with_bindings(
+            gpu,
+            &module,
+            Stage::Shafts,
+            &[
+                (0, TextureView(hdr)),
+                (1, Sampler(sampler)),
+                (3, TextureView(depth)),
+                (4, uniform.as_entire_binding()),
+            ],
+            &[],
+        )?,
+        shaft_raw.clone(),
+    ));
+    passes.push((
+        Draw::new(
+            gpu,
+            &module,
+            Stage::ShaftBlur,
+            &[TextureView(&shaft_raw), Sampler(sampler)],
+        )?,
+        shaft_smooth.clone(),
+    ));
+
+    let mut bloom_targets: Vec<wgpu::TextureView> = Vec::new();
     let mut previous = hdr.clone();
-    for step in lighting_core::reference::bloom_steps(size) {
+    for (index, step) in mellow_core::bloom_steps(size).into_iter().enumerate() {
         let draw = if let Some(level) = step.detail {
             Draw::new(
                 gpu,
@@ -104,7 +145,18 @@ fn reference_stages(
                 &[
                     TextureView(&previous),
                     Sampler(sampler),
-                    TextureView(&passes[level].1),
+                    TextureView(&bloom_targets[level]),
+                ],
+            )?
+        } else if index == 0 {
+            Draw::new(
+                gpu,
+                &module,
+                Stage::DownFirst,
+                &[
+                    TextureView(&previous),
+                    Sampler(sampler),
+                    TextureView(&shaft_smooth),
                 ],
             )?
         } else {
@@ -116,13 +168,21 @@ fn reference_stages(
             )?
         };
         previous = render::target(gpu, step.size, 1, HDR);
+        bloom_targets.push(previous.clone());
         passes.push((draw, previous.clone()));
     }
-    let composite = Draw::new(
+    let composite = Draw::with_bindings(
         gpu,
         &module,
         Stage::Composite,
-        &[TextureView(hdr), Sampler(sampler), TextureView(&previous)],
+        &[
+            (0, TextureView(hdr)),
+            (1, Sampler(sampler)),
+            (2, TextureView(&previous)),
+            (4, uniform.as_entire_binding()),
+            (5, TextureView(&shaft_smooth)),
+        ],
+        &[],
     )?;
     passes.push((composite, render::target(gpu, size, 1, OUTPUT)));
     Ok(passes)

@@ -16,7 +16,7 @@ pub(super) fn lightmap() -> String {
     [
         include_str!("shaders/globals.wgsl"),
         include_str!("shaders/sky.wgsl"),
-        lighting_core::reference::SURFACE,
+        mellow_core::SURFACE,
         include_str!("shaders/lightmap.wgsl"),
     ]
     .concat()
@@ -31,6 +31,52 @@ pub(super) fn frame(
 ) -> String {
     let mut source = common(local, sun, cache, probe, visibility);
     source.push_str(lighting_core::LIGHT);
+    source.push_str(
+        r#"
+fn workstation_sky(ray: vec3<f32>) -> vec3<f32> { return air_color(ray); }
+fn workstation_atmosphere(color: vec3<f32>, _world: vec3<f32>, _dist: f32, _channel: u32) -> vec3<f32> {
+    return color;
+}
+"#,
+    );
+    source.push_str(include_str!("shaders/sky.wgsl"));
+    source.push_str(include_str!("shaders/shadow.wgsl"));
+    source.push_str(include_str!("shaders/frame.wgsl"));
+    source
+}
+
+pub(super) fn mellow_frame(
+    local: LocalLayout,
+    sun: Layout,
+    cache: bool,
+    visibility: bool,
+) -> String {
+    let mut source = common(local, sun, cache, Probe::None, visibility);
+    source.push_str(&mellow_core::surface_light_shader("globals.eye.xyz"));
+    source.push_str(
+        r#"
+fn workstation_sky(ray: vec3<f32>) -> vec3<f32> {
+    let sun = normalize(globals.sun.xyz);
+    let low = 1.0 - smoothstep(0.0, 0.55, sun.y);
+    let radius = mix(0.0145, 0.030, low);
+    let angle = length(ray - sun);
+    let edge = max(fwidth(angle) * 0.5 + 0.00001, radius * 0.20 * low);
+    let disc = 1.0 - smoothstep(radius - edge, radius + edge, angle);
+    let visible = smoothstep(-0.008, 0.008, ray.y) * smoothstep(-0.075, 0.0, sun.y);
+    let color = mix(vec3<f32>(3.4, 0.52, 0.07), vec3<f32>(6.5), smoothstep(0.15, 0.70, sun.y));
+    let halo = exp(-abs(angle - radius) * 24.0) * low;
+    return sky_radiance(ray) + (vec3<f32>(0.42, 0.11, 0.018) * halo + color * disc) * visible;
+}
+fn workstation_atmosphere(color: vec3<f32>, world: vec3<f32>, dist: f32, channel: u32) -> vec3<f32> {
+    if channel != 0u || dist <= 48.0 {
+        return color;
+    }
+    let ray = (world - globals.eye.xyz) / max(dist, 0.0001);
+    let transmission = exp(-max(dist - 48.0, 0.0) * 0.0032);
+    return mix(air_color(ray), color, transmission);
+}
+"#,
+    );
     source.push_str(include_str!("shaders/sky.wgsl"));
     source.push_str(include_str!("shaders/shadow.wgsl"));
     source.push_str(include_str!("shaders/frame.wgsl"));

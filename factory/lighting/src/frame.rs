@@ -21,8 +21,8 @@ use std::time::Instant;
 
 use super::gpu::Gpu;
 use ::view::{FrameOpts, save_pixels};
-use fixtures::Fixture;
 pub(crate) use fixtures::SCENES;
+use fixtures::{Fixture, LOCAL_SCENES};
 use mesh::Mesh;
 use metrics::{Heatmap, Stats};
 use options::{Analysis, Command, LocalMode, Options};
@@ -230,7 +230,7 @@ pub(super) fn check() -> Result<(), String> {
     let gpu = Gpu::new(false)?;
     reference::check(&gpu)?;
     mountain::check(&gpu)?;
-    for scene in SCENES {
+    for scene in LOCAL_SCENES {
         let mut opts = Options::preset(scene);
         // Odd width exercises padded readback for both color and counter textures.
         opts.size = [161, 90];

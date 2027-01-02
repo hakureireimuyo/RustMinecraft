@@ -51,10 +51,11 @@ fn fs_surface(s: Surface) -> @location(0) vec4<f32> {
         case 6u: { color = emission; }
         default: {}
     }
+    color = workstation_atmosphere(color, s.world, length(globals.eye.xyz - s.world), globals.material_flags.x);
     return vec4<f32>(color, s.color.a);
 }
 
 @fragment
 fn fs_sky(s: Sky) -> @location(0) vec4<f32> {
-    return vec4<f32>(air_color(normalize(s.direction)), 1.0);
+    return vec4<f32>(workstation_sky(normalize(s.direction)), 1.0);
 }

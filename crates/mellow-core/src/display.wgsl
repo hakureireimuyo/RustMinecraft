@@ -16,6 +16,14 @@ fn reference_down(src: texture_2d<f32>, bilinear: sampler, uv: vec2<f32>) -> vec
     return color / 4.5;
 }
 
+// 限制首级全图泛光的极端日轮峰值，避免大半径三级泛光洗白相邻的暗山脊剪影。
+fn bloom_prefilter(color: vec3<f32>) -> vec3<f32> {
+    let l = max(reference_luma(color), 1e-5);
+    let excess = max(l - 1.5, 0.0);
+    let compressed = l / (1.0 + excess * 0.45);
+    return color * (compressed / l);
+}
+
 fn reference_up(src: texture_2d<f32>, bilinear: sampler, uv: vec2<f32>) -> vec3<f32> {
     let d = 0.66 / vec2<f32>(textureDimensions(src));
     let other = vec2<f32>(d.x, -d.y);
@@ -44,7 +52,7 @@ fn reference_tonemap(hdr: vec3<f32>) -> vec3<f32> {
 // Returns display-encoded values. Only the host knows whether its target is sRGB.
 fn reference_display(scene: vec3<f32>, bloom_sum: vec3<f32>) -> vec3<f32> {
     let bloom = bloom_sum / 3.0;
-    let amount = (0.5 * reference_luma(bloom) + 0.5) * (0.4 / 1.667);
+    let amount = clamp((0.5 * reference_luma(bloom) + 0.5) * (0.4 / 1.667), 0.0, 0.26);
     let hdr = mix(scene, bloom, amount) * 1.7;
     let color = pow(reference_tonemap(hdr), vec3<f32>(1.0 / 2.2));
     let low = min(color.r, min(color.g, color.b));

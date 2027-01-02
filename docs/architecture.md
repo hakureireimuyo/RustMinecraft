@@ -27,7 +27,8 @@
 | `interaction-core` | `crates/interaction-core` | 方块射线命中、节点姿态和光源覆盖 | `content`、`simulation`、`glam` |
 | `voxel-spaces-core` | [`crates/voxel-spaces-core`](../crates/voxel-spaces-core/README.md) | 工位使用的独立格网、刚性变换、跨格网选取、组装与解组 | `grid`、`voxel`、`content`、`simulation`、`interaction-core`、`glam` |
 | `mesh` | [`crates/mesh`](../crates/mesh/README.md) | 贪心建网、远景侧壁与独立太阳投影几何、段范围、通道打包、分配和发布表 | `grid`、`content`、`terrain`、`voxel`、`bytemuck` |
-| `lighting-core` | [`crates/lighting-core`](../crates/lighting-core/README.md) | 日照、级联阴影、局部光与透射、光照图受光、后处理参数和 WGSL 源码 | `grid`、`nature-core`、`glam`、`bytemuck` |
+| `lighting-core` | [`crates/lighting-core`](../crates/lighting-core/README.md) | 日照、级联阴影、局部光与透射、增强后处理参数和 WGSL 源码 | `grid`、`nature-core`、`glam`、`bytemuck` |
+| `mellow-core` | [`crates/mellow-core`](../crates/mellow-core/README.md) | 第二光影独立核心：低太阳远山剪影、本影大气、山脊丁达尔光束、光照图参考受光与 Mellow 显示 | `glam`、`bytemuck` |
 | `activity` | [`factory/activity`](../factory/activity/README.md) | 构造范围与缺页输入，用三台熔炉对照实际推进步数 | `activity-core`、`simulation`、`view` 等 |
 | `vegetation` | [`factory/vegetation`](../factory/vegetation/README.md) | 四页花田落点与遮罩对照 | `vegetation-core`、`grid`、`content`、`terrain` |
 | `lod` | [`factory/lod`](../factory/lod/README.md) | 跨零点路线、档位切换、预算、缺页与接管 | `lod-core`、`grid` |
@@ -99,7 +100,7 @@ flowchart LR
 | 地形算法（气候、群系、洞穴、空岛、水） | [地形生成](../crates/terrain/README.md) · [crates/terrain/src/terrain/](../crates/terrain/src/terrain/) |
 | 方块状态、模型、物品 | [crates/content/src/](../crates/content/src/) |
 | 稀疏体素段与层状态 / 游戏区块装配 | [voxel](../crates/voxel/src/lib.rs) / [world/chunk.rs](../src/world/chunk.rs) |
-| 有界光场求解 / 工位角点采样 / 光影包算法 | [light.rs](../crates/voxel/src/light.rs) / [lightmap.rs](../factory/lighting/src/frame/lightmap.rs) / [reference.rs](../crates/lighting-core/src/reference.rs) |
+| 有界光场求解 / 工位角点采样 / 光影包算法 | [light.rs](../crates/voxel/src/light.rs) / [lightmap.rs](../factory/lighting/src/frame/lightmap.rs) / [mellow-core](../crates/mellow-core/src/lib.rs) |
 | 放置、拆除、熔炉规则 | [crates/simulation/src/](../crates/simulation/src/) |
 | 区块更新资格 / 独立对照 | [activity-core](../crates/activity-core/src/lib.rs) / [activity 工位](../factory/activity/README.md#输入与判据) |
 | 把玩法结果提交到世界 | [world/edit.rs](../src/world/edit.rs)、[world/simulation.rs](../src/world/simulation.rs) |
@@ -118,7 +119,7 @@ flowchart LR
 | GPU 上下文 | [gpu/](../src/gpu/) |
 | 渲染总入口、聚簇绘制、Hi-Z | [render/mod.rs](../src/render/mod.rs)、[render/cluster.rs](../src/render/cluster.rs)、[render/hiz.rs](../src/render/hiz.rs) |
 | 天空与昼夜 / 阴影 / 后处理 | [render/sky.rs](../src/render/sky.rs)、[render/clock.rs](../src/render/clock.rs) / [render/shadow.rs](../src/render/shadow.rs) / [render/post.rs](../src/render/post.rs) |
-| Mellow 显示步骤与入口 / 游戏资源 / 工位资源 | [reference.rs](../crates/lighting-core/src/reference.rs)、[post.wgsl](../crates/lighting-core/src/reference/post.wgsl) / [mellow.rs](../src/render/post/mellow.rs) / [post.rs](../factory/lighting/src/frame/post.rs) |
+| Mellow 独立光影与山脊丁达尔光束 / 游戏资源 / 工位资源 | [mellow-core](../crates/mellow-core/src/lib.rs)、[shafts.wgsl](../crates/mellow-core/src/shafts.wgsl)、[post.wgsl](../crates/mellow-core/src/post.wgsl) / [mellow.rs](../src/render/post/mellow.rs) / [post.rs](../factory/lighting/src/frame/post.rs) |
 | 点光源 / 玻璃透射 | [render/local_lights.rs](../src/render/local_lights.rs) / [render/transmission.rs](../src/render/transmission.rs) |
 | 通道打包 / CPU 范围池 / GPU 绑定 | [pack.rs](../crates/mesh/src/pack.rs) / [pool.rs](../crates/mesh/src/pool.rs) / [render/mesh.rs](../src/render/mesh.rs) |
 | 光照算法与配套着色器 / 游戏绑定及其他着色器 | [lighting-core](../crates/lighting-core/src/lib.rs) / [render/pipeline.rs](../src/render/pipeline.rs)、[shaders/](../shaders/) |

@@ -9,7 +9,8 @@ use terrain::{
     terrain::{Terrain, TerrainConfig},
 };
 
-pub(crate) const SCENES: [&str; 4] = ["atrium", "courtyard", "walls", "cave"];
+pub(crate) const LOCAL_SCENES: [&str; 4] = ["atrium", "courtyard", "walls", "cave"];
+pub(crate) const SCENES: [&str; 5] = ["atrium", "courtyard", "walls", "cave", "ridge"];
 
 pub(super) struct Fixture {
     pub blocks: BTreeMap<[i32; 3], BlockId>,
@@ -23,6 +24,7 @@ impl Fixture {
             "atrium" => Self::atrium(),
             "courtyard" | "walls" => Self::courtyard(scene == "walls"),
             "cave" => Self::cave(),
+            "ridge" => Self::ridge(),
             _ => unreachable!("validated scene"),
         }
     }
@@ -149,6 +151,54 @@ impl Fixture {
             blocks,
             eye,
             target: eye + Vec3::new(0., -2., 9.),
+        }
+    }
+
+    // Distant jagged ridge blocking a low sunrise (-X) with saddles straddling the solar elevation.
+    fn ridge() -> Self {
+        let mut blocks = BTreeMap::new();
+        for x in -116_i32..=12 {
+            for z in -64_i32..=104 {
+                blocks.insert([x, 5, z], block::STONE);
+            }
+        }
+        // Main horizon ridge at x = -108..-88 spanning the full FOV, with peaks and notches around z = 20.
+        for x in -108_i32..=-88 {
+            let depth_t = (10 - (x + 98).abs()).max(0);
+            for z in -60_i32..=100 {
+                let p0 = 26.0 * (-(z + 24) as f32 * (z + 24) as f32 / 340.0).exp();
+                let p1 = 29.0 * (-(z - 4) as f32 * (z - 4) as f32 / 150.0).exp();
+                let p2 = 31.0 * (-(z - 36) as f32 * (z - 36) as f32 / 180.0).exp();
+                let p3 = 25.0 * (-(z - 72) as f32 * (z - 72) as f32 / 360.0).exp();
+                let jag = (((z * 7 + x * 3).rem_euclid(5)) - 2) as f32 * 0.9;
+                let crest = (13.5 + p0.max(p1).max(p2).max(p3) + jag) as i32 + depth_t * 2 / 3;
+                for y in 6..=crest.max(7) {
+                    let mat = if y + 2 >= crest {
+                        block::LIMESTONE
+                    } else {
+                        block::STONE
+                    };
+                    blocks.insert([x, y, z], mat);
+                }
+            }
+        }
+        // Midground spur on the left so sunbeams through the central saddle cross a dark foreground slope.
+        for x in -48_i32..=-34 {
+            let dx = (7 - (x + 41).abs()).max(0);
+            for z in 25_i32..=66 {
+                let rise = ((z - 25) * 19 / 41).min(19);
+                let top = 7 + rise + dx / 2;
+                for y in 6..=top {
+                    blocks.insert([x, y, z], block::GRANITE);
+                }
+            }
+        }
+        let eye = Vec3::new(4.5, 11.5, 29.5);
+        let target = Vec3::new(-96.0, 20.0, 20.0);
+        Self {
+            blocks,
+            eye,
+            target,
         }
     }
 }

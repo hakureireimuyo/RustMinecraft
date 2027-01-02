@@ -8,7 +8,7 @@
 - **超远视距**：近景逐方块绘制，远景用分层 LOD 和共享 GPU 缓冲，按帧预算多线程生成。
 - **存档**：命名世界保存在 SQLite 中，支持备份、恢复和缓存重建。
 - **玩法**：创造背包、方块放置规则、多格对象（门、长凳）、熔炉和有限背包、游戏内指令。
-- **画面**：在[光影页](docs/guide/play.md#光照模式)选择经典、增强或 Mellow Display。两种增强方案共用昼夜与天气、远景云、级联阴影、PBR、视差和点光源。
+- **画面**：在[光影页](docs/guide/play.md#光照模式)选择经典、增强或由独立模块包维护的 [Mellow](crates/mellow-core/README.md)。两种增强方案共用昼夜与天气、远景云、级联阴影、PBR、视差和点光源，Mellow 独立提供低太阳远山剪影、本影大气透视、山脊丁达尔体积光束与三级泛光调色。
 - **资产**：标准 glTF 模型和 PNG 贴图，打包在 SQLite 资源包中，可以用独立的 Blender 插件发布。
 - **开发工具**：无窗口截图、运行日志、性能曲线、Rerun 地形导出、[组装工厂](docs/tools/factory.md)（[植被、选档、可见性、运动和交互](docs/tools/factory.md#固定场景工位)、[世界活动范围对照](factory/activity/README.md)、[局部建网回放](factory/meshing/README.md)、[固定场景光影对照](factory/lighting/README.md#光影表现对照)、[自然场观测](factory/nature/README.md)、[独立体素空间与运动中建造](factory/voxel-spaces/README.md)、[体素碰撞对照](factory/collision/README.md#体素世界对照)与[三维刚体回放](factory/collision/README.md#三维刚体回放)）、[独立画面试验台](labs/space-lab/README.md)。
 
@@ -46,7 +46,8 @@ cargo test --locked                 # 运行测试
 | [`crates/voxel-spaces-core`](crates/voxel-spaces-core/README.md) | 独立体素格网、局部与世界变换、跨格网选取与迁移（工位） |
 | [`crates/activity-core`](crates/activity-core/README.md) | 工位与游戏共用的早期区块更新范围模型（纯计算） |
 | [`crates/mesh`](crates/mesh/README.md) | 建网工位与游戏共用的贪心建网、压缩顶点、分通道打包与范围管理 |
-| [`crates/lighting-core`](crates/lighting-core/README.md) | 光照工位与游戏共用的光影算法、参数与 WGSL（不创建设备） |
+| [`crates/lighting-core`](crates/lighting-core/README.md) | 光照工位与游戏共用的基础光影算法、参数与 WGSL（不创建设备） |
+| [`crates/mellow-core`](crates/mellow-core/README.md) | 第二个光影独立核心：低太阳远山剪影、本影大气、山脊丁达尔光束与 Mellow 显示 |
 | `shaders/` | 游戏的 WGSL 绑定、绘制入口与其他着色器 |
 | `factory/` | [各自可运行的研究程序](docs/tools/factory.md)与共用显示库 `view/` |
 | [`labs/space-lab`](labs/space-lab/README.md) | 独立画面算法试验台 |

@@ -742,11 +742,16 @@ impl Renderer {
                 multiview_mask: None,
             });
 
-            let pipeline = match (self.settings.mode, &self.enhanced, frozen) {
-                (RenderMode::Textured, None, false) => &self.pipelines.classic,
-                (RenderMode::Textured, None, true) => &self.pipelines.classic_snapshot,
-                (mode, _, true) => self.pipelines.get_snapshot(mode),
-                (mode, _, false) => self.pipelines.get(mode),
+            let mellow_scene = self.enhanced.is_some()
+                && self.settings.mellow_display
+                && self.settings.mode == RenderMode::Textured;
+            let pipeline = match (self.settings.mode, &self.enhanced, mellow_scene, frozen) {
+                (RenderMode::Textured, None, _, false) => &self.pipelines.classic,
+                (RenderMode::Textured, None, _, true) => &self.pipelines.classic_snapshot,
+                (_, _, true, true) => &self.pipelines.mellow_textured_snapshot_pipeline,
+                (_, _, true, false) => &self.pipelines.mellow_textured_pipeline,
+                (mode, _, false, true) => self.pipelines.get_snapshot(mode),
+                (mode, _, false, false) => self.pipelines.get(mode),
             };
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &self.globals_bind_group, &[]);
@@ -762,7 +767,11 @@ impl Renderer {
 
             if !vegetation_runs.is_empty() {
                 if let Some(enhanced) = &self.enhanced {
-                    pass.set_pipeline(&self.pipelines.vegetation_pipeline);
+                    pass.set_pipeline(if mellow_scene {
+                        &self.pipelines.mellow_vegetation_pipeline
+                    } else {
+                        &self.pipelines.vegetation_pipeline
+                    });
                     pass.set_bind_group(3, &enhanced.shadow_bind_group, &[]);
                 } else {
                     pass.set_pipeline(&self.pipelines.classic_vegetation);
@@ -780,7 +789,11 @@ impl Renderer {
             if let Some(timers) = scene_timers {
                 timers.begin_sky(&mut pass);
             }
-            pass.set_pipeline(&self.pipelines.sky_pipeline);
+            pass.set_pipeline(if mellow_scene {
+                &self.pipelines.mellow_sky_pipeline
+            } else {
+                &self.pipelines.sky_pipeline
+            });
             pass.set_bind_group(0, &self.globals_bind_group, &[]);
             pass.draw(0..3, 0..1);
             drop(pass);
@@ -819,10 +832,13 @@ impl Renderer {
                     if active_pipe != Some(run.pipeline) {
                         if run.pipeline == 3 {
                             if let Some(enhanced) = &self.enhanced {
-                                pass.set_pipeline(if frozen {
-                                    &self.pipelines.translucent_snapshot_pipeline
-                                } else {
-                                    &self.pipelines.translucent_pipeline
+                                pass.set_pipeline(match (mellow_scene, frozen) {
+                                    (true, true) => {
+                                        &self.pipelines.mellow_translucent_snapshot_pipeline
+                                    }
+                                    (true, false) => &self.pipelines.mellow_translucent_pipeline,
+                                    (false, true) => &self.pipelines.translucent_snapshot_pipeline,
+                                    (false, false) => &self.pipelines.translucent_pipeline,
                                 });
                                 pass.set_bind_group(3, &enhanced.shadow_bind_group, &[]);
                             } else {
@@ -833,7 +849,11 @@ impl Renderer {
                                 });
                             }
                         } else {
-                            pass.set_pipeline(&self.pipelines.water_pipeline);
+                            pass.set_pipeline(if mellow_scene {
+                                &self.pipelines.mellow_water_pipeline
+                            } else {
+                                &self.pipelines.water_pipeline
+                            });
                             pass.set_bind_group(3, &self.water_depth, &[]);
                         }
                         active_pipe = Some(run.pipeline);
@@ -880,6 +900,14 @@ impl Renderer {
         } else {
             (None, None)
         };
+        let mellow_params = mellow_core::DisplayParams::new(
+            [width, height],
+            view_proj,
+            camera_local,
+            sun,
+            weather.overcast,
+            fog_coverage,
+        );
         self.post.encode(
             &gpu.queue,
             &mut encoder,
@@ -887,6 +915,7 @@ impl Renderer {
             passthrough,
             daylight,
             view_proj.inverse().to_cols_array_2d(),
+            &mellow_params,
             post_begin,
             post_end,
         );

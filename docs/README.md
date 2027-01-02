@@ -28,7 +28,7 @@
 | 气候、构造与天气 | [nature-core](../crates/nature-core/README.md) | [自然场观测](../factory/nature/README.md) | [自然场的使用方](design/nature.md) |
 | 地形与群系 | [terrain](../crates/terrain/README.md) · [地貌出现频率与稀有火山（待讨论）](../crates/terrain/docs/distribution.md) | [火山区与山锥](../factory/nature/README.md#怎样区分火山区和单座火山) | [地形生成](design/terrain.md) · [群系](design/biomes.md) |
 | 建网与投影几何 | [mesh](../crates/mesh/README.md) | [局部更新回放](../factory/meshing/README.md) · [独立投影](../factory/lighting/README.md#独立投影对照) | [远景 LOD](design/lod.md) |
-| 光照与后处理 | [lighting-core](../crates/lighting-core/README.md) | [固定场景](../factory/lighting/README.md) · [局部光](../factory/lighting/docs/local-lights.md) | [游戏光影](design/lighting.md) |
+| 光照与后处理 | [lighting-core](../crates/lighting-core/README.md) · [mellow-core](../crates/mellow-core/README.md) | [固定场景](../factory/lighting/README.md) · [局部光](../factory/lighting/docs/local-lights.md) | [游戏光影](design/lighting.md) |
 | 区块更新资格 | [activity-core](../crates/activity-core/README.md) | [三台熔炉](../factory/activity/README.md) | [活动区](design/persistence.md#活动区只有一个调度入口) |
 | 独立体素空间 | [voxel-spaces-core](../crates/voxel-spaces-core/README.md) | [选区组装与运动中建造](../factory/voxel-spaces/README.md#实时组装与建造) | [接入边界](design/voxel-spaces.md#当前实现与接入边界) |
 | 三维碰撞 | [固定步与扫掠判据](../factory/collision/docs/validation.md) | [碰撞回放](../factory/collision/README.md) | [接入方向](design/collision.md) |

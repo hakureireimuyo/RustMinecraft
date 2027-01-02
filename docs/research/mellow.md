@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | 世界和建网 | 几何、法线、底色、遮蔽系数、方块光和天空光 | [固定场景](../../factory/lighting/src/frame/fixtures.rs)、[有界光场](../../crates/voxel/src/light.rs)、[顶点采样](../../factory/lighting/src/frame/lightmap.rs) |
 | Iris 等光影加载器 | 着色器入口、各阶段的输入输出、纹理、相机、时间和天气参数 | [工位着色器装配](../../factory/lighting/src/shader.rs)、[渲染器](../../factory/lighting/src/frame/renderer.rs)、[后处理](../../factory/lighting/src/frame/post.rs)按需提供对应输入 |
-| Mellow 光影包 | 顶点与片元受光、天空配色、全屏泛光与显示转换 | 编译进 `lighting-core` 的 [reference 模块](../../crates/lighting-core/src/reference.rs)。工位可组合受光与显示，[游戏光影页](../guide/play.md#光照模式)可选择显示部分 |
+| Mellow 光影包 | 顶点与片元受光、天空配色、山脊丁达尔光束、全屏泛光与显示转换 | 独立模块包 [mellow-core](../../crates/mellow-core/src/lib.rs)。工位可组合受光与显示，[游戏光影页](../guide/play.md#光照模式)将该包作为第二个光影运行 |
 
 Iris 是 Minecraft Java 版的开源光影加载器。它规定了光影程序能读取什么、在什么时候执行。`gbuffers_terrain` 绘制地形，`composite` 系列对已有缓冲做全屏处理，`final` 负责送到屏幕。原包面向 Iris 和 OptiFine。工位使用 Rust、wgpu 和 WGSL，直接执行选定的移植逻辑。若要直接读取任意光影包 ZIP，还要实现文件约定、宏和配置、着色器兼容、资源绑定与各阶段执行顺序。
 
@@ -20,14 +20,14 @@ Iris 是 Minecraft Java 版的开源光影加载器。它规定了光影程序�
 
 ## 来源与范围
 
-- TheCMK 的 [Mellow 3.5.1 发布页](https://modrinth.com/shader/mellow/version/PBhzx8fG)与[上游源码](https://codeberg.org/TheCMK/mellow-shader)。以发布包默认宏为准，项目 ID `BUxf36AP`，版本 ID `PBhzx8fG`。移植保留 [TheCMK 及 Uchimura 实现作者 Damien Seguin 的 MIT 声明](../../crates/lighting-core/src/reference/LICENSE)。
+- TheCMK 的 [Mellow 3.5.1 发布页](https://modrinth.com/shader/mellow/version/PBhzx8fG)与[上游源码](https://codeberg.org/TheCMK/mellow-shader)。以发布包默认宏为准，项目 ID `BUxf36AP`，版本 ID `PBhzx8fG`。移植保留 [TheCMK 及 Uchimura 实现作者 Damien Seguin 的 MIT 声明](../../crates/mellow-core/src/LICENSE)。
 - 发布包 SHA-512 为 `62a1892563f27fc1ae66e047d52f2b9979c7a67c5dab3ad14089aac721f840d3f663e5b7903de0b21fe3c1798eb5eb698b867483cc32f405153803ee05e898c6`。
 - 核对 `shaders/lib/settings.glsl`、`lib/light_colors.glsl` 和 `shaders.properties`。采用主世界默认色板 1、静态阴影、单色方块光、泛光和 Uchimura。宿主固定晴天、满月、界面亮度 0.5、夜视与黑暗效果为零。天空方向沿用项目太阳轨迹，群系天空输入取项目当前线性天顶色。
 - 本次关注地表受光、背景天空渐变和显示。天气、云、雾、星空、地下天空压暗、水体、特殊材质与各维度逻辑在本次范围外。工位材质使用项目方块底色与固定玻璃混合。
 
 ## 地表受光
 
-原包入口为 `program/gbuffers_terrain.vsh`、`program/gbuffers_terrain.fsh`。辅助函数见 `lib/util.glsl`、`lib/colors.glsl`、`global/lighting/lighting.glsl` 和 `global/lighting/shadows.glsl`。移植见 [surface.wgsl](../../crates/lighting-core/src/reference/surface.wgsl)。
+原包入口为 `program/gbuffers_terrain.vsh`、`program/gbuffers_terrain.fsh`。辅助函数见 `lib/util.glsl`、`lib/colors.glsl`、`global/lighting/lighting.glsl` 和 `global/lighting/shadows.glsl`。移植见 [surface.wgsl](../../crates/mellow-core/src/surface.wgsl)。
 
 1. **两路光级。** 顶点的 X 是方块光，Y 是天空光。对任一路光级 `k ∈ [0,15]`，原包快速路径读取 `16k`，转换为 `u = 16k/256 + 0.03125`，再算 `q = max(1.06667u − 0.0625, 0)`。方块光再取 `q^2.4001`，天空光保留 `q`。先做非线性变换，再插值到像素。
 2. **角点遮蔽。** `separateAo=true`，原包将纹理色、顶点染色与角点 AO 相乘，再用 `c × (c × (0.305306011c + 0.682171111) + 0.012522878)` 转到线性空间。若提前线性化，墙角衰减会变。
@@ -37,7 +37,7 @@ Iris 是 Minecraft Java 版的开源光影加载器。它规定了光影程序�
 
 ## 全屏显示
 
-原包入口为 `program/composite2` 到 `composite8` 以及 `program/final.fsh`，色调映射见 `global/post/tonemap.glsl`。移植见 [display.wgsl](../../crates/lighting-core/src/reference/display.wgsl)。
+原包入口为 `program/composite2` 到 `composite8` 以及 `program/final.fsh`，色调映射见 `global/post/tonemap.glsl`。移植见 [display.wgsl](../../crates/mellow-core/src/display.wgsl)。
 
 - 从全场景 HDR 颜色做三级泛光。第一级以 128 像素高为目标，最多半分辨率，之后逐级减半。下采样加权取 13 点，上采样取 4 点并叠加到细一级。工位使用独立纹理，原包把各级放在同一图集。
 - 将三级叠加值除以 3 得到 `B`。在晴天，用 `(0.5 × 亮度(B) + 0.5) × 0.4 / 1.667` 作为从场景向 `B` 的混合比例。曝光乘 1.7，经 Uchimura 曲线压缩、`1/2.2` 次幂、自然饱和度 1.2 和 IGN 抖动输出。工位写入 sRGB 目标前反解硬件编码，避免二次增亮。

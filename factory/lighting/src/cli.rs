@@ -36,8 +36,8 @@ lighting: 三维光照渲染与独立射线诊断
   --scene <名称>          三维场景（默认 atrium）
   --width / --height      单边 16..4096 像素，默认 640x360
   --time <秒>             当天时刻 0..86400，默认按场景设置
-  --look <名称>           view / capture 对照 Mellow 3.5.1 的固定场景移植
-                          1 native 原版（默认），2 lightmap 只换受光，3 display 只换显示，4 reference 两者合用
+  --look <名称>           view / capture 对照 Mellow 3.5.1 与独立光影包
+                          1 native 原版（默认），2 lightmap 只换受光，3 display 只换显示，4 reference 两者合用，5 mellow 独立第二光影
                           光照图只接受 --without local、shadow、post，使用顶点光级和静态阴影
   --channel <名称>        view / capture 的分量或热力图（热力图仅统计最近不透明面）
   --output <路径>         capture 的输出 PNG 路径
@@ -53,7 +53,7 @@ lighting: 三维光照渲染与独立射线诊断
   --without <环节>        局部光三选一: local-filter（去玻璃过滤）、local-occlusion（去全部遮挡）、local（去局部受光）
                           可另加 --without shadow、sun-filter 或 post（inspect 无 post）
   --refresh cached|every  bench 静态阴影预热后复用（默认）或每帧重绘
-  窗口: 1–4 切换对照，Tab 换场景，方括号换通道，左右改时刻，L/S/O 切换局部光、阴影和后处理，P 打印重放命令
+  窗口: 1–5 切换对照，Tab 换场景，方括号换通道，左右改时刻，L/S/O 切换局部光、阴影和后处理，P 打印重放命令
         原版受光可用 V 轮换四种局部光模式，G 切换日光玻璃过滤
   --case <名称|all>       inspect / bench 改跑独立射线诊断，不与三维参数混用
   --ray <编号>            inspect 指定单个 --case 中的一条射线，输出逐格地址
