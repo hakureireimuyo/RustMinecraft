@@ -455,3 +455,72 @@ fn rejects_v1_packs_foreign_databases_compressed_sqlar_rows_and_symlinks() {
         assert!(!escape_target.join("timber/basecolor.png").exists());
     }
 }
+
+#[test]
+fn embedded_packs_mount_zero_copy_in_memory_and_overlay_with_disk_packs() {
+    let tmp = TempDir::new("embedded_pack");
+    let base_file = tmp.path().join("base.sqlite");
+    let overlay_file = tmp.path().join("overlay.sqlite");
+    let png_a = sample_png_with_custom_chunk(16, b"embedded-base");
+    let png_b = sample_png_with_custom_chunk(16, b"disk-overlay");
+    let png_norm = sample_png_with_custom_chunk(16, b"embedded-normal");
+    import_staged(
+        &base_file,
+        &[
+            StagedFile {
+                logical_path: "textures/timber/basecolor.png".into(),
+                bytes: png_a.clone(),
+            },
+            StagedFile {
+                logical_path: "textures/timber/normal.png".into(),
+                bytes: png_norm.clone(),
+            },
+        ],
+    )
+    .unwrap();
+    set_block_all(&base_file, "stone", "timber").unwrap();
+
+    import_staged(
+        &overlay_file,
+        &[StagedFile {
+            logical_path: "textures/timber/basecolor.png".into(),
+            bytes: png_b.clone(),
+        }],
+    )
+    .unwrap();
+
+    let leaked: &'static [u8] = Box::leak(fs::read(&base_file).unwrap().into_boxed_slice());
+    fs::remove_file(&base_file).unwrap();
+
+    let label = Path::new("embedded://assets/pbr/0000.sqlite");
+    let inputs = [
+        PackInput::Embedded {
+            label,
+            bytes: leaked,
+        },
+        PackInput::Disk(&overlay_file),
+    ];
+    let compiled =
+        crate::assets::compile_inputs(&inputs, crate::assets::Selection::Strict).unwrap();
+    assert!(compiled.materials.report().loaded_packs().count() == 2);
+
+    let (set, skipped) = PackSet::open_inputs(&inputs, true).unwrap();
+    assert!(skipped.is_empty());
+    assert_eq!(
+        set.read("textures/timber/basecolor.png").unwrap(),
+        png_b,
+        "disk pack should overlay embedded pack"
+    );
+    assert_eq!(
+        set.read("textures/timber/normal.png").unwrap(),
+        png_norm,
+        "embedded pack files not overridden remain readable from memory"
+    );
+
+    let bad_label = Path::new("embedded://assets/pbr/corrupt.sqlite");
+    assert!(
+        open_embedded_readonly(bad_label, b"not-a-sqlite-db")
+            .unwrap_err()
+            .contains("不是有效的 SQLite 数据库")
+    );
+}

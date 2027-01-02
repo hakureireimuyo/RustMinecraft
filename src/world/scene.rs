@@ -49,35 +49,78 @@ pub struct Scene {
 }
 
 impl Scene {
-    /// `assets/scenes` 里可加载的场景名；目录不存在时返回空列表。
+    /// `assets/scenes` 与内嵌场景中可加载的场景名；两者都不存在时返回空列表。
     pub fn names() -> Vec<String> {
-        let Ok(entries) = std::fs::read_dir(crate::assets::root().join("scenes")) else {
-            return Vec::new();
-        };
-        let mut names: Vec<String> = entries
-            .filter_map(|entry| {
-                let path = entry.ok()?.path();
-                if path.extension()? != "scene" {
-                    return None;
+        Self::names_from(
+            crate::assets::runtime_scenes_dir().as_deref(),
+            crate::assets::embedded_scenes(),
+        )
+    }
+
+    fn names_from(scenes_dir: Option<&std::path::Path>, embedded: &[(&str, &[u8])]) -> Vec<String> {
+        let mut names = std::collections::BTreeSet::new();
+        for &(stem, _) in embedded {
+            if valid_name(stem) {
+                names.insert(stem.to_owned());
+            }
+        }
+        if let Some(dir) = scenes_dir
+            && let Ok(entries) = std::fs::read_dir(dir)
+        {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|s| s.to_str()) == Some("scene")
+                    && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+                    && valid_name(stem)
+                {
+                    names.insert(stem.to_owned());
                 }
-                let stem = path.file_stem()?.to_str()?;
-                valid_name(stem).then(|| stem.to_owned())
-            })
-            .collect();
-        names.sort();
-        names
+            }
+        }
+        names.into_iter().collect()
     }
 
     pub fn load(name: &str) -> Result<Self, String> {
+        Self::load_from(
+            name,
+            crate::assets::runtime_scenes_dir().as_deref(),
+            crate::assets::embedded_scenes(),
+        )
+    }
+
+    fn load_from(
+        name: &str,
+        scenes_dir: Option<&std::path::Path>,
+        embedded: &[(&str, &[u8])],
+    ) -> Result<Self, String> {
         if !valid_name(name) {
             return Err(format!("非法场景名: {name}"));
         }
-        let path = crate::assets::root()
-            .join("scenes")
+        if let Some(dir) = scenes_dir {
+            let path = dir.join(format!("{name}.scene"));
+            if path.is_file() {
+                let bytes =
+                    std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+                let mut scene =
+                    Self::from_bytes(&bytes).map_err(|err| format!("{}: {err}", path.display()))?;
+                scene.name = name.into();
+                return Ok(scene);
+            }
+        }
+        if let Some(&(_, bytes)) = embedded.iter().find(|&&(stem, _)| stem == name) {
+            let mut scene = Self::from_bytes(bytes)
+                .map_err(|err| format!("embedded://assets/scenes/{name}.scene: {err}"))?;
+            scene.name = name.into();
+            return Ok(scene);
+        }
+        let fallback = scenes_dir
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_else(|| crate::assets::root().join("scenes"))
             .join(format!("{name}.scene"));
-        let bytes = std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+        let bytes =
+            std::fs::read(&fallback).map_err(|err| format!("{}: {err}", fallback.display()))?;
         let mut scene =
-            Self::from_bytes(&bytes).map_err(|err| format!("{}: {err}", path.display()))?;
+            Self::from_bytes(&bytes).map_err(|err| format!("{}: {err}", fallback.display()))?;
         scene.name = name.into();
         Ok(scene)
     }
@@ -480,5 +523,51 @@ mod tests {
         assert!(valid_name("occlusion-test"));
         assert!(!valid_name("../x"));
         assert!(!valid_name("场景"));
+    }
+
+    #[test]
+    fn embedded_scenes_load_without_disk_and_yield_to_adjacent_disk_override() {
+        let embedded_scene = sample();
+        let embedded_bytes = embedded_scene.to_bytes().unwrap();
+        let embedded = [
+            ("embedded-only", embedded_bytes.as_slice()),
+            ("shared", embedded_bytes.as_slice()),
+        ];
+
+        assert_eq!(
+            Scene::names_from(None, &embedded),
+            vec!["embedded-only".to_owned(), "shared".to_owned()]
+        );
+        let loaded = Scene::load_from("embedded-only", None, &embedded).unwrap();
+        assert_eq!(loaded.name, "embedded-only");
+        assert_eq!(loaded.camera, embedded_scene.camera);
+
+        let unique = format!(
+            "minecraft-scene-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let dir = std::env::temp_dir().join(unique);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut override_scene = sample();
+        override_scene.camera = [1.0, 2.0, 3.0, 4.0, 5.0];
+        std::fs::write(
+            dir.join("shared.scene"),
+            override_scene.to_bytes().unwrap(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            Scene::names_from(Some(&dir), &embedded),
+            vec!["embedded-only".to_owned(), "shared".to_owned()]
+        );
+        let overridden = Scene::load_from("shared", Some(&dir), &embedded).unwrap();
+        assert_eq!(overridden.camera, [1.0, 2.0, 3.0, 4.0, 5.0]);
+        assert!(Scene::load_from("missing", Some(&dir), &embedded).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

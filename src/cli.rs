@@ -149,10 +149,12 @@ minecraft pack import <包.sqlite> <源文件> --as <逻辑路径>\n  \
 minecraft pack list <包.sqlite>\n  \
 minecraft pack check <包.sqlite>\n  \
 minecraft pack check --combine <底包.sqlite> [<覆盖包.sqlite> ...]\n  \
+minecraft pack check --embedded\n  \
 minecraft pack export <包.sqlite> <输出目录> [--path <逻辑路径>]\n  \
 minecraft pack export-model <输出目录> <models/blocks/方块.glb> <底包.sqlite> [<覆盖包.sqlite> ...]\n\n\
 管理 v2 标准文件 SQLite 资源包（SQLAR 未压缩普通文件子集）：按规范相对路径原样存取 .glb 与 .png，\n\
 check 检查单包结构与原件，check --combine 按显式叠加顺序校验模型覆盖、完整材质引用与面绑定，\n\
+check --embedded 校验单文件发行版内嵌的资源包与固定场景，\n\
 export-model 从组合中导出模型原件及其相对 URI 引用的贴图（内嵌图片随 GLB 保留）。\n\
 示例：\n  \
 minecraft pack import base.sqlite assets_dir\n  \
@@ -314,6 +316,7 @@ pub enum PackAction {
     CheckCombined {
         packs: Vec<PathBuf>,
     },
+    CheckEmbedded,
     Export {
         pack: PathBuf,
         output_dir: PathBuf,
@@ -1406,6 +1409,7 @@ fn parse_pack_command(rest: &[OsString]) -> Result<Request, String> {
             _ => return Err("请使用 minecraft pack list <包.sqlite>".into()),
         },
         "check" => match tail {
+            [flag] if flag == "--embedded" => PackAction::CheckEmbedded,
             [flag, packs @ ..] if flag == "--combine" && !packs.is_empty() => {
                 let packs = packs
                     .iter()
@@ -1418,7 +1422,7 @@ fn parse_pack_command(rest: &[OsString]) -> Result<Request, String> {
             },
             _ => {
                 return Err(
-                    "请使用 minecraft pack check <包.sqlite> 或 minecraft pack check --combine <包1.sqlite> [<包2.sqlite> ...]"
+                    "请使用 minecraft pack check <包.sqlite>、minecraft pack check --combine <包1.sqlite> [<包2.sqlite> ...] 或 minecraft pack check --embedded"
                         .into(),
                 );
             }
@@ -1548,6 +1552,28 @@ fn run_pack(action: PackAction) -> Result<(), String> {
             println!(
                 "v2 组合校验通过（{} 个资源包）：模型覆盖 [{}]，绑定面 {}/{}，解码材质 {} 套（读取 {} 个贴图 / {} B），生成 {} 层 × {}px",
                 packs.len(),
+                compiled.overrides.join(", "),
+                report.bound_faces,
+                report.total_faces,
+                stats.materials_decoded,
+                stats.files_read,
+                stats.bytes_read,
+                report.layers,
+                report.tile_size
+            );
+        }
+        PackAction::CheckEmbedded => {
+            let compiled = crate::assets::compile_embedded_strict()?;
+            for &(name, bytes) in crate::assets::embedded_scenes() {
+                crate::world::scene::Scene::from_bytes(bytes)
+                    .map_err(|e| format!("embedded://assets/scenes/{name}.scene: {e}"))?;
+            }
+            let report = compiled.materials.report();
+            let stats = compiled.stats;
+            println!(
+                "v2 内嵌资源校验通过（{} 个资源包，{} 个固定场景）：模型覆盖 [{}]，绑定面 {}/{}，解码材质 {} 套（读取 {} 个贴图 / {} B），生成 {} 层 × {}px",
+                crate::assets::embedded_pack_count(),
+                crate::assets::embedded_scenes().len(),
                 compiled.overrides.join(", "),
                 report.bound_faces,
                 report.total_faces,

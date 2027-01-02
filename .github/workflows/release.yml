@@ -1,0 +1,112 @@
+name: Release Cross-Platform Binaries
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Git tag / GitHub Release name (e.g. v0.1.0)"
+        required: true
+        type: string
+      skip_platform:
+        description: "Platform label already uploaded locally (e.g. windows-x86_64)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.platform }})
+    if: ${{ matrix.platform != inputs.skip_platform }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-x86_64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - platform: linux-x86_64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - platform: macos-arm64
+            os: macos-latest
+            target: aarch64-apple-darwin
+          - platform: macos-x86_64
+            os: macos-latest
+            target: x86_64-apple-darwin
+
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+
+      - name: Install Linux system headers
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libx11-dev libxi-dev libxcursor-dev libxrandr-dev \
+            libwayland-dev libxkbcommon-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.platform }}
+
+      - name: Download validated asset bundle from GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          mkdir -p ci-input
+          gh release download "$RELEASE_TAG" \
+            --repo "$REPO" \
+            --pattern "minecraft-${RELEASE_TAG}-assets.zip" \
+            --dir ci-input \
+            --clobber
+
+      - name: Build standalone executable, portable archive, and OS installer
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          TARGET_TRIPLE: ${{ matrix.target }}
+        run: |
+          if command -v python3 >/dev/null 2>&1; then
+            PY=python3
+          else
+            PY=python
+          fi
+          "$PY" tools/package_release.py \
+            --tag "$RELEASE_TAG" \
+            --from-assets-zip "ci-input/minecraft-${RELEASE_TAG}-assets.zip" \
+            --target "$TARGET_TRIPLE" \
+            --platform-only \
+            --out-dir ci-dist
+
+      - name: Upload built artifacts to GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          shopt -s nullglob
+          files=(ci-dist/*)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "No release artifacts generated in ci-dist/" >&2
+            exit 1
+          fi
+          gh release upload "$RELEASE_TAG" "${files[@]}" \
+            --repo "$REPO" \
+            --clobber

@@ -1,5 +1,13 @@
-//! A portable distribution owns its adjacent assets; Cargo runs from the project root.
+//! A portable distribution owns its adjacent assets; standalone builds carry embedded snapshots.
 pub mod pack;
+
+mod embedded {
+    include!(concat!(env!("OUT_DIR"), "/embedded_assets.rs"));
+}
+
+#[used]
+static EMBEDDED_FONT_LICENSE: &str =
+    include_str!("../assets/fonts/DejaVuSansMono-LICENSE.txt");
 
 use crate::{
     texture::{self, MaterialLibrary, v2},
@@ -20,6 +28,24 @@ pub struct CompiledPacks {
     pub materials: MaterialLibrary,
     pub stats: v2::CompileStats,
     pub overrides: Vec<String>,
+}
+
+pub const fn has_embedded_assets() -> bool {
+    embedded::EMBEDDED_ASSETS_BUNDLED
+}
+
+pub fn embedded_pack_count() -> usize {
+    embedded::EMBEDDED_PACKS.len()
+}
+
+pub fn embedded_scenes() -> &'static [(&'static str, &'static [u8])] {
+    embedded::EMBEDDED_SCENES
+}
+
+pub fn embedded_scene(name: &str) -> Option<&'static [u8]> {
+    embedded::EMBEDDED_SCENES
+        .iter()
+        .find_map(|&(stem, bytes)| (stem == name).then_some(bytes))
 }
 
 /// The same immutable inputs and slot ordering feed strict checks and the actual renderer.
@@ -44,8 +70,19 @@ fn compile_snapshot(
 }
 
 pub fn compile_packs(roots: &[PathBuf], selection: Selection<'_>) -> Result<CompiledPacks, String> {
+    let inputs: Vec<_> = roots
+        .iter()
+        .map(|p| pack::PackInput::Disk(p.as_path()))
+        .collect();
+    compile_inputs(&inputs, selection)
+}
+
+pub fn compile_inputs(
+    inputs: &[pack::PackInput<'_>],
+    selection: Selection<'_>,
+) -> Result<CompiledPacks, String> {
     let strict = matches!(selection, Selection::Strict);
-    let (mut set, mut skipped) = pack::PackSet::open(roots, strict)?;
+    let (mut set, mut skipped) = pack::PackSet::open_inputs(inputs, strict)?;
     let explicit = match selection {
         Selection::Strict => {
             set.check_originals()?;
@@ -73,21 +110,78 @@ pub fn compile_packs(roots: &[PathBuf], selection: Selection<'_>) -> Result<Comp
     }
 }
 
+pub fn compile_embedded_strict() -> Result<CompiledPacks, String> {
+    if !has_embedded_assets() {
+        return Err("当前可执行文件未内嵌发行资产（仅单文件发行版包含内嵌资源包）".into());
+    }
+    let labels: Vec<PathBuf> = embedded::EMBEDDED_PACKS
+        .iter()
+        .map(|(name, _)| PathBuf::from(format!("embedded://assets/pbr/{name}")))
+        .collect();
+    let inputs: Vec<_> = labels
+        .iter()
+        .zip(embedded::EMBEDDED_PACKS)
+        .map(|(label, &(_, bytes))| pack::PackInput::Embedded { label, bytes })
+        .collect();
+    compile_inputs(&inputs, Selection::Strict)
+}
+
 pub fn prepare() -> Result<MaterialLibrary, String> {
     let started = std::time::Instant::now();
     let extra = crate::config::resource_pack();
-    let roots = texture::discover_packs(&root(), extra.as_deref())
+    let disk_roots = discover_runtime_disk_packs(extra.as_deref())
         .map_err(|e| format!("无法枚举资源包: {e}"))?;
-    let library = prepare_roots(roots, extra.as_deref())?;
+    let library = prepare_with_embedded(disk_roots, extra.as_deref())?;
     log::info!("素材加载耗时 {:?}", started.elapsed());
     Ok(library)
+}
+
+fn discover_runtime_disk_packs(extra: Option<&Path>) -> std::io::Result<Vec<PathBuf>> {
+    if has_embedded_assets() {
+        // Standalone single-file builds must not accidentally pick up random working-directory
+        // assets; only an explicit adjacent `assets/` directory or `MC_RESOURCE_PACK` overlays.
+        match adjacent_root() {
+            Some(dir) => texture::discover_packs(&dir, extra),
+            None => Ok(extra.map(Path::to_path_buf).into_iter().collect()),
+        }
+    } else {
+        texture::discover_packs(&root(), extra)
+    }
 }
 
 pub(crate) fn prepare_roots(
     roots: Vec<PathBuf>,
     explicit: Option<&Path>,
 ) -> Result<MaterialLibrary, String> {
-    let compiled = compile_packs(&roots, Selection::Runtime { explicit })?;
+    let inputs: Vec<_> = roots
+        .iter()
+        .map(|p| pack::PackInput::Disk(p.as_path()))
+        .collect();
+    prepare_inputs(&inputs, explicit)
+}
+
+fn prepare_with_embedded(
+    disk_roots: Vec<PathBuf>,
+    explicit: Option<&Path>,
+) -> Result<MaterialLibrary, String> {
+    let labels: Vec<PathBuf> = embedded::EMBEDDED_PACKS
+        .iter()
+        .map(|(name, _)| PathBuf::from(format!("embedded://assets/pbr/{name}")))
+        .collect();
+    let mut inputs: Vec<pack::PackInput<'_>> = labels
+        .iter()
+        .zip(embedded::EMBEDDED_PACKS)
+        .map(|(label, &(_, bytes))| pack::PackInput::Embedded { label, bytes })
+        .collect();
+    inputs.extend(disk_roots.iter().map(|p| pack::PackInput::Disk(p.as_path())));
+    prepare_inputs(&inputs, explicit)
+}
+
+fn prepare_inputs(
+    inputs: &[pack::PackInput<'_>],
+    explicit: Option<&Path>,
+) -> Result<MaterialLibrary, String> {
+    let compiled = compile_inputs(inputs, Selection::Runtime { explicit })?;
     let report = compiled.materials.report();
     for pack in report.loaded_packs() {
         log::info!("已加载 v2 资源包: {}", pack.root.display());
@@ -139,18 +233,32 @@ pub fn validate_model_file(path: &Path) -> Result<String, String> {
     Ok(block.to_owned())
 }
 
-pub fn root() -> PathBuf {
+pub fn adjacent_root() -> Option<PathBuf> {
     std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(|p| p.join("assets")))
         .filter(|p| p.is_dir())
-        .unwrap_or_else(|| PathBuf::from("assets"))
+}
+
+pub fn runtime_scenes_dir() -> Option<PathBuf> {
+    let base = if has_embedded_assets() {
+        adjacent_root()?
+    } else {
+        root()
+    };
+    let dir = base.join("scenes");
+    dir.is_dir().then_some(dir)
+}
+
+pub fn root() -> PathBuf {
+    adjacent_root().unwrap_or_else(|| PathBuf::from("assets"))
 }
 
 #[test]
 fn repository_resolves_single_assets_root_without_requiring_local_sqlite_packs() {
     let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
     assert!(base.join("scenes").is_dir());
+    assert!(!EMBEDDED_FONT_LICENSE.is_empty());
     assert_eq!(
         crate::texture::roster::default_path(),
         root().join("pbr").join("materials.sqlite")

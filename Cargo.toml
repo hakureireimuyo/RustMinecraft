@@ -107,7 +107,7 @@ log = { workspace = true }
 pollster = { workspace = true }
 rayon = "1.11"
 rerun = { version = "0.45", optional = true, default-features = false, features = ["sdk"] }
-rusqlite = { version = "0.34", features = ["bundled", "backup"] }
+rusqlite = { version = "0.34", features = ["bundled", "backup", "serialize"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sysinfo = { version = "0.37", default-features = false, features = ["system"] }

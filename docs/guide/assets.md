@@ -62,13 +62,21 @@ compare_scene grass-parallax 8,33,17,14,-27
 
 核对日志中实际加载的包和模型：示例包应覆盖门，不覆盖草地。固定等待只用于近景对照，不能证明远景收敛；像素差异判定见[测试方法](../dev/testing.md#截图对照)。
 
-## 发行包
+## 发行包与 GitHub 发布
 
 ```bash
-python tools/package_release.py --pack door.sqlite --output dist/minecraft.zip
+python tools/package_release.py                                       # 自动收集 assets/pbr/*.sqlite，在 dist/releases/<版本>/ 生成全部本机产物
+python tools/package_release.py --pack door.sqlite --output dist/minecraft.zip  # 仅生成单个便携 ZIP（多个 --pack 按优先级从低到高）
+python tools/package_release.py --publish v0.1.0                      # 通过 gh 发布到 GitHub Releases 并触发三端构建（支持 --notes / --notes-file 与 --wait）
 ```
 
-多个包按优先级从低到高重复传 `--pack`。脚本会用本次构建的游戏校验全部快照，失败时不会覆盖旧的 ZIP。解压后保留程序旁边的 `assets/` 目录即可运行。
+完整发行模式在 `dist/releases/<版本>/` 下同时生成（每次构建自动清理 `dist/releases/` 下的旧版本目录，`--publish` 上传成功后默认自动清理本地打包产物，传 `--keep-local` 可保留；不会触碰 `dist/` 下无关的插件文件）：
+
+- **单文件可执行程序**（`minecraft-<版本>-<平台>[.exe]`）：已内嵌资源包快照、固定场景、着色器和字体，不依赖外部 `assets/` 目录即可直接运行，可用 `pack check --embedded` 自检。
+- **便携归档**（Windows / macOS 为 `*-portable.zip`，Linux 为 `*-portable.tar.gz`）及 macOS **`.dmg` 应用镜像**（含 `RustMinecraft.app`）。
+- **资产数据库包**（`*-assets.zip`）与**完整源码 + 资产数据库包**（`*-source-with-assets.zip`，解压后可直接 `cargo run --release`）。
+
+使用 `--publish` 前需安装 GitHub CLI 并执行 `gh auth login` 登录，且提交当前工作区的源码改动。脚本会先在本机完成快照与 `pack check` 校验，再推送标签、上传资产包与本机产物到 GitHub Releases，并自动触发 GitHub Actions 构建其余平台（macOS `arm64`/`x86_64`、Linux `x86_64`、Windows `x86_64`）挂回同一 Release。
 
 ## 固定场景
 

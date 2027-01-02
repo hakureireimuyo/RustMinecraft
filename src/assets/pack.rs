@@ -475,6 +475,24 @@ pub fn open_readonly(path: &Path) -> Result<Connection, String> {
     Ok(conn)
 }
 
+/// 零拷贝只读挂载编译期内嵌的 v2 资源包字节（不落盘、不解压临时文件）。
+pub fn open_embedded_readonly(label: &Path, bytes: &'static [u8]) -> Result<Connection, String> {
+    if bytes.len() < 100 || !bytes.starts_with(b"SQLite format 3\0") {
+        return Err(format!(
+            "{}: 内嵌数据不是有效的 SQLite 数据库",
+            label.display()
+        ));
+    }
+    let mut conn = Connection::open_in_memory()
+        .map_err(|e| format!("{}: 初始化内嵌资源包连接失败: {e}", label.display()))?;
+    conn.deserialize_bytes(rusqlite::DatabaseName::Main, bytes)
+        .map_err(|e| format!("{}: 挂载内嵌资源包失败: {e}", label.display()))?;
+    conn.execute_batch("BEGIN DEFERRED")
+        .map_err(|e| format!("{}: 开启只读快照失败: {e}", label.display()))?;
+    verify_pack_header(&conn, label)?;
+    Ok(conn)
+}
+
 pub fn verify_pack_header(conn: &Connection, path: &Path) -> Result<(), String> {
     let has_table = |table: &str| -> Result<bool, String> {
         conn.query_row(
@@ -1277,6 +1295,23 @@ pub fn set_block_faces(
     })
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum PackInput<'a> {
+    Disk(&'a Path),
+    Embedded {
+        label: &'a Path,
+        bytes: &'static [u8],
+    },
+}
+
+impl<'a> PackInput<'a> {
+    pub fn path(self) -> &'a Path {
+        match self {
+            Self::Disk(path) | Self::Embedded { label: path, .. } => path,
+        }
+    }
+}
+
 /// 一个已打开并固定读取快照的 v2 资源包。
 pub struct PackMember {
     pub root: PathBuf,
@@ -1331,7 +1366,15 @@ pub struct PackSet {
 }
 
 fn open_member(root: &Path) -> Result<PackMember, String> {
-    let conn = open_readonly(root)?;
+    open_input_member(PackInput::Disk(root))
+}
+
+fn open_input_member(input: PackInput<'_>) -> Result<PackMember, String> {
+    let root = input.path();
+    let conn = match input {
+        PackInput::Disk(path) => open_readonly(path)?,
+        PackInput::Embedded { label, bytes } => open_embedded_readonly(label, bytes)?,
+    };
     let entries = list_entries_on(&conn, root)?;
     Ok(PackMember {
         root: root.to_path_buf(),
@@ -1343,15 +1386,23 @@ fn open_member(root: &Path) -> Result<PackMember, String> {
 impl PackSet {
     /// `strict` 时任一包无法打开即失败；否则隔离该包并记录原因。
     pub fn open(roots: &[PathBuf], strict: bool) -> Result<(Self, Vec<SkippedPack>), String> {
+        let inputs: Vec<_> = roots.iter().map(|p| PackInput::Disk(p.as_path())).collect();
+        Self::open_inputs(&inputs, strict)
+    }
+
+    pub fn open_inputs(
+        inputs: &[PackInput<'_>],
+        strict: bool,
+    ) -> Result<(Self, Vec<SkippedPack>), String> {
         let mut members = Vec::new();
         let mut skipped = Vec::new();
-        for root in roots {
-            match open_member(root) {
+        for &input in inputs {
+            match open_input_member(input) {
                 Ok(member) => members.push(member),
                 Err(reason) if !strict => {
                     log::warn!("跳过资源包: {reason}");
                     skipped.push(SkippedPack {
-                        root: root.clone(),
+                        root: input.path().to_path_buf(),
                         reason,
                     });
                 }

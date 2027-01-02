@@ -18,7 +18,7 @@
 | glTF 解析、模型上限、内置模型 | [crates/content/src/block/catalog.rs](../../crates/content/src/block/catalog.rs) |
 | glTF 材质描述（具名套装或标准材质） | [crates/content/src/block/catalog/material.rs](../../crates/content/src/block/catalog/material.rs) |
 | 命令行 `roster`、`models`、`pack` | [src/cli.rs](../../src/cli.rs) |
-| 发行快照与打包 | [tools/package_release.py](../../tools/package_release.py)、[测试](../../tools/test_package_release.py) |
+| 单文件内嵌快照、发行打包与三端构建 | [build.rs](../../build.rs)、[tools/package_release.py](../../tools/package_release.py)、[测试](../../tools/test_package_release.py)、[release.yml](../../.github/workflows/release.yml) |
 | 材质着色（视差、自发光） | [shaders/material.wgsl](../../shaders/material.wgsl) |
 
 ## 设计判断
@@ -119,7 +119,7 @@
 
 ## 多包覆盖与错误处理
 
-1. 来源顺序固定。资源目录优先取可执行文件旁的 `assets/`，没有时用工作目录的 `assets/`。开发时自动发现 `assets/pbr/` 下的 `.sqlite`：`base.sqlite`、`local.sqlite`、`materials.sqlite`、其余按文件名排序，`MC_RESOURCE_PACK` 指定的包最后生效，同一来源不重复。发行只用显式选择的包和顺序。没有包也能运行，程序不创建空库。
+1. 来源顺序固定。便携与开发版优先取可执行文件旁的 `assets/`，没有时用工作目录的 `assets/`；`assets/pbr/` 下按 `base.sqlite`、`local.sqlite`、`materials.sqlite`、其余文件名排序，`MC_RESOURCE_PACK` 最后生效且不重复加载。单文件发行版先挂载编译期内嵌快照，仅叠加程序旁显式放置的 `assets/` 或 `MC_RESOURCE_PACK`，不读取当前工作目录。没有包也能运行，程序不创建空库。
 2. 先合并路径，再解析引用。同一路径取优先级最高的完整文件，不拼通道、不拼节点。只替换基础色可以继承下层的其他图；尺寸不一致时整套报错，不偷偷缩放。
 3. 文件覆盖和面绑定分开合并，规则见上节。
 4. 外观覆盖不能改变玩法。替换模型必须保持各姿态的占格、碰撞、选取、控制节点和灯的绑定，与内置模型（或默认立方体）逐状态一致。
@@ -136,12 +136,11 @@
 
 ## 发行
 
-[发行脚本](../../tools/package_release.py)只接收显式 `--pack` 列表：
+[发行脚本](../../tools/package_release.py)默认按与游戏一致的优先级收集 `assets/pbr/*.sqlite`，也支持显式 `--pack` 覆盖顺序或 `--no-packs` 仅打包内置资源（未找到包且未传 `--no-packs` 时直接失败）：
 
-- 每个源库经 SQLite Backup API 生成独立快照，包含 WAL 中已提交的内容；关闭快照后确认不依赖旁路文件。多个库不是同一个事务，所以检查的是最终要打包的那组快照。
-- 由本次构建的游戏执行 `pack check --combine`，复用正式读取规则。Python 不另写 PNG 或 glTF 解码。
-- 校验后不再读源库，同一批快照按顺序写入 ZIP 的 `assets/pbr/0000.sqlite`、`0001.sqlite` 等，另含程序、固定场景和字体许可。临时 ZIP 完成后才替换成品，失败保留上一版。
-- 制作母库（`kind = library`）、带额外表的包、v1 包都被拒绝。
+- 每个源库经 SQLite Backup API 生成独立 `DELETE` 日志快照（含已提交 WAL），由本次构建的程序执行 `pack check --combine` 校验最终打包快照；制作母库（`kind = library`）、带额外表的包、v1 包均被拒绝。
+- 同时产出两类运行形态与两类归档：便携包（Windows/macOS `.zip`、Linux 保留可执行权限的 `.tar.gz`）；单文件程序（编译期由 `MC_EMBED_ASSETS_DIR` 经 [build.rs](../../build.rs) 将快照与固定场景编入只读数据段，运行时用 `rusqlite` `deserialize_bytes` 零拷贝只读挂载，并在空目录执行 `pack check --embedded` 自检）；macOS 另由 `hdiutil` 生成含 `RustMinecraft.app` 的 `.dmg`；同时输出 `*-assets.zip` 与叠加 `git archive` 的 `*-source-with-assets.zip`。
+- `--publish <tag>` 先核对 `gh` 登录与清洁 Git 工作区，全部校验和原子写盘成功后才推送标签、调用 `gh release create/upload` 上传资产包与本机产物，触发 [release.yml](../../.github/workflows/release.yml) 在 Windows、macOS（`arm64` / `x86_64`）与 Linux 拉取同一份 `*-assets.zip` 原生构建回传，并在上传完成后自动清理本地 `dist/releases/` 下的打包产物与旧版本目录。
 
 ## 从旧库重新发布
 

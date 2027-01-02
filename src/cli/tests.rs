@@ -541,8 +541,13 @@ fn pack_subcommands_parse_explicit_actions_and_reject_ambiguous_flags() {
             packs: vec!["base.sqlite".into(), "wood.sqlite".into()],
         })
     );
+    assert_eq!(
+        parse(&["pack", "check", "--embedded"]).unwrap(),
+        Request::Pack(PackAction::CheckEmbedded)
+    );
     for bad in [
         vec!["pack"],
+        vec!["pack", "check", "--embedded", "sample.sqlite"],
         vec!["pack", "unknown", "sample.sqlite"],
         vec!["pack", "list", "not_sqlite.db"],
         vec!["pack", "import", "sample.sqlite"],

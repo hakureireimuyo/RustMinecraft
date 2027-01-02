@@ -123,7 +123,8 @@ flowchart LR
 | 点光源 / 玻璃透射 | [render/local_lights.rs](../src/render/local_lights.rs) / [render/transmission.rs](../src/render/transmission.rs) |
 | 通道打包 / CPU 范围池 / GPU 绑定 | [pack.rs](../crates/mesh/src/pack.rs) / [pool.rs](../crates/mesh/src/pool.rs) / [render/mesh.rs](../src/render/mesh.rs) |
 | 光照算法与配套着色器 / 游戏绑定及其他着色器 | [lighting-core](../crates/lighting-core/src/lib.rs) / [render/pipeline.rs](../src/render/pipeline.rs)、[shaders/](../shaders/) |
-| 资源包、贴图编译 | [assets.rs](../src/assets.rs)、[texture/](../src/texture/) |
+| 资源包、单文件内嵌与贴图编译 | [assets.rs](../src/assets.rs)、[build.rs](../build.rs)、[texture/](../src/texture/) |
+| 发行打包与三端发布 | [package_release.py](../tools/package_release.py)、[release.yml](../.github/workflows/release.yml) |
 | 界面（标题、菜单、HUD、背包） | [ui/](../src/ui/)、[render/hud.rs](../src/render/hud.rs) |
 | 无窗口截图 / 性能指标 / 运行日志 | [capture.rs](../src/capture.rs) / [metrics.rs](../src/metrics.rs) / [runtime_log.rs](../src/runtime_log.rs) |
 | 独立工位 / 共享核心与宿主的边界 | [工厂代码入口](design/factory.md#代码入口) |
