@@ -18,13 +18,25 @@ const VW: f32 = 640.0;
 const VH: f32 = 360.0;
 const LOAD_ROWS: usize = 6;
 const HEIGHTS: [u16; 3] = [2048, 1024, 512];
-const SETTINGS_ROWS: [Action; 6] = [
+#[cfg(not(feature = "dist"))]
+const SETTINGS_ROWS: [Action; 7] = [
     Action::LightingPage,
     Action::Hiz,
     Action::Vsync,
     Action::Detail,
     Action::Distance,
     Action::Mode,
+    Action::RuntimeLog,
+];
+
+#[cfg(feature = "dist")]
+const SETTINGS_ROWS: [Action; 6] = [
+    Action::LightingPage,
+    Action::Hiz,
+    Action::Vsync,
+    Action::Detail,
+    Action::Distance,
+    Action::RuntimeLog,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1348,7 +1360,11 @@ fn draw_load(hud: &mut Hud, c: Canvas, state: &Frontend, hovered: Option<Widget>
 }
 
 fn setting_rect(index: usize) -> Rect {
-    Rect::new(154.0, 103.0 + index as f32 * 30.0, 332.0, 25.0)
+    if SETTINGS_ROWS.len() > 6 {
+        Rect::new(154.0, 99.0 + index as f32 * 28.0, 332.0, 23.0)
+    } else {
+        Rect::new(154.0, 103.0 + index as f32 * 30.0, 332.0, 25.0)
+    }
 }
 
 fn draw_settings(hud: &mut Hud, c: Canvas, settings: &Settings, hovered: Option<Widget>) {

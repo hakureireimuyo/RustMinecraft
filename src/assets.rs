@@ -6,6 +6,9 @@ mod embedded {
 }
 
 #[used]
+static EMBEDDED_APP_LICENSE: &str = include_str!("../LICENSE");
+
+#[used]
 static EMBEDDED_FONT_LICENSE: &str =
     include_str!("../assets/fonts/DejaVuSansMono-LICENSE.txt");
 

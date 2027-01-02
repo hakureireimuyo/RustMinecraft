@@ -279,7 +279,8 @@ impl App {
     }
 
     pub fn with_materials(launch: Launch, materials: crate::texture::MaterialLibrary) -> Self {
-        let settings = crate::config::load_settings(crate::config::SETTINGS_FILE.as_ref());
+        let settings = crate::config::load_settings(&crate::config::settings_path());
+        crate::runtime_log::set_user_enabled(settings.runtime_log);
         let mut system = sysinfo::System::new();
         system.refresh_cpu_specifics(sysinfo::CpuRefreshKind::nothing());
         let cpu = system
@@ -801,6 +802,7 @@ impl App {
             Action::Hiz => s.hiz = !s.hiz,
             Action::Shadows => s.shadows = !s.shadows,
             Action::Vsync => s.vsync = !s.vsync,
+            Action::RuntimeLog => s.runtime_log = !s.runtime_log,
             Action::Detail => s.detail += direction * 2,
             Action::Distance => s.distance += direction * 8,
             Action::Mode => {
@@ -820,6 +822,9 @@ impl App {
         if old == *s {
             return;
         }
+        if old.runtime_log != s.runtime_log {
+            crate::runtime_log::set_user_enabled(s.runtime_log);
+        }
         if let Some(graphics) = &mut self.graphics {
             if graphics.gpu.vsync_enabled() != s.vsync {
                 graphics.gpu.toggle_vsync();
@@ -831,16 +836,17 @@ impl App {
                 }
             }
         }
-        if let Err(e) = s.save(crate::config::SETTINGS_FILE.as_ref()) {
+        if let Err(e) = s.save(&crate::config::settings_path()) {
             log::error!("保存设置失败: {e}");
         }
         // 与 CSV 里的开关列对应，便于在控制台日志里对齐「什么时候换了配置」。
         log::info!(
-            "设置变更: hi-z={} lighting={} shadows={} vsync={} detail={} distance={} mode={}",
+            "设置变更: hi-z={} lighting={} shadows={} vsync={} runtime_log={} detail={} distance={} mode={}",
             s.hiz,
             s.lighting().name(),
             s.enhanced_lighting && s.shadows,
             s.vsync,
+            s.runtime_log,
             s.detail,
             s.distance,
             s.mode.name()

@@ -28,7 +28,7 @@ pub const SCENE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub(super) fn scene_samples() -> u32 {
     static SAMPLES: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *SAMPLES.get_or_init(|| {
-        if std::env::var_os("MC_NO_MSAA").is_some() {
+        if !crate::paths::IS_DIST && std::env::var_os("MC_NO_MSAA").is_some() {
             1
         } else {
             4

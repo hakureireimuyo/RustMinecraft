@@ -33,14 +33,27 @@ cargo run --release -- capture --map grass-parallax --time noon --no-post --outp
 
 标题界面的截图测试：`cargo test --locked frontend_visual_smoke -- --ignored --nocapture`，输出到 `captures/frontend-*.png`。
 
-## 运行日志 `--runtime-log`
+## 运行日志
+
+运行日志默认关闭。玩家可在标题界面或暂停菜单的 **SETTINGS → RUNTIME LOG** 中实时开启或关闭（写入 `settings.json`），开发时也可在命令行加 `--runtime-log` 单次强制开启：
 
 ```bash
 cargo run --release -- --runtime-log
 cargo run --release -- play hills --runtime-log --metrics
 ```
 
-每次启动生成一份 `logs/runtime-*.log`，记录设备、加载、编辑、保存、警告和错误；进入世界后，大约每秒写一行帧时间、队列、网格和上传状态。报告问题时附上这份日志。日志可能包含世界名、坐标、本机路径和硬件信息，分享前请检查。日志字段在 [runtime_log.rs](../../src/runtime_log.rs) 中定义。
+开启后生成一份 `runtime-*.log`（开发模式写到工作目录 `logs/`，发行模式直接生成在可执行文件相同位置），记录设备、加载、编辑、保存、警告和错误；进入世界后，大约每秒写一行帧时间、队列、网格和上传状态。报告问题时附上这份日志。日志可能包含世界名、坐标、本机路径和硬件信息，分享前请检查。日志字段在 [runtime_log.rs](../../src/runtime_log.rs) 中定义。
+
+## 开发模式与发行模式
+
+日常 `cargo run` / `cargo run --release` 为**开发模式**；由 [package_release.py](../../tools/package_release.py) 使用 `--profile dist --features dist` 构建的产物为**发行模式**（路径边界见 [paths.rs](../../src/paths.rs)）：
+
+| 维度 | 开发模式 | 发行模式（`feature = "dist"`） |
+| --- | --- | --- |
+| 终端与报错 | 保留控制台终端，`RUST_LOG` 默认 `info` | Windows 使用 GUI 子系统无黑框终端；启动失败或崩溃写入 `crash.log` |
+| 运行日志 | 默认关闭，开启后写 `./logs/runtime-*.log` | 默认关闭，在 `SETTINGS` 开启后直接写到程序同目录 |
+| 设置与存档位置 | 相对当前工作目录（`settings.json`、`worlds/`、`backups/`） | 锚定在程序所在目录；macOS `.app` 包内或只读目录自动回退到系统用户数据目录 |
+| 调试入口 | 开放全部 `MC_*` 实验环境变量与菜单渲染调试 `MODE` | 屏蔽实验性 `MC_*` 变量（保留 `MC_RESOURCE_PACK`），菜单隐藏调试 `MODE` |
 
 ## 性能曲线与指标
 

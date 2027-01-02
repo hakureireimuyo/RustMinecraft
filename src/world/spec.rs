@@ -88,7 +88,7 @@ impl WorldSpec {
         if !valid_name(name) {
             return Err(format!("非法世界名: {name}（只能用字母、数字、- 和 _）"));
         }
-        Ok(Path::new(DIR).join(format!("{name}.{EXTENSION}")))
+        Ok(crate::paths::worlds_dir().join(format!("{name}.{EXTENSION}")))
     }
 
     /// 世界的数据目录（含正式体素和进度）；与世界文件同名、同目录。
@@ -270,7 +270,7 @@ impl WorldSpec {
 }
 
 fn scan(extension: &str) -> Vec<String> {
-    let Ok(entries) = std::fs::read_dir(DIR) else {
+    let Ok(entries) = std::fs::read_dir(crate::paths::worlds_dir()) else {
         return Vec::new();
     };
     let mut names: Vec<String> = entries

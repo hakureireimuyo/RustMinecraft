@@ -7,6 +7,8 @@
 //!
 //! 所有实际逻辑都在下面声明的模块里。
 
+// 正式发行版在 Windows 下使用 GUI 子系统启动，不弹出附带的黑框控制台终端。
+#![cfg_attr(feature = "dist", windows_subsystem = "windows")]
 // 骨架阶段：模块还没被引用，先允许 dead_code；功能填满后删掉这行。
 #![allow(dead_code)]
 
@@ -23,6 +25,7 @@ mod input;
 mod launch;
 mod lod;
 mod metrics;
+mod paths;
 mod player;
 mod render;
 mod render_mode;
@@ -49,11 +52,21 @@ fn main() {
     // 世界文件、列表和 Rerun 导出都不需要窗口：执行完直接退出。
     let (launch, materials) = match cli::start(request) {
         Ok(Some(prepared)) => prepared,
-        Ok(None) => return,
+        Ok(None) => {
+            drop(runtime);
+            runtime_log::shutdown();
+            return;
+        }
         Err(err) => {
             log::error!(target: "runtime", "launch_failed {err}");
-            eprintln!("错误: {err}");
+            if args.is_empty() {
+                paths::record_fatal_error("launch_failed", &err);
+            }
+            if !paths::IS_DIST || !args.is_empty() {
+                eprintln!("错误: {err}");
+            }
             drop(runtime);
+            runtime_log::shutdown();
             std::process::exit(2);
         }
     };
@@ -63,7 +76,8 @@ fn main() {
 
     // run_app 会阻塞到 event_loop.exit() 被调用（点关窗按钮时）。
     // 注意它返回的 Result：事件循环走到非正常退出时才会有 Err。
-    event_loop
-        .run_app(&mut app::App::with_materials(launch, materials))
-        .expect("事件循环异常退出");
+    let result = event_loop.run_app(&mut app::App::with_materials(launch, materials));
+    drop(runtime);
+    runtime_log::shutdown();
+    result.expect("事件循环异常退出");
 }

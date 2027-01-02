@@ -86,6 +86,7 @@ pub struct Settings {
     pub aerial_perspective: bool,
     pub shadows: bool,
     pub vsync: bool,
+    pub runtime_log: bool,
     pub detail: i32,
     pub distance: i32,
     pub mode: RenderMode,
@@ -103,6 +104,7 @@ impl Default for Settings {
             aerial_perspective: true,
             shadows: true,
             vsync: true,
+            runtime_log: false,
             detail: DEFAULT_DETAIL_CHUNKS,
             distance: DEFAULT_DISTANCE_CHUNKS,
             mode: RenderMode::Textured,
@@ -131,6 +133,9 @@ impl Settings {
     pub fn normalize(&mut self) {
         self.detail = self.detail.clamp(2, 32);
         self.distance = self.distance.clamp(16.max(self.detail + 8), 192);
+        if crate::paths::IS_DIST {
+            self.mode = RenderMode::Textured;
+        }
     }
 
     /// 全细节方块半径。设置文件继续保存生成页半径，换算只在进入布局层时做一次。
@@ -173,6 +178,7 @@ mod tests {
         let legacy: Settings =
             serde_json::from_str(r#"{"shadows":true,"parallax":false}"#).unwrap();
         assert!(!legacy.enhanced_lighting);
+        assert!(!legacy.runtime_log);
         assert!(legacy.shadows);
         assert!(!legacy.parallax);
         assert!(legacy.aerial_perspective);
@@ -211,11 +217,22 @@ mod tests {
             enhanced_lighting: true,
             hiz: true,
             vsync: false,
+            runtime_log: true,
             mode: RenderMode::Ao,
             ..Default::default()
         };
         s.save(&path).unwrap();
-        assert_eq!(Settings::load(&path).unwrap(), s);
+        let mut expected = s;
+        expected.normalize();
+        assert_eq!(Settings::load(&path).unwrap(), expected);
+        assert_eq!(
+            expected.mode,
+            if crate::paths::IS_DIST {
+                RenderMode::Textured
+            } else {
+                RenderMode::Ao
+            }
+        );
         s.detail = 32;
         s.distance = 16;
         s.save(&path).unwrap();

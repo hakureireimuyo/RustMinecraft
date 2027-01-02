@@ -1,6 +1,6 @@
 //! Offline operations on a named world. No caller-supplied filesystem paths.
 use super::{Header, Result, Session, fs, inspect};
-use crate::world::spec::{DIR, WorldSpec};
+use crate::world::spec::WorldSpec;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, PartialEq)]
@@ -46,8 +46,10 @@ pub(crate) fn valid_snapshot(id: &str) -> bool {
 
 pub(crate) fn run(name: &str, action: Action) -> Result<String> {
     let dir = WorldSpec::dir(name)?;
-    checked(Path::new(DIR), true)?;
-    manage(&dir, Path::new("backups"), action)
+    let worlds_root = crate::paths::worlds_dir();
+    let backups_root = crate::paths::backups_dir();
+    checked(&worlds_root, true)?;
+    manage(&dir, &backups_root, action)
 }
 
 fn manage(dir: &Path, root: &Path, action: Action) -> Result<String> {

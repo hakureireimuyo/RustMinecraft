@@ -20,6 +20,7 @@ pub enum Action {
     Parallax,
     Surface,
     Vsync,
+    RuntimeLog,
     Detail,
     Distance,
     Mode,
@@ -28,13 +29,27 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ROWS: [Self; 8] = [
+    #[cfg(not(feature = "dist"))]
+    pub const ROWS: [Self; 9] = [
         Self::LightingPage,
         Self::Hiz,
         Self::Vsync,
         Self::Detail,
         Self::Distance,
         Self::Mode,
+        Self::RuntimeLog,
+        Self::SaveAndTitle,
+        Self::Resume,
+    ];
+
+    #[cfg(feature = "dist")]
+    pub const ROWS: [Self; 8] = [
+        Self::LightingPage,
+        Self::Hiz,
+        Self::Vsync,
+        Self::Detail,
+        Self::Distance,
+        Self::RuntimeLog,
         Self::SaveAndTitle,
         Self::Resume,
     ];
@@ -60,6 +75,7 @@ impl Action {
             Self::Hiz => format!("HI-Z OCCLUSION: {}", on(s.hiz)),
             Self::Shadows => format!("SUN SHADOWS: {}", on(s.shadows)),
             Self::Vsync => format!("VSYNC: {}", on(s.vsync)),
+            Self::RuntimeLog => format!("RUNTIME LOG: {}", on(s.runtime_log)),
             Self::Detail => {
                 format!("< DETAIL: {}CH/{}B >", s.detail, s.detail_blocks())
             }

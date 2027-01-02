@@ -2,6 +2,7 @@
 name = "minecraft"
 version = "0.1.0"
 edition = "2024"
+license = "Apache-2.0"
 
 [workspace]
 members = [
@@ -76,7 +77,16 @@ opt-level = 2
 [profile.dev.package.visibility-core]
 opt-level = 2
 
+# 正式发行包使用独立编译档：启用跨包 Thin-LTO 与符号剥离，不影响日常 cargo run --release 编译速度与符号调试。
+[profile.dist]
+inherits = "release"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
 [features]
+# 正式发行版构建（由 tools/package_release.py 启用）：无终端窗口、程序同目录存储、默认关闭日志与实验环境变量。
+dist = []
 # 地形生成算法的离线可视化验证：cargo run --release --features rerun -- export rerun
 rerun = ["dep:rerun"]
 

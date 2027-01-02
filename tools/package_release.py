@@ -20,6 +20,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 RELEASES_DIR = ROOT / "dist/releases"
+APP_LICENSE = Path("LICENSE")
 FONT_LICENSE = Path("assets/fonts/DejaVuSansMono-LICENSE.txt")
 WORKFLOW_FILE = "release.yml"
 
@@ -230,7 +231,10 @@ def build_game(*, target: str | None = None, embed_assets_dir: Path | None = Non
         "cargo",
         "build",
         "--locked",
-        "--release",
+        "--profile",
+        "dist",
+        "--features",
+        "dist",
         "--bin",
         "minecraft",
         "--message-format=json-render-diagnostics",
@@ -318,6 +322,8 @@ def write_archive(entries, output):
     full_entries = list(entries)
     full_entries.extend((p, p.relative_to(ROOT)) for p in sorted((ROOT / "assets/scenes").glob("*.scene")))
     full_entries.append((ROOT / FONT_LICENSE, FONT_LICENSE))
+    if (ROOT / APP_LICENSE).is_file():
+        full_entries.append((ROOT / APP_LICENSE, APP_LICENSE))
     resolved = _atomic_write_zip(full_entries, output)
     print(resolved)
 
@@ -523,18 +529,42 @@ def _verify_slim_binary(exe: Path, snapshots: list[Path], *, target: str | None)
     if not _can_execute_target_on_host(target):
         print(f"跳过跨架构二进制运行校验 ({target})", flush=True)
         return
-    if snapshots:
-        subprocess.run([exe, "pack", "check", "--combine", *snapshots], cwd=ROOT, check=True)
-    else:
-        subprocess.run([exe, "models"], cwd=ROOT, check=True)
+    cmd = [exe, "pack", "check", "--combine", *snapshots] if snapshots else [exe, "models"]
+    res = subprocess.run(
+        cmd,
+        cwd=ROOT,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        encoding="utf-8",
+        errors="replace",
+        check=True,
+    )
+    if res.stdout and res.stdout.strip():
+        print(res.stdout.strip(), flush=True)
 
 
 def _verify_embedded_binary(exe: Path, *, target: str | None):
     if not _can_execute_target_on_host(target):
         return
     with TemporaryDirectory(prefix="minecraft-verify-standalone-") as isolated_cwd:
-        subprocess.run([exe, "pack", "check", "--embedded"], cwd=isolated_cwd, check=True)
-        subprocess.run([exe, "maps"], cwd=isolated_cwd, stdout=subprocess.DEVNULL, check=True)
+        res = subprocess.run(
+            [exe, "pack", "check", "--embedded"],
+            cwd=isolated_cwd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            encoding="utf-8",
+            errors="replace",
+            check=True,
+        )
+        if res.stdout and res.stdout.strip():
+            print(res.stdout.strip(), flush=True)
+        subprocess.run(
+            [exe, "maps"],
+            cwd=isolated_cwd,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=True,
+        )
 
 
 def sha256_file(path: Path) -> str:
@@ -624,6 +654,8 @@ def build_release_bundle(
 
         asset_entries = _staged_asset_entries(staging_assets)
         portable_entries = [(slim_exe, Path(slim_exe.name)), *asset_entries]
+        if (ROOT / APP_LICENSE).is_file():
+            portable_entries.append((ROOT / APP_LICENSE, APP_LICENSE))
         if plat.startswith("linux-"):
             portable_path = out_dir / f"minecraft-{clean_tag}-{plat}-portable.tar.gz"
             _atomic_write_tar_gz(portable_entries, portable_path, executable_names={slim_exe.name})

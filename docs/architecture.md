@@ -88,7 +88,7 @@ flowchart LR
 | 要改的东西 | 从这里开始 |
 | --- | --- |
 | 程序入口、命令行解析 | [main.rs](../src/main.rs) → [cli.rs](../src/cli.rs) → [launch.rs](../src/launch.rs) |
-| 环境变量、启动配置 / 用户设置 | [config.rs](../src/config.rs) / [settings.rs](../src/settings.rs) |
+| 环境变量、运行路径、启动配置 / 用户设置 | [config.rs](../src/config.rs)、[paths.rs](../src/paths.rs) / [settings.rs](../src/settings.rs) |
 | 标题和暂停共用的光影页 / 方案切换 | [ui/frontend/lighting.rs](../src/ui/frontend/lighting.rs) / [app.rs](../src/app.rs) |
 | 窗口事件循环、游戏会话 | [app.rs](../src/app.rs)、[app/](../src/app/) |
 | 进入地图、加载动画与首帧检查 | [app/loading.rs](../src/app/loading.rs)、[ui/loading.rs](../src/ui/loading.rs)、[整圈覆盖](../src/render/cluster/coverage.rs) |

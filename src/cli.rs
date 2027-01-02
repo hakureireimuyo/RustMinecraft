@@ -1129,7 +1129,7 @@ fn bake(open: Open, detail: Option<i32>, distance: Option<i32>) -> Result<(), St
             kind.name()
         ));
     }
-    let settings = crate::config::load_settings(crate::config::SETTINGS_FILE.as_ref());
+    let settings = crate::config::load_settings(&crate::config::settings_path());
     let detail = detail.unwrap_or(settings.detail);
     let distance = distance.unwrap_or(settings.distance);
     if detail < 1 || distance <= detail || distance > 256 {

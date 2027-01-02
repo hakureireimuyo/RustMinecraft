@@ -65,7 +65,8 @@ pub fn render(
     materials: crate::texture::MaterialLibrary,
     startup: Instant,
 ) -> Result<(), String> {
-    let settings = config::load_settings(config::SETTINGS_FILE.as_ref());
+    let settings = config::load_settings(&config::settings_path());
+    crate::runtime_log::set_user_enabled(settings.runtime_log);
     let kind = launch.map;
     let seed = launch.seed.unwrap_or(WORLD_SEED);
 

@@ -19,7 +19,7 @@ cargo run --release -- play --algorithm superflat --height 512   # 临时超平�
 - **PLAY**：新建世界、加载存档，或打开最近玩过的世界。
 - **CREATE**：填写世界名和种子，选择 `NATURAL` 或 `SUPERFLAT` 和世界高度；自然地形还可以只生成指定群系。种子留空时随机生成。
 - **LOAD**：列出 `worlds/*.world`。存档损坏时，在对应行显示原因。
-- **SETTINGS**：从 **LIGHTING** 进入[光影页](#光照模式)，也可在设置主页调整垂直同步和视距。修改后自动写入 `settings.json`。
+- **SETTINGS**：从 **LIGHTING** 进入[光影页](#光照模式)，也可在设置主页调整垂直同步、视距以及 **RUNTIME LOG**（运行日志，默认关闭；开启后在发行版程序同目录或开发版 `logs/` 下实时记录运行日志）。修改后自动写入 `settings.json`。
 
 界面字体只包含 ASCII，世界名请用英文。游戏中按 Esc 打开暂停菜单，选择 **SAVE & QUIT TO TITLE** 可返回标题页。
 

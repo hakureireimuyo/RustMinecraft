@@ -9,16 +9,37 @@ use crate::render_mode::RenderMode;
 use crate::settings::Settings;
 use crate::world::terrain::{Biome, TerrainConfig};
 
-/// 设置文件名（相对启动目录）。
+/// 设置文件名（开发模式相对启动目录，发行模式锚定在程序数据目录）。
 pub const SETTINGS_FILE: &str = "settings.json";
 
-/// 读取 `settings.json`，叠加环境变量覆盖，并做一次范围归一。
+pub fn settings_path() -> PathBuf {
+    crate::paths::settings_path()
+}
+
+/// 操作系统标准用户数据根目录（供发行版在只读目录或 macOS `.app` 包内运行时回退使用）。
+pub(crate) fn os_user_data_dir() -> Option<PathBuf> {
+    if cfg!(target_os = "windows") {
+        std::env::var_os("APPDATA").map(PathBuf::from)
+    } else if cfg!(target_os = "macos") {
+        std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Library/Application Support"))
+    } else {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
+    }
+}
+
+/// 读取 `settings.json`，在开发模式下叠加环境变量覆盖，并做一次范围归一。
 pub fn load_settings(path: &Path) -> Settings {
     let mut settings = Settings::load(path).unwrap_or_else(|e| {
         log::warn!("读取设置失败，将使用默认值: {e}");
         Settings::default()
     });
-    apply_environment(&mut settings);
+    if !crate::paths::IS_DIST {
+        apply_environment(&mut settings);
+    } else {
+        settings.normalize();
+    }
     settings
 }
 
@@ -67,13 +88,16 @@ fn env_i32(name: &str, default: i32, min: i32, max: i32) -> i32 {
         .clamp(min, max)
 }
 
-/// `MC_NO_GREEDY` 关闭贪心合并（几何对照实验）。
+/// `MC_NO_GREEDY` 关闭贪心合并（仅开发模式几何对照实验）。
 pub fn greedy() -> bool {
-    std::env::var("MC_NO_GREEDY").is_err()
+    crate::paths::IS_DIST || std::env::var("MC_NO_GREEDY").is_err()
 }
 
-/// S5 远景粗覆盖半径（`MC_FAR_RADIUS`，方块）；未设置时跟随近景距离推导。
+/// S5 远景粗覆盖半径（`MC_FAR_RADIUS`，方块）；发行模式或未设置时跟随近景距离推导。
 pub fn far_radius_blocks() -> Option<f32> {
+    if crate::paths::IS_DIST {
+        return None;
+    }
     std::env::var("MC_FAR_RADIUS")
         .ok()?
         .parse::<f32>()
@@ -82,8 +106,11 @@ pub fn far_radius_blocks() -> Option<f32> {
         .map(|value| value.clamp(1024.0, 32768.0))
 }
 
-/// 性能日志目录（`MC_METRICS_DIR`，默认 `metrics/`）。
+/// 性能日志目录（`MC_METRICS_DIR`，开发默认 `metrics/`，发行默认程序数据目录 `metrics/`）。
 pub fn metrics_dir() -> PathBuf {
+    if crate::paths::IS_DIST {
+        return crate::paths::data_dir().join("metrics");
+    }
     std::env::var("MC_METRICS_DIR")
         .unwrap_or_else(|_| "metrics".into())
         .into()
@@ -91,12 +118,18 @@ pub fn metrics_dir() -> PathBuf {
 
 /// 本次运行的标签（`MC_STAGE`），写进 CSV 便于按实验分组。
 pub fn metrics_stage() -> String {
+    if crate::paths::IS_DIST {
+        return String::new();
+    }
     std::env::var("MC_STAGE").unwrap_or_default()
 }
 
 /// 自然地形的启动参数；换种子时沿用本次运行的噪声与扰动设置。
 pub fn terrain(seed: u32) -> TerrainConfig {
     let mut config = TerrainConfig::from_seed(seed);
+    if crate::paths::IS_DIST {
+        return config;
+    }
     if let Some(value) = std::env::var("MC_PERSISTENCE")
         .ok()
         .and_then(|value| value.parse::<f32>().ok())
@@ -119,14 +152,14 @@ pub fn terrain(seed: u32) -> TerrainConfig {
     config
 }
 
-/// `MC_NO_POST` 关闭 HDR 后处理（曝光、泛光、色调映射），用于对比原始光照。
+/// `MC_NO_POST` 关闭 HDR 后处理（仅开发模式用于对比原始光照）。
 pub fn post() -> bool {
-    std::env::var_os("MC_NO_POST").is_none()
+    crate::paths::IS_DIST || std::env::var_os("MC_NO_POST").is_none()
 }
 
-/// 调试开关只过滤天空合成。旧的近景和云影专看模式在近景停用后也只会隐藏远云。
+/// 调试开关只过滤天空合成。发行模式始终显示天空云层。
 pub fn show_clouds() -> bool {
-    show_backdrop(std::env::var("MC_CLOUD_DEBUG").ok().as_deref())
+    crate::paths::IS_DIST || show_backdrop(std::env::var("MC_CLOUD_DEBUG").ok().as_deref())
 }
 
 fn show_backdrop(filter: Option<&str>) -> bool {
@@ -143,6 +176,9 @@ pub fn resource_pack() -> Option<PathBuf> {
 
 /// 斜视全线性采样器的各向异性倍数（`MC_ANISOTROPY`，1/4/8/16，默认 4）。
 pub fn anisotropy() -> u16 {
+    if crate::paths::IS_DIST {
+        return 4;
+    }
     parse_anisotropy(std::env::var("MC_ANISOTROPY").ok().as_deref())
 }
 

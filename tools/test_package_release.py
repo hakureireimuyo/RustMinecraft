@@ -74,6 +74,8 @@ class PackageTests(unittest.TestCase):
         run.assert_called_once()
         with ZipFile(self.output) as archive:
             allowed = {'minecraft', 'assets/fonts/DejaVuSansMono-LICENSE.txt', *checked}
+            if (release.ROOT / 'LICENSE').is_file():
+                allowed.add('LICENSE')
             allowed.update(f'assets/scenes/{p.name}' for p in (release.ROOT / 'assets/scenes').glob('*.scene'))
             self.assertCountEqual(archive.namelist(), allowed)
             for name, data in checked.items():
@@ -186,6 +188,8 @@ class PackageTests(unittest.TestCase):
         with ZipFile(artifacts.portable_archive) as portable_zf:
             self.assertIn('slim_minecraft.exe', portable_zf.namelist())
             self.assertIn('assets/pbr/0000.sqlite', portable_zf.namelist())
+            if (release.ROOT / 'LICENSE').is_file():
+                self.assertIn('LICENSE', portable_zf.namelist())
             self.assertEqual(portable_zf.read('slim_minecraft.exe'), b'slim-binary')
 
         with ZipFile(artifacts.assets_archive) as assets_zf:
