@@ -17,26 +17,60 @@ permissions:
   contents: write
 
 jobs:
+  prepare:
+    name: Select target platforms
+    runs-on: ubuntu-latest
+    outputs:
+      include: ${{ steps.filter.outputs.include }}
+      has_targets: ${{ steps.filter.outputs.has_targets }}
+    steps:
+      - name: Filter target matrix
+        id: filter
+        env:
+          SKIP_PLATFORM: ${{ inputs.skip_platform }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+
+          skip = os.environ.get("SKIP_PLATFORM", "").strip()
+          targets = [
+              {
+                  "platform": "windows-x86_64",
+                  "os": "windows-latest",
+                  "target": "x86_64-pc-windows-msvc",
+              },
+              {
+                  "platform": "linux-x86_64",
+                  "os": "ubuntu-latest",
+                  "target": "x86_64-unknown-linux-gnu",
+              },
+              {
+                  "platform": "macos-arm64",
+                  "os": "macos-latest",
+                  "target": "aarch64-apple-darwin",
+              },
+              {
+                  "platform": "macos-x86_64",
+                  "os": "macos-latest",
+                  "target": "x86_64-apple-darwin",
+              },
+          ]
+          selected = [item for item in targets if item["platform"] != skip]
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"include={json.dumps(selected)}\n")
+              out.write(f"has_targets={'true' if selected else 'false'}\n")
+          PY
+
   build:
     name: Build (${{ matrix.platform }})
-    if: ${{ matrix.platform != inputs.skip_platform }}
+    needs: prepare
+    if: needs.prepare.outputs.has_targets == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: windows-x86_64
-            os: windows-latest
-            target: x86_64-pc-windows-msvc
-          - platform: linux-x86_64
-            os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-          - platform: macos-arm64
-            os: macos-latest
-            target: aarch64-apple-darwin
-          - platform: macos-x86_64
-            os: macos-latest
-            target: x86_64-apple-darwin
+        include: ${{ fromJson(needs.prepare.outputs.include) }}
 
     steps:
       - name: Checkout release tag
