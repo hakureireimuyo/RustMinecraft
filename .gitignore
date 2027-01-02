@@ -15,6 +15,7 @@
 /tools/__pycache__/
 /tools/scenes/__pycache__/
 /tools/mc_pbr_manager/
+/assets/models/
 
 # Authoring projects, databases & packaged archives (never carried in code repo)
 *.sqlite
